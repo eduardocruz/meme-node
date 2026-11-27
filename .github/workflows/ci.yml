@@ -5,6 +5,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release
-      - run: cargo run --release -- verify --bls
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - run: rustc --version
+      - run: cargo test --release --locked
+      - run: cargo run --release --locked -- verify --bls
