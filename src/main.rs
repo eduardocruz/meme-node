@@ -34,8 +34,15 @@ enum Mode {
         #[arg(long)]
         json: bool,
     },
-    /// Committees, proposer selection, finality. Not implemented yet (blocked on spec: MISSING 4.1-4.3).
-    Consensus,
+    /// Consensus scaffold: try hypotheses for the unknown proposer/RANDAO inputs against real headers.
+    Consensus {
+        /// Consecutive blocks, same JSON-lines format as `verify --blocks` (body may be empty).
+        #[arg(long, default_value = "testdata/blocks-dump.txt")]
+        blocks: PathBuf,
+        /// Local-API JSON lines containing `/api/v1/chain/roster`.
+        #[arg(long, default_value = "testdata/node-json.txt")]
+        api: PathBuf,
+    },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     Full,
 }
@@ -53,7 +60,30 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus | Mode::Full => {
+        Mode::Consensus { blocks, api } => {
+            use data::BlockSource;
+            let api = data::Api::load(&api)?;
+            let roster = meme_node::consensus::probe::roster_from_api(api.0.get("/api/v1/chain/roster").ok_or_else(|| anyhow::anyhow!("no roster in api data"))?);
+            let mut hs = Vec::new();
+            let mut prev: Option<u64> = None;
+            for b in data::DumpFile(blocks).blocks()? {
+                // keep the longest contiguous run ending at the last block
+                if prev.is_some_and(|p| b.height != p + 1) {
+                    hs.clear();
+                }
+                prev = Some(b.height);
+                hs.push(meme_node::header::parse_header(&b.header)?);
+            }
+            println!("{} contiguous headers, roster of {} seats", hs.len(), roster.len());
+            let mut res = meme_node::consensus::probe::probe(&hs, &roster);
+            res.sort_by_key(|h| std::cmp::Reverse(h.matches));
+            for h in res {
+                println!("{:>3}/{:<3} {}", h.matches, h.total, h.name);
+            }
+            println!("(a hypothesis is only credible if it matches every block; chance level is low single digits)");
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Full => {
             eprintln!("this mode is not implemented yet; see README roadmap");
             Ok(ExitCode::from(2))
         }
