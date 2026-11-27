@@ -138,30 +138,33 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
     // Validator keys: key_id == K(T("6529.KeyId.v1") || U(4) || K(pk48)).
     r.add("key.id", format!("all {} key ids", pubkeys.len()), !pubkeys.is_empty() && pubkeys.iter().all(|(id, pk)| hex0x(&key_id(pk)) == *id), "");
 
-    // Vote aggregates for the two slots whose voter order is known to work (sorted by key_id descending).
-    // This ordering is a guess that happens to hold for these two; the real committee order is MISSING 4.1.
-    if opt.bls {
-        if let Some(api) = api {
-            for (height, want_slot) in [(35179u64, 39066u64), (35181, 39068)] {
-                let (Some(b), Some(page)) = (blocks.iter().find(|b| b.height == height), api.block(height)) else { continue };
-                let Ok(body) = parse_body(&b.body) else { continue };
-                let mut keys: Vec<String> = page["votes"].as_array().cloned().unwrap_or_default().iter().filter(|v| v["slot"].as_u64() == Some(want_slot)).filter_map(|v| sv(v, &["key_id"])).collect();
-                keys.sort();
-                keys.dedup();
-                keys.reverse();
-                for (sid, items) in &body.sections {
-                    if *sid != SECTION_VOTES {
-                        continue;
-                    }
-                    for it in items {
-                        let Ok(v) = votes::parse_vote(it) else { continue };
-                        if v.slot != want_slot {
+    // Committee membership and vote aggregates in committee seat order (committee-trace.md).
+    if let Some(api) = api {
+        let mixes = crate::consensus::committee::parse_mixes(crate::consensus::committee::BUNDLED_MIXES)?;
+        if let Some(rj) = api.0.get("/api/v1/chain/roster") {
+            let roster = crate::consensus::committee::roster_ids(rj);
+            let voters = crate::consensus::committee::voters_by_slot(api);
+            for (slot, n, ok, size) in crate::consensus::committee::membership(&roster, &mixes, &voters) {
+                r.add("committee.membership", format!("slot {slot}: {n} voters inside the computed committee of {size}"), ok, "");
+            }
+            if opt.bls {
+                for b in blocks.iter() {
+                    let Ok(body) = parse_body(&b.body) else { continue };
+                    for (sid, items) in &body.sections {
+                        if *sid != SECTION_VOTES {
                             continue;
                         }
-                        let counts: Vec<u16> = v.seats.iter().copied().filter(|c| *c != 0).collect();
-                        let pks: Vec<(Vec<u8>, u16)> = keys.iter().zip(&counts).filter_map(|(k, c)| pubkeys.get(k).map(|p| (p.clone(), *c))).collect();
-                        let ok = pks.len() == counts.len() && keys.len() == counts.len() && bls::verify_weighted(&pks, &votes::vote_msg(&v), &v.sig);
-                        r.add("bls.vote_aggregate", format!("block {height} vote slot {want_slot} (guessed order)"), ok, "");
+                        for it in items {
+                            let Ok(v) = votes::parse_vote(it) else { continue };
+                            let Some(c) = crate::consensus::committee::committee_of(&roster, &mixes, v.slot) else { continue };
+                            let ok = v.part_version == 1
+                                && c.len() == v.seats.len()
+                                && {
+                                    let pks: Vec<(Vec<u8>, u16)> = c.iter().zip(&v.seats).filter(|(_, m)| **m != 0).filter_map(|(k, m)| pubkeys.get(&hex0x(k)).map(|p| (p.clone(), *m))).collect();
+                                    pks.len() == v.seats.iter().filter(|m| **m != 0).count() && bls::verify_weighted(&pks, &votes::vote_msg(&v), &v.sig)
+                                };
+                            r.add("bls.vote_committee", format!("block {} vote slot {} (committee seat order)", b.height, v.slot), ok, "");
+                        }
                     }
                 }
             }

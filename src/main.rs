@@ -56,6 +56,9 @@ enum Mode {
         /// Directory of day roster `.ce` files (spec repo `spec/data/rosters/`).
         #[arg(long)]
         rosters: Option<PathBuf>,
+        /// Write RANDAO mixes for epochs FROM:TO (needs --scan and --anchor) to this file and exit.
+        #[arg(long, num_args = 2, value_names = ["FILE", "FROM:TO"])]
+        dump_mixes: Vec<String>,
         /// Roster JSON (`/chain/roster` body) for the fallback probe.
         #[arg(long)]
         roster: Option<PathBuf>,
@@ -99,7 +102,13 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster } => {
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes } => {
+            if let [file, range] = &dump_mixes[..] {
+                let (a, b) = range.split_once(':').ok_or_else(|| anyhow::anyhow!("range is FROM:TO"))?;
+                let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                std::fs::write(file, meme_node::consensus::report::dump_mixes(&i, a.parse()?, b.parse()?)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
             if v["mode"] == "model" {
                 let s = &v["summary"];
