@@ -13,6 +13,8 @@ cargo run --release -- verify --json         # machine-readable report
 cargo test --release
 ```
 
+There is no CI workflow on purpose (GitHub Actions isn't paid for here). Run `cargo test --release --locked` and `cargo run --release -- verify --bls` locally before pushing.
+
 Exit code is 0 only if every check passes. Inputs default to `testdata/` (public chain data copied from the spec repo's `spec/data/`); pass `--blocks`, `--api`, `--pubkeys` to point at other data in the same formats.
 
 ## Design
