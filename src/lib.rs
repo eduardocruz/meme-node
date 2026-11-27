@@ -7,6 +7,7 @@ pub mod bls;
 pub mod body;
 pub mod data;
 pub mod hash;
+pub mod ops;
 pub mod header;
 pub mod report;
 pub mod tx;

@@ -59,7 +59,7 @@ pub fn body_root(sections: &[(u16, Vec<Vec<u8>>)]) -> Result<B32> {
                 if it.len() < 263 {
                     bail!("tx too short");
                 }
-                k(&[&tx_tag, &tx::tx_id(it)?, &k(&[&it[263..]])])
+                k(&[&tx_tag, &tx::tx_id(it)?, &k(&[&it[tx::sigs_start(it)?..]])])
             } else {
                 k(&[&item_tag, &u(*sid), &k(&[it])])
             });
