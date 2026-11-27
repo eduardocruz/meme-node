@@ -34,32 +34,28 @@ enum Mode {
         #[arg(long)]
         json: bool,
     },
-    /// Consensus scaffold: try hypotheses for the unknown proposer/RANDAO inputs against real headers.
+    /// Consensus: score the proposer model on the header scan, or probe hypotheses on the sample blocks.
     Consensus {
-        /// Local-API JSON lines containing `/api/v1/chain/roster` (used when --roster is not given).
         #[arg(long, default_value = "testdata/node-json.txt")]
         api: PathBuf,
-        /// Roster JSON file (`/chain/roster` body), e.g. spec/data/roster-current-20784.json.
-        #[arg(long)]
-        roster: Option<PathBuf>,
-        /// Header scan (`headers-all.txt`). Without it, the 26 sample blocks are used.
-        #[arg(long)]
-        scan: Option<PathBuf>,
-        /// Sample blocks, used when --scan is absent.
+        /// Sample blocks, used for the fallback probe.
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
         blocks: PathBuf,
-        /// anchor.hex from the spec repo (its 32-byte words become anchor candidates).
+        /// Header scan (`headers-all.txt`).
         #[arg(long)]
-        anchor: Option<PathBuf>,
-        /// canonical-forks.txt (fork resolution); overrides --fork at the heights it lists.
+        scan: Option<PathBuf>,
+        /// canonical-forks.txt (fork resolution).
         #[arg(long)]
         canonical: Option<PathBuf>,
-        /// Which row to keep when several headers share a height: first or last.
-        #[arg(long, default_value = "first")]
-        fork: String,
-        /// Cycle day whose roster is given (only slots from that day are scored).
-        #[arg(long, default_value_t = 20784)]
-        day: u64,
+        /// anchor.hex (genesisFilesRoot is read from it).
+        #[arg(long)]
+        anchor: Option<PathBuf>,
+        /// Directory of day roster `.ce` files (spec repo `spec/data/rosters/`).
+        #[arg(long)]
+        rosters: Option<PathBuf>,
+        /// Roster JSON (`/chain/roster` body) for the fallback probe.
+        #[arg(long)]
+        roster: Option<PathBuf>,
     },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
@@ -69,17 +65,17 @@ enum Mode {
         api: PathBuf,
         #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
         pubkeys: PathBuf,
-        /// Header scan, roster, anchor and canonical-forks files (optional, see `consensus`).
+        /// Consensus inputs (see `consensus`).
         #[arg(long)]
         scan: Option<PathBuf>,
         #[arg(long)]
         roster: Option<PathBuf>,
         #[arg(long)]
+        rosters: Option<PathBuf>,
+        #[arg(long)]
         anchor: Option<PathBuf>,
         #[arg(long)]
         canonical: Option<PathBuf>,
-        #[arg(long, default_value_t = 20784)]
-        day: u64,
         #[arg(long, default_value_t = 6529)]
         port: u16,
     },
@@ -100,50 +96,30 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, roster, scan, blocks, anchor, canonical, fork, day } => {
-            use meme_node::consensus::{probe, scan as sc};
-            let roster_json: serde_json::Value = match roster {
-                Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
-                None => data::Api::load(&api)?.0.get("/api/v1/chain/roster").cloned().ok_or_else(|| anyhow::anyhow!("no roster in api data"))?,
-            };
-            let roster = probe::roster_from_api(&roster_json);
-            let (chain, dups, from_slot) = match scan {
-                Some(p) => {
-                    let (c, d) = sc::load(&p, if fork == "last" { sc::Fork::Last } else { sc::Fork::First }, &match &canonical { Some(c) => sc::load_canonical(c)?, None => Default::default() })?;
-                    (c, d, sc::day_first_slot(day))
+        Mode::Consensus { api, blocks, scan, canonical, anchor, rosters, roster } => {
+            let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
+            if v["mode"] == "model" {
+                let s = &v["summary"];
+                println!("{} canonical headers ({} fork rows dropped), {} day rosters", v["headers"], v["dropped_fork_rows"], v["rosters"]);
+                println!("proposer model (proven days {:?}): {} of {} blocks predicted", meme_node::consensus::model::PROVEN_DAYS, s["matched"], s["scored"]);
+                let o = &v["open_days"];
+                println!("open days, previous-day roster rule: {} of {} (expected to miss; needs the voter-window filter)", o["matched"], o["scored"]);
+                for d in o["by_day"].as_array().into_iter().flatten() {
+                    println!("  day {}: {} / {}", d[0], d[1], d[2]);
                 }
-                None => {
-                    use data::BlockSource;
-                    let mut hs = Vec::new();
-                    let mut prev: Option<u64> = None;
-                    for b in data::DumpFile(blocks).blocks()? {
-                        if prev.is_some_and(|p| b.height != p + 1) {
-                            hs.clear(); // keep the longest contiguous run ending at the last block
-                        }
-                        prev = Some(b.height);
-                        hs.push(probe::light_of(&meme_node::header::parse_header(&b.header)?));
-                    }
-                    (hs, 0, 0)
+            } else if v["available"] == true {
+                println!("{} headers, roster of {} seats (fallback probe; pass --scan --anchor --rosters for the model)", v["headers"], v["roster"]);
+                for h in v["hypotheses"].as_array().into_iter().flatten() {
+                    println!("{:>5}/{:<5} {}", h["matches"], h["total"], h["name"].as_str().unwrap_or(""));
                 }
-            };
-            let words: Vec<(String, meme_node::hash::B32)> = match anchor {
-                Some(p) => {
-                    let b = meme_node::hash::unhex(std::fs::read_to_string(p)?.trim())?;
-                    b.get(18..).unwrap_or(&[]).chunks_exact(32).enumerate().map(|(i, c)| (format!("w{i}"), c.try_into().unwrap())).collect()
-                }
-                None => vec![],
-            };
-            println!("{} headers ({} extra rows at forked heights, fork={fork}), roster of {} seats, scoring slots >= {from_slot}", chain.len(), dups, roster.len());
-            let mut res = probe::probe(&chain, &roster, from_slot, &probe::anchor_candidates(&words));
-            res.sort_by_key(|h| std::cmp::Reverse(h.matches));
-            for h in res.iter().take(12) {
-                println!("{:>5}/{:<5} {}", h.matches, h.total, h.name);
+            } else {
+                println!("no roster data");
             }
-            println!("(credible only if it matches every scored block; chance level is a few percent)");
             Ok(ExitCode::SUCCESS)
         }
-        Mode::Dashboard { blocks, api, pubkeys, scan, roster, anchor, canonical, day, port } => {
-            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, scan, roster, anchor, canonical, day, port })?;
+        Mode::Dashboard { blocks, api, pubkeys, scan, roster, rosters, anchor, canonical, port } => {
+            let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
+            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
             Ok(ExitCode::SUCCESS)
         }
         Mode::Full => {

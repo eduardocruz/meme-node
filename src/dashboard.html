@@ -47,9 +47,16 @@ function render(){
   h+='<h2>Spec coverage</h2><div class="scroll"><table><tr><th>Area</th><th>Status</th><th>Note</th></tr>'+D.coverage.map(x=>
     `<tr><td>${esc(x.area)}</td><td><span class="pill ${x.status}">${x.status}</span></td><td>${esc(x.note)}</td></tr>`).join('')+'</table></div>';
   const c=D.consensus;h+='<h2>Consensus progress</h2>';
-  if(!c.available)h+='<p class="sub">No roster data found.</p>';else{
-    h+=`<p class="sub">Proposer prediction on ${esc(c.source)}: ${c.headers} headers, roster of ${c.roster}. A hypothesis only counts if it matches every scored slot; about 3% is chance.</p>
-    <div class="scroll"><table><tr><th>Hypothesis (anchor, R, mix)</th><th>Matches</th><th></th></tr>`+c.hypotheses.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.matches} / ${x.total}</td><td><div class="bar"><i style="width:${x.total?100*x.matches/x.total:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
+  if(!c.available)h+='<p class="sub">'+esc(c.error||'No consensus data found.')+'</p>';
+  else if(c.mode=='model'){const s=c.summary;
+    h+=`<div class="cards"><div class="card"><b class="${s.matched==s.scored?'pass':'fail'}">${s.matched} / ${s.scored}</b><span>proposers predicted</span></div>
+     <div class="card"><b>${c.open_days.matched} / ${c.open_days.scored}</b><span>open days (naive rule, expected to miss)</span></div>
+     <div class="card"><b>${c.headers}</b><span>canonical headers, ${c.rosters} rosters</span></div></div>
+     <p class="sub">Proposer model from the spec (R = network id, RANDAO anchor, mix of epoch E-2, previous-day roster). Proven for cycle days 20770 and 20771 (blocks 1 to 3018). Later days are open: they need the voter-window filter or a different roster rule.</p>
+     <div class="scroll"><table><tr><th>Open cycle day</th><th>Matched (previous-day roster)</th><th></th></tr>`+c.open_days.by_day.map(([d,m,n])=>`<tr><td>${d}</td><td class="${m==n?'pass':'fail'}">${m} / ${n}</td><td><div class="bar"><i style="width:${n?100*m/n:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
+  else{
+    h+=`<p class="sub">Fallback probe on ${esc(c.source)}: ${c.headers} headers, roster of ${c.roster}. Start with --scan, --anchor and --rosters to score the real model.</p>
+    <div class="scroll"><table><tr><th>Hypothesis</th><th>Matches</th><th></th></tr>`+c.hypotheses.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.matches} / ${x.total}</td><td><div class="bar"><i style="width:${x.total?100*x.matches/x.total:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
   document.getElementById('app').innerHTML=h;byB=byBlock;if(sel)pick(sel)
 }
 let byB={};
