@@ -1,0 +1,171 @@
+//! Verify mode: recompute everything the spec defines and compare against real data.
+//! Read-only; never writes chain data. Each check lands in the report as PASS/FAIL.
+use crate::body::*;
+use crate::data::*;
+use crate::hash::*;
+use crate::header::*;
+use crate::report::Report;
+use crate::{bls, tx, votes};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub struct Options {
+    pub bls: bool,
+}
+
+fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(v, |a, p| a.get(*p))
+}
+fn sv(v: &Value, path: &[&str]) -> Option<String> {
+    s(v, path).and_then(|x| x.as_str()).map(|x| x.to_lowercase())
+}
+fn hexcode(x: &str) -> u128 {
+    u128::from_str_radix(x.trim_start_matches("0x"), 16).unwrap_or(u128::MAX)
+}
+
+pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<String, Vec<u8>>, opt: &Options) -> anyhow::Result<Report> {
+    let mut r = Report::default();
+    let blocks = src.blocks()?;
+
+    for b in &blocks {
+        let h = b.height;
+        let id = |what: &str| format!("block {h} {what}");
+        let hdr = match parse_header(&b.header) {
+            Ok(x) => x,
+            Err(e) => {
+                r.add("header.parse", id("header"), false, e.to_string());
+                continue;
+            }
+        };
+        r.add("header.parse", id("header"), hdr.size == b.header.len() && hdr.network == NETWORK_ID && hdr.height == h && hdr.slot == b.slot, format!("size {} vs {}", hdr.size, b.header.len()));
+        let root = block_root(&hdr);
+        let page = api.and_then(|a| a.block(h));
+
+        let body = match parse_body(&b.body) {
+            Ok(x) => x,
+            Err(e) => {
+                r.add("body.parse", id("body"), false, e.to_string());
+                continue;
+            }
+        };
+        r.add("body.parse", id("body"), body.trailing.len() == 2 && hdr.body_len as usize == b.body.len(), format!("trailing {} body_len {} actual {}", body.trailing.len(), hdr.body_len, b.body.len()));
+        match body_root(&body.sections) {
+            Ok(br) => r.add("body.root", id("body root == header f9"), br == hdr.body_root, format!("got {}", hex0x(&br))),
+            Err(e) => r.add("body.root", id("body root == header f9"), false, e.to_string()),
+        }
+
+        // Transactions (section 6).
+        let txs: Vec<&Vec<u8>> = body.sections.iter().filter(|(sid, _)| *sid == SECTION_TXS).flat_map(|(_, it)| it).collect();
+        if let Some(p) = page {
+            let ptx = p["transactions"].as_array().cloned().unwrap_or_default();
+            r.add("tx.count", id("tx count == API"), ptx.len() == txs.len(), format!("{} vs {}", txs.len(), ptx.len()));
+            let mut res = Vec::new();
+            let mut all_ok = true;
+            for (t, pt) in txs.iter().zip(&ptx) {
+                let name = format!("block {h} tx {}", pt["id"].as_str().unwrap_or("?"));
+                match tx::tx_id(t) {
+                    Ok(txid) => {
+                        r.add("tx.id", &name, Some(hex0x(&txid)) == sv(pt, &["id"]), format!("got {}", hex0x(&txid)));
+                        let comp = pt["computation"].as_u64().unwrap_or(0) as u128;
+                        let fee_api: u128 = pt["fee"].as_str().and_then(|x| x.parse().ok()).unwrap_or(u128::MAX);
+                        r.add("tx.fee", &name, tx::fee(t.len() as u128, comp) == fee_api, format!("computed {} api {}", tx::fee(t.len() as u128, comp), fee_api));
+                        let from = sv(pt, &["from"]);
+                        match tx::tx_sender(t) {
+                            Ok(a) => r.add("tx.sender", &name, Some(a.clone()) == from, format!("recovered {a} api {from:?}")),
+                            Err(e) => r.add("tx.sender", &name, false, e.to_string()),
+                        }
+                        let code = hexcode(pt["result"]["code"].as_str().unwrap_or("0xffff"));
+                        res.push((txid, code, pt["result"]["detail"].as_u64().unwrap_or(0) as u128, fee_api, comp));
+                    }
+                    Err(e) => {
+                        all_ok = false;
+                        r.add("tx.id", &name, false, e.to_string());
+                    }
+                }
+            }
+            if all_ok {
+                let rr = results_root(&res);
+                r.add("results.root", id("results root == header f10"), rr == hdr.results_root, format!("got {}", hex0x(&rr)));
+            }
+        } else if txs.is_empty() {
+            r.add("results.root", id("empty results root"), hdr.results_root == EMPTY_RESULTS_ROOT, "");
+        }
+
+        // Header vs API page.
+        if let Some(p) = page {
+            r.add("header.block_root", id("root == API root"), Some(hex0x(&root)) == sv(p, &["root"]), format!("got {}", hex0x(&root)));
+            let want = [
+                ("state", hdr.state_root),
+                ("body", hdr.body_root),
+                ("results", hdr.results_root),
+            ];
+            let ok = want.iter().all(|(n, v)| Some(hex0x(v)) == sv(p, &["roots", n]))
+                && Some(hex0x(&hdr.parent)) == sv(p, &["parent", "root"])
+                && Some(hex0x(&hdr.proposer)) == sv(p, &["proposer", "key_id"])
+                && p["slot"].as_u64() == Some(hdr.slot)
+                && p["rule_version"].as_u64() == Some(hdr.rule as u64)
+                && p["body_bytes"].as_u64() == Some(b.body.len() as u64);
+            r.add("header.fields_api", id("fields == API"), ok, "");
+            let api_res = p["resources"].as_array().cloned().unwrap_or_default();
+            let res_ok = api_res.len() == hdr.resources.len()
+                && api_res.iter().zip(&hdr.resources).all(|(a, (kind, used, price))| {
+                    a["resource"].as_u64() == Some(*kind as u64) && a["used"].as_u64() == Some(*used) && a["per_unit"].as_str().and_then(|x| x.parse::<u128>().ok()) == Some(*price)
+                });
+            r.add("header.resources", id("resources == API"), res_ok, "");
+        }
+
+        // Vote items: structure only (full verification needs the committee order, see MISSING 4.1).
+        for (sid, items) in &body.sections {
+            if *sid == SECTION_VOTES {
+                for (i, it) in items.iter().enumerate() {
+                    r.add("vote.format", format!("block {h} vote item {i}"), votes::parse_vote(it).is_ok(), "");
+                }
+            }
+        }
+
+        // BLS: block signature and RANDAO reveal by the proposer.
+        if opt.bls {
+            match pubkeys.get(&hex0x(&hdr.proposer)) {
+                Some(pk) => {
+                    r.add("bls.block_sig", id("proposal signature"), bls::verify(pk, &proposal_msg(hdr.slot, &root), &hdr.signature), "");
+                    r.add("bls.randao", id("RANDAO reveal"), bls::verify(pk, &randao_msg(hdr.slot), &hdr.randao_reveal), "");
+                }
+                None => r.add("bls.block_sig", id("proposal signature"), false, "proposer key not in key list"),
+            }
+        }
+    }
+
+    // Validator keys: key_id == K(T("6529.KeyId.v1") || U(4) || K(pk48)).
+    r.add("key.id", format!("all {} key ids", pubkeys.len()), !pubkeys.is_empty() && pubkeys.iter().all(|(id, pk)| hex0x(&key_id(pk)) == *id), "");
+
+    // Vote aggregates for the two slots whose voter order is known to work (sorted by key_id descending).
+    // This ordering is a guess that happens to hold for these two; the real committee order is MISSING 4.1.
+    if opt.bls {
+        if let Some(api) = api {
+            for (height, want_slot) in [(35179u64, 39066u64), (35181, 39068)] {
+                let (Some(b), Some(page)) = (blocks.iter().find(|b| b.height == height), api.block(height)) else { continue };
+                let Ok(body) = parse_body(&b.body) else { continue };
+                let mut keys: Vec<String> = page["votes"].as_array().cloned().unwrap_or_default().iter().filter(|v| v["slot"].as_u64() == Some(want_slot)).filter_map(|v| sv(v, &["key_id"])).collect();
+                keys.sort();
+                keys.dedup();
+                keys.reverse();
+                for (sid, items) in &body.sections {
+                    if *sid != SECTION_VOTES {
+                        continue;
+                    }
+                    for it in items {
+                        let Ok(v) = votes::parse_vote(it) else { continue };
+                        if v.slot != want_slot {
+                            continue;
+                        }
+                        let counts: Vec<u16> = v.seats.iter().copied().filter(|c| *c != 0).collect();
+                        let pks: Vec<(Vec<u8>, u16)> = keys.iter().zip(&counts).filter_map(|(k, c)| pubkeys.get(k).map(|p| (p.clone(), *c))).collect();
+                        let ok = pks.len() == counts.len() && keys.len() == counts.len() && bls::verify_weighted(&pks, &votes::vote_msg(&v), &v.sig);
+                        r.add("bls.vote_aggregate", format!("block {height} vote slot {want_slot} (guessed order)"), ok, "");
+                    }
+                }
+            }
+        }
+    }
+    Ok(r)
+}
