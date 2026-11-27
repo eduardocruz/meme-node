@@ -15,12 +15,6 @@ pub struct Light {
     pub reveal: [u8; 96],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fork {
-    First,
-    Last,
-}
-
 /// `canonical-forks.txt`: `height slot proposer_key block_root` per forked height. Returns height -> (slot, proposer).
 pub fn load_canonical(path: &Path) -> Result<BTreeMap<u64, (u64, B32)>> {
     let txt = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -35,31 +29,49 @@ pub fn load_canonical(path: &Path) -> Result<BTreeMap<u64, (u64, B32)>> {
     Ok(m)
 }
 
-/// Rows at a forked height are resolved with `canonical` (matching slot and proposer) when it lists the height,
-/// otherwise by `fork`.
-pub fn load(path: &Path, fork: Fork, canonical: &BTreeMap<u64, (u64, B32)>) -> Result<(Vec<Light>, usize)> {
+/// Resolve forks as the spec tool does (tools/verify_proposer.py): walk from the tip back; at each height keep rows
+/// whose slot is below the next block's slot, then the highest slot, then the `canonical` proposer on ties.
+/// Returns the chain in height order and the number of discarded sibling rows.
+pub fn load(path: &Path, canonical: &BTreeMap<u64, (u64, B32)>) -> Result<(Vec<Light>, usize)> {
     let txt = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut by_h: BTreeMap<u64, Light> = BTreeMap::new();
-    let mut dups = 0;
+    let mut rows: BTreeMap<u64, Vec<Light>> = BTreeMap::new();
     for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
         if f.len() < 5 {
             bail!("bad scan line: {l}");
         }
         let row = Light { height: f[0].parse()?, slot: f[1].parse()?, rule: f[2].parse()?, proposer: unhex32(f[3])?, reveal: unhex(f[4])?.try_into().map_err(|_| anyhow::anyhow!("reveal not 96 bytes"))? };
-        if let Some(prev) = by_h.get(&row.height) {
-            dups += 1;
-            let keep_new = match canonical.get(&row.height) {
-                Some((slot, prop)) => (row.slot, row.proposer) == (*slot, *prop) && (prev.slot, prev.proposer) != (*slot, *prop),
-                None => fork == Fork::Last,
-            };
-            if !keep_new {
-                continue;
+        rows.entry(row.height).or_default().push(row);
+    }
+    let total: usize = rows.values().map(|v| v.len()).sum();
+    let mut chain: Vec<Light> = Vec::with_capacity(rows.len());
+    let mut next_slot: Option<u64> = None;
+    for (h, c) in rows.iter().rev() {
+        let mut c: Vec<&Light> = c.iter().collect();
+        if let Some(ns) = next_slot {
+            let below: Vec<&Light> = c.iter().copied().filter(|r| r.slot < ns).collect();
+            if !below.is_empty() {
+                c = below;
             }
         }
-        by_h.insert(row.height, row);
+        if c.len() > 1 {
+            let m = c.iter().map(|r| r.slot).max().unwrap();
+            c.retain(|r| r.slot == m);
+        }
+        if c.len() > 1 {
+            if let Some((_, p)) = canonical.get(h) {
+                let pick: Vec<&Light> = c.iter().copied().filter(|r| &r.proposer == p).collect();
+                if !pick.is_empty() {
+                    c = pick;
+                }
+            }
+        }
+        next_slot = Some(c[0].slot);
+        chain.push(c[0].clone());
     }
-    Ok((by_h.into_values().collect(), dups))
+    chain.reverse();
+    let dropped = total - chain.len();
+    Ok((chain, dropped))
 }
 
 /// First slot of cycle day `day` (30 s slots, genesis at unix 1794571200 [derived from API block times]).
