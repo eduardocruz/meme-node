@@ -1,0 +1,51 @@
+{
+ "description": "Registry hash with uint256 fields at and above 2^128: consolidation_use_case, firstgm_id, genesis_ids, nakamoto_ids and season_starts are read in full (S10).",
+ "registry_hashes": [
+  {
+   "params": {
+    "consolidation_use_case": 115792089237316195423570985008687907853269984665640564039457584007913129639935
+   },
+   "hash": "0x4a4d0fe80c58ce421ee54cb089fac398372521defdea664016896157b9c7b71f"
+  },
+  {
+   "params": {
+    "firstgm_id": 340282366920938463463374607431768211464,
+    "genesis_ids": [
+     1,
+     2,
+     340282366920938463463374607431768211456
+    ],
+    "nakamoto_ids": [
+     57896044618658097711785492504343953926634992332820282019728792003956564819968
+    ]
+   },
+   "hash": "0x4accd1f68ad6452d1733a63bc5711a35a04e5fc437e286d45da98a9f5fbfdd8b"
+  },
+  {
+   "params": {
+    "season_starts": [
+     1,
+     48,
+     87,
+     119,
+     152,
+     181,
+     213,
+     246,
+     279,
+     311,
+     343,
+     375,
+     407,
+     439,
+     477,
+     516,
+     556,
+     115792089237316195423570985008687907853269984665640564039457584007913129639935
+    ]
+   },
+   "hash": "0xe550780728b5248c87be9c8617dca439cf29ef1c9ccfe0097fe2fdcc004b8d1e"
+  }
+ ],
+ "derivation": "S10's record makes these five fields uint256 or uint256[], and S10 has implementations read every field. Case 0: consolidation_use_case = 2^256 - 1. Case 1: firstgm_id = 2^128 + 8, genesis_ids [1, 2, 2^128] and nakamoto_ids [2^255]. Case 2: tdh-v1.4's season starts and a last one at 2^256 - 1. Each value is a whole 32-byte ABI word; a reader that holds these fields in 128 bits cannot read them (difftest finding F6)."
+}

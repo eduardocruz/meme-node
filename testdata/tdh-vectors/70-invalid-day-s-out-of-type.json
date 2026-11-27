@@ -1,0 +1,30 @@
+{
+ "description": "No result: a registry whose day_s is 2^64 + 86,400, outside its uint32 (S10).",
+ "params": {
+  "season_starts": [
+   1
+  ],
+  "day_s": 18446744073709638016
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "registry day_s 2^64 + 86,400 is not a uint32 (S10)",
+ "derivation": "S10's record makes day_s a uint32. 18,446,744,073,709,638,016 = 2^64 + 86,400 is outside it, so the registry is malformed and the cycle has no result. Cut to 32 or 64 bits it reads as 86,400, tdh-v1.0's value, and A = 0x...a1's copy of Meme 1, minted 100 days before T, would have raw 100; taken whole, every copy would have 0 whole days. Neither is allowed (difftest finding E10a).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

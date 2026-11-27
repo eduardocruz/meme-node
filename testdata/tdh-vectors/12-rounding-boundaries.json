@@ -1,0 +1,135 @@
+{
+ "description": "Exact integer rules at rounding boundaries (checked against native IEEE-754 binary64 as well).",
+ "arithmetic": {
+  "rate_cents": [
+   {
+    "n": 3941,
+    "d": 3941,
+    "expected": 100
+   },
+   {
+    "n": 3941,
+    "d": 1000,
+    "expected": 394
+   },
+   {
+    "n": 3941,
+    "d": 310,
+    "expected": 1271
+   },
+   {
+    "n": 3941,
+    "d": 101,
+    "expected": 3902
+   },
+   {
+    "n": 3941,
+    "d": 200,
+    "expected": 1970,
+    "note": "exact 19.705 tie; binary64 19.705 is below, so 19.70 (half-up would give 19.71)"
+   },
+   {
+    "n": 3941,
+    "d": 8,
+    "expected": 49263,
+    "note": "exact tie 492.625, representable, rounds up"
+   },
+   {
+    "n": 3941,
+    "d": 280,
+    "expected": 1408,
+    "note": "tie 14.075, binary64 above"
+   },
+   {
+    "n": 4,
+    "d": 8,
+    "minimum_one": true,
+    "expected": 100
+   }
+  ],
+  "base_tdh": [
+   {
+    "rate_c": 125,
+    "raw": 2,
+    "expected": 3,
+    "note": "2.50 rounds up"
+   },
+   {
+    "rate_c": 394,
+    "raw": 1,
+    "expected": 4
+   },
+   {
+    "rate_c": 1271,
+    "raw": 0,
+    "expected": 0
+   },
+   {
+    "rate_c": 3902,
+    "raw": 1171,
+    "expected": 45692
+   }
+  ],
+  "final_tdh": [
+   {
+    "base": 10,
+    "beta_c": 105,
+    "expected": 11
+   },
+   {
+    "base": 1,
+    "beta_c": 150,
+    "expected": 2
+   },
+   {
+    "base": 3,
+    "beta_c": 150,
+    "expected": 5
+   },
+   {
+    "base": 788,
+    "beta_c": 103,
+    "expected": 812
+   }
+  ],
+  "additional_sets_u": [
+   {
+    "sets": 0,
+    "expected": 0
+   },
+   {
+    "sets": 1,
+    "expected": 0
+   },
+   {
+    "sets": 2,
+    "expected": 50000
+   },
+   {
+    "sets": 3,
+    "expected": 82645
+   },
+   {
+    "sets": 4,
+    "expected": 103959
+   },
+   {
+    "sets": 12,
+    "expected": 142727
+   },
+   {
+    "sets": 31,
+    "expected": 144050
+   },
+   {
+    "sets": 1000,
+    "expected": 144051
+   }
+  ]
+ },
+ "derivation": "rate = HALFUP(B64(B64(n/d)*100)); base = (rate*raw + 50)//100; final = HALFUP(B64(base*B64(beta/100))). Final-rounding cases where binary64 rounds a .5 down are listed in 12b-final-ties.json (generated from native floats).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,64 @@
+{
+ "description": "One Gradient (ERC-721) held 10 whole days; one Meme with 4 copies sets H = 4.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 4
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790809199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "gradients",
+   "token": 0,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 4,
+  "rates": {
+   "memes#1": 100,
+   "gradients#0": 400
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 10,
+    "base": 40,
+    "boost_c": 102,
+    "final": 41
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 4,
+    "raw": 20,
+    "base": 20,
+    "boost_c": 110,
+    "final": 22
+   }
+  }
+ },
+ "derivation": "H = max effective Meme edition = 4. Gradient rate = H / 1 minted Gradient = 4.00. A: floor((10d+3600s)/86400)=10 days, base = (400*10+50)//100 = 40; boost = 1 + 0.02 (one Gradient), no boostable season (season 1 is the current season) -> 1.02; 40*1.02 = 40.8 -> 41. C: 4 copies x 5 days = 20 raw, rate 4/4 = 1.00, base 20; C holds every eligible Meme with min balance 4 -> Branch A: F = 0 + additional(4) = 0.05*(1+q+q^2) = 0.103959 -> 1.103959 -> 1.10; 20*1.10 = 22.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

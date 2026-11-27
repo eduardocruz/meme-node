@@ -1,0 +1,177 @@
+{
+ "description": "ERC-1155 send and return in one transaction: several copies of two Memes go to a marketplace W and come back, one copy goes on to a buyer.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 3
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 4
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 3
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 3
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 3
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 4,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 5,
+  "edition": {
+   "1": 5,
+   "2": 4
+  },
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 125
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 8,
+    "raw": 560,
+    "base": 605,
+    "boost_c": 108,
+    "final": 653,
+    "tokens": {
+     "memes#1": {
+      "balance": 5,
+      "raw": 380,
+      "base": 380,
+      "final": 410
+     },
+     "memes#2": {
+      "balance": 3,
+      "raw": 180,
+      "base": 225,
+      "final": 243
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 5,
+    "base": 6,
+    "boost_c": 100,
+    "final": 6,
+    "tokens": {
+     "memes#2": {
+      "balance": 1,
+      "raw": 5,
+      "base": 6,
+      "final": 6
+     }
+    }
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000ee"
+  ],
+  "totals": {
+   "final": 659,
+   "base": 611,
+   "raw": 565,
+   "final_excluding_sinks": 659
+  }
+ },
+ "derivation": "One transaction (block 2000, txIndex 3, T-5d): A sends 3 of Meme 1 and 3 of Meme 2 to W; W returns 3 of Meme 1 and 2 of Meme 2 to A and sends 1 of Meme 2 to B. Each token's transfers are netted (S7.1). Meme 1: net(A) = net(W) = 0, nothing moves; A keeps [T-100d x3, T-40d x2], raw 380. Meme 2: net(A) = -1, net(W) = 0, net(B) = +1: one pair (A, B, 1); it takes A's last copy (T-60d) and B receives it fresh at T-5d. A keeps 3 copies at T-60d, raw 180. E = 5 and 4, H = 5: rates 1.00 and 1.25; Meme 2 base (125 x 180 + 50) div 100 = 225. A holds both eligible Memes, sets = min(5, 3) = 3 -> 1 + ADD(3) = 1.082645 -> 1.08; finals 380 x 1.08 = 410.4 -> 410 and 225 x 1.08 = 243, total 653. B: raw 5, base (125 x 5 + 50) div 100 = 6, boost 1.00. Without netting A would send its newest copies out and get fresh ones back: Meme 1 [T-100d x2, T-5d x3] and Meme 2 [T-60d, T-5d x2], raw 285 instead of 560.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,125 @@
+{
+ "description": "A mint and a burn of one id in one transaction: minted to A and burned to ZERO (Meme 1), which nets to nothing, or to DEAD (Meme 2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 5
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 1
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 2
+  }
+ ],
+ "expected": {
+  "H": 6,
+  "edition": {
+   "1": 6,
+   "2": 2
+  },
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 300
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 5,
+    "raw": 250,
+    "base": 250,
+    "boost_c": 100,
+    "final": 250
+   },
+   "0x000000000000000000000000000000000000dead": {
+    "balance": 2,
+    "raw": 40,
+    "base": 120,
+    "boost_c": 100,
+    "final": 120,
+    "tokens": {
+     "memes#2": {
+      "balance": 2,
+      "raw": 40,
+      "base": 120,
+      "final": 120
+     }
+    }
+   }
+  },
+  "absent": [
+   "0x0000000000000000000000000000000000000000",
+   "0x00000000000000000000000000000000000000a1"
+  ],
+  "totals": {
+   "final": 370,
+   "base": 370,
+   "raw": 290,
+   "final_excluding_sinks": 250
+  }
+ },
+ "derivation": "Meme 1: in one transaction (T-20d) ZERO mints one copy to A and A burns it to ZERO. The transaction is netted (S7.1), and a sink is netted like any other address: net(ZERO) = net(A) = 0, so there is no source or destination and nothing moves. ZERO is neither credited nor debited and has no record. S5 uses the transfers before netting, so the mint counts: E[1] = 5 + 1 = 6 = H. Meme 2: ZERO mints 2 to A and A burns them to DEAD: net(ZERO) = -2, net(A) = 0, net(DEAD) = +2, and the pair (ZERO, DEAD, 2) credits DEAD with 2 copies at T-20d, as the transfers would without netting. E[2] = 2, rate 6 / 2 = 3.00. A holds nothing: no record. B: 5 x 50 = 250, holds Meme 1 only -> 1.00, final 250. DEAD: raw 40, base 120, final 120. Totals 370; without sinks 250. Without netting ZERO would hold one Meme 1 copy (raw 20). Before sinks were netted, ZERO was both a source and a destination and the pair (ZERO, ZERO, 1) moved nothing, with the same values.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

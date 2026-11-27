@@ -1,0 +1,82 @@
+{
+ "description": "Cutoffs at the top block number, and dates that are not cycle dates (S4.1, S4.2).",
+ "cutoff": {
+  "date": "20261011",
+  "headers": {
+   "18446744073709551614": 1791676794,
+   "18446744073709551615": 1791676806
+  },
+  "finalized": 18446744073709551615,
+  "expected": {
+   "block": 18446744073709551614,
+   "timestamp": 1791676794
+  }
+ },
+ "cutoff_invalid": [
+  {
+   "date": "20261011",
+   "headers": {
+    "18446744073709551614": 1791676780,
+    "18446744073709551615": 1791676792
+   },
+   "finalized": 18446744073709551615,
+   "reason": "no header pair straddles the boundary, and block 2^64 - 1 has no next block (S4.2)"
+  },
+  {
+   "date": "20261032",
+   "headers": {
+    "100": 1793491187,
+    "101": 1793491211
+   },
+   "finalized": 101,
+   "reason": "20261032 is not a calendar date (S4.1)"
+  },
+  {
+   "date": "20230229",
+   "headers": {
+    "200": 1677628787,
+    "201": 1677628811
+   },
+   "finalized": 201,
+   "reason": "20230229 is not a calendar date (S4.1)"
+  },
+  {
+   "date": "20261100",
+   "headers": {
+    "300": 1793404787,
+    "301": 1793404811
+   },
+   "finalized": 301,
+   "reason": "20261100 is not a calendar date (S4.1)"
+  },
+  {
+   "date": "2026101",
+   "headers": {
+    "400": 1790812787,
+    "401": 1790812811
+   },
+   "finalized": 401,
+   "reason": "2026101 is not eight digits YYYYMMDD (S4.1)"
+  },
+  {
+   "date": "202610111",
+   "headers": {
+    "500": 1791676787,
+    "501": 1791676811
+   },
+   "finalized": 501,
+   "reason": "202610111 is not eight digits YYYYMMDD (S4.1)"
+  },
+  {
+   "date": "19691231",
+   "headers": {
+    "600": 0,
+    "601": 12
+   },
+   "finalized": 601,
+   "reason": "19691231 is before 1970-01-01: no cycle day (S4.1, P28 cycleDay)"
+  }
+ ],
+ "days": [],
+ "derivation": "Block numbers are P28's uint64. Valid case: blocks 2^64 - 2 and 2^64 - 1 straddle the 2026-10-11 boundary M = 1,791,676,800, so B = 2^64 - 2 with T = M - 6. Case 0: both headers are stamped before M, so no pair straddles it; block 2^64 - 1 has no next block, and a search that computes b + 1 for it must not overflow (difftest finding F7). Cases 1-5: the date must be eight digits naming a calendar date (S4.1). 20261032, 20230229 and 20261100 name no date, and 2026101 and 202610111 are not eight digits; each case's headers straddle the boundary of the day a lenient reading would take (2026-11-01, 2023-03-01, 2026-10-31, 2026-10-01 and 2026-10-11), so such a reading finds a cutoff (difftest finding E11). Case 6: a date before 1970-01-01 has no cycle day, since P28's cycleDay is a uint32."
+}

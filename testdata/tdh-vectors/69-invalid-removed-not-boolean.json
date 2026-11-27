@@ -1,0 +1,34 @@
+{
+ "description": "No result: a raw log whose removed is the string \"false\", not a JSON boolean (S3.1).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e9",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "removed": "false"
+  }
+ ],
+ "timestamps": {
+  "1001": 1783036799
+ },
+ "expected_invalid": "removed is not a boolean (S3.1)",
+ "derivation": "eth_getLogs reports removed as a JSON boolean, and S3.1 decides on it whether the log is an input. Here it is the string \"false\", so the log is malformed and the input has no result. Read as a truth value, a non-empty string is true: the mint of Meme 1 to A = 0x...a1 would be skipped and the cycle would have a result with no record. Read as the word it spells, the mint would be decoded and A would hold one copy. Neither is allowed; the same holds for 0, 1, null and \"true\" (review of round 3).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

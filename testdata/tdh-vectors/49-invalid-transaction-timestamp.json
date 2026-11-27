@@ -1,0 +1,55 @@
+{
+ "description": "The transfers of one transaction carry different timestamps: the input is invalid.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 1,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e848a",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812800,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e848a",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "transfers of one transaction differ in timestamp (S3.2)",
+ "derivation": "Transaction (block 2000, txIndex 1): A -> W is stamped T-10d and W -> B one second later. All transfers of one (block, txIndex) share its timestamp and txHash (S3.2), so the input is invalid. Netting needs the transaction's timestamp: B's copy from the pair (A, B, 1) would be 10 or 9 days old.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

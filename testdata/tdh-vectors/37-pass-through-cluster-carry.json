@@ -1,0 +1,188 @@
+{
+ "description": "A pass-through: A -> W -> C in one transaction acts as A -> C, and carries the acquisition time inside an identity.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1774396799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1778716799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1765756799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 4,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e84a8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 4,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e84a8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790985599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790985599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 3,
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 100,
+    "final": 200,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 200,
+      "base": 200,
+      "final": 200
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 8,
+    "base": 8,
+    "boost_c": 100,
+    "final": 8
+   },
+   "0x00000000000000000000000000000000000000ee": {
+    "balance": 1,
+    "raw": 300,
+    "base": 300,
+    "boost_c": 100,
+    "final": 300
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 100,
+    "final": 200
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000d4"
+  ],
+  "totals": {
+   "final": 508,
+   "base": 508,
+   "raw": 508,
+   "final_excluding_sinks": 508
+  }
+ },
+ "derivation": "A and C are one identity. In one transaction (T-10d) A sends its T-200d copy of Meme 1 to the marketplace W, which sends it to C. The transaction is netted (S7.1): net(A) = -1, net(W) = 0, net(C) = +1, one pair (A, C, 1). A and C share a cluster, so C receives A's T-200d timestamp (S7.1 age carry): raw 200. Without netting W would receive a fresh copy and pass it on, and C would hold a T-10d copy (raw 10). W's own T-300d copy is untouched. In a second transaction (T-8d) X -> W -> Y nets to (X, Y, 1); X and Y are separate identities, so Y's copy is fresh: raw 8. E = 3, H = 3, rate 1.00; every identity holds the only eligible Meme once: sets = 1, boost 1.00.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

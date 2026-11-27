@@ -1,0 +1,42 @@
+{
+ "description": "No result: two decoded transfers at one (block, logIndex) that differ in contract; one log yields transfers of one contract, sender and recipient (S3.1).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 1,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "gradients",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "transfers at one log position differ in contract (S3.1)",
+ "derivation": "S3.1: the transfers of one log share its position; a TransferBatch yields its elements with one contract, one from and one to, and ERC-721 and TransferSingle logs yield one transfer. At block 1001, logIndex 0, batchPos 0 mints Meme 1 to A = 0x...a1 and batchPos 1 is a Gradients mint of token 1 to A: no one log yields both, so the input is invalid. They share the txIndex, timestamp and transaction hash and have distinct batchPos, so every other S3.1 and S3.2 check passes, and without the rule the cycle has a result (open since round 4).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "description": "No result: a raw log in the cutoff block B whose header timestamp is not T (S4.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e8",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e8"
+  },
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000000000000000000000000000c3"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x18f40e9",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e9"
+  }
+ ],
+ "timestamps": {
+  "1000": 1783036799,
+  "26165481": 1791676787
+ },
+ "expected_invalid": "block B stamped other than T (S4.2)",
+ "derivation": "Block 1000 mints one copy of Meme 1 to A = 0x...a1, and block B sends it to C = 0x...c3. The vector gives block B the header timestamp T - 12 = 1,791,676,787, but T is ts(B) by S4.2's definition and the cycle says T = 1,791,676,799. Block B in the header set with two timestamps breaks the header order, so the input has no result. The transfer is stamped before T, so the rule against transfers stamped after T does not reject it (difftest finding F2).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

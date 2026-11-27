@@ -1,0 +1,82 @@
+{
+ "description": "Burns to the zero and dead addresses: sink accounts accrue legacy accounting rows; edition size is not reduced.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790899199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 2,
+  "identities": {
+   "0x0000000000000000000000000000000000000000": {
+    "balance": 1,
+    "raw": 10,
+    "base": 10,
+    "boost_c": 100,
+    "final": 10
+   },
+   "0x000000000000000000000000000000000000dead": {
+    "balance": 1,
+    "raw": 9,
+    "base": 9,
+    "boost_c": 100,
+    "final": 9
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000a1"
+  ],
+  "totals": {
+   "final": 19,
+   "base": 19,
+   "raw": 19,
+   "final_excluding_sinks": 0
+  }
+ },
+ "derivation": "Minted 2, so E = H = 2 and rate 1.00 even after both copies are burned. The sinks hold fresh acquisitions (10 and 9 days). They never send. Totals excluding sink identities are 0.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

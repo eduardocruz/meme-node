@@ -1,0 +1,29 @@
+{
+ "description": "No result: a transfer whose tx_index is the JSON number -0, which is no integer in canonical form (README, \"Types\").",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": -0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "tx_index -0 is not a uint64 (README, Types)",
+ "derivation": "Integers are JSON integers in canonical form: no fraction, no exponent, and no -0, for any field, signed or not. -0 is therefore no uint64 and the input is malformed. Read as 0, as most JSON parsers read it, it gives A = 0x...a1 its copy of Meme 1 and a result (review of round 4).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}
