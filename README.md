@@ -17,6 +17,14 @@ There is no CI workflow on purpose (GitHub Actions isn't paid for here). Run `ca
 
 Exit code is 0 only if every check passes. Inputs default to `testdata/` (public chain data copied from the spec repo's `spec/data/`); pass `--blocks`, `--api`, `--pubkeys` to point at other data in the same formats.
 
+## Dashboard
+
+```sh
+cargo run --release -- dashboard        # then open http://127.0.0.1:6529/
+```
+
+A local, read-only page (GET only, bound to 127.0.0.1, no extra dependencies). It shows one square per block, green or red, with a click-through to every check on that block; pass counts per check family; a spec coverage table (done, partial, blocked, todo); and consensus progress (proposer-prediction match rate per hypothesis). Add `--scan`, `--roster`, `--anchor`, `--canonical` (same files as `consensus`) to score the full header scan, and `--port` to change the port. Refresh re-runs every check.
+
 ## Design
 
 **Language: Rust.** A validator is a long-running, networked, consensus-critical process, so memory safety, no GC pauses, strong types for byte layouts and one static binary matter. The official validator is also Rust (its symbols are Rust), which makes the binary's function names directly useful as a map when the spec has gaps. The crypto we need is mature in Rust: `blst` (BLS12-381, the same library family the chain's ciphersuite targets), `k256` (secp256k1), `tiny-keccak`. libp2p (gossipsub, Kademlia, QUIC) is a first-class Rust crate for the networking stage. The Python in the spec repo stays the readable reference; this crate is the second, independent implementation that checks it.

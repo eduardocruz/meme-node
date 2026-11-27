@@ -61,6 +61,28 @@ enum Mode {
         #[arg(long, default_value_t = 20784)]
         day: u64,
     },
+    /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
+    Dashboard {
+        #[arg(long, default_value = "testdata/blocks-dump.txt")]
+        blocks: PathBuf,
+        #[arg(long, default_value = "testdata/node-json.txt")]
+        api: PathBuf,
+        #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
+        pubkeys: PathBuf,
+        /// Header scan, roster, anchor and canonical-forks files (optional, see `consensus`).
+        #[arg(long)]
+        scan: Option<PathBuf>,
+        #[arg(long)]
+        roster: Option<PathBuf>,
+        #[arg(long)]
+        anchor: Option<PathBuf>,
+        #[arg(long)]
+        canonical: Option<PathBuf>,
+        #[arg(long, default_value_t = 20784)]
+        day: u64,
+        #[arg(long, default_value_t = 6529)]
+        port: u16,
+    },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     Full,
 }
@@ -118,6 +140,10 @@ fn main() -> Result<ExitCode> {
                 println!("{:>5}/{:<5} {}", h.matches, h.total, h.name);
             }
             println!("(credible only if it matches every scored block; chance level is a few percent)");
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Dashboard { blocks, api, pubkeys, scan, roster, anchor, canonical, day, port } => {
+            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, scan, roster, anchor, canonical, day, port })?;
             Ok(ExitCode::SUCCESS)
         }
         Mode::Full => {

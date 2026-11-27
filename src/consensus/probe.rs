@@ -7,6 +7,7 @@ use crate::hash::*;
 use super::scan::Light;
 use crate::header::Header;
 
+#[derive(serde::Serialize, Clone)]
 pub struct Hypothesis {
     pub name: String,
     pub matches: usize,
