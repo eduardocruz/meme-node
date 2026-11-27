@@ -26,7 +26,7 @@ pub fn roster_from_api(v: &serde_json::Value) -> Vec<Seat> {
 }
 
 pub fn light_of(h: &Header) -> Light {
-    Light { height: h.height, slot: h.slot, rule: h.rule, proposer: h.proposer, reveal: h.randao_reveal }
+    Light { row: 0, height: h.height, slot: h.slot, rule: h.rule, proposer: h.proposer, reveal: h.randao_reveal }
 }
 
 /// Anchor candidates for the RANDAO fold: trivial words, plus anchor_mix over pairs of `extra` words

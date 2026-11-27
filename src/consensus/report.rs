@@ -13,6 +13,7 @@ pub struct Inputs {
     pub api: PathBuf,
     pub scan: Option<PathBuf>,
     pub canonical: Option<PathBuf>,
+    pub oracle: Option<PathBuf>,
     pub anchor: Option<PathBuf>,
     pub rosters: Option<PathBuf>,
     pub roster: Option<PathBuf>,
@@ -20,12 +21,11 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// Fill any missing scan/canonical/anchor/rosters with the committed fixtures (blocks 0 to 3019) when present.
+    /// Fill any missing scan/canonical/anchor/rosters with the committed fixtures (blocks 0 to 9542) when present.
     pub fn with_fixture_defaults(mut self) -> Self {
         let d = PathBuf::from("testdata/consensus");
-        if self.scan.is_none() && self.anchor.is_none() && self.rosters.is_none() && d.join("headers-3018.txt").exists() {
-            self.scan = Some(d.join("headers-3018.txt"));
-            self.canonical = self.canonical.or(Some(d.join("canonical-forks.txt")));
+        if self.scan.is_none() && self.anchor.is_none() && self.rosters.is_none() && d.join("headers-parents-9542.txt").exists() {
+            self.scan = Some(d.join("headers-parents-9542.txt"));
             self.anchor = Some(d.join("anchor.hex"));
             self.rosters = Some(d.join("rosters"));
         }
@@ -39,13 +39,17 @@ pub fn run(i: &Inputs) -> Result<Value> {
             Some(p) => scan::load_canonical(p)?,
             None => Default::default(),
         };
-        let (chain, dropped) = scan::load(scan_p, &canon)?;
+        let oracle = match &i.oracle {
+            Some(p) => scan::load_oracle(p)?,
+            None => Default::default(),
+        };
+        let (chain, dropped) = scan::load_auto(scan_p, &canon, &oracle)?;
         let bin = crate::hash::unhex(std::fs::read_to_string(anchor_p)?.trim())?;
         let root = model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
         let rosters = roster::load_dir(ros_dir)?;
         let outcomes = model::predict(&chain, &model::anchor_mix(&root), &rosters);
         let s = model::summarize(&outcomes);
-        let open = model::summarize(&model::predict_prev_day(&chain, &model::anchor_mix(&root), &rosters));
+        let open = model::summarize(&model::predict_open(&chain, &model::anchor_mix(&root), &rosters));
         return Ok(json!({"available": true, "mode": "model", "headers": chain.len(), "dropped_fork_rows": dropped, "rosters": rosters.len(), "summary": s, "open_days": open}));
     }
     // Legacy hypothesis probe on the sample blocks.

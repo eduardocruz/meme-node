@@ -29,7 +29,7 @@ fn coverage() -> Value {
         {"area": "Validator keys, block signature, RANDAO reveal", "status": "done", "note": "BLS verified on all 26 blocks"},
         {"area": "Vote aggregates", "status": "partial", "note": "format parsed; signature needs committee order (HANDOFF 4.1)"},
         {"area": "TDH v1.4 computation", "status": "done", "note": "124/124 embedded vectors; rule id matches mainnet; real cycles need Ethereum logs"},
-        {"area": "Proposer and committee selection", "status": "partial", "note": "proposer model reproduces blocks 1 to 3018 (3018/3018); later days need the voter-window filter or another roster rule (4.2)"},
+        {"area": "Proposer and committee selection", "status": "partial", "note": "proposer model reproduces blocks 1 to 9541 (rules 1 and 2); rule 3 on is open (roster in force or voter-window filter, 4.2)"},
         {"area": "Finality (FFG)", "status": "partial", "note": "rules coded from binary; thresholds and tally fields unverified (4.3)"},
         {"area": "State root and execution", "status": "todo", "note": "state tree and per-op semantics not read yet (4.4, Part 2 A)"},
         {"area": "Rule versions v1 to v4", "status": "todo", "note": "needed to replay history (4.5)"},
