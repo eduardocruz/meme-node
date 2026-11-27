@@ -8,6 +8,7 @@ pub mod committees;
 pub mod finality;
 pub mod probe;
 pub mod proposer;
+pub mod scan;
 pub mod randao;
 
 /// One roster seat, in API order (`/chain/roster` `keys`). Seat index = position [INF, needs confirming].

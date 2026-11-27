@@ -30,3 +30,11 @@ fn tampered_block_is_detected() {
     let r = run(dir.to_str().unwrap(), false);
     assert!(r.failed() > 0);
 }
+
+#[test]
+fn tdh_rule_id_matches_real_cycle_files() {
+    // cycle-20780..20784.json on mainnet all carry tdh_rule_id 0x772d61ed...18ab3f (spec repo, PR #7).
+    use meme_node::tdh::registry::{registry, rule_id};
+    let r = registry(None).unwrap();
+    assert_eq!(hex::encode(rule_id(&r, "tdh-v1.4")), "772d61ed465c80ed3a801927d81183895e4d1f37b069bb9ceaef959a7418ab3f");
+}
