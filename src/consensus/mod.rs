@@ -6,10 +6,13 @@
 
 pub mod committees;
 pub mod finality;
+pub mod model;
 pub mod probe;
 pub mod proposer;
+pub mod roster;
 pub mod scan;
 pub mod randao;
+pub mod report;
 
 /// One roster seat, in API order (`/chain/roster` `keys`). Seat index = position [INF, needs confirming].
 #[derive(Clone, Debug)]

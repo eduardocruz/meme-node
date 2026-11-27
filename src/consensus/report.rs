@@ -1,0 +1,72 @@
+//! Consensus progress, shared by `meme-node consensus` and the dashboard.
+//! With a header scan, the anchor file and a roster directory it scores the proven proposer model
+//! (model.rs). Otherwise it falls back to the hypothesis probe on the sample blocks.
+use super::{model, probe, roster, scan};
+use crate::data::{self, BlockSource};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Clone, Default)]
+pub struct Inputs {
+    pub blocks: PathBuf,
+    pub api: PathBuf,
+    pub scan: Option<PathBuf>,
+    pub canonical: Option<PathBuf>,
+    pub anchor: Option<PathBuf>,
+    pub rosters: Option<PathBuf>,
+    pub roster: Option<PathBuf>,
+    pub day: u64,
+}
+
+impl Inputs {
+    /// Fill any missing scan/canonical/anchor/rosters with the committed fixtures (blocks 0 to 3019) when present.
+    pub fn with_fixture_defaults(mut self) -> Self {
+        let d = PathBuf::from("testdata/consensus");
+        if self.scan.is_none() && self.anchor.is_none() && self.rosters.is_none() && d.join("headers-3018.txt").exists() {
+            self.scan = Some(d.join("headers-3018.txt"));
+            self.canonical = self.canonical.or(Some(d.join("canonical-forks.txt")));
+            self.anchor = Some(d.join("anchor.hex"));
+            self.rosters = Some(d.join("rosters"));
+        }
+        self
+    }
+}
+
+pub fn run(i: &Inputs) -> Result<Value> {
+    if let (Some(scan_p), Some(anchor_p), Some(ros_dir)) = (&i.scan, &i.anchor, &i.rosters) {
+        let canon = match &i.canonical {
+            Some(p) => scan::load_canonical(p)?,
+            None => Default::default(),
+        };
+        let (chain, dropped) = scan::load(scan_p, &canon)?;
+        let bin = crate::hash::unhex(std::fs::read_to_string(anchor_p)?.trim())?;
+        let root = model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
+        let rosters = roster::load_dir(ros_dir)?;
+        let outcomes = model::predict(&chain, &model::anchor_mix(&root), &rosters);
+        let s = model::summarize(&outcomes);
+        let open = model::summarize(&model::predict_prev_day(&chain, &model::anchor_mix(&root), &rosters));
+        return Ok(json!({"available": true, "mode": "model", "headers": chain.len(), "dropped_fork_rows": dropped, "rosters": rosters.len(), "summary": s, "open_days": open}));
+    }
+    // Legacy hypothesis probe on the sample blocks.
+    let api = if i.api.exists() { Some(data::Api::load(&i.api)?) } else { None };
+    let roster_json: Option<Value> = match &i.roster {
+        Some(p) => Some(serde_json::from_str(&std::fs::read_to_string(p)?)?),
+        None => api.as_ref().and_then(|a| a.0.get("/api/v1/chain/roster").cloned()),
+    };
+    let Some(rj) = roster_json else { return Ok(json!({"available": false})) };
+    let seats = probe::roster_from_api(&rj);
+    let mut chain = Vec::new();
+    let mut prev: Option<u64> = None;
+    for b in data::DumpFile(i.blocks.clone()).blocks()? {
+        if prev.is_some_and(|p| b.height != p + 1) {
+            chain.clear();
+        }
+        prev = Some(b.height);
+        chain.push(probe::light_of(&crate::header::parse_header(&b.header)?));
+    }
+    let mut res = probe::probe(&chain, &seats, 0, &probe::anchor_candidates(&[]));
+    res.sort_by_key(|h| std::cmp::Reverse(h.matches));
+    res.truncate(10);
+    Ok(json!({"available": true, "mode": "probe", "source": "26 sample blocks (longest contiguous run)", "headers": chain.len(), "roster": seats.len(), "hypotheses": res}))
+}

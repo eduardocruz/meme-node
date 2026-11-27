@@ -38,3 +38,18 @@ fn tdh_rule_id_matches_real_cycle_files() {
     let r = registry(None).unwrap();
     assert_eq!(hex::encode(rule_id(&r, "tdh-v1.4")), "772d61ed465c80ed3a801927d81183895e4d1f37b069bb9ceaef959a7418ab3f");
 }
+
+#[test]
+fn proposer_model_reproduces_first_3018_blocks() {
+    // Independent re-derivation of spec PROPOSER.md section 0: R = network id, anchor mix from anchor.bin,
+    // mix of epoch E-2, day-20769 roster for cycle days 20770 and 20771. Must predict all 3018 proposers.
+    use meme_node::consensus::{model, roster, scan};
+    use std::path::Path;
+    let canon = scan::load_canonical(Path::new("testdata/consensus/canonical-forks.txt")).unwrap();
+    let (chain, _) = scan::load(Path::new("testdata/consensus/headers-3018.txt"), &canon).unwrap();
+    let bin = meme_node::hash::unhex(std::fs::read_to_string("testdata/consensus/anchor.hex").unwrap().trim()).unwrap();
+    let anchor = model::anchor_mix(&model::genesis_files_root(&bin).unwrap());
+    let rosters = roster::load_dir(Path::new("testdata/consensus/rosters")).unwrap();
+    let s = model::summarize(&model::predict(&chain, &anchor, &rosters));
+    assert_eq!((s.matched, s.scored), (3018, 3018));
+}
