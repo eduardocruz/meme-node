@@ -2,7 +2,7 @@
 
 An independent validator for the 6529 network, built from scratch. It is an alternative to the official 6529 Validator, whose source isn't public.
 
-**Status:** verify mode works (322/322 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
+**Status:** verify mode works (381/381 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
 
 ## Run it
 
@@ -52,13 +52,14 @@ Modules (`src/`): `hash` (keccak, tags, Merkle lists), `header`, `body`, `tx` (d
 | `key.id` | all 305 validator key ids match their BLS public keys | |
 | `vote.format` | every vote item parses (slot, head, source, target, x, participation, 96-byte signature) | doc 9.5 |
 | `bls.block_sig`, `bls.randao` | proposer BLS signature over the proposal message and RANDAO reveal, **for all 26 blocks** | |
-| `bls.vote_aggregate` | the 2 vote aggregates whose voter order is known to work | |
+| `committee.membership` | every API voter of a vote slot is inside the committee rebuilt from the roster and the RANDAO mix of epoch-2 (22 slots) | committee-trace.md |
+| `bls.vote_committee` | the aggregate vote signature verifies against sum(multiplicity x pk) in committee seat order (39 votes) | committee-trace.md |
 
 ## Known limits (spec gaps)
 
 - `tx` parses the general SignedTx envelope (optional fields, signature section) but only BalanceTransfer has a typed body and txId. For other ops the signature section is found by scanning [INF], and the layouts of present optional fields are [INF]. Other ops need MISSING Part 2 A.
-- Vote aggregates can't be verified in general until the committee order is known (HANDOFF 4.1). The 2 that pass use a voter order that is only a guess.
-- No proposer prediction, finality, state root or rule-version handling yet.
+- Committee construction (sorted roster, shuffle, contiguous cut, C=1, seat order = cut order) is confirmed on the day-20784 votes. It needs the epoch mixes, which are bundled for epochs 4870 to 4895 (folded from the canonical chain, equal to the stored mixes); `consensus --dump-mixes FILE FROM:TO` regenerates them. Other days need the roster of that day (the bundled one is day 20784).
+- Finality, state root and rule-version handling are not done yet; the proposer is open from rule 3.
 
 Gaps and new findings are written back to `spec/MISSING.md` in `6529-validator-binary`.
 

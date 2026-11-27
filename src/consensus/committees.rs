@@ -19,6 +19,28 @@ pub fn seed(r: &B32, epoch: u64, mix_epoch_minus_2: &B32) -> B32 {
     k(&[&t("6529.ChainCommittees.v1"), r, &u(epoch), mix_epoch_minus_2])
 }
 
+/// Committees per slot: C = min(max(ceil(N / (cap * slots_per_epoch)), 1), max_per_slot) [BIN, committee-trace 2].
+pub fn per_slot(n: usize, cap: usize, max_per_slot: usize, spe: usize) -> usize {
+    let d = cap * spe;
+    let c = if d == 0 { 1 } else { n.div_ceil(d).max(1) };
+    c.min(max_per_slot)
+}
+
+/// Committees of one epoch: `out[slot_in_epoch][committee]` = key_ids. The roster is sorted ascending by key_id,
+/// its INDICES are shuffled (no weight repetition) and cut into S*C contiguous chunks [BIN, verified on mainnet
+/// with C=1: committeeCap and maxCommitteesPerSlot are not known, the data implies C=1].
+pub fn construct(roster: &[B32], epoch: u64, mix: &B32, r: &B32) -> Vec<Vec<Vec<B32>>> {
+    let mut ids = roster.to_vec();
+    ids.sort();
+    let n = ids.len();
+    let (spe, c) = (8usize, per_slot(n, 4096, 1, 8));
+    let perm = shuffle(n, &seed(r, epoch, mix));
+    let tot = spe * c;
+    (0..spe)
+        .map(|s| (0..c).map(|ci| { let g = s * c + ci; perm[n * g / tot..n * (g + 1) / tot].iter().map(|i| ids[*i]).collect() }).collect())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
