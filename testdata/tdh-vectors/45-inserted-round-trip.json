@@ -1,0 +1,189 @@
+{
+ "description": "Manipulation: a round trip C -> W -> C inserted before a transaction's two transfers changes nothing; the values equal those of the transaction without it.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1765756799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1774396799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 3,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e849e",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 3,
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 100,
+    "final": 200,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 200,
+      "base": 200,
+      "final": 200
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 2,
+    "raw": 60,
+    "base": 60,
+    "boost_c": 105,
+    "final": 63,
+    "tokens": {
+     "memes#1": {
+      "balance": 2,
+      "raw": 60,
+      "base": 60,
+      "final": 63
+     }
+    }
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 100,
+    "final": 200
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000ee"
+  ],
+  "totals": {
+   "final": 263,
+   "base": 260,
+   "raw": 260,
+   "final_excluding_sinks": 263
+  }
+ },
+ "derivation": "A and B are one identity. A holds [T-300d, T-200d] of Meme 1 and C one copy from T-50d. In one transaction (T-10d) A sends one copy to B and one to C (logs 2 and 3); inserted before them, C sends its copy to W and W returns it (logs 0 and 1). Every group is netted (S7.1): net(A) = -2, net(B) = +1, net(C) = +1, net(W) = 0, as without the round trip. Sources: A (2); destinations in ascending address order: B (0x..b2), C (0x..c3). Pairs (A, B, 1), (A, C, 1): the first takes A's last copy, T-200d, which B keeps inside the identity; C receives the T-300d copy fresh at T-10d. {A, B}: raw 200, boost 1.00 (one copy of the only eligible Meme). C: [T-50d, T-10d], raw 60, sets = 2 -> 1.05, final 63. E = 3, rate 1.00. Without the round trip the values are the same. Under the earlier rule, which netted a group only when an address outside the sinks both sent and received and paired in order of first appearance, the transaction without the round trip was replayed in log order (B raw 200), while the round trip made C the first destination: C took the T-200d copy and B the T-300d one, raw 300.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

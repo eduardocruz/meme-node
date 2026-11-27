@@ -1,0 +1,47 @@
+{
+ "description": "No result: a decoded transfer at the (block, logIndex) of an ignored raw log (S3.1, across raw and decoded inputs).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x000000000000000000000000000000000000000000000000000000000000000f"
+   ],
+   "data": "0x0000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e9",
+   "transactionIndex": "0x1",
+   "logIndex": "0x3",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e9"
+  }
+ ],
+ "timestamps": {
+  "1001": 1783036799
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 1,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "two logs at one (block, logIndex), one of them an ignored raw log (S3.1)",
+ "derivation": "The raw ApprovalForAll log at block 1001, logIndex 3 is ignored by S3.2 but is an input (S3.1). The decoded mint of Meme 1 to A = 0x...a1 claims the same (block, logIndex). On chain that position identifies one log, so two logs claim one position and the input has no result. Checked separately, the raw logs and the decoded items are each consistent; S3.1 applies across both (difftest finding F3).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

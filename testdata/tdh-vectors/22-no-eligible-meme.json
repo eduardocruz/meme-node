@@ -1,0 +1,75 @@
+{
+ "description": "No eligible Meme: H = 0, sets = 0; the Gradient rate is the 1.00 minimum and the NextGen rate is 0.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "gradients",
+   "token": 42,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "nextgen",
+   "token": 10000000001,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 0,
+  "rates": {
+   "memes#1": null,
+   "gradients#42": 100,
+   "nextgen#10000000001": 0
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 20,
+    "base": 10,
+    "boost_c": 102,
+    "final": 10,
+    "rate_e4": 10200
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000b2"
+  ]
+ },
+ "derivation": "Meme 1 was first minted at T-0.5d, so no Meme is eligible and H = 0. Gradient: RATE(0, 1) with B64(0) = 0 below 1 -> minimum 1.00. NextGen collection 1: RATE(0, 1) = 0. A holds the Gradient and the NextGen token for 10 days: bases 10 and 0. sets = 0 (no eligible Meme; the live code's min over an empty list would be unbounded and give 1.14 + 0.02), g = 1 -> 1.02. final FINAL(10, 102) = 10. Daily rate 102 x (100 + 0) = 10,200. B holds only a non-eligible Meme: no record.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

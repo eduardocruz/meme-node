@@ -1,0 +1,67 @@
+{
+ "description": "A Meme whose effective edition is 0 stays eligible but has no rate: it counts in n_M and in the full-set test, and nobody holds it.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000e2",
+   "amount": 0
+  }
+ ],
+ "claim_max": {
+  "2": 0
+ },
+ "expected": {
+  "H": 2,
+  "edition": {
+   "1": 2,
+   "2": 0
+  },
+  "rates": {
+   "memes#1": 100,
+   "memes#2": null
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 60,
+    "base": 60,
+    "boost_c": 100,
+    "final": 60
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000e2"
+  ]
+ },
+ "derivation": "Meme 2 was created by a zero-amount mint at T-2d and never sold; its claim has totalMax 0 (no floor). E[2] = max(0, 0) = 0, so Meme 2 has no rate, but it is eligible (first mint older than one day), as in the live job, where its rate H/0 is never used. A holds 2 copies of Meme 1 and none of Meme 2: no full set, boost 1.00. If Meme 2 were not eligible, A would hold 2 full sets: 1 + ADD(2) = 1.05. H = 2, rate of #1 = 1.00, raw 60, final 60.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

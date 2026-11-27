@@ -1,0 +1,55 @@
+{
+ "description": "A net movement of 2^64 or more in one transaction puts the cycle outside the tdh-v1.0 range.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791673199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 18446744073709551615
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791673199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 18446744073709551615
+  }
+ ],
+ "expected_invalid": "a net movement of 2^64 or more (S7.1, S8.7)",
+ "derivation": "In one transaction stamped an hour before T, DEAD sends 2^64 - 1 copies of Meme 1 to A twice. Each amount is below 2^64 (S3.2), but net(A) = 2^65 - 2 and net(DEAD) = -(2^65 - 2), so the cycle is outside the tdh-v1.0 range (S7.1, S8.7) and has no result. Every other value would be in range: A's copies are zero-day (raw 0), and E = 1, since DEAD's sends are not mints.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

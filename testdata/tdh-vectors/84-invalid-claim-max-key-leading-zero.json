@@ -1,0 +1,32 @@
+{
+ "description": "No result: a claim_max key \"01\", not the canonical decimal of a Meme id (README, \"Types\").",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 100
+  }
+ ],
+ "claim_max": {
+  "01": 333
+ },
+ "expected_invalid": "claim_max key \"01\" is not the canonical decimal of a token id",
+ "derivation": "A claim_max key is the canonical decimal of a uint256 token id: no leading zero. \"01\" is not, so the input is malformed. Read as Meme 1, whose 100 copies are below the threshold of 300, it gives floor min(333, 310) = 310, E[1] = 310 and a result.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

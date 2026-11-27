@@ -1,0 +1,51 @@
+{
+ "description": "No vector (E14): a lone low surrogate escape, \udc00, in description.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [],
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   }
+  },
+  "totals": {
+   "final": 0,
+   "base": 0,
+   "raw": 0,
+   "final_excluding_sinks": 0
+  }
+ },
+ "derivation": "No transfers, so no eligible tokens. Clustered wallets always get a record (legacy tdh.ts:386). Boost 1.00.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

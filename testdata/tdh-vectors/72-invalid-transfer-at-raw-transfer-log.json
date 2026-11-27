@@ -1,0 +1,48 @@
+{
+ "description": "No result: a decoded transfer at the (block, logIndex) of a raw TransferBatch log, with another batchPos (S3.1, a log given raw or decoded, never both).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1"
+   ],
+   "data": "0x000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e9",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e9"
+  }
+ ],
+ "timestamps": {
+  "1001": 1783036799
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 1,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "a decoded transfer at a raw log's (block, logIndex) (S3.1)",
+ "derivation": "The raw TransferBatch log at block 1001, logIndex 0 mints one copy of Meme 1 to A = 0x...a1, at batchPos 0. The decoded transfer claims the same block, txIndex, logIndex, timestamp and transaction hash, at batchPos 1, so it reads as a second element of that batch: no two transfers share a canonical key, and every other S3.1 and S3.2 check passes. But S3.1 gives each log once, raw or decoded, never both, and the log at (1001, 0) is given raw; the decoded transfer claims part of it, which the raw log does not contain. The input has no result. Without the rule, A would hold two copies (the open question of round 3).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

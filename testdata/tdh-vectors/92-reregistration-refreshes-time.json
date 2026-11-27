@@ -1,0 +1,473 @@
+{
+ "description": "D136: registering a direction again moves that direction's time; the row's block stays when the first registrant registers again and moves when the second does (P26 S6.2).",
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1791501212
+  },
+  {
+   "block": 102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1791501224
+  },
+  {
+   "block": 103,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1791501236
+  },
+  {
+   "block": 104,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1791501248
+  },
+  {
+   "block": 105,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1791501260
+  },
+  {
+   "block": 106,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1791501272
+  },
+  {
+   "block": 107,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1791501284
+  },
+  {
+   "block": 108,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1791501296
+  },
+  {
+   "block": 109,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1791501308
+  },
+  {
+   "block": 110,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1791501320
+  },
+  {
+   "block": 111,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1791501332
+  },
+  {
+   "block": 112,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1791501344
+  },
+  {
+   "block": 301,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 302,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 303,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792022436
+  },
+  {
+   "block": 304,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792022448
+  },
+  {
+   "block": 305,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792022460
+  },
+  {
+   "block": 306,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792022472
+  },
+  {
+   "block": 401,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791504812
+  },
+  {
+   "block": 402,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1791504824
+  },
+  {
+   "block": 403,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791504836
+  },
+  {
+   "block": 404,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1791504848
+  },
+  {
+   "block": 405,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791504860
+  },
+  {
+   "block": 406,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791504872
+  },
+  {
+   "block": 407,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1791504884
+  },
+  {
+   "block": 408,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791504896
+  },
+  {
+   "block": 409,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791504908
+  },
+  {
+   "block": 410,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791504920
+  },
+  {
+   "block": 411,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791504932
+  },
+  {
+   "block": 412,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791504944
+  },
+  {
+   "block": 601,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 603,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1792022436
+  },
+  {
+   "block": 605,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1792022460
+  },
+  {
+   "block": 700,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000062",
+   "to": "0x0000000000000000000000000000000000000063",
+   "collection": "memes",
+   "timestamp": 1791500000
+  },
+  {
+   "block": 701,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000063",
+   "to": "0x0000000000000000000000000000000000000062",
+   "collection": "memes",
+   "timestamp": 1791500012
+  },
+  {
+   "block": 710,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000061",
+   "to": "0x0000000000000000000000000000000000000062",
+   "collection": "memes",
+   "timestamp": 1791500120
+  },
+  {
+   "block": 711,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000062",
+   "to": "0x0000000000000000000000000000000000000061",
+   "collection": "memes",
+   "timestamp": 1791500132
+  },
+  {
+   "block": 720,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000062",
+   "to": "0x0000000000000000000000000000000000000063",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 800,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000072",
+   "to": "0x0000000000000000000000000000000000000073",
+   "collection": "memes",
+   "timestamp": 1791500000
+  },
+  {
+   "block": 801,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000073",
+   "to": "0x0000000000000000000000000000000000000072",
+   "collection": "memes",
+   "timestamp": 1791500012
+  },
+  {
+   "block": 810,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000071",
+   "to": "0x0000000000000000000000000000000000000072",
+   "collection": "memes",
+   "timestamp": 1791500120
+  },
+  {
+   "block": 811,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000072",
+   "to": "0x0000000000000000000000000000000000000071",
+   "collection": "memes",
+   "timestamp": 1791500132
+  },
+  {
+   "block": 820,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000073",
+   "to": "0x0000000000000000000000000000000000000072",
+   "collection": "memes",
+   "timestamp": 1792022412
+  }
+ ],
+ "expected": {
+  "clusters": [
+   [
+    "0x0000000000000000000000000000000000000011"
+   ],
+   [
+    "0x0000000000000000000000000000000000000063"
+   ],
+   [
+    "0x0000000000000000000000000000000000000071"
+   ],
+   [
+    "0x0000000000000000000000000000000000000061",
+    "0x0000000000000000000000000000000000000062"
+   ],
+   [
+    "0x0000000000000000000000000000000000000072",
+    "0x0000000000000000000000000000000000000073"
+   ],
+   [
+    "0x0000000000000000000000000000000000000022",
+    "0x0000000000000000000000000000000000000033",
+    "0x0000000000000000000000000000000000000044"
+   ],
+   [
+    "0x00000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000b2",
+    "0x00000000000000000000000000000000000000c3",
+    "0x00000000000000000000000000000000000000d4"
+   ]
+  ],
+  "unclustered": []
+ },
+ "derivation": "Group 1: A1, B2, C3 and D4 fully linked before activation (blocks 101-112, D4 the first registrant of its three links). After activation all six registrations of D4's links are made again (301-306). D4's own (first registrant): only its time moves, the row keeps its block. A1's, B2's and C3's (second registrants): the time moves and the row takes the new block. Now D4's three links are fresh both ways, so D4 is m. Newest first, C3-D4 (306) seeds, B2-D4 (304) adds B2, A1-D4 (302) adds A1 through the gate -> {A1, B2, C3, D4}. Group 2: the same mesh of 11, 22, 33 and 44 (401-412), but only 44 registers again (601, 603, 605): each of its links keeps one old direction, so the gate fails. The rows keep their blocks (44 is the first registrant), so 44-33 (412) seeds, 44-22 (410) adds 22, and 11 is refused -> {22, 33, 44} and {11}. Group 3: 62-63 confirmed at block 701 (62 first), 61-62 at 711, no 61-63 link. 62 registers 62 -> 63 again at 720: the row keeps block 701, so 61-62 (711) seeds -> {61, 62} and {63}. Group 4: the same with 73, the second registrant of 72-73, registering 73 -> 72 again at 820: the row takes block 820 and seeds -> {72, 73} and {71}. Groups 3 and 4 need no gate; they pin which re-registration moves the block."
+}

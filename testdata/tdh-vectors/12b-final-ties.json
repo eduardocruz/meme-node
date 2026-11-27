@@ -1,0 +1,229 @@
+{
+ "description": "Final-rounding ties (base*beta = 50 mod 100). Expected values are native IEEE-754 binary64 results (JavaScript Math.round(base * (beta/100))), i.e. the legacy and TDH-v1 rule.",
+ "arithmetic": {
+  "final_tdh": [
+   {
+    "base": 50,
+    "beta_c": 113,
+    "exact_value": "56.5",
+    "expected": 56,
+    "half_up_would_give": 57
+   },
+   {
+    "base": 250,
+    "beta_c": 113,
+    "exact_value": "282.5",
+    "expected": 283,
+    "half_up_would_give": 283
+   },
+   {
+    "base": 25,
+    "beta_c": 114,
+    "exact_value": "28.5",
+    "expected": 28,
+    "half_up_would_give": 29
+   },
+   {
+    "base": 125,
+    "beta_c": 114,
+    "exact_value": "142.5",
+    "expected": 143,
+    "half_up_would_give": 143
+   },
+   {
+    "base": 50,
+    "beta_c": 115,
+    "exact_value": "57.5",
+    "expected": 57,
+    "half_up_would_give": 58
+   },
+   {
+    "base": 10,
+    "beta_c": 115,
+    "exact_value": "11.5",
+    "expected": 12,
+    "half_up_would_give": 12
+   },
+   {
+    "base": 850,
+    "beta_c": 117,
+    "exact_value": "994.5",
+    "expected": 994,
+    "half_up_would_give": 995
+   },
+   {
+    "base": 50,
+    "beta_c": 117,
+    "exact_value": "58.5",
+    "expected": 59,
+    "half_up_would_give": 59
+   },
+   {
+    "base": 75,
+    "beta_c": 138,
+    "exact_value": "103.5",
+    "expected": 103,
+    "half_up_would_give": 104
+   },
+   {
+    "base": 25,
+    "beta_c": 138,
+    "exact_value": "34.5",
+    "expected": 35,
+    "half_up_would_give": 35
+   },
+   {
+    "base": 150,
+    "beta_c": 139,
+    "exact_value": "208.5",
+    "expected": 208,
+    "half_up_would_give": 209
+   },
+   {
+    "base": 50,
+    "beta_c": 139,
+    "exact_value": "69.5",
+    "expected": 70,
+    "half_up_would_give": 70
+   },
+   {
+    "base": 1450,
+    "beta_c": 141,
+    "exact_value": "2044.5",
+    "expected": 2044,
+    "half_up_would_give": 2045
+   },
+   {
+    "base": 50,
+    "beta_c": 141,
+    "exact_value": "70.5",
+    "expected": 71,
+    "half_up_would_give": 71
+   },
+   {
+    "base": 150,
+    "beta_c": 163,
+    "exact_value": "244.5",
+    "expected": 244,
+    "half_up_would_give": 245
+   },
+   {
+    "base": 50,
+    "beta_c": 163,
+    "exact_value": "81.5",
+    "expected": 82,
+    "half_up_would_give": 82
+   },
+   {
+    "base": 50,
+    "beta_c": 201,
+    "exact_value": "100.5",
+    "expected": 100,
+    "half_up_would_give": 101
+   },
+   {
+    "base": 1050,
+    "beta_c": 201,
+    "exact_value": "2110.5",
+    "expected": 2111,
+    "half_up_would_give": 2111
+   },
+   {
+    "base": 50,
+    "beta_c": 203,
+    "exact_value": "101.5",
+    "expected": 101,
+    "half_up_would_give": 102
+   },
+   {
+    "base": 550,
+    "beta_c": 203,
+    "exact_value": "1116.5",
+    "expected": 1117,
+    "half_up_would_give": 1117
+   },
+   {
+    "base": 30,
+    "beta_c": 205,
+    "exact_value": "61.5",
+    "expected": 61,
+    "half_up_would_give": 62
+   },
+   {
+    "base": 10,
+    "beta_c": 205,
+    "exact_value": "20.5",
+    "expected": 21,
+    "half_up_would_give": 21
+   },
+   {
+    "base": 50,
+    "beta_c": 207,
+    "exact_value": "103.5",
+    "expected": 103,
+    "half_up_would_give": 104
+   },
+   {
+    "base": 150,
+    "beta_c": 207,
+    "exact_value": "310.5",
+    "expected": 311,
+    "half_up_would_give": 311
+   },
+   {
+    "base": 450,
+    "beta_c": 209,
+    "exact_value": "940.5",
+    "expected": 940,
+    "half_up_would_give": 941
+   },
+   {
+    "base": 50,
+    "beta_c": 209,
+    "exact_value": "104.5",
+    "expected": 105,
+    "half_up_would_give": 105
+   },
+   {
+    "base": 950,
+    "beta_c": 211,
+    "exact_value": "2004.5",
+    "expected": 2004,
+    "half_up_would_give": 2005
+   },
+   {
+    "base": 50,
+    "beta_c": 211,
+    "exact_value": "105.5",
+    "expected": 106,
+    "half_up_would_give": 106
+   },
+   {
+    "base": 5,
+    "beta_c": 110,
+    "exact_value": "5.5",
+    "expected": 6,
+    "half_up_would_give": 6
+   },
+   {
+    "base": 10,
+    "beta_c": 105,
+    "exact_value": "10.5",
+    "expected": 11,
+    "half_up_would_give": 11
+   },
+   {
+    "base": 2,
+    "beta_c": 125,
+    "exact_value": "2.5",
+    "expected": 3,
+    "half_up_would_give": 3
+   }
+  ]
+ },
+ "derivation": "Where 'expected' < 'half_up_would_give', the binary64 value of beta/100 is below the decimal and the product rounds below .5.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

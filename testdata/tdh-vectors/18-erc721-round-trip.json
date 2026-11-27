@@ -1,0 +1,89 @@
+{
+ "description": "Observed on 2026-10-11 (NextGen #10000000049): one transaction sends a held ERC-721 out and back, which transaction netting (D131) reduces to no movement.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1765756799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1771027199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "nextgen",
+   "token": 10000000049,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c2",
+   "amount": 1
+  },
+  {
+   "block": 4000,
+   "tx_index": 5,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1774915199,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000000004d",
+   "contract": "nextgen",
+   "token": 10000000049,
+   "from": "0x00000000000000000000000000000000000000c2",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 4000,
+   "tx_index": 5,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1774915199,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000000004d",
+   "contract": "nextgen",
+   "token": 10000000049,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000c2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "rates": {
+   "nextgen#10000000049": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000c2": {
+    "balance": 1,
+    "raw": 239,
+    "base": 239,
+    "boost_c": 100,
+    "final": 239
+   }
+  }
+ },
+ "legacy_expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000c2": {
+    "balance": 1,
+    "raw": 239
+   }
+  }
+ },
+ "derivation": "The token leaves W and returns to it in one transaction (log 1 W -> X, log 2 X -> W). The transaction is netted (S7.1): net(W) = net(X) = 0, so there is no source or destination, and nothing moves. W keeps its T-239d acquisition: 239 days, as legacy does. Before D131, canonical order replayed both transfers: W lost the T-239d acquisition and received a new one at T-194d (194 days, DEV-2). H = 1 (one Meme copy) and the collection has one token, so the rate is 1.00; boost 1.00.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

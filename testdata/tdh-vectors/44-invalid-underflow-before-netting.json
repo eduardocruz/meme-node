@@ -1,0 +1,55 @@
+{
+ "description": "An underflow before netting makes the input invalid, even when the transaction nets to zero.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 2
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  }
+ ],
+ "expected_invalid": "underflow before netting (S7.1)",
+ "derivation": "A holds one copy and, in one transaction, sends two to W, which sends two back. Netted, the transaction moves nothing, but the underflow test applies to the transfers before netting, counting copies in canonical order (S7.1): A sends 2 while holding 1, so the input is invalid. A complete canonical input cannot do this.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

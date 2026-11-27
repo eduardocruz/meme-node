@@ -1,0 +1,145 @@
+{
+ "description": "Season rule: seasons are listed when start_k <= n_M, the number of eligible Memes, not the cycle day N or the highest eligible id.",
+ "params": {
+  "season_starts": [
+   1,
+   3,
+   4
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1001,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4632",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1001,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f463c",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a1a",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8868",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 3,
+  "edition": {
+   "1": 3,
+   "2": 2,
+   "4": 1
+  },
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 150,
+   "memes#3": null,
+   "memes#4": 300
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 120,
+    "base": 220,
+    "boost_c": 105,
+    "final": 231
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 2,
+    "raw": 80,
+    "base": 100,
+    "boost_c": 105,
+    "final": 105
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 40,
+    "base": 40,
+    "boost_c": 100,
+    "final": 40
+   }
+  }
+ },
+ "derivation": "Memes 1, 2 and 4 were first minted at T-40d; Meme 3 at T-0.5d, so it is not eligible. n_M = 3, so seasons 1 (start 1) and 2 (start 3) are listed and season 3 (start 4) is not. Season 2 is current; season 1 = #1-2 is boostable. E = 3, 2, 1 for #1, #2, #4, so H = 3 and rates 1.00, 1.50, 3.00. A holds every eligible Meme: sets = 1, meme_u = 50,000 x 1 -> 1.05. Reading N as the cycle day (20,737) or as the highest eligible id (4) lists all three seasons, makes seasons 1 and 2 boostable and gives A 1.10. B holds #1-2: season 1 complete -> 1.05. C holds #1 only -> 1.00. A: 40 + 60 + 120 = 220 base; finals 42 + 63 + 126 = 231.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

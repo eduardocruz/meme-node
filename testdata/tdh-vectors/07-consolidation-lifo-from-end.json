@@ -1,0 +1,130 @@
+{
+ "description": "An internally moved old copy is appended last and removed first (tdh-calculation.md S4 example).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783468799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783900799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1784764799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1005,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f55c8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 2,
+    "raw": 170,
+    "base": 170,
+    "boost_c": 105,
+    "final": 179
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 40,
+    "base": 40,
+    "boost_c": 100,
+    "final": 40
+   }
+  }
+ },
+ "legacy_expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 170
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 40
+   }
+  }
+ },
+ "derivation": "A's stack [T-90d, T-80d] receives B's T-95d copy at the end; the sale to C removes T-95d. A keeps 90+80 = 170. Identity: 2 sets -> 1.05; 170*1.05 = 178.5 (tie, binary64 above) -> 179.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

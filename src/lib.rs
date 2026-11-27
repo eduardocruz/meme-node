@@ -5,6 +5,7 @@
 
 pub mod bls;
 pub mod body;
+pub mod consensus;
 pub mod data;
 pub mod hash;
 pub mod ops;
@@ -12,4 +13,5 @@ pub mod header;
 pub mod report;
 pub mod tx;
 pub mod verify;
+pub mod tdh;
 pub mod votes;

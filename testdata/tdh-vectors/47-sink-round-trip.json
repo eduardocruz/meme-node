@@ -1,0 +1,176 @@
+{
+ "description": "Manipulation: A -> DEAD -> A inserted before A's transfer moves nothing, because a sink's sends and receipts in one transaction net; the values equal those of the transaction without it.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1764892799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1778716799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 2,
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 310,
+    "base": 310,
+    "boost_c": 100,
+    "final": 310,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 310,
+      "base": 310,
+      "final": 310
+     }
+    }
+   },
+   "0x000000000000000000000000000000000000dead": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 100,
+      "final": 100
+     }
+    }
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 310,
+    "base": 310,
+    "boost_c": 100,
+    "final": 310
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000c3"
+  ],
+  "totals": {
+   "final": 410,
+   "base": 410,
+   "raw": 410,
+   "final_excluding_sinks": 310
+  }
+ },
+ "derivation": "A and B are one identity. A holds one Meme 1 copy from T-310d; C burned its copy to DEAD at T-100d. In one transaction (T-20d) A sends its copy to B (log 2); inserted before it, A sends the copy to DEAD and DEAD sends one back (logs 0 and 1). Netted (S7.1), DEAD like any other address: net(A) = -1, net(DEAD) = 0, net(B) = +1, as without the round trip. One pair (A, B, 1): B keeps A's T-310d timestamp inside the identity. {A, B}: raw 310, boost 1.00. DEAD keeps its one copy: raw 100, final 100. E = 2, rate 1.00. Totals 410; without sinks 310. Without the round trip the values are the same. Under the earlier rule, which did not net a sink against itself, DEAD was both a source and a destination: the pairs (A, DEAD, 1) and (DEAD, B, 1) burned A's T-310d copy, credited DEAD with a second copy, and gave B a fresh one: {A, B} raw 20 and DEAD 2 copies.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

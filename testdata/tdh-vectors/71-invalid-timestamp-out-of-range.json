@@ -1,0 +1,29 @@
+{
+ "description": "No result: a cutoff timestamp T of 2^64 + 1,791,676,799, outside uint64 (S3.2, P28 S2.3).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "nextgen",
+   "token": 10000000001,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "the cutoff timestamp is not a uint64 (S3.2, P28 S2.3)",
+ "derivation": "Block numbers and Ethereum timestamps are P28's uint64, so T = 2^64 + 1,791,676,799 is no timestamp and the input is malformed. Cut to 64 bits it reads as 1,791,676,799, the 2026-10-11 cutoff's T, and A = 0x...a1's NextGen token 10000000001, minted ten days earlier, would have raw 10; taken whole, raw would be 213,503,982,334,611 days. Either way base is 0 (no Meme is eligible, so H = 0 and the NextGen rate is 0) and the cycle would have a result. Neither is allowed.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 18446744075501228415
+ }
+}

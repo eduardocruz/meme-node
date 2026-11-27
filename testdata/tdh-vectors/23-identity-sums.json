@@ -1,0 +1,373 @@
+{
+ "description": "Identity records sum wallet bases before FINAL, take boosts from merged balances (a full set split across wallets) and carry age along a three-wallet chain; per-token finals and daily rates.",
+ "params": {
+  "season_starts": [
+   1,
+   4
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f0",
+   "amount": 4
+  },
+  {
+   "block": 1001,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4632",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f0",
+   "amount": 2
+  },
+  {
+   "block": 1001,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f463c",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f0",
+   "amount": 2
+  },
+  {
+   "block": 1001,
+   "tx_index": 3,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1786492799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4646",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f0",
+   "amount": 3
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000091",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000092",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000093",
+   "amount": 1
+  },
+  {
+   "block": 1005,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789516799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f55c8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1006,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f59b0",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000093",
+   "amount": 1
+  },
+  {
+   "block": 1007,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5d98",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1007,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5da2",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1007,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5dac",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1008,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f6180",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000099",
+   "amount": 1
+  },
+  {
+   "block": 1009,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791547199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f6568",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1009,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791547199,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f6572",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  },
+  {
+   "block": 910,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000092",
+   "collection": "memes"
+  },
+  {
+   "block": 911,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000091",
+   "collection": "memes"
+  },
+  {
+   "block": 912,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000093",
+   "collection": "memes"
+  },
+  {
+   "block": 913,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000091",
+   "collection": "memes"
+  },
+  {
+   "block": 914,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000093",
+   "collection": "memes"
+  },
+  {
+   "block": 915,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000092",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 5,
+  "rates": {
+   "memes#2": 125
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 6,
+    "raw": 57,
+    "base": 57,
+    "boost_c": 105,
+    "final": 60,
+    "rate_e4": 68250,
+    "tokens": {
+     "memes#2": {
+      "balance": 2,
+      "raw": 2,
+      "base": 2,
+      "final": 2
+     },
+     "memes#4": {
+      "balance": 2,
+      "raw": 20,
+      "base": 20,
+      "final": 21
+     }
+    }
+   },
+   "0x0000000000000000000000000000000000000091-0x0000000000000000000000000000000000000092-0x0000000000000000000000000000000000000093": {
+    "balance": 1,
+    "raw": 30,
+    "base": 30,
+    "boost_c": 100,
+    "final": 30,
+    "rate_e4": 10000
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 36,
+    "base": 36,
+    "boost_c": 101,
+    "final": 36,
+    "rate_e4": 32825
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 3,
+    "raw": 21,
+    "base": 21,
+    "boost_c": 101,
+    "final": 21,
+    "rate_e4": 32825
+   },
+   "0x0000000000000000000000000000000000000091": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0,
+    "rate_e4": 0
+   },
+   "0x0000000000000000000000000000000000000092": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0,
+    "rate_e4": 0
+   },
+   "0x0000000000000000000000000000000000000093": {
+    "balance": 1,
+    "raw": 30,
+    "base": 30,
+    "boost_c": 100,
+    "final": 30,
+    "rate_e4": 10000
+   },
+   "0x0000000000000000000000000000000000000099": {
+    "balance": 1,
+    "raw": 5,
+    "base": 5,
+    "boost_c": 100,
+    "final": 5,
+    "rate_e4": 10000
+   }
+  }
+ },
+ "derivation": "E = 5, 4, 5, 5, so H = 5 and Meme 2's rate is 1.25. Seasons: #1-3 boostable, #4- current. Identity {A, B}: A holds #1 (25 d), #2 (1 d) and #4 (10 d); B holds #2 (1 d), #3 (10 d) and #4 (10 d). Each wallet lacks a Meme (no full set; Nakamoto -> 1.01), but the identity holds all four: sets = 1, one boostable season -> 1.05. Meme 2: wallet bases (125 x 1 + 50) div 100 = 1 each, identity base 2, not 3 from the merged raw 2. Meme 4: identity FINAL(20, 105) = 21, where per-wallet FINAL(10, 105) = 11 twice would give 22. Identity final 26 + 2 + 11 + 21 = 60. Daily rate 105 x (100 + 2 x 125 + 100 + 2 x 100) = 68,250; A's 101 x 325 = 32,825. Identity {P, Q, R}: P bought #3 at T-100d and moved it to Q (T-50d), Q to R (T-20d): the age carries twice, R's stack is [T-30d, T-100d]. R's sale at T-5d removes the last entry, the carried T-100d copy, so R keeps raw 30 (100 if the first entry were removed). P and Q have zero records.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

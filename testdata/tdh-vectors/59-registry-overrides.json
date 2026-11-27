@@ -1,0 +1,255 @@
+{
+ "description": "The registry governs (S10): day_s, the Gradient minimum, ADD's terms, the cluster size and the sinks, each set to a value other than tdh-v1.0's.",
+ "params": {
+  "season_starts": [
+   1
+  ],
+  "day_s": 43200,
+  "gradient_rate_minimum": 150,
+  "additional_set_first": 40000,
+  "additional_set_ratio": 5000,
+  "consolidation_max_wallets": 2,
+  "sinks": [
+   "0x0000000000000000000000000000000000000000",
+   "0x000000000000000000000000000000000000005e",
+   "0x000000000000000000000000000000000000dead"
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 3
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 3
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "gradients",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "gradients",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1005,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f55c8",
+   "contract": "gradients",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1006,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f59b0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1007,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5d98",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x000000000000000000000000000000000000005e",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d1",
+   "to": "0x00000000000000000000000000000000000000d2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d2",
+   "to": "0x00000000000000000000000000000000000000d1",
+   "collection": "memes"
+  },
+  {
+   "block": 1102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d2",
+   "to": "0x00000000000000000000000000000000000000d3",
+   "collection": "memes"
+  },
+  {
+   "block": 1103,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d3",
+   "to": "0x00000000000000000000000000000000000000d2",
+   "collection": "memes"
+  },
+  {
+   "block": 1104,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d1",
+   "to": "0x00000000000000000000000000000000000000d3",
+   "collection": "memes"
+  },
+  {
+   "block": 1105,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d3",
+   "to": "0x00000000000000000000000000000000000000d1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 4,
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 133,
+   "gradients#1": 150
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 6,
+    "raw": 120,
+    "base": 140,
+    "boost_c": 106,
+    "final": 149,
+    "rate_e4": 74094,
+    "tokens": {
+     "memes#1": {
+      "balance": 3,
+      "raw": 60,
+      "base": 60,
+      "final": 64
+     },
+     "memes#2": {
+      "balance": 3,
+      "raw": 60,
+      "base": 80,
+      "final": 85
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 3,
+    "raw": 60,
+    "base": 90,
+    "boost_c": 106,
+    "final": 96,
+    "rate_e4": 47700,
+    "tokens": {
+     "gradients#1": {
+      "balance": 1,
+      "raw": 20,
+      "base": 30,
+      "final": 32
+     }
+    }
+   },
+   "0x000000000000000000000000000000000000005e": {
+    "balance": 1,
+    "raw": 10,
+    "base": 10,
+    "boost_c": 100,
+    "final": 10,
+    "rate_e4": 10000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 10,
+      "base": 10,
+      "final": 10
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000d1-0x00000000000000000000000000000000000000d3": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0,
+    "rate_e4": 0
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000c3",
+   "0x00000000000000000000000000000000000000d2",
+   "0x00000000000000000000000000000000000000d1-0x00000000000000000000000000000000000000d2-0x00000000000000000000000000000000000000d3"
+  ],
+  "totals": {
+   "final": 255,
+   "base": 240,
+   "raw": 190,
+   "final_excluding_sinks": 245
+  }
+ },
+ "derivation": "Registry: day_s 43,200 (half a day), gradient_rate_minimum 150 (1.50), additional_set_first 40,000 and additional_set_ratio 5,000 (0.04 and 0.5), consolidation_max_wallets 2, and a third sink S = 0x...5e. E[1] = 4 (3 to A, 1 to C), E[2] = 3, H = 4: Meme 1's rate is 1.00, Meme 2's RATE(4, 3) = 1.33. G = 3: B64(4/3) is below 1.50, so the Gradient rate is 1.50. Copies acquired 10 days before T are 20 day_s periods old. A holds 3 of each eligible Meme: sets 3, ADD(3) = HALFUP(40,000 x (1 - 0.25) / 0.5) = 60,000, no boostable season, beta 1.06. A's Meme 1: raw 60, base 60, final HALFUP(63.6) = 64; Meme 2: raw 60, base 80, final HALFUP(84.8) = 85. B holds 3 Gradients: grad_u 60,000, beta 1.06; each raw 20, base 30, final 32. C sends its copy to S 5 days before T: a burn, credited fresh to S (raw 10, base 10, beta 1.00, final 10), and omitted from the totals without sinks. X, Y and Z confirm all three pairs; with at most 2 wallets the newest pair, X-Z, is the cluster and Y is a singleton with no record. Totals: final 149 + 96 + 10 = 255, without sinks 245.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}
