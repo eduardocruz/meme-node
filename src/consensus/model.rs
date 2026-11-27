@@ -9,7 +9,7 @@ use super::{proposer, randao, Seat};
 use crate::hash::*;
 use crate::header::randao_next_mix;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// genesisFilesRoot: bytes 74..106 of anchor.bin (anchor.hex in the spec repo).
 pub fn genesis_files_root(anchor_bin: &[u8]) -> Option<B32> {
@@ -33,42 +33,86 @@ pub struct Outcome {
     pub ok: bool,
 }
 
+/// RANDAO mix by epoch: `mix_of(k)` = running mix after the last block with slot/8 <= k (carried over empty
+/// epochs), or the anchor mix before any block [verified: reproduces the stored randao_mix on 2505/2513 epochs
+/// with the oracle fork choice, 2513/2513 per the spec notes]. Folded from height 1.
+pub struct EpochMixes {
+    anchor: B32,
+    /// (epoch, mix after the last block of that epoch), ascending by epoch.
+    by_epoch: Vec<(u64, B32)>,
+}
+
+impl EpochMixes {
+    pub fn fold(chain: &[Light], anchor: &B32) -> Self {
+        let mut mix = *anchor;
+        let mut by_epoch: Vec<(u64, B32)> = Vec::new();
+        for h in chain.iter().filter(|h| h.height >= 1) {
+            mix = randao_next_mix(&mix, &h.reveal);
+            let e = h.slot / 8;
+            match by_epoch.last_mut() {
+                Some(l) if l.0 == e => l.1 = mix,
+                _ => by_epoch.push((e, mix)),
+            }
+        }
+        EpochMixes { anchor: *anchor, by_epoch }
+    }
+    pub fn mix_of(&self, k: u64) -> B32 {
+        match self.by_epoch.partition_point(|(e, _)| *e <= k) {
+            0 => self.anchor,
+            i => self.by_epoch[i - 1].1,
+        }
+    }
+    /// Mix a draw for epoch `e` reads: epoch e-2, or the anchor mix when e < 2.
+    pub fn draw_mix(&self, e: u64) -> B32 {
+        if e >= 2 { self.mix_of(e - 2) } else { self.anchor }
+    }
+    pub fn last_epoch(&self) -> Option<u64> {
+        self.by_epoch.last().map(|x| x.0)
+    }
+}
+
 /// Predict the proposer of every block after the genesis block. `pick` chooses the roster for a block from its
 /// cycle day; blocks without a roster are skipped.
 pub fn predict_with<'a>(chain: &[Light], anchor: &B32, pick: &dyn Fn(u64) -> Option<&'a Vec<Seat>>) -> Vec<Outcome> {
+    let mixes = EpochMixes::fold(chain, anchor);
     let mut out = Vec::new();
-    let (mut mix, mut by_ep, mut last): (B32, HashMap<u64, B32>, Option<u64>) = (*anchor, HashMap::new(), None);
     for h in chain.iter().filter(|h| h.height >= 1) {
-        let e = h.slot / 8;
-        if let Some(l) = last.filter(|l| *l != e) {
-            for k in l..e {
-                by_ep.insert(k, mix);
-            }
-        }
-        let m = if e >= 2 { by_ep.get(&(e - 2)).copied().unwrap_or(*anchor) } else { *anchor };
         let day = day_of_slot(h.slot);
         if let Some(ros) = pick(day) {
-            let ok = proposer::primary(ros, &NETWORK_ID, h.slot, &m).is_some_and(|i| ros[i].key_id == h.proposer);
+            let ok = proposer::primary(ros, &NETWORK_ID, h.slot, &mixes.draw_mix(h.slot / 8)).is_some_and(|i| ros[i].key_id == h.proposer);
             out.push(Outcome { height: h.height, slot: h.slot, day, ok });
         }
-        mix = randao_next_mix(&mix, &h.reveal);
-        last = Some(e);
     }
     out
 }
 
-/// Days where the roster rule is proven: cycle days 20770 and 20771 both use the roster file of day 20769 [verified,
-/// 3018 of 3018 blocks]. Later days do not match any single stored roster file (open, PROPOSER.md section 0).
-pub const PROVEN_DAYS: [u64; 2] = [20770, 20771];
+/// Rules 1 and 2 (blocks 1 to 9541) use the day-20769 roster file for the whole range [verified, 9541 of 9541].
+/// Rule 3 (block 9542 on) changes something the draw depends on (roster in force, candidate filter or a rule
+/// parameter): open (spec PROPOSER.md section 0).
+pub const PROVEN_MAX_RULE: u32 = 2;
 pub const PROVEN_ROSTER_DAY: u32 = 20769;
 
-pub fn predict(chain: &[Light], anchor: &B32, rosters: &BTreeMap<u32, Vec<Seat>>) -> Vec<Outcome> {
-    predict_with(chain, anchor, &|day| PROVEN_DAYS.contains(&day).then(|| rosters.get(&PROVEN_ROSTER_DAY)).flatten())
+fn predict_filtered(chain: &[Light], anchor: &B32, rosters: &BTreeMap<u32, Vec<Seat>>, proven: bool) -> Vec<Outcome> {
+    let ros = rosters.get(&PROVEN_ROSTER_DAY);
+    let mixes = EpochMixes::fold(chain, anchor);
+    let mut out = Vec::new();
+    for h in chain.iter().filter(|h| h.height >= 1 && (h.rule <= PROVEN_MAX_RULE) == proven) {
+        if let Some(ros) = ros {
+            let ok = proposer::primary(ros, &NETWORK_ID, h.slot, &mixes.draw_mix(h.slot / 8)).is_some_and(|i| ros[i].key_id == h.proposer);
+            out.push(Outcome { height: h.height, slot: h.slot, day: h.rule as u64, ok });
+        }
+    }
+    out
 }
 
-/// Naive rule for the open days: roster of the previous cycle day. Expected to miss; shown for contrast.
-pub fn predict_prev_day(chain: &[Light], anchor: &B32, rosters: &BTreeMap<u32, Vec<Seat>>) -> Vec<Outcome> {
-    predict_with(chain, anchor, &|day| (!PROVEN_DAYS.contains(&day)).then(|| rosters.get(&((day - 1) as u32))).flatten())
+/// Score rule-1 and rule-2 blocks with the day-20769 roster. `Outcome.day` carries the rule version here.
+pub fn predict(chain: &[Light], anchor: &B32, rosters: &BTreeMap<u32, Vec<Seat>>) -> Vec<Outcome> {
+    predict_filtered(chain, anchor, rosters, true)
+}
+
+/// Same rule on the open blocks (rule 3 on), for contrast: expected to miss.
+pub fn predict_open(chain: &[Light], anchor: &B32, rosters: &BTreeMap<u32, Vec<Seat>>) -> Vec<Outcome> {
+    predict_filtered(chain, anchor, rosters, false)
 }
 
 #[derive(Serialize)]

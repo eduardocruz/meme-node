@@ -47,6 +47,9 @@ enum Mode {
         /// canonical-forks.txt (fork resolution).
         #[arg(long)]
         canonical: Option<PathBuf>,
+        /// canonical-forks-oracle.txt (fork choice by stored RANDAO transitions; wins over --canonical).
+        #[arg(long)]
+        oracle: Option<PathBuf>,
         /// anchor.hex (genesisFilesRoot is read from it).
         #[arg(long)]
         anchor: Option<PathBuf>,
@@ -96,16 +99,16 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, blocks, scan, canonical, anchor, rosters, roster } => {
-            let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster } => {
+            let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
             if v["mode"] == "model" {
                 let s = &v["summary"];
                 println!("{} canonical headers ({} fork rows dropped), {} day rosters", v["headers"], v["dropped_fork_rows"], v["rosters"]);
-                println!("proposer model (proven days {:?}): {} of {} blocks predicted", meme_node::consensus::model::PROVEN_DAYS, s["matched"], s["scored"]);
+                println!("proposer model (rules 1 and 2, day-{} roster): {} of {} blocks predicted", meme_node::consensus::model::PROVEN_ROSTER_DAY, s["matched"], s["scored"]);
                 let o = &v["open_days"];
-                println!("open days, previous-day roster rule: {} of {} (expected to miss; needs the voter-window filter)", o["matched"], o["scored"]);
+                println!("rule 3 and later with the same roster: {} of {} (expected to miss: roster in force or the voter-window filter changed)", o["matched"], o["scored"]);
                 for d in o["by_day"].as_array().into_iter().flatten() {
-                    println!("  day {}: {} / {}", d[0], d[1], d[2]);
+                    println!("  rule {}: {} / {}", d[0], d[1], d[2]);
                 }
             } else if v["available"] == true {
                 println!("{} headers, roster of {} seats (fallback probe; pass --scan --anchor --rosters for the model)", v["headers"], v["roster"]);
@@ -118,7 +121,7 @@ fn main() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Mode::Dashboard { blocks, api, pubkeys, scan, roster, rosters, anchor, canonical, port } => {
-            let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
+            let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, oracle: None, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
             Ok(ExitCode::SUCCESS)
         }
