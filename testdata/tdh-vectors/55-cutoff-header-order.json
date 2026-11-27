@@ -1,0 +1,55 @@
+{
+ "description": "Cutoff from a header set that is not contiguous, and no cutoff from header sets whose timestamps fail to increase anywhere, adjacent or across a gap (S4.2).",
+ "cutoff": {
+  "date": "20261011",
+  "headers": {
+   "90": 1791676679,
+   "100": 1791676787,
+   "101": 1791676799,
+   "102": 1791676811
+  },
+  "finalized": 110,
+  "expected": {
+   "block": 101,
+   "timestamp": 1791676799
+  }
+ },
+ "cutoff_invalid": [
+  {
+   "date": "20261011",
+   "headers": {
+    "98": 1791676775,
+    "99": 1791676763,
+    "100": 1791676787,
+    "101": 1791676799,
+    "102": 1791676811
+   },
+   "finalized": 102,
+   "reason": "timestamps fall from block 98 to 99, away from the boundary"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "90": 1791676790,
+    "100": 1791676787,
+    "101": 1791676799,
+    "102": 1791676811
+   },
+   "finalized": 102,
+   "reason": "block 90 is stamped after block 100 (across a gap)"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "95": 1791676787,
+    "100": 1791676787,
+    "101": 1791676799,
+    "102": 1791676811
+   },
+   "finalized": 102,
+   "reason": "blocks 95 and 100 have one timestamp (across a gap)"
+  }
+ ],
+ "days": [],
+ "derivation": "Valid case: the headers are blocks 90, 100, 101 and 102, with gaps, and the finalized number is 110, whose header is not in the set; B = 101 (23:59:59) because 101 and 102 straddle the boundary and 102 <= 110. The invalid cases differ from a valid set only where they break the order: S4.2 checks every two headers the node reads, ordered by block number, not only those next to the boundary or adjacent in number."
+}

@@ -1,0 +1,42 @@
+{
+ "description": "No result: a decoded transfer after B with an amount of 2^256, outside its uint256 (S3.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 26165482,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791676811,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000018f40ea",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c1",
+   "amount": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+  }
+ ],
+ "expected_invalid": "a transfer's amount 2^256 is not a uint256 (S3.2)",
+ "derivation": "A transfer's amount is a uint256 (S3.2), wherever the transfer is. 2^256 is outside it, so the input is malformed and has no result, although the transfer is after B and is not an input. A reader that takes amounts as unbounded integers, as the format did before round 5, gives A = 0x...a1 its copy of Meme 1 and a result.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

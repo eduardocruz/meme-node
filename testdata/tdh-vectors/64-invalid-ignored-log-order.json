@@ -1,0 +1,47 @@
+{
+ "description": "No result: within a block, an ignored raw log with a larger logIndex has a smaller txIndex than a decoded transfer (S3.1, across raw and decoded inputs).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x000000000000000000000000000000000000000000000000000000000000000f"
+   ],
+   "data": "0x0000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e9",
+   "transactionIndex": "0x0",
+   "logIndex": "0x5",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e8"
+  }
+ ],
+ "timestamps": {
+  "1001": 1783036799
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 1,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "txIndex falls as logIndex rises, across an ignored raw log (S3.1)",
+ "derivation": "In block 1001 the decoded mint is logIndex 2 in transaction 1, and the ignored raw ApprovalForAll log is logIndex 5 in transaction 0. logIndex counts a block's logs in transaction order, so a later log cannot be in an earlier transaction: the input has no result. Each kind alone is in order; the rule applies across both (difftest finding F3).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

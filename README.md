@@ -2,7 +2,7 @@
 
 An independent validator for the 6529 network, built from scratch. It is an alternative to the official 6529 Validator, whose source isn't public.
 
-**Status:** verify mode works. It passes all 322 checks on the 26 sample mainnet blocks. Consensus and full modes are not started.
+**Status:** verify mode works (322/322 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Consensus mode is a scaffold waiting on the Mac header scan. Full mode is not started.
 
 ## Run it
 
@@ -24,8 +24,10 @@ Exit code is 0 only if every check passes. Inputs default to `testdata/` (public
 | Mode | What it does | State |
 |---|---|---|
 | `verify` | Read-only. Recomputes every spec-defined item from raw block bytes and compares it with real data, reporting PASS/FAIL per check. Doubles as a live conformance test of the spec. | works |
-| `consensus` | Committees, proposer and backup proposers, FFG finality. | blocked on spec (MISSING 4.1 to 4.3) |
+| `consensus` | Committees, proposer and backup proposers, FFG finality. Scaffolded from PROPOSER.md/FINALITY.md: pure functions plus `meme-node consensus`, which tries hypotheses for the unknown inputs (rules word `R`, RANDAO mix) against real headers. Chance-level on the 21 contiguous samples; a hypothesis matching every block will light up with the full header scan. | scaffold (inputs unknown) |
 | `full` | State execution, sync, p2p, proposing and voting. | blocked on spec (MISSING Part 2) |
+
+`tdh` (library module, `tdh::compute`) is a port of `spec/tdh_v1.py`; `cargo test --release --test tdh_vectors` runs the 124 vectors in `testdata/tdh-vectors/`.
 
 Modules (`src/`): `hash` (keccak, tags, Merkle lists), `header`, `body`, `tx` (decode, EIP-712 txId, sender recovery, fees), `votes`, `bls`, `data` (block sources behind a `BlockSource` trait, so later stages can read `.seg` files or the network), `report`, `verify`.
 
@@ -44,7 +46,7 @@ Modules (`src/`): `hash` (keccak, tags, Merkle lists), `header`, `body`, `tx` (d
 
 ## Known limits (spec gaps)
 
-- Transfer decoding only handles the 342-byte form with every optional field absent. Other ops need the layouts from MISSING Part 2 A.
+- `tx` parses the general SignedTx envelope (optional fields, signature section) but only BalanceTransfer has a typed body and txId. For other ops the signature section is found by scanning [INF], and the layouts of present optional fields are [INF]. Other ops need MISSING Part 2 A.
 - Vote aggregates can't be verified in general until the committee order is known (HANDOFF 4.1). The 2 that pass use a voter order that is only a guess.
 - No proposer prediction, finality, state root or rule-version handling yet.
 

@@ -1,0 +1,51 @@
+{
+ "description": "E14's other side: strings hold Unicode scalar values, written raw in UTF-8 (é, —, 😀) or escaped (\u00e9, \u2014), a character outside the BMP escaped as a surrogate pair, high then low (\ud83d\ude00, \uDBFF\uDFFF); U+FFFD (�, \ufffd) and the noncharacter U+FFFF (\uffff) are scalar values too (the vector format; P26 S3.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [],
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   }
+  },
+  "totals": {
+   "final": 0,
+   "base": 0,
+   "raw": 0,
+   "final_excluding_sinks": 0
+  }
+ },
+ "derivation": "As vector 01, with these strings: every reader reads them, and they change no value. A lone or reversed surrogate escape would make the file no vector (no-vector/nv10 to nv14).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

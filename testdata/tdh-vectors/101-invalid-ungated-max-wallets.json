@@ -1,0 +1,34 @@
+{
+ "description": "No result: a registry whose consolidation_ungated_max_wallets is 1, below the 2 that a pair always reaches without the gate (P26 S10).",
+ "params": {
+  "consolidation_ungated_max_wallets": 1
+ },
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022424
+  }
+ ],
+ "expected_invalid": "consolidation_ungated_max_wallets must be at least 2 (P26 S10)",
+ "derivation": "S10 requires consolidation_ungated_max_wallets >= 2: a cluster starts as the pair of its seed link, so a value of 0, 1 or 2 would all mean that the third wallet is gated, and the registry would have three spellings of one rule."
+}

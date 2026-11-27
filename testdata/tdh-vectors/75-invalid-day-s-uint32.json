@@ -1,0 +1,30 @@
+{
+ "description": "No result: a registry whose day_s is 2^32 + 86,400, outside its uint32 (S10).",
+ "params": {
+  "season_starts": [
+   1
+  ],
+  "day_s": 4295053696
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "registry day_s 2^32 + 86,400 is not a uint32 (S10)",
+ "derivation": "S10's record makes day_s a uint32. 4,295,053,696 = 2^32 + 86,400 is outside it, so the registry is malformed and the cycle has no result. A reader that holds day_s in 64 bits takes it whole: the registry is valid and A = 0x...a1's copy of Meme 1, minted 100 days before T, has 0 whole days. One that cuts it to 32 bits reads 86,400 and gives raw 100. Both give a result, so only a reader that holds day_s at its own type passes. Vector 70's 2^64 + 86,400 is refused by any checked 64-bit reader too; this value is not (review of round 4).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

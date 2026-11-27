@@ -1,0 +1,97 @@
+{
+ "description": "Same block: A sells its copy (tx 1) and buys another (tx 2). Canonical order versus the legacy same-second rule.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 1,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e848a",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 5,
+    "base": 5,
+    "boost_c": 100,
+    "final": 5
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 5,
+    "base": 5,
+    "boost_c": 100,
+    "final": 5
+   }
+  }
+ },
+ "legacy_expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 40
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 5
+   }
+  }
+ },
+ "derivation": "Canonical order: A sends its T-40d copy, then receives a fresh copy at T-5d: 5 days. Legacy sorts a same-second incoming row before an outgoing one (tdh.ts:759-764): stack [T-40d, T-5d], the sale removes T-5d and A keeps 40 days. Deviation DEV-2.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

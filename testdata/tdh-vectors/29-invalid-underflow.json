@@ -1,0 +1,42 @@
+{
+ "description": "A debit larger than the sender's stack makes the input invalid.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 2
+  }
+ ],
+ "expected_invalid": "underflow (S7.1)",
+ "derivation": "A holds 1 copy and sends 2. A complete canonical input cannot do this, so the input is invalid (S7.1, DEV-16); the live code's splice would remove one copy.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,361 @@
+{
+ "description": "D136 and P26 S7.1: inside a four-wallet identity, a transfer between its wallets carries the copy's age, as it does for two or three; a fourth wallet the gate refused is its own identity and gets fresh time.",
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792023612
+  },
+  {
+   "block": 102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792023624
+  },
+  {
+   "block": 103,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792023636
+  },
+  {
+   "block": 104,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792023648
+  },
+  {
+   "block": 105,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792023660
+  },
+  {
+   "block": 106,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792023672
+  },
+  {
+   "block": 107,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792023684
+  },
+  {
+   "block": 108,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792023696
+  },
+  {
+   "block": 109,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792023708
+  },
+  {
+   "block": 110,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792023720
+  },
+  {
+   "block": 111,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792023732
+  },
+  {
+   "block": 112,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792023744
+  },
+  {
+   "block": 201,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791500000
+  },
+  {
+   "block": 202,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1791500012
+  },
+  {
+   "block": 203,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791500024
+  },
+  {
+   "block": 204,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1791500036
+  },
+  {
+   "block": 205,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791500048
+  },
+  {
+   "block": 206,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791500060
+  },
+  {
+   "block": 207,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791500072
+  },
+  {
+   "block": 208,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791500084
+  },
+  {
+   "block": 209,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791500096
+  },
+  {
+   "block": 301,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 302,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 303,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1792022436
+  }
+ ],
+ "transfers": [
+  {
+   "block": 5000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783641599,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000d136001",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 5000,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1783641599,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000d136002",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000011",
+   "amount": 1
+  },
+  {
+   "block": 6000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791417599,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000d136003",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 6000,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791417599,
+   "tx": "0x000000000000000000000000000000000000000000000000000000000d136004",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000044",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 2,
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2-0x00000000000000000000000000000000000000c3-0x00000000000000000000000000000000000000d4": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 100,
+      "final": 100
+     }
+    }
+   },
+   "0x0000000000000000000000000000000000000022-0x0000000000000000000000000000000000000033-0x0000000000000000000000000000000000000044": {
+    "balance": 1,
+    "raw": 10,
+    "base": 10,
+    "boost_c": 100,
+    "final": 10
+   }
+  },
+  "absent": [
+   "0x0000000000000000000000000000000000000011",
+   "0x0000000000000000000000000000000000000011-0x0000000000000000000000000000000000000022-0x0000000000000000000000000000000000000033"
+  ],
+  "wallets": {
+   "0x00000000000000000000000000000000000000d4": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x0000000000000000000000000000000000000044": {
+    "balance": 1,
+    "raw": 10,
+    "base": 10,
+    "boost_c": 100,
+    "final": 10
+   }
+  },
+  "totals": {
+   "final": 110
+  }
+ },
+ "derivation": "Identity {A1, B2, C3, D4}: all six links registered both ways after activation (blocks 101-112), as in vector 89. 11, 22 and 33 are linked before activation; 44 is linked with all three, its own directions after activation (301-303) and theirs before it (207-209), so no member is m. As in vector 90, 44's links are the newest: 44-33 (303) seeds, 44-22 (302) adds 22, and 11 is refused -> identity {22, 33, 44}, and 11 is its own. Meme 1 is minted at T - 100 days, one copy to A1 and one to 11 (edition 2, H = 2, rate 1.00). At T - 10 days A1 sends its copy to D4 and 11 sends its copy to 44. D4 is in A1's identity, so the copy keeps A1's acquisition time (S7.1): D4 holds it at 100 days, base 100, and the identity holds every eligible Meme (sets = 1, ADD(1) = 0, no boostable season) -> beta 1.00, final 100. 44 is not in 11's identity, so its copy is acquired at T - 10 days: identity {22, 33, 44} has raw 10, final 10. 11 holds nothing and is in no cluster of two or more: no record. Total 110."
+}

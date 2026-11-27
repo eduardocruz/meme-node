@@ -1,0 +1,34 @@
+{
+ "description": "No result: timestamps with the keys \"1001\" and \"01001\", two keys for one block; a key is the canonical decimal of its block number (README, \"Types\").",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+   "blockNumber": "0x3e9",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000003e9"
+  }
+ ],
+ "timestamps": {
+  "1001": 1783036799,
+  "01001": 1783036799
+ },
+ "expected_invalid": "timestamps key \"01001\" is not the canonical decimal of a block number",
+ "derivation": "A key of timestamps, or of a cutoff's headers, is the canonical decimal of a uint64: digits, no sign, no leading zero. \"01001\" is not, so it names no block and the input is malformed. Both keys carry 1,783,036,799, so a reader that reads \"01001\" as block 1001, whichever of the two it keeps, decodes the raw mint of Meme 1 to A = 0x...a1 and gives a result (review of round 4: the implementations kept different keys).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}
