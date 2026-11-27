@@ -40,16 +40,17 @@ fn tdh_rule_id_matches_real_cycle_files() {
 }
 
 #[test]
-fn proposer_model_reproduces_first_3018_blocks() {
-    // Independent re-derivation of spec PROPOSER.md section 0: R = network id, anchor mix from anchor.bin,
-    // mix of epoch E-2, day-20769 roster for cycle days 20770 and 20771. Must predict all 3018 proposers.
+fn proposer_model_reproduces_rules_1_and_2() {
+    // Independent re-derivation of spec PROPOSER.md section 0: R = network id, anchor mix from anchor.bin, mix of
+    // epoch E-2, day-20769 roster. Canonical chain = ancestors of the tip via parent links. Must predict the
+    // proposer of all 9541 blocks of rules 1 and 2; the next block (rule 3) is the open break.
     use meme_node::consensus::{model, roster, scan};
     use std::path::Path;
-    let canon = scan::load_canonical(Path::new("testdata/consensus/canonical-forks.txt")).unwrap();
-    let (chain, _) = scan::load(Path::new("testdata/consensus/headers-3018.txt"), &canon).unwrap();
+    let (chain, _) = scan::load_parents(Path::new("testdata/consensus/headers-parents-9542.txt")).unwrap();
+    assert_eq!(chain.len(), 9543);
     let bin = meme_node::hash::unhex(std::fs::read_to_string("testdata/consensus/anchor.hex").unwrap().trim()).unwrap();
     let anchor = model::anchor_mix(&model::genesis_files_root(&bin).unwrap());
     let rosters = roster::load_dir(Path::new("testdata/consensus/rosters")).unwrap();
     let s = model::summarize(&model::predict(&chain, &anchor, &rosters));
-    assert_eq!((s.matched, s.scored), (3018, 3018));
+    assert_eq!((s.matched, s.scored), (9541, 9541));
 }

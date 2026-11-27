@@ -2,7 +2,7 @@
 
 An independent validator for the 6529 network, built from scratch. It is an alternative to the official 6529 Validator, whose source isn't public.
 
-**Status:** verify mode works (322/322 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 3018. Full mode is not started.
+**Status:** verify mode works (322/322 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
 
 ## Run it
 
@@ -34,7 +34,7 @@ A local, read-only page (GET only, bound to 127.0.0.1, no extra dependencies). I
 | Mode | What it does | State |
 |---|---|---|
 | `verify` | Read-only. Recomputes every spec-defined item from raw block bytes and compares it with real data, reporting PASS/FAIL per check. Doubles as a live conformance test of the spec. | works |
-| `consensus` | Committees, proposer and backup proposers, FFG finality. Proposer selection is reproduced independently: R = network id, anchor mix, mix of epoch E-2, day-20769 roster. It predicts 3018 of 3018 proposers for cycle days 20770 and 20771 (test `proposer_model_reproduces_first_3018_blocks`, fixtures in `testdata/consensus/`). Later days need the voter-window filter or another roster rule (open). Finality is coded from the binary but unverified. | partial |
+| `consensus` | Committees, proposer and backup proposers, FFG finality. Proposer selection is reproduced independently: R = network id, anchor mix, mix of epoch E-2, day-20769 roster. It predicts 9541 of 9541 proposers for rules 1 and 2 (test `proposer_model_reproduces_rules_1_and_2`, fixtures in `testdata/consensus/`), on the canonical chain taken from parent links. From rule 3 (block 9542) the draw changes (roster in force or the voter-window filter): open. Finality is coded from the binary but unverified. | partial |
 | `full` | State execution, sync, p2p, proposing and voting. | blocked on spec (MISSING Part 2) |
 
 `tdh` (library module, `tdh::compute`) is a port of `spec/tdh_v1.py`; `cargo test --release --test tdh_vectors` runs the 124 vectors in `testdata/tdh-vectors/`.
