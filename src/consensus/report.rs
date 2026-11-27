@@ -74,3 +74,19 @@ pub fn run(i: &Inputs) -> Result<Value> {
     res.truncate(10);
     Ok(json!({"available": true, "mode": "probe", "source": "26 sample blocks (longest contiguous run)", "headers": chain.len(), "roster": seats.len(), "hypotheses": res}))
 }
+
+/// Fold the canonical chain into per-epoch RANDAO mixes and render `epoch hex` lines for epochs `from..=to`.
+pub fn dump_mixes(i: &Inputs, from: u64, to: u64) -> Result<String> {
+    let (Some(scan_p), Some(anchor_p)) = (&i.scan, &i.anchor) else { return Err(anyhow!("--scan and --anchor are required")) };
+    let canon = match &i.canonical { Some(p) => scan::load_canonical(p)?, None => Default::default() };
+    let oracle = match &i.oracle { Some(p) => scan::load_oracle(p)?, None => Default::default() };
+    let (chain, _) = scan::load_auto(scan_p, &canon, &oracle)?;
+    let bin = crate::hash::unhex(std::fs::read_to_string(anchor_p)?.trim())?;
+    let root = model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
+    let m = model::EpochMixes::fold(&chain, &model::anchor_mix(&root));
+    let mut out = String::from("# epoch mix (RANDAO mix after the last block of the epoch; folded from the canonical chain)\n");
+    for e in from..=to {
+        out += &format!("{e} {}\n", &crate::hash::hex0x(&m.mix_of(e))[2..]);
+    }
+    Ok(out)
+}

@@ -4,6 +4,7 @@
 //! The functions are pure and take those unknowns as explicit parameters, so the `probe` command can try
 //! hypotheses against real headers the moment the scan lands.
 
+pub mod committee;
 pub mod committees;
 pub mod finality;
 pub mod model;
