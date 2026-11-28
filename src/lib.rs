@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod data;
 pub mod duties;
 pub mod eth_ingest;
+pub mod exec;
 pub mod follower;
 pub mod forward_tail;
 pub mod hash;
