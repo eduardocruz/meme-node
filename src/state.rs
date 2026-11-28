@@ -283,7 +283,7 @@ pub fn replay(dir: &Path) -> Result<ReplayReport> {
     }
     // headers: height -> (block_root, f8, rule)
     let mut hdr: BTreeMap<u64, Vec<(B32, B32)>> = BTreeMap::new();
-    for l in std::fs::read_to_string(dir.join("headers-37400-37825.txt"))?.lines().filter(|l| !l.starts_with('#')) {
+    for l in std::fs::read_to_string(dir.join("headers-37400-38281.txt"))?.lines().filter(|l| !l.starts_with('#')) {
         let p: Vec<&str> = l.split_whitespace().collect();
         if p.len() >= 7 {
             hdr.entry(p[0].parse()?).or_default().push((crate::hash::unhex32(p[5])?, crate::hash::unhex32(p[6])?));
@@ -331,8 +331,8 @@ pub fn replay(dir: &Path) -> Result<ReplayReport> {
         if cands.len() > 1 {
             rep.ambiguous_beside += 1;
         }
-        let ent = cands[0];
-        let own = own.unwrap();
+        let owns: Vec<&Value> = beside.get(&h).into_iter().flatten().filter(|e| e["complete"] == true).collect();
+        let compute = |own: &Value, ent: &Value| -> Result<Option<B32>> {
         let slot = own["slot"].as_u64().unwrap();
         let blob = hex::decode(ent["beside_hex"].as_str().unwrap())?;
         let txc = ent["tx_count"].as_u64().ok_or_else(|| anyhow!("no tx_count"))?;
@@ -367,8 +367,7 @@ pub fn replay(dir: &Path) -> Result<ReplayReport> {
             rec.get(&key).map(|v| -> B32 { v[4..36].try_into().unwrap() })
         };
         let Some(rd) = roster(day) else {
-            rep.fail_heights.push(h);
-            continue;
+            return Ok(None);
         };
         let (rd1, nd) = match roster(day + 1) {
             Some(r) => (r, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
@@ -380,12 +379,18 @@ pub fn replay(dir: &Path) -> Result<ReplayReport> {
             tree2: hashed_root("6529.RegistrationRoot.v1", &t2),
             b80: b32, tdh, roster_d: rd, roster_d1: rd1, txh, sched, height: h, slot_start_ms, epoch: slot / 8, next_day_slot: nd, rule,
         };
-        let root = commitment(&w);
+        Ok(Some(commitment(&w)))
+        };
+        let roots: Vec<B32> = owns.iter().flat_map(|o| cands.iter().map(move |e| (*o, *e))).filter_map(|(o, e)| compute(o, e).ok().flatten()).collect();
+        if roots.is_empty() {
+            if owns.is_empty() { rep.skipped_no_beside.push(h); } else { rep.fail_heights.push(h); }
+            continue;
+        }
         rep.blocks += 1;
         match hd {
             Some(hs) => {
                 rep.with_header += 1;
-                if hs.iter().any(|x| x.1 == root) {
+                if hs.iter().any(|x| roots.contains(&x.1)) {
                     rep.matched += 1;
                 } else {
                     rep.fail_heights.push(h);
