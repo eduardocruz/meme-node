@@ -11,6 +11,7 @@ pub mod events;
 pub mod json;
 pub mod registry;
 pub mod values;
+pub mod vectors;
 
 pub use compute::{TdhResult, compute_bytes as compute};
 pub use registry::{Registry, registry, registry_hash, rule_id};
