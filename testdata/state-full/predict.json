@@ -5,6 +5,18 @@
     "missed": 0,
     "first_miss": null
   },
+  "0a06": {
+    "predicted": 5644,
+    "matched": 5644,
+    "missed": 0,
+    "first_miss": null
+  },
+  "0a07": {
+    "predicted": 422,
+    "matched": 422,
+    "missed": 0,
+    "first_miss": null
+  },
   "0c10": {
     "predicted": 826,
     "matched": 826,
@@ -17,9 +29,15 @@
     "missed": 0,
     "first_miss": null
   },
+  "0c18": {
+    "predicted": 209,
+    "matched": 209,
+    "missed": 0,
+    "first_miss": null
+  },
   "0c19": {
-    "predicted": 467,
-    "matched": 467,
+    "predicted": 572,
+    "matched": 572,
     "missed": 0,
     "first_miss": null
   }
