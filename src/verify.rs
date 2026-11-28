@@ -54,6 +54,27 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
             Err(e) => r.add("body.root", id("body root == header f9"), false, e.to_string()),
         }
 
+        // Validator key authorizations (section 4): kind 2 grants are EIP-712 signed by the account's wallet.
+        for (sid, items) in &body.sections {
+            if *sid != 4 {
+                continue;
+            }
+            for (i, it) in items.iter().enumerate() {
+                let name = format!("block {h} auth item {i}");
+                match crate::auth::parse_item(it) {
+                    Ok(crate::auth::Item::Grant(g)) => {
+                        r.add("auth.parse", &name, true, format!("grant, {} keys", g.keys.len()));
+                        match crate::auth::grant_signer(&g) {
+                            Ok(a) => r.add("auth.grant_sig", &name, a == g.account, format!("recovered 0x{}", hex::encode(a))),
+                            Err(e) => r.add("auth.grant_sig", &name, false, e.to_string()),
+                        }
+                    }
+                    Ok(crate::auth::Item::Rejoin(_)) => r.add("auth.parse", &name, true, "rejoin"),
+                    Err(e) => r.add("auth.parse", &name, false, e.to_string()),
+                }
+            }
+        }
+
         // Transactions (section 6).
         let txs: Vec<&Vec<u8>> = body.sections.iter().filter(|(sid, _)| *sid == SECTION_TXS).flat_map(|(_, it)| it).collect();
         if let Some(p) = page {
