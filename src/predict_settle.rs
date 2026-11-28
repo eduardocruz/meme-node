@@ -1,6 +1,6 @@
 //! Settlement walk (settlement_check.py, SETTLEMENT.md): amounts, vesting, balances, 0910 cursor, key retire and account removal.
 //! Named inputs from the commit (as in the Python predictor): which accounts are removed from the walk index (the real 0914 deletes)
-//! and which keys are retired (the real 0916 deletes); the work limit L is fitted (`settle::WORK_LIMIT`).
+//! and which keys are retired (the real 0916 deletes); the work limit L and the step charges are derived (`settle::walk_limit`, `settle::step_cost`, SETTLEMENT.md section 17).
 use crate::hash::B32;
 use crate::predict_sys::*;
 use crate::settle as S;
@@ -113,38 +113,33 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         }
         i += 1;
     }
-    let unit_exists = |kid: &[u8]| prior.contains_key(&unit_k(kid));
     let (mut work, mut n) = (S::P_BASE, 0u32);
+    let limit = S::walk_limit(prior);
+    let day32 = d_t;
     let mut last: Option<(u32, bool)> = None;
     let mut executed: Vec<(Vec<u8>, St)> = vec![];
     let mut got: Option<(u32, u32)> = None;
     'walk: for (idx, rep) in &order {
         let a = idx2a[idx].clone();
         let nk = prior.get(&key(0x0914, &[&a])).map(|v| u32at(v, 8)).unwrap_or(1);
-        let mut steps: Vec<(St, bool)> = vec![];
+        let mut steps: Vec<(St, u32)> = vec![];
         for nn in (1..nk).rev() {
-            let has = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| unit_exists(&e[4..36])).unwrap_or(false);
-            steps.push((St::Key(nn), has));
+            let kid: Vec<u8> = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| e[4..36].to_vec()).unwrap_or(vec![0; 32]);
+            steps.push((St::Key(nn), S::step_cost(prior, &a, &kid, day32, nk)));
         }
-        let k0rec = prior.contains_key(&key(0x0916, &[&a, &[0u8; 32]])) || retire.iter().any(|r| r.0 == a);
-        steps.push((St::K0, k0rec));
+        steps.push((St::K0, S::step_cost(prior, &a, &[0u8; 32], day32, nk)));
         if *idx == start.0 && start.1 == 1 && !*rep {
             steps = steps.split_off(steps.len() - 1);
         }
         let single = steps.len() == 1;
-        for (j, (st, flag)) in steps.iter().enumerate() {
-            if n > 0 && work >= S::WORK_LIMIT {
+        for (j, (st, cost)) in steps.iter().enumerate() {
+            if n > 0 && work >= limit {
                 let (li, lk) = last.unwrap();
                 got = Some(if lk { (li, 1) } else { (li + 1, 0) });
                 break 'walk;
             }
             work += if j == 0 || single { S::P_ACCT } else { 0 };
-            work += match (matches!(st, St::Key(_)), flag) {
-                (true, true) => S::P_KEY_UNIT,
-                (true, false) => S::P_KEY_NOUNIT,
-                (false, true) => S::P_K0_RECORD,
-                (false, false) => S::P_K0_PLAIN,
-            };
+            work += cost;
             n += 1;
             last = Some((*idx, matches!(st, St::Key(_))));
             executed.push((a.clone(), *st));
@@ -155,14 +150,14 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
     if got.is_none() {
         if let Some(f) = prior.get(&key(0x091f, &[])) {
             let (n_off, mut pos) = (u32at(f, 4), u32at(f, 8));
-            // FITTED (one observation, 37886): the off-roster walk handles one account at the day end; its real work price is not modelled
+            // off-roster walk (091d from 091f.b), key-0 step only, charged like a key-0 step; SETTLEMENT.md section 17 lists it as not exercised beyond one observation (37886: one account), hence the cap of one
             while pos < n_off && off_done < 1 {
-                if n > 0 && work >= S::WORK_LIMIT {
+                if n > 0 && work >= limit {
                     break;
                 }
                 let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { break };
                 if std::env::var("SETTLE_DEBUG").is_ok() { eprintln!("offroster pos {} work {}", pos, work); }
-                work += S::P_ACCT + if prior.contains_key(&key(0x0916, &[&a, &[0u8; 32]])) { S::P_K0_RECORD } else { S::P_K0_PLAIN };
+                work += S::P_ACCT + S::step_cost(prior, &a, &[0u8; 32], day32, prior.get(&key(0x0914, &[&a])).map(|v| u32at(v, 8)).unwrap_or(1));
                 n += 1;
                 executed.push((a, St::K0));
                 pos += 1;
