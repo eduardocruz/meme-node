@@ -110,6 +110,9 @@ enum Mode {
         budget: f64,
         #[arg(long, default_value_t = 4)]
         threads: usize,
+        /// Write the JSON report to this file as well.
+        #[arg(long)]
+        report: Option<PathBuf>,
         /// Do not search; only use the cache.
         #[arg(long)]
         no_search: bool,
@@ -164,8 +167,9 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, no_search } => {
+        Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
             let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;
+            if let Some(p) = report { std::fs::write(p, serde_json::to_string(&r)?)?; }
             println!("{}", serde_json::to_string_pretty(&r)?);
             Ok(ExitCode::SUCCESS)
         }
