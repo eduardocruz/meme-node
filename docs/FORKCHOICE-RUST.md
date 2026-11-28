@@ -55,7 +55,7 @@ The same tags are in the code comments.
 
 ## Archive replay result
 
-`replay()` feeds all 39,346 stored blocks (forks included, parents-format scan) and the votes of every exported body (76,204 distinct
+`replay()` feeds all 39,346 stored blocks (forks included, parents-format scan) and the votes of every exported body (76,195 distinct
 aggregates, committees from the chain's RANDAO mixes) in slot order: at the start of slot s the votes of slot s-1, then the blocks of s.
 The FFG record is followed with `FfgTracker` (FINALITY 15.1 to 15.3) and each block carries it as its justified/finalized checkpoints.
 Event 6 is sent whenever the store's justified checkpoint moves.
