@@ -66,7 +66,7 @@
       "name": "Validator roster",
       "pct": 92,
       "state": "partial",
-      "line": "Rosters of 15 days recovered and BLS-verified; auth digests (key proof of possession, rejoin, EIP-712 grant) verified; the 19.99% weight cap is read from the binary but not binding in real data; the lease/zero-weight rule is not yet ported as a direct rule."
+      "line": "Rosters of 15 days recovered and BLS-verified; auth digests (key proof of possession, rejoin, EIP-712 grant) verified; the 19.99% weight cap is read from the binary but not binding in real data; roster(D+1) re-derived from 0c13/0c15 state for day 20785 (310 keys, W exact); lease-end and lapse flags not yet ported."
     },
     {
       "name": "State root",
@@ -76,9 +76,9 @@
     },
     {
       "name": "State execution and other ops",
-      "pct": 62,
+      "pct": 68,
       "state": "partial",
-      "line": "Per-block ops predicted exactly: randao, checkpoints, fee shares, participation, vote credits, finality weights (826 commits); transfers are verified only through the RU meter, daily-apply and payout families are not predicted."
+      "line": "Per-block ops predicted exactly: randao, checkpoints, fee shares, participation, vote credits, finality weights and the full epoch-change FFG step (flags, justified/finalized checkpoints; 53 of 53), 826 commits; settlement walk stop 8 of 12. Transfers verified only through the RU meter; daily-apply and payout families not predicted."
     },
     {
       "name": "Networking",
