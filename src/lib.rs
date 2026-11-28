@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod bls;
+pub mod bls_sweep;
 pub mod body;
 pub mod consensus;
 pub mod dashboard;
