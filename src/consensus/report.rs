@@ -116,3 +116,18 @@ pub fn ffg_replay(i: &Inputs, bodies: &[PathBuf], records: &std::path::Path) -> 
     let canon = super::ffg::canonical_roots(i.scan.as_ref().ok_or_else(|| anyhow!("--scan required"))?)?;
     Ok(super::ffg::replay(&tallies, &canon, &super::ffg::load_records(records)?))
 }
+
+/// Replay LMD-GHOST at the forks of the exported bodies (live roster, bundled mixes extended from the scan fold).
+pub fn fork_check(i: &Inputs, bodies: &[PathBuf], window: u64) -> Result<super::forkchoice::ForkReport> {
+    let (Some(scan_p), Some(anchor_p)) = (&i.scan, &i.anchor) else { return Err(anyhow!("--scan and --anchor are required")) };
+    let rp = i.roster.as_ref().ok_or_else(|| anyhow!("--roster required"))?;
+    let rj: Value = serde_json::from_str(&std::fs::read_to_string(rp)?)?;
+    let seats = { let mut s = probe::roster_from_api(&rj); s.sort_by_key(|x| x.key_id); s };
+    let (chain, _) = scan::load_parents(scan_p)?;
+    let bin = crate::hash::unhex(std::fs::read_to_string(anchor_p)?.trim())?;
+    let root = model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
+    let em = model::EpochMixes::fold(&chain, &model::anchor_mix(&root));
+    let last = em.last_epoch().unwrap_or(0);
+    let mixes: std::collections::BTreeMap<u64, crate::hash::B32> = (0..=last).map(|e| (e, em.mix_of(e))).collect();
+    super::forkchoice::fork_check(scan_p, bodies, &seats, &mixes, window)
+}
