@@ -1,15 +1,15 @@
 {
   "updated": "2026-11-28",
-  "note": "Judgment-weighted estimates. Edit this file (or let a thread edit it) and refresh the page; the dashboard reads it on every load. Keep spec/MISSING.md's progress table in step.",
+  "note": "Judgment-weighted estimates, reconciled with spec/progress.json (verified + 0.6 x (decoded - verified)). Edit this file (or let a thread edit it) and refresh the page; the dashboard reads it on every load. Keep spec/MISSING.md's progress table in step.",
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 90,
+      "pct": 85,
       "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days."
     },
     {
       "name": "Full validator",
-      "pct": 80,
+      "pct": 62,
       "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
     },
     {
@@ -33,16 +33,22 @@
       "line": "All 37,914 bodies decode and re-hash; EIP-712 txIds match."
     },
     {
-      "name": "TDH computation",
-      "pct": 100,
+      "name": "TDH computation and commit",
+      "pct": 97,
       "state": "verified",
-      "line": "Reproduced from raw Ethereum logs for 21 days (20764-20784), all 8 checks per day; 124 embedded vectors pass."
+      "line": "Reproduced from raw Ethereum logs for 21 days (20764-20784), all 8 checks per day; wallet, token, cycle and history roots match; 124 embedded vectors pass. Open: cutoff T on a missed-slot day."
     },
     {
-      "name": "TDH commit, attest and Ethereum ingestion",
-      "pct": 98,
-      "state": "verified",
-      "line": "Wallet, token, cycle and history roots reproduced from raw logs; the 286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists layouts, framing and serving limits specified and verified on day 20784. Open: inactive-key weight, 0d06/0d08 layouts, cutoff T on a missed-slot day."
+      "name": "Ethereum ingestion",
+      "pct": 81,
+      "state": "partial",
+      "line": "Log fetch, leaf order and history_root reproduced from a public RPC; a node's own ingestion path (reorg handling, provider failure) is not yet specified."
+    },
+    {
+      "name": "TDH attestation",
+      "pct": 89,
+      "state": "partial",
+      "line": "286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists layouts, framing and serving limits specified. Open: inactive-key weight, 0d06/0d08 layouts."
     },
     {
       "name": "Committees and RANDAO",
@@ -82,7 +88,7 @@
     },
     {
       "name": "Networking",
-      "pct": 80,
+      "pct": 53,
       "state": "partial",
       "line": "Specified from the binary: gossipsub message id, validation, mesh and size limits, scoring and app-score, ban and connection limits, the topic list including the seven legacy topics, wire framing of every request-response protocol, chain-status and chain-votes layouts (checked on captures), sync answers and registry tags, the block gossip decision procedure. Open: tx code to verdict mapping, chain-keep and home-block payloads, objects sub-kinds, PeerKeyStatement digest, RequestLimiter budgets; the message id is confirmed in code only; nothing tested against live peers."
     },
@@ -94,9 +100,9 @@
     },
     {
       "name": "Validator duties (propose, vote, attest)",
-      "pct": 65,
+      "pct": 58,
       "state": "partial",
-      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, voter step machine (wake at slot start + 17 s, one signature per key, seat grouping, 466-byte padded gossip), vote format and inclusion window, signer guards, TDH attestation end to end. Open: vote step inputs H/F/W, proposer_valid payload, backup proposer ranks (proposer thread), tx order across principals. Signing guards (vote and proposal) and BLS vote signing are implemented in src/duties.rs with unit tests; the per-slot voter step, catch-up slots and target selection are pure functions with tests; proposer block build and gossip are not."
+      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, voter step machine (wake at slot start + 17 s, one signature per key, seat grouping, 466-byte padded gossip), vote format and inclusion window, signer guards, TDH attestation end to end. Open: vote step inputs H/F/W, proposer_valid payload, backup proposer ranks (proposer thread), tx order across principals. Signing guards and BLS vote signing are implemented in src/duties.rs with unit tests; proposer block build and gossip are not."
     },
     {
       "name": "Settlement machinery",
