@@ -1,8 +1,14 @@
 //! Cross-check of the roster rule (ROSTER-APPLY.md section 3): roster(D+1) = keys of 0c13 records in state 1
 //! (listed) whose account is in the candidate list 0c15 with weight > 0. Compared with the stored 0c17 record.
+//!
+//! Second part (LAPSE.md sections 2-4, 11-13; STATE-TRANSITION V11.2): the 22:00 fix. Lease pass (`now >= max(t_first,t_last)+leaseMs`),
+//! the lapse queue 0c22/0c23 and its sweep (swap-remove of the lapsed candidates), 0c16, the 0c17 prune, and roster(D+1) with the per-key
+//! `first`/`active` flags, hashed into the 0c17 record. See `fix_predict`.
+use crate::hash::{k, t, u, B32};
 use crate::state::load_records;
+use crate::state_predict::Rec;
 use anyhow::{anyhow, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct Derived { pub day: u32, pub keys: usize, pub accounts: usize, pub w: u64, pub stored: Option<(u32, u32, u64)>, pub zero_weight_candidates: usize }
@@ -37,4 +43,250 @@ pub fn derive(dir: &Path) -> Result<Vec<Derived>> {
         }
     }
     Ok(out)
+}
+
+/// leaseMs and activeWindowMs of the chain's rules (Rules +0x188 / +0x180, genesis values; no later rule version changes them in the data).
+pub const LEASE_MS: u64 = 604_800_000;
+pub const ACTIVE_WINDOW_MS: u64 = 86_400_000;
+/// Roster records retained: 0c17 of days D+1-6 .. D+1.
+pub const RETAIN_DAYS: u32 = 6;
+/// rosterFixMs: 22:00 UTC.
+pub const FIX_OFFSET_MS: u64 = 79_200_000;
+/// Candidates per `0c23` lapse-bit group.
+pub const LAPSE_GROUP: u32 = 32_000;
+
+/// `lease_ended(t_first, t_last, now, leaseMs)` 0x103333180: `now >= max(t_first, t_last) + leaseMs` (128-bit, no wrap).
+pub fn lease_ended(t_first: u64, t_last: u64, now: u64, lease_ms: u64) -> bool {
+    now as u128 >= t_first.max(t_last) as u128 + lease_ms as u128
+}
+
+/// `active = t_last != 0 && !first && t_last + activeWindowMs >= fixSlotStart` (LAPSE.md section 4).
+pub fn is_active(t_last: u64, first: bool, fix_ms: u64) -> bool {
+    t_last != 0 && !first && t_last as u128 + ACTIVE_WINDOW_MS as u128 >= fix_ms as u128
+}
+
+/// The fix instant `T` (ms) that lies in `(parent_start_ms, block_start_ms]` and the roster day it builds, if the block is a fix block
+/// (the first block whose slot start is at or after 22:00 UTC of a day; roster-rule.md 6.8).
+pub fn fix_between(parent_start_ms: u64, block_start_ms: u64) -> Option<(u64, u32)> {
+    if block_start_ms < FIX_OFFSET_MS { return None; }
+    let day = (block_start_ms - FIX_OFFSET_MS) / 86_400_000;
+    let tt = day * 86_400_000 + FIX_OFFSET_MS;
+    if tt > parent_start_ms && tt <= block_start_ms { Some((tt, day as u32 + 1)) } else { None }
+}
+
+/// `cap::apportion` (LAPSE.md section 13): floor(total*w_i/W) plus one to the largest remainders, ties to the smaller index.
+pub fn apportion(total: u64, w: &[u64]) -> Vec<u64> {
+    let sum: u128 = w.iter().map(|x| *x as u128).sum();
+    if sum == 0 { return vec![0; w.len()]; }
+    let fl: Vec<u128> = w.iter().map(|x| total as u128 * *x as u128 / sum).collect();
+    let rem: Vec<u128> = w.iter().map(|x| total as u128 * *x as u128 % sum).collect();
+    let left = total as u128 - fl.iter().sum::<u128>();
+    let mut idx: Vec<usize> = (0..w.len()).collect();
+    idx.sort_by(|a, b| rem[*b].cmp(&rem[*a]).then(a.cmp(b)));
+    let mut out: Vec<u64> = fl.iter().map(|x| *x as u64).collect();
+    for i in idx.into_iter().take(left as usize) { out[i] += 1; }
+    out
+}
+
+/// One roster entry (0x80 bytes in memory; the hashed fields).
+pub struct Entry { pub key_id: B32, pub account: B32, pub weight: u64, pub first: bool, pub active: bool }
+
+fn leaf(e: &Entry) -> (B32, u128) {
+    (k(&[&t("6529.ChainRosterLeaf.v1"), &e.key_id, &e.account, &u(e.weight), &u(e.first as u8), &u(e.active as u8)]), e.weight as u128)
+}
+
+/// `sum_top` 0x1032591d0: Merkle-sum tree, odd last node moves up unchanged, empty = (zero, 0).
+pub fn sum_top(mut lv: Vec<(B32, u128)>) -> (B32, u128) {
+    if lv.is_empty() { return ([0; 32], 0); }
+    while lv.len() > 1 {
+        let mut nx = vec![];
+        for c in lv.chunks(2) {
+            if c.len() == 2 {
+                nx.push((k(&[&t("6529.MerkleSumNode.v1"), &c[0].0, &u(c[0].1), &c[1].0, &u(c[1].1)]), c[0].1 + c[1].1));
+            } else { nx.push(c[0]); }
+        }
+        lv = nx;
+    }
+    lv[0]
+}
+
+/// The 0c17 value (and rosterRoot) of a day roster; entries sorted by key id.
+pub fn roster_record(day: u32, es: &[Entry]) -> (Vec<u8>, B32, (u32, u32, u64, u64, u64)) {
+    let (top, w) = sum_top(es.iter().map(leaf).collect());
+    let accts = es.iter().map(|e| e.account).collect::<BTreeSet<_>>().len() as u32;
+    let x: u64 = es.iter().filter(|e| e.active).map(|e| e.weight).sum();
+    let f: u64 = es.iter().filter(|e| e.first).map(|e| e.weight).sum();
+    let n = es.len() as u32;
+    let root = k(&[&t("6529.ChainRosterRoot.v1"), &u(day), &u(n), &top, &u(w), &u(x as u128), &u(f as u128)]);
+    let mut v = vec![0x0c, 0x17, 0, 1];
+    v.extend(root); v.extend(top); v.extend(n.to_be_bytes()); v.extend(accts.to_be_bytes());
+    v.extend((w as u64).to_be_bytes()); v.extend(x.to_be_bytes()); v.extend(f.to_be_bytes()); v.push(0);
+    (v, root, (n, accts, w as u64, x, f))
+}
+
+pub struct FixResult {
+    pub ops: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Ordinals marked as lapsed at `T` (ascending), before the sweep.
+    pub lapsed: Vec<u32>,
+    /// (N, accounts, W, X, F) of the new roster record.
+    pub counts: (u32, u32, u64, u64, u64),
+    pub entries: Vec<Entry>,
+}
+
+/// Predict the writes of the 22:00 fix of roster day `day` at instant `t_ms` from the state before the block:
+/// lapse mark (0c22/0c23), the sweep that removes the lapsed candidates by swap-remove (0c15, 0c12.number), 0c16, the 0c17 prune and the new roster.
+/// `prev_accounts` = accounts that have a key in roster(day-1); `touches` = t_last raised by the votes of the same block (account32 -> ms).
+pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>) -> Result<FixResult> {
+    let ckey = |o: u32| { let mut kk = vec![0x0c, 0x15]; kk.extend(o.to_be_bytes()); kk };
+    let mut list: Vec<Vec<u8>> = vec![];
+    for o in 0u32.. {
+        match rec.get(&ckey(o)) { Some(v) => list.push(v.clone()), None => break }
+    }
+    let n_cand = list.len();
+    if rec.keys().filter(|kk| kk.len() == 6 && kk[0] == 0x0c && kk[1] == 0x15).count() != n_cand { return Err(anyhow!("a candidate list with a gap")); }
+    let acct = |v: &[u8]| -> B32 { v[4..36].try_into().unwrap() };
+    let t_first = |v: &[u8]| u64::from_be_bytes(v[46..54].try_into().unwrap());
+    let t_last = |v: &[u8]| u64::from_be_bytes(v[54..62].try_into().unwrap());
+    let eff_last = |v: &[u8]| t_last(v).max(touches.get(&acct(v)).copied().unwrap_or(0));
+    // lapse::mark: ordinals whose lease ended at T
+    let lapsed: Vec<u32> = (0..n_cand as u32).filter(|o| lease_ended(t_first(&list[*o as usize]), eff_last(&list[*o as usize]), t_ms, LEASE_MS)).collect();
+    let mut ops: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    let orig = list.clone();
+    let mut a12: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let k12 = |a: &B32| { let mut kk = vec![0x0c, 0x12]; kk.extend(a); kk };
+    let set_number = |a12: &mut BTreeMap<Vec<u8>, Vec<u8>>, a: &B32, num: u32| -> Result<()> {
+        let kk = k12(a);
+        let mut v = a12.get(&kk).or_else(|| rec.get(&kk)).cloned().ok_or_else(|| anyhow!("candidate without 0c12"))?;
+        v[70..74].copy_from_slice(&num.to_be_bytes());
+        a12.insert(kk, v);
+        Ok(())
+    };
+    // lapse::sweep: highest ordinal first, candidate_remove = swap-remove
+    for &o in lapsed.iter().rev() {
+        let o = o as usize;
+        let removed = acct(&list[o]);
+        set_number(&mut a12, &removed, 0)?;
+        let last = list.len() - 1;
+        if o != last {
+            list[o] = list[last].clone();
+            set_number(&mut a12, &acct(&list[o]), o as u32 + 1)?;
+        }
+        list.pop();
+    }
+    for (kk, v) in a12 { if rec.get(&kk) != Some(&v) { ops.insert(kk, Some(v)); } }
+    for o in 0..n_cand {
+        if o >= list.len() { ops.insert(ckey(o as u32), None); }
+        else if list[o] != orig[o] { ops.insert(ckey(o as u32), Some(list[o].clone())); }
+    }
+    // lapse queue: the fix writes 0c22/0c23 and the sweep drains them in the same block (budget is far above 4 candidates)
+    if !lapsed.is_empty() {
+        ops.insert(vec![0x0c, 0x22], None);
+        for g in lapsed.iter().map(|o| o / LAPSE_GROUP).collect::<BTreeSet<_>>() {
+            let mut kk = vec![0x0c, 0x23]; kk.extend(g.to_be_bytes());
+            ops.insert(kk, None);
+        }
+    }
+    // 0c16 scan record and 0c17 prune
+    let scan = rec.get(&vec![0x0c, 0x16]).ok_or_else(|| anyhow!("no 0c16"))?;
+    let f = |i: usize| u32::from_be_bytes(scan[4 + 4 * i..8 + 4 * i].try_into().unwrap());
+    let new_oldest = day.saturating_sub(RETAIN_DAYS);
+    let mut v16 = vec![0x0c, 0x16, 0, 1];
+    for x in [f(0), f(1), f(2), list.len() as u32, new_oldest.max(f(4))] { v16.extend(x.to_be_bytes()); }
+    if &v16 != scan { ops.insert(vec![0x0c, 0x16], Some(v16)); }
+    for d in f(4)..new_oldest {
+        let mut kk = vec![0x0c, 0x17]; kk.extend(d.to_be_bytes());
+        ops.insert(kk, None);
+    }
+    // roster(day): listed keys of surviving candidates with weight > 0
+    let cand: BTreeMap<B32, (u64, u64)> = list.iter().map(|v| (acct(v), (u64::from_be_bytes(v[36..44].try_into().unwrap()), eff_last(v)))).collect();
+    let mut by: BTreeMap<B32, Vec<(B32, u16)>> = BTreeMap::new();
+    for (kk, v) in rec {
+        if kk.len() == 34 && kk[0] == 0x0c && kk[1] == 0x13 && v.len() > 86 && v[86] == 1 {
+            let a: B32 = v[4..36].try_into()?;
+            if cand.get(&a).map(|c| c.0 > 0).unwrap_or(false) {
+                by.entry(a).or_default().push((kk[2..34].try_into()?, u16::from_be_bytes(v[84..86].try_into()?)));
+            }
+        }
+    }
+    let mut es = vec![];
+    for (a, mut ks) in by {
+        ks.sort();
+        let (w, tl) = cand[&a];
+        let ws = apportion(w, &ks.iter().map(|x| x.1 as u64).collect::<Vec<_>>());
+        let first = !prev_accounts.contains(&a);
+        let active = is_active(tl, first, t_ms);
+        for ((kid, _), wi) in ks.iter().zip(ws) { es.push(Entry { key_id: *kid, account: a, weight: wi, first, active }); }
+    }
+    es.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+    let (v17, _root, counts) = roster_record(day, &es);
+    let mut k17 = vec![0x0c, 0x17]; k17.extend(day.to_be_bytes());
+    ops.insert(k17, Some(v17));
+    Ok(FixResult { ops: ops.into_iter().collect(), lapsed, counts, entries: es })
+}
+
+/// Replay the export and check the fix rule on every commit: the commit that holds the 22:00 fix (found from the real 0c17 put) must equal
+/// `fix_predict` op for op (state before the block, no vote information), and no other commit may write 0c17, 0c22, 0c23 or delete a 0c15.
+/// Also checks, for every day with a BLS-fitted roster and a stored 0c17 record, that N and the account count agree with the key lists.
+pub fn fix_report(dir: &Path, rosters: &BTreeMap<u64, Vec<B32>>) -> Result<serde_json::Value> {
+    let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
+    let (mut fix_commits, mut fix_ops, mut fix_ops_ok, mut other_with_fix_family) = (0usize, 0usize, 0usize, 0usize);
+    let mut fix_family_actual = 0usize; let mut fix_family_missed = 0usize;
+    let mut detail = vec![];
+    let n_commits = commits.len();
+    for c in commits {
+        let seq = c["seq"].as_u64().ok_or_else(|| anyhow!("no seq"))?;
+        let ops: BTreeMap<Vec<u8>, Option<Vec<u8>>> = c["ops"].as_array().ok_or_else(|| anyhow!("no ops"))?.iter().map(|o| -> Result<_> {
+            Ok((hex::decode(o[0].as_str().unwrap())?, if o[1] == "put" { Some(hex::decode(o[2].as_str().unwrap())?) } else { None }))
+        }).collect::<Result<_>>()?;
+        let is_fix_fam = |kk: &[u8], v: &Option<Vec<u8>>| kk[0] == 0x0c && (matches!(kk[1], 0x17 | 0x22 | 0x23) || (kk[1] == 0x15 && v.is_none()));
+        let has_fix = ops.iter().any(|(kk, v)| is_fix_fam(kk, v));
+        if let Some((kk, _)) = ops.iter().find(|(kk, v)| kk.len() == 6 && kk[0] == 0x0c && kk[1] == 0x17 && v.is_some()) {
+            let day = u32::from_be_bytes(kk[2..6].try_into()?);
+            let t_ms = (day as u64 - 1) * 86_400_000 + FIX_OFFSET_MS;
+            let prev = rosters.get(&(day as u64 - 1)).ok_or_else(|| anyhow!("no roster of day {}", day - 1))?;
+            let pa = accounts_of_keys(&rec, prev);
+            let f = fix_predict(&rec, day, t_ms, &pa, &BTreeMap::new())?;
+            fix_commits += 1;
+            for (kk2, v2) in &f.ops {
+                fix_ops += 1;
+                if ops.get(kk2) == Some(v2) { fix_ops_ok += 1; }
+            }
+            let pred: BTreeSet<&Vec<u8>> = f.ops.iter().map(|x| &x.0).collect();
+            for (kk2, v2) in &ops {
+                if is_fix_fam(kk2, v2) || (kk2[0] == 0x0c && kk2[1] == 0x16) {
+                    fix_family_actual += 1;
+                    if !pred.contains(kk2) { fix_family_missed += 1; }
+                }
+            }
+            detail.push(serde_json::json!({"commit": seq, "roster_day": day, "lapsed_ordinals": f.lapsed, "N_accounts_W_X_F": [f.counts.0, f.counts.1, f.counts.2, f.counts.3, f.counts.4]}));
+        } else if has_fix {
+            other_with_fix_family += 1;
+        }
+        for (kk, v) in ops { match v { Some(v) => { rec.insert(kk, v); } None => { rec.remove(&kk); } } }
+    }
+    // days with a stored record and a fitted key list: N and accounts from the key lists and the 0c13 account of each key
+    let mut days = vec![];
+    for (kk, v) in &rec {
+        if kk.len() == 6 && kk[0] == 0x0c && kk[1] == 0x17 && v.len() >= 4 + 64 + 24 {
+            let day = u32::from_be_bytes(kk[2..6].try_into()?);
+            let (n, a) = (u32::from_be_bytes(v[68..72].try_into()?), u32::from_be_bytes(v[72..76].try_into()?));
+            if let Some(ks) = rosters.get(&(day as u64)) {
+                let acc = accounts_of_keys(&rec, ks);
+                days.push(serde_json::json!({"day": day, "stored_N": n, "keys_N": ks.len(), "stored_accounts": a, "key_accounts": acc.len(), "match": n as usize == ks.len() && a as usize == acc.len()}));
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "commits": n_commits, "fix_commits": fix_commits, "fix_ops_predicted": fix_ops, "fix_ops_matched": fix_ops_ok,
+        "fix_family_ops_in_fix_commit": fix_family_actual, "fix_family_ops_not_predicted": fix_family_missed,
+        "other_commits_with_fix_family_writes": other_with_fix_family, "fix_detail": detail, "stored_roster_days": days,
+    }))
+}
+
+/// Accounts that own a key of `keys` (0c13 key id -> account), for the `first` flag of the next roster.
+pub fn accounts_of_keys(rec: &Rec, keys: &[B32]) -> BTreeSet<B32> {
+    keys.iter().filter_map(|kid| {
+        let mut kk = vec![0x0c, 0x13]; kk.extend(kid);
+        rec.get(&kk).and_then(|v| v.get(4..36)).map(|a| a.try_into().unwrap())
+    }).collect()
 }
