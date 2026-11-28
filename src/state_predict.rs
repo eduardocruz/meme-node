@@ -95,6 +95,10 @@ pub struct Ctx<'a> {
     pub dw: &'a BTreeMap<u64, DayW>,
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
+    /// The real commit's ops: the source of the named inputs the Python predictors also take from the commit (see `predict_sys`).
+    pub real: Option<&'a BTreeMap<Vec<u8>, Option<Vec<u8>>>>,
+    /// Commit sequence number (= block height).
+    pub seq: Option<u64>,
 }
 
 pub fn predict(body: &[u8], prior: &Rec, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
@@ -270,29 +274,39 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
     let day_now = crate::consensus::model::day_of_slot(slot);
     if credits_ok && cx.dw.contains_key(&day_now) {
         let proposer: B32 = ctx[64..96].try_into()?;
-        let cycle_day = (day_now as u32).to_be_bytes();
         let dwd = &cx.dw[&day_now];
-        // order inside a block: proposer first, then credited keys in vote order (V11.4)
-        let mut order: Vec<(B32, bool, u128)> = vec![(proposer, true, 0)];
+        // order inside a block: proposer first, then credited keys in vote order (V11.4); a credit belongs to the 0912 unit of the day of its vote slot
+        let mut order: Vec<(u64, B32, bool, u128)> = vec![(day_now, proposer, true, 0)];
         for c in &credited {
-            let w = *cx.dw.get(&crate::consensus::model::day_of_slot(c.2)).map(|d| &d.w).unwrap_or(&dwd.w).get(&c.0).unwrap_or(&0) as u128;
-            match order.iter_mut().find(|o| o.0 == c.0) {
-                Some(o) => o.2 += w,
-                None => order.push((c.0, false, w)),
+            let cd = crate::consensus::model::day_of_slot(c.2);
+            let w = *cx.dw.get(&cd).map(|d| &d.w).unwrap_or(&dwd.w).get(&c.0).unwrap_or(&0) as u128;
+            match order.iter_mut().find(|o| o.0 == cd && o.1 == c.0) {
+                Some(o) => o.3 += w,
+                None => order.push((cd, c.0, false, w)),
             }
         }
-        let k11 = {
+        let k11 = |d: u64| {
             let mut k = vec![0x09, 0x11];
-            k.extend(cycle_day);
+            k.extend((d as u32).to_be_bytes());
             k
         };
         let mut all_ok = true;
         let mut recs = vec![];
-        let (mut sum11, mut cnt11) = match prior.get(&k11) {
-            Some(p) if p.len() == 24 => (u128::from_be_bytes(p[4..20].try_into()?), u32::from_be_bytes(p[20..24].try_into()?)),
-            _ => (0, 0),
-        };
-        for (k, is_prop, w) in &order {
+        let mut cnt11: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut sum11 = 0u128;
+        for (d, ..) in &order {
+            let c = match prior.get(&k11(*d)) {
+                Some(p) if p.len() == 24 => u32::from_be_bytes(p[20..24].try_into()?),
+                _ => 0,
+            };
+            cnt11.entry(*d).or_insert(c);
+        }
+        if let Some(p) = prior.get(&k11(day_now)).filter(|p| p.len() == 24) {
+            sum11 = u128::from_be_bytes(p[4..20].try_into()?);
+        }
+        let mut created: BTreeMap<u64, u32> = BTreeMap::new();
+        for (d, k, is_prop, w) in &order {
+            let cycle_day = (*d as u32).to_be_bytes();
             let mut rk = vec![0x09, 0x12];
             rk.extend(cycle_day);
             rk.extend(k);
@@ -311,19 +325,21 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     ck.extend(k);
                     match prior.get(&ck) {
                         Some(c) if c.len() == 92 => {
+                            let cnt = cnt11.get_mut(d).unwrap();
                             let mut v = vec![0x09, 0x12, 0, 1];
                             v.extend(&c[4..36]);
                             v.extend((*is_prop as u32).to_be_bytes());
                             v.extend(w.to_be_bytes());
-                            v.extend(cnt11.to_be_bytes());
+                            v.extend(cnt.to_be_bytes());
                             recs.push((rk, Some(v)));
                             let mut k13 = vec![0x09, 0x13];
                             k13.extend(cycle_day);
-                            k13.extend(cnt11.to_be_bytes());
+                            k13.extend(cnt.to_be_bytes());
                             let mut v13 = vec![0x09, 0x13, 0, 1];
                             v13.extend(k);
                             recs.push((k13, Some(v13)));
-                            cnt11 += 1;
+                            *cnt += 1;
+                            *created.entry(*d).or_default() += 1;
                         }
                         _ => all_ok = false,
                     }
@@ -334,7 +350,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
             out.extend(recs);
             // 0911 = tag | u128 sum of the committee weights of every slot of the day since the previous block | u32 count
             if let Some(ps) = cx.parent_slot {
-                let lo = if prior.contains_key(&k11) { ps + 1 } else { slot };
+                let lo = if prior.contains_key(&k11(day_now)) { ps + 1 } else { slot };
                 let mut delta = Some(0u128);
                 for sl in lo..=slot {
                     if crate::consensus::model::day_of_slot(sl) != day_now {
@@ -349,8 +365,18 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     sum11 += d;
                     let mut v = vec![0x09, 0x11, 0, 1];
                     v.extend(sum11.to_be_bytes());
-                    v.extend(cnt11.to_be_bytes());
-                    out.push((k11.clone(), Some(v)));
+                    v.extend(cnt11[&day_now].to_be_bytes());
+                    out.push((k11(day_now), Some(v)));
+                }
+            }
+            // creations on other days only bump that day's count (the sum is not touched)
+            for (d, n) in &created {
+                if *d != day_now && *n > 0 {
+                    if let Some(p) = prior.get(&k11(*d)).filter(|p| p.len() == 24) {
+                        let mut v = p.clone();
+                        v[20..24].copy_from_slice(&cnt11[d].to_be_bytes());
+                        out.push((k11(*d), Some(v)));
+                    }
                 }
             }
         }
@@ -446,8 +472,50 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
         v.extend(bytes);
         out.push((k, Some(v)));
     }
-    out.extend(tdh_items(&b, prior, cx));
-    Ok(out)
+    let tdh = tdh_items(&b, prior, cx);
+    let mut m: crate::predict_sys::Ops = BTreeMap::new();
+    for (k, v) in out.into_iter().chain(tdh.iter().cloned()) {
+        m.insert(k, v);
+    }
+    let mut ov = crate::predict_sys::Ov { prior, m };
+    sys_items(&b, &mut ov, cx, slot, &tdh);
+    Ok(ov.m.into_iter().collect())
+}
+
+fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
+    use crate::predict_sys::*;
+    let prior = ov.prior;
+    let applied = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(v, 4)).unwrap_or(0);
+    let day = crate::consensus::model::day_of_slot(slot) as u32;
+    let k16 = key(0x0c16, &[]);
+    let mut f16 = [0u32; 5];
+    let old16 = ov.get(&k16);
+    if let Some(r) = &old16 {
+        for i in 0..5 {
+            f16[i] = u32at(r, 4 + 4 * i);
+        }
+    }
+    grants(b, ov, cx, slot, applied, &mut f16);
+    let b10 = bind_scan(ov, applied);
+    scan_pass(ov, cx, applied, &mut f16, b10.as_ref());
+    if old16.is_some() {
+        let mut v = val(0x0c16, &[]);
+        for x in f16 {
+            v.extend(x.to_be_bytes());
+        }
+        if old16.as_ref() != Some(&v) {
+            ov.put(k16, v);
+        }
+    }
+    let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
+    registry(ov, cx, day, day_roll);
+    numbering(ov, cx);
+    zero_units(ov, tdh);
+    let walk = crate::predict_settle::settle(ov, cx, applied);
+    tdh_clean(ov, day, applied, walk);
+    if !walk {
+        unit_header(ov);
+    }
 }
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
@@ -495,6 +563,22 @@ fn tdh_items(b: &crate::body::Body, prior: &Rec, cx: &Ctx) -> Vec<(Vec<u8>, Opti
         k0a.extend(&kab);
         let (mut n22, mut n0a) = (cnt(&get!(&k22)), cnt(&get!(&k0a)));
         let (o22, o0a) = (n22, n0a);
+        if get!(&k0a).is_none() {
+            // first appearance of the round: (a, b) is appended to the clean-up list 0d0c (u32 n | n x (u32 a, u32 b))
+            let k0c = vec![0x0d, 0x0c];
+            let lst = get!(&k0c);
+            let (n, pairs) = match &lst {
+                Some(l) => (be32(&l[4..8]), l[8..].to_vec()),
+                None => (0, vec![]),
+            };
+            if !pairs.chunks(8).any(|c| c == &kab[..]) {
+                let mut v = vec![0x0d, 0x0c, 0, 1];
+                v.extend((n + 1).to_be_bytes());
+                v.extend(&pairs);
+                v.extend(&kab);
+                ov.insert(k0c, Some(v));
+            }
+        }
         for (i, key) in sorted.iter().enumerate() {
             if i / 8 >= bitmap.len() || bitmap[i / 8] >> (i % 8) & 1 == 0 {
                 continue;
@@ -726,7 +810,8 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
     let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
     let mut stats: BTreeMap<String, FamilyStat> = BTreeMap::new();
     let mut rep = Report::default();
-    let mut parent_slot: Option<u64> = None;
+    // the first commit has no parent block in the export: its slot is the tail of the 0a06 fee-share window (R4 of the Python predictor)
+    let mut parent_slot: Option<u64> = rec.keys().filter(|k| k.len() == 10 && k[0] == 0x0a && k[1] == 0x06).map(|k| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     let mut rosters_l = rosters.clone();
     let mut dw: BTreeMap<u64, DayW> = BTreeMap::new();
     dw.insert(20784, DayW { w: weights.clone(), act: active.clone() });
@@ -749,7 +834,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, real: Some(&actual), seq: Some(seq) }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
@@ -776,11 +861,16 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                     if actual.get(k) != Some(v) { let f = format!("wrong:{}", hex::encode(&k[..2])); if !bad.contains(&f) { bad.push(f); } }
                 }
                 rep.commits_with_body += 1;
-                if bad.is_empty() { rep.fully_predicted += 1; } else if rep.first_not_full.len() < 12 { rep.first_not_full.push((seq, bad)); }
+                if bad.is_empty() { rep.fully_predicted += 1; } else if (rep.first_not_full.len() < 12 || std::env::var("PRED_ALL").is_ok()) { rep.first_not_full.push((seq, bad)); }
                 if std::env::var("PRED_DEBUG").ok().and_then(|x| x.parse::<u64>().ok()) == Some(seq) {
                     for (k, v) in &p {
                         if actual.get(k) != Some(v) {
-                            eprintln!("MISS {} pred {:?} actual {:?}", hex::encode(k), v.as_ref().map(hex::encode), actual.get(k).map(|x| x.as_ref().map(hex::encode)));
+                            eprintln!("WRONG {} pred {:?} actual {:?}", hex::encode(k), v.as_ref().map(hex::encode), actual.get(k).map(|x| x.as_ref().map(hex::encode)));
+                        }
+                    }
+                    for (k, v) in &actual {
+                        if !pm.contains_key(k) {
+                            eprintln!("UNPRED {} {:?}", hex::encode(k), v.as_ref().map(hex::encode));
                         }
                     }
                 }
