@@ -48,6 +48,7 @@ fn build(c: &Config) -> Result<Value> {
     Ok(json!({
         "passed": rep.passed(), "failed": rep.failed(), "checks": rep.checks, "blocks": blocks,
         "coverage": coverage(), "consensus": consensus,
+        "progress": std::fs::read_to_string("testdata/progress.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null),
         "stateroot": match crate::state::verify_dir(std::path::Path::new("testdata/state-full")) {
             Ok(r) => json!({"ok": r.ok, "height": r.height, "slot": r.slot, "tree1_leaves": r.tree1_leaves, "tree2_leaves": r.tree2_leaves, "computed": hex::encode(r.computed), "header": hex::encode(r.header)}),
             Err(e) => json!({"error": e.to_string()}),
