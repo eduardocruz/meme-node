@@ -5,7 +5,7 @@
 //! aggregate as the oracle: roster(D) = roster(D+1) minus the keys first listed on D+1, plus keys that left by
 //! D+1 (retired or zero-weight), the size N(D) known from the vote seat counts (PROPOSER.md section 11).
 //! A candidate is accepted only if every oracle vote of that day verifies against the committee it implies.
-use super::{committees::construct, model::EpochMixes};
+use super::{committees::construct, model::{EpochMixes, ForkMixes}};
 use crate::hash::*;
 use crate::votes::{parse_vote, vote_msg, Vote};
 use anyhow::{anyhow, Result};
@@ -75,9 +75,17 @@ pub fn load_votes(path: &std::path::Path) -> Result<Vec<VoteRec>> {
 pub struct Oracle<'a> {
     pub pks: HashMap<B32, PublicKey>,
     pub mixes: &'a EpochMixes,
+    /// Mixes along each vote's own fork (the chain of its head); None = canonical mix for every vote.
+    pub forks: Option<&'a ForkMixes>,
 }
 
 impl Oracle<'_> {
+    /// The mix a vote's committee is drawn from: epoch e-2 of the chain the vote's head sits on.
+    pub fn vote_mix(&self, r: &VoteRec) -> B32 {
+        let e = r.v.slot / 8;
+        self.forks.and_then(|f| f.draw_mix(&r.v.head, e)).unwrap_or_else(|| self.mixes.draw_mix(e))
+    }
+
     /// Does the vote's aggregate verify against the committee implied by this roster (key ids, any order)?
     pub fn check(&self, roster: &[B32], r: &VoteRec) -> bool {
         let e = r.v.slot / 8;
@@ -87,7 +95,7 @@ impl Oracle<'_> {
         }
         let mut ids = roster.to_vec();
         ids.sort();
-        let mix = self.mixes.draw_mix(e);
+        let mix = self.vote_mix(r);
         let c = construct(&ids, e, &mix, &NETWORK_ID);
         let Some(com) = c.get((r.v.slot % 8) as usize).and_then(|x| x.first()) else { return false };
         if com.len() != r.v.seats.len() {
@@ -371,10 +379,8 @@ pub fn check_all(o: &Oracle, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>
                         let d = day_of_slot(r.v.slot);
                         let e = m.entry(d).or_default();
                         e.votes += 1;
-                        if r.v.slot / 8 < 2 {
-                            e.early += 1;
-                            continue;
-                        }
+                        // epoch < 2 draws from the anchor mix: counted in `early` and checked like any other vote
+                        e.early += (r.v.slot / 8 < 2) as u64;
                         match rosters.get(&d) {
                             None => e.no_roster += 1,
                             Some(ids) => {
@@ -421,11 +427,13 @@ pub fn rosters_from_text(t: &str) -> Result<BTreeMap<u64, Vec<B32>>> {
 
 /// Load everything, recover the day rosters (cache first), BLS-check all votes. Returns a JSON report.
 #[allow(clippy::too_many_arguments)]
-pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path::Path, registry: &std::path::Path, roster: &std::path::Path, rosters_dir: &std::path::Path, out: &std::path::Path, budget: f64, threads: usize, no_search: bool) -> Result<serde_json::Value> {
-    let (chain, _) = super::scan::load_parents(scan)?;
+pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path::Path, registry: &std::path::Path, roster: &std::path::Path, rosters_dir: &std::path::Path, out: &std::path::Path, budget: f64, threads: usize, no_search: bool, state: Option<&std::path::Path>) -> Result<serde_json::Value> {
+    let graph = super::scan::load_graph(scan)?;
+    let chain = graph.chain.clone();
     let bin = unhex(std::fs::read_to_string(anchor)?.trim())?;
     let root = super::model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
     let em = EpochMixes::fold(&chain, &super::model::anchor_mix(&root));
+    let fm = ForkMixes::new(graph, &super::model::anchor_mix(&root));
     let reg = load_registry(&std::fs::read_to_string(registry)?)?;
     let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(roster)?)?;
     let live = super::committee::roster_ids(&rj);
@@ -470,7 +478,16 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
         for ((d, n), c) in h { eprintln!("day {d} signers {n}: {c}"); }
         return Ok(serde_json::json!({}));
     }
-    let o = Oracle { pks, mixes: &em };
+    // roster of day 20785 from the exported state (0c13 listed keys with a candidate of weight > 0 == stored 0c17)
+    let r20785 = match state { Some(d) => Some(crate::roster_derive::roster_keys_at_fix(d, 20785).map(|x| x.0).or_else(|_| crate::roster_derive::roster_keys(d))?), None => None };
+    if let Some(ks) = &r20785 {
+        for (id, pk) in ks {
+            if let Ok(p) = PublicKey::from_bytes(pk) {
+                pks.entry(*id).or_insert(p);
+            }
+        }
+    }
+    let o = Oracle { pks, mixes: &em, forks: if std::env::var("NO_FORK_MIX").is_ok() { None } else { Some(&fm) } };
     let known = if out.exists() { rosters_from_text(&std::fs::read_to_string(out)?)? } else { BTreeMap::new() };
     let fi = FitInputs { registry: &reg, live, extra_pks, r212, extra_member: BTreeMap::new() };
     let f = if no_search {
@@ -496,9 +513,15 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
     if !no_search {
         std::fs::write(out, rosters_to_text(&f.rosters))?;
     }
+    // rosters for the vote check: the fitted days plus day 20785 from the state log (the proposer report below keeps
+    // the fitted days only; day 20785 has no weights table)
+    let mut vote_rosters = f.rosters.clone();
+    if let Some(ks) = r20785 {
+        vote_rosters.insert(20785, ks.into_iter().map(|x| x.0).collect());
+    }
     if let Ok(d) = std::env::var("FIT_DEBUG") {
         let d: u64 = d.parse()?;
-        if let Some(ids) = f.rosters.get(&d) {
+        if let Some(ids) = vote_rosters.get(&d) {
             let mut by_epoch: BTreeMap<u64, (u32, u32)> = BTreeMap::new();
             for r in votes.iter().filter(|r| day_of_slot(r.v.slot) == d && r.v.slot / 8 >= 2) {
                 let e = by_epoch.entry(r.v.slot / 8).or_default();
@@ -507,8 +530,18 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
             for (e, (a, b)) in by_epoch { eprintln!("day {d} epoch {e}: ok {a} fail {b}"); }
         }
     }
-    let res = if std::env::var("FIT_SKIP_BLS").is_ok() { BTreeMap::new() } else { check_all(&o, &votes, &f.rosters, threads) };
-    let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": f.rosters.get(d).map(|x| x.len())})).collect();
+    let res = if std::env::var("FIT_SKIP_BLS").is_ok() { BTreeMap::new() } else { check_all(&o, &votes, &vote_rosters, threads) };
+    if std::env::var("FIT_FAILS").is_ok() {
+        for r in votes.iter().filter(|r| r.v.slot / 8 >= 2) {
+            if let Some(ids) = vote_rosters.get(&day_of_slot(r.v.slot)) {
+                if !o.check(ids, r) {
+                    let canon = em.draw_mix(r.v.slot / 8);
+                    eprintln!("FAIL n {} slot {} day {} head_fork {} head_known {} mix_differs {} tgt_known {}", r.v.seats.len(), r.v.slot, day_of_slot(r.v.slot), fm.is_fork(&r.v.head), fm.draw_mix(&r.v.head, 2).is_some(), o.vote_mix(r) != canon, fm.draw_mix(&r.v.tgt_root, 2).is_some());
+                }
+            }
+        }
+    }
+    let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": vote_rosters.get(d).map(|x| x.len())})).collect();
     let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
     let prop = {
         let aw = load_account_weights(&std::fs::read_to_string("testdata/consensus/account-weights.txt")?);

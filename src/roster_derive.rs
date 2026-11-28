@@ -45,6 +45,67 @@ pub fn derive(dir: &Path) -> Result<Vec<Derived>> {
     Ok(out)
 }
 
+/// Roster keys (key id, BLS public key) of a state map: the `0c13` records in state 1 (listed) whose account is in the
+/// `0c15` candidate list with weight > 0 (ROSTER-APPLY 3, roster-rule.md section 7). The key id is the record key's last
+/// 32 bytes and is checked against the stored public key.
+pub fn roster_keys_of(m: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Vec<(B32, Vec<u8>)>> {
+    let mut cand: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+    for (k, v) in m {
+        if k.len() == 6 && k[0] == 0x0c && k[1] == 0x15 && v.len() >= 4 + 40 {
+            cand.insert(v[4..36].to_vec(), u64::from_be_bytes(v[36..44].try_into()?));
+        }
+    }
+    let mut out = vec![];
+    for (k, v) in m {
+        if k.len() == 34 && k[0] == 0x0c && k[1] == 0x13 && v.len() >= 4 + 32 + 48 + 3 && v[4 + 32 + 48 + 2] == 1 && cand.get(&v[4..36]).is_some_and(|w| *w > 0) {
+            let id: B32 = k[2..34].try_into()?;
+            let pk = v[36..84].to_vec();
+            if crate::header::key_id(&pk) != id {
+                return Err(anyhow!("0c13 key id does not match its public key"));
+            }
+            out.push((id, pk));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// roster(`day`) as it stood when the 22:00 fix wrote its `0c17` record: replay the snapshot (commit 37414) and the
+/// logged commits up to and including the one that puts `0c17 || BE32(day)`, then apply `roster_keys_of`. The exported
+/// live state is later than the fix; an account that rotated its key after the fix (day 20785: 07647128 retired,
+/// 1e60f945 listed, same account and weight) leaves n, accounts and W unchanged but swaps one key, so the live state
+/// is not enough. Returns the keys and the commit seq of the fix.
+pub fn roster_keys_at_fix(dir: &Path, day: u32) -> Result<(Vec<(B32, Vec<u8>)>, u64)> {
+    let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
+    let mut want_key = vec![0x0c, 0x17];
+    want_key.extend_from_slice(&day.to_be_bytes());
+    for c in &commits {
+        let mut hit = false;
+        for op in c["ops"].as_array().into_iter().flatten() {
+            let key = hex::decode(op[0].as_str().unwrap_or(""))?;
+            match op[1].as_str() {
+                Some("put") => {
+                    hit |= key == want_key;
+                    rec.insert(key, hex::decode(op[2].as_str().unwrap_or(""))?);
+                }
+                Some("del") => {
+                    rec.remove(&key);
+                }
+                _ => {}
+            }
+        }
+        if hit {
+            return Ok((roster_keys_of(&rec)?, c["seq"].as_u64().unwrap_or(0)));
+        }
+    }
+    Err(anyhow!("no commit puts 0c17 for day {day}"))
+}
+
+/// The same from the exported live state (`state-live.txt`, later than the fix).
+pub fn roster_keys(dir: &Path) -> Result<Vec<(B32, Vec<u8>)>> {
+    roster_keys_of(&load_records(&std::fs::read_to_string(dir.join("state-live.txt"))?)?)
+}
+
 /// leaseMs and activeWindowMs of the chain's rules (Rules +0x188 / +0x180, genesis values; no later rule version changes them in the data).
 pub const LEASE_MS: u64 = 604_800_000;
 pub const ACTIVE_WINDOW_MS: u64 = 86_400_000;
