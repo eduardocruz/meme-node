@@ -57,10 +57,10 @@
       "name": "Finality (FFG) and fork choice",
       "weight": 6,
       "verified": 85,
-      "decoded": 94,
-      "pct": 90,
+      "decoded": 95,
+      "pct": 91,
       "state": "partial",
-      "line": "Verified 85%, decoded 94%. Open: FFG record reproduced from genesis (396/396 stored versions, 55/55 steps, A/B exact: distinct active keys on the checkpoint root); API finalized/safe = replayed record; fork choice 96/96 forks (52 same-slot, 44 different-slot); guard flag closed 2026-11-28 (the one `Store::new` call passes guard off: `guard_allows` is always true, FINALITY 13.4); open: proposer boo"
+      "line": "Verified 85%, decoded 95%. Open: FFG record reproduced from genesis (396/396 stored versions, 55/55 steps, A/B exact: distinct active keys on the checkpoint root); API finalized/safe = replayed record; fork choice 96/96 forks (52 same-slot, 44 different-slot); guard flag closed 2026-11-28 (the one `Store::new` call passes guard off: `guard_allows` is always true, FINALITY 13.4); open: proposer boo"
     },
     {
       "name": "State tree, state root, Beside, per-block transition (transfers, day roll, votes)",
@@ -120,10 +120,10 @@
       "name": "Op handlers except transfer (0x1xx, 0x2xx-0x3xx, 0x701, 0x9xx)",
       "weight": 8,
       "verified": 0,
-      "decoded": 76,
-      "pct": 46,
+      "decoded": 78,
+      "pct": 47,
       "state": "open",
-      "line": "Verified 0%, decoded 76%. Open: no non-transfer op on chain, nothing data-verified. Closed 2026-11-28 (fifth pass): `keep_due` decision core (1xx 9f), `binding_moved` per-item body, `move_incident` merge rule, legacy-create selector (`native_membership` = rule registers param 0x061c), proposal status values 1/2/4, `WeightSum` = {weight u128, count u32} + `tdh_add` rule, cap M = identity_final, `pa"
+      "line": "Verified 0%, decoded 78%. Open: no non-transfer op on chain, nothing data-verified. Closed 2026-11-28 (fifth pass): `keep_due` decision core (1xx 9f), `binding_moved` per-item body, `move_incident` merge rule, legacy-create selector (`native_membership` = rule registers param 0x061c), proposal status values 1/2/4, `WeightSum` = {weight u128, count u32} + `tdh_add` rule, cap M = identity_final, `pa"
     },
     {
       "name": "Roster membership, lapse, lease, rejoin, admission",
@@ -192,10 +192,10 @@
       "name": "Duties: proposing, voting, block building, timing",
       "weight": 5,
       "verified": 41,
-      "decoded": 85,
-      "pct": 67,
+      "decoded": 87,
+      "pct": 69,
       "state": "partial",
-      "line": "Verified 41%, decoded 85%. Open: closed 2026-11-28: the `check_body` 0x15 conflict (the tested vector is the kind-1 `TdhDailyApply` vector, not attests; section 4 and a daily apply cannot share a block at rule >= 5, attests may; 0 violations in 39,347 bodies, `tools/section4_apply_check.py`); block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = pass-end time, clos"
+      "line": "Verified 41%, decoded 87%. Open: closed 2026-11-28: the `check_body` 0x15 conflict (the tested vector is the kind-1 `TdhDailyApply` vector, not attests; section 4 and a daily apply cannot share a block at rule >= 5, attests may; 0 violations in 39,347 bodies, `tools/section4_apply_check.py`); block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = pass-end time, clos"
     }
   ]
 }
