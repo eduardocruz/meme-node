@@ -117,6 +117,11 @@ enum Mode {
         #[arg(long)]
         no_search: bool,
     },
+    /// Recompute the state_root of the exported block from the stored state (spec state-root-verify.md update 5).
+    StateRoot {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -166,6 +171,12 @@ fn main() -> Result<ExitCode> {
                 report.print(verbose);
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StateRoot { dir } => {
+            let r = meme_node::state::verify_dir(&dir)?;
+            println!("height {} slot {}: tree1 {} leaves, tree2 {} leaves", r.height, r.slot, r.tree1_leaves, r.tree2_leaves);
+            println!("computed 0x{}\nheader   0x{}\n{}", hex::encode(r.computed), hex::encode(r.header), if r.ok { "MATCH" } else { "NO MATCH" });
+            Ok(if r.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
             let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;
