@@ -522,10 +522,20 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
                 weights.insert(d, w.clone());
             }
         }
+        // Keys whose account the registry no longer knows take the day's snapshot weight (PROPOSER.md 14.4).
+        let mut spec_w: BTreeMap<u64, BTreeMap<B32, u64>> = BTreeMap::new();
+        for l in include_str!("../../testdata/consensus/key-weights-spec.txt").lines().filter(|l| !l.starts_with('#')) {
+            let p: Vec<&str> = l.split_whitespace().collect();
+            if p.len() == 3 {
+                if let (Ok(d), Ok(k), Ok(w)) = (p[0].parse::<u64>(), unhex32(p[1]), p[2].parse::<u64>()) {
+                    spec_w.entry(d).or_default().insert(k, w);
+                }
+            }
+        }
         let mut wlog = vec![];
         for d in 20775..=20784u64 {
             let Some(ids) = f.rosters.get(&d) else { continue };
-            let (w, own, missing) = key_weights(d, ids, &reg, &grants, aw.get(&d).unwrap_or(&BTreeMap::new()), &lw, ORACLE_W.iter().find(|x| x.0 == d).map(|x| x.1));
+            let (w, own, missing) = key_weights(d, ids, &reg, &grants, aw.get(&d).unwrap_or(&BTreeMap::new()), spec_w.get(&d).unwrap_or(&lw), ORACLE_W.iter().find(|x| x.0 == d).map(|x| x.1));
             wlog.push(format!("day {d}: weights sum {} over {} keys, {missing} accounts without a cycle weight", w.values().sum::<u64>(), w.len()));
             weights.insert(d, w);
             owners.insert(d, own);
@@ -1013,6 +1023,14 @@ pub fn apportion(total: u64, shares: &[u64], ids: &[B32]) -> Vec<u64> {
 
 /// Per-key weights of roster(D): the account's weight split over its roster keys by bps (latest grant bps at the fix, registry bps otherwise).
 /// Returns (weights, owner account of every key, number of accounts without a cycle weight).
+fn genesis_bps() -> &'static BTreeMap<B32, u16> {
+    static G: std::sync::OnceLock<BTreeMap<B32, u16>> = std::sync::OnceLock::new();
+    G.get_or_init(|| {
+        let v: BTreeMap<String, u16> = serde_json::from_str(include_str!("../../testdata/consensus/genesis-bps.json")).unwrap();
+        v.into_iter().filter_map(|(k, b)| { let h = hex::decode(k).ok()?; let a: B32 = h.try_into().ok()?; Some((a, b)) }).collect()
+    })
+}
+
 pub fn key_weights(day: u64, roster: &[B32], reg: &BTreeMap<B32, Reg>, grants: &[GrantEvent], aw: &BTreeMap<[u8; 20], u64>, fallback: &BTreeMap<B32, u64>, oracle_w: Option<u64>) -> (BTreeMap<B32, u64>, BTreeMap<B32, [u8; 20]>, usize) {
     let cutoff = day * 86_400 - 2 * 3600;
     let mut owner: BTreeMap<B32, [u8; 20]> = BTreeMap::new();
@@ -1023,6 +1041,10 @@ pub fn key_weights(day: u64, roster: &[B32], reg: &BTreeMap<B32, Reg>, grants: &
                 owner.insert(*k, a);
             }
             bps.insert(*k, r.bps);
+        }
+        // Genesis keys keep the bps of the embedded genesis roster file (PROPOSER.md 14.4).
+        if let Some(b) = genesis_bps().get(k) {
+            bps.insert(*k, *b);
         }
     }
     for g in grants.iter().filter(|g| g.t <= cutoff) {
@@ -1048,6 +1070,13 @@ pub fn key_weights(day: u64, roster: &[B32], reg: &BTreeMap<B32, Reg>, grants: &
     for (a, mut ks) in by_acct {
         ks.sort();
         let Some(total) = aw.get(&a) else {
+            if day < 20780 {
+                // before 20780 an account without a cycle leaf has weight 0 (PROPOSER.md 14.4)
+                for k in &ks {
+                    weights.insert(*k, 0);
+                }
+                continue;
+            }
             missing += 1;
             for k in &ks {
                 weights.insert(*k, fallback.get(k).cloned().unwrap_or(0));
