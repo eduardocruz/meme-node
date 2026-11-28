@@ -1,0 +1,24 @@
+{
+  "updated": "2026-11-28",
+  "note": "Judgment-weighted estimates. Edit this file (or let a thread edit it) and refresh the page; the dashboard reads it on every load. Keep spec/MISSING.md's progress table in step.",
+  "goals": [
+    {"name": "Read-only verifier", "pct": 90, "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days."},
+    {"name": "Full validator", "pct": 75, "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."},
+    {"name": "Light client", "pct": 15, "line": "Not started on purpose (out of scope until the full spec is done); the state-root and header formats it would use are verified.", "optional": true},
+    {"name": "Transfer gateway readiness", "pct": 10, "line": "Not started on purpose; only balance transfers are verified, the gateway-side operations are not.", "optional": true}
+  ],
+  "areas": [
+    {"name": "Blocks and transaction formats", "pct": 95, "state": "verified", "line": "All 37,914 bodies decode and re-hash; EIP-712 txIds match."},
+    {"name": "TDH computation", "pct": 100, "state": "verified", "line": "Reproduced from live Ethereum for 16 days; 124 embedded vectors pass."},
+    {"name": "TDH commit, attest and Ethereum ingestion", "pct": 88, "state": "partial", "line": "Commit and cycle accumulators match; ingestion of new Ethereum data is specified but not run live."},
+    {"name": "Committees and RANDAO", "pct": 97, "state": "verified", "line": "Committee cuts and the mix fold match on all days; about 100 votes on 20770-71 sit on fork mixes."},
+    {"name": "Proposer selection", "pct": 95, "state": "partial", "line": "Rules 1-2 exact; 90-99% per day from rule 3; day 20778 has two windows left."},
+    {"name": "Finality", "pct": 92, "state": "verified", "line": "LMD-GHOST and finality replay match stored records."},
+    {"name": "Validator roster", "pct": 90, "state": "partial", "line": "Rosters of 15 days recovered and BLS-verified; the lease/zero-weight rule is not yet ported as a direct rule."},
+    {"name": "State root", "pct": 100, "state": "verified", "line": "Recomputed exactly for 410 of 410 blocks with a stored header; 414 more recomputed without a header to compare."},
+    {"name": "State execution and other ops", "pct": 50, "state": "partial", "line": "Only transfers are verified; other operation types are specified but never seen on chain."},
+    {"name": "Networking", "pct": 50, "state": "partial", "line": "Specified and partly confirmed; untested against live peers."},
+    {"name": "Sync", "pct": 45, "state": "partial", "line": "Specified; not exercised against a live chain."},
+    {"name": "Validator duties (propose, vote, attest)", "pct": 10, "state": "open", "line": "Signing and timing are not implemented; needs a node that may run."}
+  ]
+}
