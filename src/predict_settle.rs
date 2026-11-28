@@ -191,6 +191,9 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         }
         let pre16 = prior.get(&k16).cloned();
         if pre16.is_none() && kid == [0u8; 32] {
+            if !retire.iter().any(|r| &r.0 == a) {
+                continue;
+            }
             ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &(d_t - 1).to_be_bytes(), &[0u8; 80]]));
             continue;
         }
@@ -238,6 +241,32 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
     }
     for t in tomb {
         ov.del(t);
+    }
+    // key buckets: the kind-3 record of a bucket without a balance is tombstoned when its step runs (the kind-4 record is paid out above)
+    for (a, st) in &executed {
+        if let St::Key(nn) = st {
+            if let Some(e) = prior.get(&key(0x0917, &[a, &nn.to_be_bytes()])) {
+                let k = bal_key(3, &bucket_id(a, &e[4..36]));
+                if !matches!(ov.m.get(&k), Some(Some(_))) {
+                    ov.del(k);
+                }
+            }
+        }
+    }
+    // an account whose key-0 step ran is finished: its kind-3 and kind-4 records of the account word are tombstoned (removed accounts keep kind 4)
+    for (a, st) in &executed {
+        if *st != St::K0 {
+            continue;
+        }
+        for kind in [3u8, 4] {
+            if kind == 4 && gone.contains(a) {
+                continue;
+            }
+            let k = bal_key(kind, a);
+            if !matches!(ov.m.get(&k), Some(Some(_))) {
+                ov.del(k);
+            }
+        }
     }
     ov.del({
         let mut k = vec![0x09, 0x01, 0x0b];
