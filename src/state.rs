@@ -243,8 +243,8 @@ fn gz(path: &Path) -> Result<String> {
     Ok(s)
 }
 
-/// Snapshot records plus every commit of the export, in order (`state-snapshot-37414.snap.gz`, `state-log-commits.jsonl.gz`).
-pub fn load_snapshot_and_commits(dir: &Path) -> Result<(BTreeMap<Vec<u8>, Vec<u8>>, Vec<serde_json::Value>)> {
+/// Records of the snapshot (`state-snapshot-37414.snap.gz`).
+pub fn load_snapshot(dir: &Path) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
     use std::io::Read;
     let mut raw = vec![];
     flate2::read::GzDecoder::new(std::fs::File::open(dir.join("state-snapshot-37414.snap.gz"))?).read_to_end(&mut raw)?;
@@ -259,6 +259,12 @@ pub fn load_snapshot_and_commits(dir: &Path) -> Result<(BTreeMap<Vec<u8>, Vec<u8
         rec.insert(key, raw[o + 4..o + 4 + vl].to_vec());
         o += 4 + vl;
     }
+    Ok(rec)
+}
+
+/// Snapshot records plus every commit of the export, in order (`state-snapshot-37414.snap.gz`, `state-log-commits.jsonl.gz`).
+pub fn load_snapshot_and_commits(dir: &Path) -> Result<(BTreeMap<Vec<u8>, Vec<u8>>, Vec<serde_json::Value>)> {
+    let rec = load_snapshot(dir)?;
     let mut commits = vec![];
     for l in gz(&dir.join("state-log-commits.jsonl.gz"))?.lines().skip(1) {
         commits.push(serde_json::from_str(l)?);

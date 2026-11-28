@@ -204,12 +204,12 @@ pub fn step_cost(rec: &BTreeMap<Vec<u8>, Vec<u8>>, a: &[u8], kid: &[u8], day: u3
     c
 }
 
-/// Where the settlement walk of one block stops: `Some((idx, flag))` is the 0910 cursor written (flag 1 = the account at idx has
-/// its key buckets settled and only the key-0 step is pending, flag 0 = the walk stopped after the key-0 step, idx already advanced),
-/// `None` = the walk ran out of accounts (day end). `start` = (idx, flag) of the 0910 record before the block, `nact` = active count.
-/// Inputs from the pre-state `rec`: 0915 index, 0914 key counts, 0917 key lists, 0912 units of `day`. From the block's ops only
-/// whether the account is removed (its 0914 is deleted) and whether its key-0 0916 record is written (it is when the account is walked).
-pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u8>>)], day: u64, start: (u32, u32), nact: u32) -> Option<(u32, u32)> {
+/// One step of the settlement walk: (account index, is a key bucket (false = key 0), work of the step including `P_ACCT` for the first step of an account).
+pub type WalkStep = (u32, bool, u32);
+
+/// The steps of the walk in order (`settlement_check.py` `model_stop` / `walk_bounds` step lists): every bucket of every account from `start`,
+/// key buckets (highest 0917 index first) then key 0; an account removed in this block is followed by the replacement (last active) account.
+pub fn walk_steps(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u8>>)], day: u64, start: (u32, u32), nact: u32) -> Vec<WalkStep> {
     let be32 = |v: &[u8]| u32::from_be_bytes(v[..4].try_into().unwrap());
     let acct_at = |i: u32| -> Option<B32> {
         let mut k = vec![0x09, 0x15];
@@ -246,24 +246,56 @@ pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u
         }
         i += 1;
     }
-    let (mut work, mut n) = (P_BASE, 0u32);
-    let limit = walk_limit(rec);
-    let mut last: Option<(u32, bool)> = None;
+    let mut out = vec![];
     for (idx, rep) in order {
         let st = steps(idx, idx == start.0 && start.1 == 1 && !rep);
         let single = st.len() == 1;
         for (j, (is_key, cost)) in st.iter().enumerate() {
-            if n > 0 && work >= limit {
-                let (li, lk) = last.unwrap();
-                return Some(if lk { (li, 1) } else { (li + 1, 0) });
-            }
-            work += if j == 0 || single { P_ACCT } else { 0 };
-            work += cost;
-            n += 1;
-            last = Some((idx, *is_key));
+            out.push((idx, *is_key, cost + if j == 0 || single { P_ACCT } else { 0 }));
         }
     }
+    out
+}
+
+/// Where the settlement walk of one block stops: `Some((idx, flag))` is the 0910 cursor written (flag 1 = the account at idx has
+/// its key buckets settled and only the key-0 step is pending, flag 0 = the walk stopped after the key-0 step, idx already advanced),
+/// `None` = the walk ran out of accounts (day end). `start` = (idx, flag) of the 0910 record before the block, `nact` = active count.
+/// Inputs from the pre-state `rec`: 0915 index, 0914 key counts, 0917 key lists, 0912 units of `day`. From the block's ops only
+/// whether the account is removed (its 0914 is deleted) and whether its key-0 0916 record is written (it is when the account is walked).
+pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u8>>)], day: u64, start: (u32, u32), nact: u32) -> Option<(u32, u32)> {
+    let (mut work, mut n) = (P_BASE, 0u32);
+    let limit = walk_limit(rec);
+    let mut last: Option<(u32, bool)> = None;
+    for (idx, is_key, cost) in walk_steps(rec, ops, day, start, nact) {
+        if n > 0 && work >= limit {
+            let (li, lk) = last.unwrap();
+            return Some(if lk { (li, 1) } else { (li + 1, 0) });
+        }
+        work += cost;
+        n += 1;
+        last = Some((idx, is_key));
+    }
     None
+}
+
+/// `settlement_check.py` `walk_bounds`: (work before the stopping step, work after it) for the step list that ends at `want` (the 0910 cursor);
+/// the real stop rule `n > 0 and work >= L` at the top of every step needs `before < L <= after`. With `want == None` (day end) the first
+/// value is the work after the second-last step and the second is `None`.
+pub fn walk_bounds(steps: &[WalkStep], want: Option<(u32, u32)>) -> (Option<u32>, Option<u32>) {
+    let mut w = P_BASE;
+    let mut hist: Vec<(u32, bool, u32, u32)> = vec![];
+    for &(idx, is_key, cost) in steps {
+        let before = w;
+        w += cost;
+        hist.push((idx, is_key, before, w));
+    }
+    match want {
+        None => (if hist.len() > 1 { Some(hist[hist.len() - 2].3) } else { None }, None),
+        Some((wi, wf)) => {
+            let last = hist.iter().filter(|h| (wf == 1 && h.0 == wi && h.1) || (wf == 0 && wi >= 1 && h.0 == wi - 1 && !h.1)).last();
+            last.map_or((None, None), |h| (Some(h.2), Some(h.3)))
+        }
+    }
 }
 
 #[derive(Default, Debug, serde::Serialize)]
@@ -277,6 +309,9 @@ pub struct SettleReport {
     pub blocks: usize,
     pub keys: usize,
     pub checks: BTreeMap<String, Check>,
+    /// Per block of the walk: (seq, work before the stopping step, work after it); `settlement_check.py` BOUNDS. The work limit L must
+    /// satisfy `max(before) + 1 <= L <= min(after)`.
+    pub bounds: Vec<(u64, Option<u32>, Option<u32>)>,
 }
 
 impl SettleReport {
@@ -393,6 +428,9 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                     let nact = if idle { rd(new910, 16) } else { rd(pre, 16) };
                     let got = walk_stop(&rec, &ops, day, start, nact);
                     let want = if rd(new910, 8) == 0 { None } else { Some((rd(new910, 28), rd(new910, 32))) };
+                    let (b, a) = walk_bounds(&walk_steps(&rec, &ops, day, start, nact), want);
+                    rep.bounds.push((seq, b, a));
+                    rep.note("lapse::sweep work is 0: no 0c22 marker in the pre-state", !rec.keys().any(|k| k.starts_with(&[0x0c, 0x22])));
                     if std::env::var("WALK_DEBUG").is_ok() { eprintln!("blk {} start {:?} nact {} got {:?} want {:?}", seq, start, nact, got, want); }
                     rep.note("walk last settled account = model", got == want);
                 }
