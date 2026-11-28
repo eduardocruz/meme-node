@@ -9,6 +9,14 @@ pub fn verify(pk48: &[u8], msg: &[u8], sig96: &[u8]) -> bool {
     sig.verify(true, msg, DST, &[], &pk, true) == BLST_ERROR::BLST_SUCCESS
 }
 
+const POP_DST: &[u8] = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+
+/// Proof of possession: a signature over the digest under the POP domain tag (section 4 grant keys).
+pub fn verify_pop(pk48: &[u8], msg: &[u8], pop96: &[u8]) -> bool {
+    let (Ok(pk), Ok(sig)) = (PublicKey::from_bytes(pk48), Signature::from_bytes(pop96)) else { return false };
+    sig.verify(true, msg, POP_DST, &[], &pk, true) == BLST_ERROR::BLST_SUCCESS
+}
+
 /// Verify against the aggregate public key sum(multiplicity_i * pk_i).
 pub fn verify_weighted(pks: &[(Vec<u8>, u16)], msg: &[u8], sig96: &[u8]) -> bool {
     let mut agg: Option<AggregatePublicKey> = None;
