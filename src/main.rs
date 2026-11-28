@@ -77,6 +77,9 @@ enum Mode {
         /// With --ffg-bodies: write the compact tally fixture (epoch lag0 lag8 active_total) to this file.
         #[arg(long)]
         tallies_out: Option<PathBuf>,
+        /// With --ffg-bodies: replay LMD-GHOST at every fork inside the bodies, with votes in blocks up to WINDOW slots later.
+        #[arg(long)]
+        fork_window: Option<u64>,
         /// With --ffg-bodies: the checkpoint of epoch E is the last block with slot < 8E instead of <= 8E.
         #[arg(long)]
         exclusive: bool,
@@ -134,7 +137,7 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, finality_records, tallies_out, exclusive } => {
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, finality_records, tallies_out, fork_window, exclusive } => {
             if let [file, range] = &dump_mixes[..] {
                 let (a, b) = range.split_once(':').ok_or_else(|| anyhow::anyhow!("range is FROM:TO"))?;
                 let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
@@ -143,6 +146,12 @@ fn main() -> Result<ExitCode> {
             }
             if !ffg_bodies.is_empty() {
                 let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                if let Some(w) = fork_window {
+                    let r = meme_node::consensus::report::fork_check(&i, &ffg_bodies, w)?;
+                    println!("LMD-GHOST over {} forks: canonical child chosen {} times; {} forks had votes for a child, {} of those agree", r.forks, r.agree, r.decided_by_votes, r.agree_decided);
+                    for d in r.disagree.iter().take(20) { println!("  {d}"); }
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if let Some(out) = &tallies_out {
                     let t = meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, true)?;
                     std::fs::write(out, meme_node::consensus::ffg::tallies_to_text(&t))?;
