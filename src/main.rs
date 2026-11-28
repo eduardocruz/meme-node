@@ -127,6 +127,16 @@ enum Mode {
         #[arg(long, default_value = "testdata/state-full")]
         dir: PathBuf,
     },
+    /// Predict each block's state ops from its body and compare with the real commits.
+    StatePredict {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+        /// Body exports (JSON lines or .gz) covering 37415..38240.
+        #[arg(long, required = true)]
+        bodies: Vec<PathBuf>,
+        #[arg(long, default_value = "testdata/consensus/day-rosters.txt")]
+        rosters: PathBuf,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -187,6 +197,12 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::state::replay(&dir)?;
             println!("replayed to height {}: {} blocks recomputed; {} with a stored header, {} match; {} computed without header; ambiguous beside {}; skipped {:?}; fail heights (first 20) {:?}", r.last_height, r.blocks, r.with_header, r.matched, r.no_header_computed, r.ambiguous_beside, r.skipped_no_beside, &r.fail_heights[..r.fail_heights.len().min(20)]);
             Ok(if r.matched == r.with_header && r.with_header > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StatePredict { dir, bodies, rosters } => {
+            let r = meme_node::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(rosters)?)?;
+            let st = meme_node::state_predict::run(&dir, &bodies, &r)?;
+            println!("{}", serde_json::to_string_pretty(&st)?);
+            Ok(ExitCode::SUCCESS)
         }
         Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
             let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;
