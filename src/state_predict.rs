@@ -95,6 +95,10 @@ pub struct Ctx<'a> {
     pub dw: &'a BTreeMap<u64, DayW>,
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
+    /// The real commit's ops: the source of the named inputs the Python predictors also take from the commit (see `predict_sys`).
+    pub real: Option<&'a BTreeMap<Vec<u8>, Option<Vec<u8>>>>,
+    /// Commit sequence number (= block height).
+    pub seq: Option<u64>,
 }
 
 pub fn predict(body: &[u8], prior: &Rec, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
@@ -446,8 +450,46 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
         v.extend(bytes);
         out.push((k, Some(v)));
     }
-    out.extend(tdh_items(&b, prior, cx));
-    Ok(out)
+    let tdh = tdh_items(&b, prior, cx);
+    let mut m: crate::predict_sys::Ops = BTreeMap::new();
+    for (k, v) in out.into_iter().chain(tdh.iter().cloned()) {
+        m.insert(k, v);
+    }
+    let mut ov = crate::predict_sys::Ov { prior, m };
+    sys_items(&b, &mut ov, cx, slot, &tdh);
+    Ok(ov.m.into_iter().collect())
+}
+
+fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
+    use crate::predict_sys::*;
+    let prior = ov.prior;
+    let applied = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(v, 4)).unwrap_or(0);
+    let day = crate::consensus::model::day_of_slot(slot) as u32;
+    let k16 = key(0x0c16, &[]);
+    let mut f16 = [0u32; 5];
+    let old16 = ov.get(&k16);
+    if let Some(r) = &old16 {
+        for i in 0..5 {
+            f16[i] = u32at(r, 4 + 4 * i);
+        }
+    }
+    grants(b, ov, cx, slot, applied, &mut f16);
+    let b10 = bind_scan(ov, applied);
+    scan_pass(ov, cx, applied, &mut f16, b10.as_ref());
+    if old16.is_some() {
+        let mut v = val(0x0c16, &[]);
+        for x in f16 {
+            v.extend(x.to_be_bytes());
+        }
+        if old16.as_ref() != Some(&v) {
+            ov.put(k16, v);
+        }
+    }
+    let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
+    registry(ov, cx, day, day_roll);
+    numbering(ov, cx);
+    zero_units(ov, tdh);
+    unit_header(ov);
 }
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
@@ -749,7 +791,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, real: Some(&actual), seq: Some(seq) }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
@@ -776,11 +818,16 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                     if actual.get(k) != Some(v) { let f = format!("wrong:{}", hex::encode(&k[..2])); if !bad.contains(&f) { bad.push(f); } }
                 }
                 rep.commits_with_body += 1;
-                if bad.is_empty() { rep.fully_predicted += 1; } else if rep.first_not_full.len() < 12 { rep.first_not_full.push((seq, bad)); }
+                if bad.is_empty() { rep.fully_predicted += 1; } else if (rep.first_not_full.len() < 12 || std::env::var("PRED_ALL").is_ok()) { rep.first_not_full.push((seq, bad)); }
                 if std::env::var("PRED_DEBUG").ok().and_then(|x| x.parse::<u64>().ok()) == Some(seq) {
                     for (k, v) in &p {
                         if actual.get(k) != Some(v) {
-                            eprintln!("MISS {} pred {:?} actual {:?}", hex::encode(k), v.as_ref().map(hex::encode), actual.get(k).map(|x| x.as_ref().map(hex::encode)));
+                            eprintln!("WRONG {} pred {:?} actual {:?}", hex::encode(k), v.as_ref().map(hex::encode), actual.get(k).map(|x| x.as_ref().map(hex::encode)));
+                        }
+                    }
+                    for (k, v) in &actual {
+                        if !pm.contains_key(k) {
+                            eprintln!("UNPRED {} {:?}", hex::encode(k), v.as_ref().map(hex::encode));
                         }
                     }
                 }
