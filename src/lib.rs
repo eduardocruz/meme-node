@@ -14,6 +14,7 @@ pub mod opschema;
 pub mod ops;
 pub mod header;
 pub mod report;
+pub mod state;
 pub mod tx;
 pub mod verify;
 pub mod tdh;
