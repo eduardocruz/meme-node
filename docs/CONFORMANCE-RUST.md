@@ -16,23 +16,23 @@ function is reported as not implemented with the reason and is never counted as 
 
 ## Result
 
-883 vectors in 13 files (the spec README says "about 908"; the files present contain 883): **877 pass (25 of them partial), 0 fail, 6 not implemented** (only `replay.cmd` remains).
+883 vectors in 13 files (the spec README says "about 908"; the files present contain 883): **883 pass (25 of them partial), 0 fail, 0 not implemented**.
 The 25 partial passes are all `op.exec_model` (see below); every other pass compares every key of `expected`.
 
 | file | area | vectors | pass | fail | not implemented |
 |---|---|---:|---:|---:|---:|
 | blocks.json | blocks | 51 | 51 | 0 | 0 |
-| body-rules.json | body-rules | 1 | 0 | 0 | 1 |
+| body-rules.json | body-rules | 1 | 1 | 0 | 0 |
 | committees.json | committees | 25 | 25 | 0 | 0 |
 | fee_market.json | fee-market | 231 | 231 | 0 | 0 |
 | network.json | network | 32 | 32 | 0 | 0 |
 | ops.json | ops | 48 | 48 | 0 | 0 |
-| proposer.json | proposer | 106 | 105 | 0 | 1 |
-| randao.json | randao | 143 | 142 | 0 | 1 |
+| proposer.json | proposer | 106 | 106 | 0 | 0 |
+| randao.json | randao | 143 | 143 | 0 | 0 |
 | release.json | release | 104 | 104 | 0 | 0 |
-| scan.json | state-execution | 22 | 21 | 0 | 1 |
-| settlement.json | settlement | 35 | 34 | 0 | 1 |
-| state.json | state-root | 7 | 6 | 0 | 1 |
+| scan.json | state-execution | 22 | 22 | 0 | 0 |
+| settlement.json | settlement | 35 | 35 | 0 | 0 |
+| state.json | state-root | 7 | 7 | 0 | 0 |
 | tx.json | tx | 78 | 78 | 0 | 0 |
 
 Dispatch (kind -> Rust function): `block.roots` (`header::parse_header/block_root`, `body::parse_body/body_root`, `opschema::decode_tx`),
@@ -42,7 +42,7 @@ Dispatch (kind -> Rust function): `block.roots` (`header::parse_header/block_roo
 `settle.*` (`settle::issuance/split_pool/add_entry/vest_range/make_split`, `predict_settle::bucket_id`), `fee.*`
 (`verify_all::next_base_fee` on the params of the embedded rule schedule, `tx::fee`), `net.*` (`follower::ids`, `status`, `blocks`, `frame`, `votes::votes_page`),
 `release.*` (`release::*`: envelope, digest, ECDSA verify with `normalize_s`, semver, channel, install / go-back gates, assess, install pick, backup duty, checkpoint line),
-`scan.*` (`scan::bs_call`, `scan::scan_n`), `settle.price_slot` / `settle.pay_out_entry` (`settle_price::*`), `tx.op` `sig_list` / `op_check` (`opcheck::check_signature_list`, `opcheck::check_op`).
+`scan.*` (`scan::bs_call`, `scan::scan_n`), `replay.cmd` (`replay::run`, see above), `settle.price_slot` / `settle.pay_out_entry` (`settle_price::*`), `tx.op` `sig_list` / `op_check` (`opcheck::check_signature_list`, `opcheck::check_op`).
 
 ## Mismatches found
 
@@ -56,11 +56,41 @@ Vectors that look wrong versus the spec text: none seen.
 
 ## Not implemented (no Rust function; not faked)
 
-| kind (count) | why |
-|---|---|
-| `replay.cmd` (6, one per file in body-rules, proposer, randao, scan, settlement, state) | run spec Python tools and grep output; the Rust counterparts are the `verify-all`, `state-replay`, `settle-check` modes, not vector-addressable |
+None. The kinds that were open are done below; the runner still reports any kind without a Rust function as not implemented
+and the test asserts that count is 0.
 
-## Implemented in the latest round
+## `replay.cmd` (6 vectors), ported in `src/replay.rs`
+
+A `replay.cmd` vector runs a spec Python tool and requires its exit code, substrings of its stdout and the absence of others
+(`conformance/run.py` `run_replay`). Each tool is ported to Rust (no process is started, no Python); `replay::run` maps the tool
+name in `cmd` to the port, the port recomputes the result from public data under `testdata/` and prints the lines the vector greps for,
+and `conformance::k_replay` applies the same three checks to that text. The outputs of the ports were compared line by line with the
+Python tools' own output (proposer, section 4, settlement; the others print the same numbers the vectors name).
+
+| vector (file) | tool | Rust port | what is recomputed |
+|---|---|---|---|
+| state root of height 37846 (state) | `state_root_37846.py` | `replay::state_root_37846` over `state::verify_dir` | both state tries, TxHistory / TdhCycleAcc accumulators, schedule root and the 18-word commitment of `testdata/state-full` equal header f8 |
+| 0c13 slot byte, 010d / 0c16 scan replay (scan) | `binding_scan.py` | `replay::binding_scan` over `scan::bs_call`, `scan::scan_n` | all of `main()`: 342/342 0c13 slot bytes against 0c14, record size 92, the 010d record replayed block by block 37874..37882 against the log, the full-budget run, the roster scan pace 1,1,1,1,17,100,100,74 |
+| check_body 0x15 (body-rules) | `section4_apply_check.py` | `replay::section4_apply_check` | every stored body (39,347 incl. forks): counts of kind-1 / kind-2 section-2 items and section 4; no block has section 4 with a kind-1 item |
+| randao anchor -> stored mix of epoch 2647 (randao) | `state_root_verify.py anchor-mix` | `replay::anchor_mix` | the genesis anchor folded over every canonical reveal up to epoch 2647 equals the stored `0c11` mix |
+| proposer of every block of days 20770-20785 (proposer) | `proposer_replay.py` | `replay::proposer_replay` | the whole tool: rosters of every day replayed from the genesis roster file (TDH weights, lease removal at 22:00, grants and rejoins from section 4, vote credit and committees from section 3), the voter pools, the draw (rules 1-2 whole roster, rule 3+ voter pool, roster-slot mode, backup from rule 4) for each canonical block: 38,582 primary + 617 backup, 0 miss; and the 147 non-canonical stored blocks (90 pass, as in the Python tool) |
+| settlement walk 37874..37886 (settlement) | `settlement_check.py` | `replay::settlement_check` over `settle::check`, `settle::walk_steps`, `settle::walk_bounds` | the checks of `settle::check` plus the walk stop of each of the 13 blocks (13 / 13 against the 0910 cursor) and the work-limit bound `max(before)+1 <= L <= min(after)` (1,992,101 <= 2,000,000 <= 2,016,100, consistent) |
+
+Differences from the Python tools, none of which changes what a vector greps for:
+
+- `anchor-mix` and `proposer_replay` read the stored headers from `bodies-all` (each line carries the signed header); the Python tool reads
+  `headers-all-parents.txt`, which lists the same 39,347 block roots. The canonical chain is found the same way (parent links from the highest header).
+- `settlement_check.py` has more checks than `settle::check`, which implements the 14 listed in its output (per-key amounts, 0916 / 0920 / 0901 / 0902 /
+  0910 writes, retire, the walk stop). The Python checks on 0914/0915 account removal, the 0910 cursor flag, tombstones and `0914` key counts
+  are not ported, and the Python claims-ledger output is not produced. The vector asserts the 13 walk stops and the bound check, which are ported.
+- `proposer_replay.py` also builds `first` / `active` flags and the roster root of each day; only weights and key order enter the draw, so the
+  port does not carry the flags and does not recompute the roster roots (those are covered by `verify-all` C3/C4 against the 0c17 records).
+- The tools exit 0 even on a mismatch in two places (`anchor-mix`, `settlement_check`); the ports exit 1, which the vectors (rc 0) accept only when everything matches.
+
+New data (public chain data only, copied from the spec repo's `data/`): `testdata/archive/bodies-all/*.txt.gz` (all stored blocks, 29 MB),
+`randao-mixes-all.txt`, `tdh-account-weights-20764-20779.json`, `cycle-20781..20784.json` (TDH account weights of the applied days).
+
+## Implemented earlier (round 3)
 
 - `op.exec_model` (48) through `src/exec` (`check_op`, `base_op_work`, `apply`; same dispatch as `tests/ops_exec.rs`). Per vector: decode the tx, recover the signer, run `Op::check` and compare code and detail when the vector expects a check reject (23 full passes), compare the base-work table where the vector gives `work`, and where the vector expects `Ok` run the handler on an empty store and require status Ok plus the model's write tags. 23 vectors pass in full. The other 25 are reported as **partial**: their verdict (state codes `0x2xxx` such as ADDRESS_BOUND / HANDLE_TAKEN / DELEGATION_ABSENT, `see OPS-HANDLERS...` notes, the two policy/shared-create shape notes, or an `Ok` that needs existing records) depends on a pre-state the vector describes only in words. For those, `Op::check` acceptance and base work are compared, the handler outcome is not; `tests/ops_exec.rs` covers them with hand-built stores.
 - `net.peer_id` (1): `conformance::ed25519_peer_id` builds the identity-multihash PeerId directly (protobuf `PublicKey{Ed25519, key}` = `08 01 12 20 <32 bytes>`, identity multihash `00 24`, base58btc) with no libp2p, so the default build stays socket-free.
