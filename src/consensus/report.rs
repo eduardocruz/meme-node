@@ -90,3 +90,17 @@ pub fn dump_mixes(i: &Inputs, from: u64, to: u64) -> Result<String> {
     }
     Ok(out)
 }
+
+/// Per-epoch vote tally from real bodies (see ffg.rs).
+pub fn ffg_tally(i: &Inputs, bodies: &[PathBuf], inclusive: bool) -> Result<Vec<super::ffg::EpochTally>> {
+    let (Some(scan_p), Some(anchor_p), Some(ros_dir)) = (&i.scan, &i.anchor, &i.rosters) else { return Err(anyhow!("--scan, --anchor and --rosters are required")) };
+    let (chain, _) = scan::load_parents(scan_p)?;
+    let bin = crate::hash::unhex(std::fs::read_to_string(anchor_p)?.trim())?;
+    let root = model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
+    let em = model::EpochMixes::fold(&chain, &model::anchor_mix(&root));
+    let last = em.last_epoch().unwrap_or(0);
+    let mixes: std::collections::BTreeMap<u64, crate::hash::B32> = (0..=last).map(|e| (e, em.mix_of(e))).collect();
+    let rosters = roster::load_dir(ros_dir)?;
+    let canon = super::ffg::canonical_roots(scan_p)?;
+    super::ffg::tally(&super::ffg::Inputs { bodies, canon: &canon, rosters: &rosters, mixes: &mixes, inclusive })
+}
