@@ -277,3 +277,7 @@ capture from the follower itself, which is step 5 and 6 above.
 | `policy.rs` | allow/deny table for network actions, forbidden paths, redaction |
 
 Tests use bytes taken from the spec captures (Status answers, the 259-byte vote, sync request frames, protocol lists, the anchor) and `testdata/blocks-dump.txt`.
+
+## Fork schedule
+
+The 0.27.1 beacon (Ethereum) schedule appears to stop at epoch 502988 (2027-01-15). Meme Node must carry its own updatable fork schedule (a data file, not baked into the binary) so Ethereum ingestion keeps working after that date.
