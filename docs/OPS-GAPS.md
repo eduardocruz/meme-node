@@ -30,3 +30,8 @@ Each item is either a `Status::Gap` stop, a MODEL stand-in (recorded as a `note`
 - `strengthening` direction ("new accepting masks subset of old") is [INF].
 - Envelope-level effects (fee debit, nonce + 1, `tx::prove` 0904 marker, signature work, `check_signers`, `check_session_key`, header checks) are outside the handlers and not part of `src/exec`.
 - Rule-6 (not scheduled on the archived chain) behaviours (0x10f, 0x110, 0x120, 0x121, native 0x101) are [BIN] only.
+
+## Notes carried from the spec for later duty and fork-choice code (2026-11-28)
+- Fork choice event 6 weight map: weights are `roster_of(day_of(epoch_start(checkpoint.epoch)))` (FINALITY 14.7), not the roster of the vote's slot day. The FFG tally in `consensus/ffg.rs` already does this; a future fork-choice store must too.
+- Duty timing (spec PR 65): pre-step the state 2000 ms before its slot; start the block build at the first duty pass in [t0, t0+500] and skip it if later; backups have no stagger and all share the [15000, 17000) ms window; a build makes at most 5 attempts and the last starts from empty contents.
+- Fork-choice events 3 and 5 are never constructed, so there are no tag-2 marks and no purge; store tag 0 means no weight map is installed.
