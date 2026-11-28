@@ -1,0 +1,570 @@
+//! Conformance runner for the spec repo's vector pack (`spec/conformance/vectors/*.json`, format in its README).
+//!
+//! Every vector is `{name, kind, evidence, input, expected}`; an implementation passes when, for the `kind`'s function,
+//! `f(input) == expected` on every key of `expected`. This module dispatches each `kind` to the Rust function that
+//! implements it. A kind with no Rust implementation is reported as `not_implemented` with the reason; it is never
+//! counted as a pass.
+use crate::consensus::{committees, proposer, randao, Seat};
+use crate::follower::{blocks, frame, ids, status};
+use crate::hash::*;
+use crate::{body, header, opschema, predict_settle, settle, state, tx, verify_all};
+use anyhow::{anyhow, bail, Result};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Result of one vector.
+pub enum Outcome {
+    Pass,
+    /// Passed on the fields the Rust code covers; the named fields have no Rust implementation and were not compared.
+    Partial(String),
+    Fail(String),
+    NotImpl(String),
+}
+
+#[derive(Default, Serialize, Clone)]
+pub struct Counts {
+    pub total: usize,
+    pub pass: usize,
+    /// Subset of `pass`: only the implemented fields were compared.
+    pub partial: usize,
+    pub fail: usize,
+    pub not_implemented: usize,
+}
+
+#[derive(Serialize)]
+pub struct Failure {
+    pub name: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Serialize)]
+pub struct FileReport {
+    pub file: String,
+    pub area: String,
+    pub counts: Counts,
+    pub by_kind: BTreeMap<String, Counts>,
+    pub failures: Vec<Failure>,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub vectors_dir: String,
+    pub totals: Counts,
+    pub files: Vec<FileReport>,
+    /// kind -> why there is no Rust implementation (only kinds that occur in the pack).
+    pub not_implemented_kinds: BTreeMap<String, String>,
+    /// kind -> note on fields that are not compared even though the kind passes.
+    pub partial_kinds: BTreeMap<String, String>,
+}
+
+pub struct Opts {
+    pub vectors: PathBuf,
+    /// Directory holding `state-full/state-live.txt` and `state-full/schedule-v1-v5.bin` (the repo's `testdata`).
+    pub testdata: PathBuf,
+}
+
+struct Ctx {
+    testdata: PathBuf,
+    rosters: BTreeMap<String, Vec<(B32, u64)>>,
+    schedule: Option<Vec<state::SchedEntry>>,
+}
+
+// ------------------------------------------------------------------ JSON helpers
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
+    v.get(k).ok_or_else(|| anyhow!("missing field {k}"))
+}
+fn st<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    field(v, k)?.as_str().ok_or_else(|| anyhow!("field {k} is not a string"))
+}
+fn hx(v: &Value, k: &str) -> Result<Vec<u8>> {
+    Ok(hex::decode(st(v, k)?.trim_start_matches("0x"))?)
+}
+fn h32(v: &Value, k: &str) -> Result<B32> {
+    hx(v, k)?.try_into().map_err(|_| anyhow!("field {k} is not 32 bytes"))
+}
+fn num_of(x: &Value) -> Result<u128> {
+    match x {
+        Value::String(s) => Ok(s.parse()?),
+        Value::Number(n) => n.as_u64().map(|u| u as u128).ok_or_else(|| anyhow!("number {n} is not a u64")),
+        _ => bail!("not a number: {x}"),
+    }
+}
+fn num(v: &Value, k: &str) -> Result<u128> {
+    num_of(field(v, k)?)
+}
+fn u64f(v: &Value, k: &str) -> Result<u64> {
+    Ok(num(v, k)? as u64)
+}
+fn hex_str(b: &[u8]) -> Value {
+    Value::String(hex::encode(b))
+}
+fn dec(n: u128) -> Value {
+    Value::String(n.to_string())
+}
+fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Map<_, _>>())
+}
+fn sha256_hex(b: &[u8]) -> String {
+    hex::encode(Sha256::digest(b))
+}
+
+/// Compare every key of `expected` with `got`; `error: true` in `expected` means the function must report an error.
+fn compare(got: &Value, expected: &Value) -> std::result::Result<(), String> {
+    let (Some(g), Some(e)) = (got.as_object(), expected.as_object()) else { return Err(format!("not objects: got {got}")) };
+    for (k, x) in e {
+        if k == "error" {
+            if x == &Value::Bool(true) && g.get("error") != Some(&Value::Bool(true)) {
+                return Err(format!("expected an error, got {got}"));
+            }
+            continue;
+        }
+        if g.get(k) != Some(x) {
+            let s = |v: Option<&Value>| v.map_or("<none>".to_string(), |v| v.to_string());
+            let (a, b) = (s(g.get(k)), x.to_string());
+            let cut = |s: &str| if s.len() > 160 { format!("{}...", &s[..160]) } else { s.to_string() };
+            return Err(format!("{k}: got {} expected {}", cut(&a), cut(&b)));
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ kinds
+fn any_tx_id(raw: &[u8]) -> Result<B32> {
+    Ok(opschema::decode_tx(raw)?.tx_id)
+}
+
+fn k_block_roots(i: &Value) -> Result<Value> {
+    let h = hx(i, "header")?;
+    let f = header::parse_header(&h)?;
+    let b = body::parse_body(&hx(i, "body")?)?;
+    let broot = body::body_root(&b.sections)?;
+    let txs: Vec<&Vec<u8>> = b.sections.iter().filter(|s| s.0 == body::SECTION_TXS).flat_map(|s| s.1.iter()).collect();
+    let ids: Result<Vec<Value>> = txs.iter().map(|t| any_tx_id(t).map(|x| hex_str(&x))).collect();
+    // the runner of the spec also requires computed body root == header body root
+    let ok = broot == f.body_root;
+    Ok(obj(vec![
+        ("block_root", hex_str(&header::block_root(&f))),
+        ("state_root", hex_str(&f.state_root)),
+        ("body_root", hex_str(&broot)),
+        ("results_root", hex_str(&f.results_root)),
+        ("slot", json!(f.slot)),
+        ("rule", json!(f.rule)),
+        ("n_txs", json!(txs.len())),
+        ("tx_ids", Value::Array(ids?)),
+        ("header_body_root_matches", json!(ok)),
+    ]))
+}
+
+fn k_results_root(i: &Value) -> Result<Value> {
+    let ids = field(i, "tx_ids")?.as_array().ok_or_else(|| anyhow!("tx_ids"))?;
+    let res = field(i, "results")?.as_array().ok_or_else(|| anyhow!("results"))?;
+    let mut v = vec![];
+    for (id, r) in ids.iter().zip(res) {
+        let id: B32 = hex::decode(id.as_str().ok_or_else(|| anyhow!("id"))?)?.try_into().map_err(|_| anyhow!("tx id len"))?;
+        let code = u128::from_str_radix(r[0].as_str().ok_or_else(|| anyhow!("code"))?.trim_start_matches("0x"), 16)?;
+        v.push((id, code, num_of(&r[1])?, num_of(&r[2])?, num_of(&r[3])?));
+    }
+    Ok(obj(vec![("results_root", hex_str(&body::results_root(&v)))]))
+}
+
+fn k_transfer(i: &Value) -> Result<Value> {
+    let raw = hx(i, "tx")?;
+    Ok(obj(vec![
+        ("tx_id", hex_str(&tx::tx_id(&raw)?)),
+        ("sender", Value::String(tx::tx_sender(&raw)?.trim_start_matches("0x").to_string())),
+        ("fee", dec(tx::fee(raw.len() as u128, num(i, "computation_ru")?))),
+        ("bytes", json!(raw.len())),
+    ]))
+}
+
+fn k_op(i: &Value) -> Result<Value> {
+    let raw = hx(i, "tx")?;
+    let d = opschema::decode_tx(&raw)?;
+    let p = tx::parse_tx(&raw)?;
+    let s = p.signatures.first().ok_or_else(|| anyhow!("no signature"))?;
+    Ok(obj(vec![
+        ("tx_id", hex_str(&d.tx_id)),
+        ("sender", Value::String(tx::recover_signer(&s.sig, &d.tx_id)?.trim_start_matches("0x").to_string())),
+        ("bytes", json!(raw.len())),
+    ]))
+}
+
+fn k_eip712(i: &Value) -> Result<Value> {
+    let op = u16::from_str_radix(st(i, "op")?.trim_start_matches("0x"), 16)?;
+    Ok(obj(vec![("type_string", Value::String(opschema::type_string(op, u64f(i, "version")? as u16)?))]))
+}
+
+fn k_anchor(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("mix", hex_str(&randao::anchor_mix(&h32(i, "network_id")?, &h32(i, "genesis_files_root")?)))]))
+}
+fn k_fold(i: &Value) -> Result<Value> {
+    let mut m = h32(i, "prev_mix")?;
+    for r in field(i, "reveals")?.as_array().ok_or_else(|| anyhow!("reveals"))? {
+        let r: [u8; 96] = hex::decode(r.as_str().ok_or_else(|| anyhow!("reveal"))?)?.try_into().map_err(|_| anyhow!("reveal is not 96 bytes"))?;
+        m = header::randao_next_mix(&m, &r);
+    }
+    Ok(obj(vec![("mix", hex_str(&m))]))
+}
+
+fn k_roster(c: &mut Ctx, i: &Value) -> Result<Value> {
+    let mut ent = vec![];
+    for e in field(i, "entries")?.as_array().ok_or_else(|| anyhow!("entries"))? {
+        let k: B32 = hex::decode(e[0].as_str().ok_or_else(|| anyhow!("key"))?)?.try_into().map_err(|_| anyhow!("key len"))?;
+        ent.push((k, num_of(&e[1])? as u64));
+    }
+    let total: u128 = ent.iter().map(|e| e.1 as u128).sum();
+    let n = ent.len();
+    c.rosters.insert(st(i, "id")?.to_string(), ent);
+    Ok(obj(vec![("n", json!(n)), ("total_weight", dec(total))]))
+}
+fn k_primary(c: &Ctx, i: &Value) -> Result<Value> {
+    let r = c.rosters.get(st(i, "roster_ref")?).ok_or_else(|| anyhow!("unknown roster_ref"))?;
+    let seats: Vec<Seat> = r.iter().map(|(k, w)| Seat { key_id: *k, weight: *w, active: true }).collect();
+    let idx = proposer::primary(&seats, &h32(i, "R")?, u64f(i, "slot")?, &h32(i, "M")?).ok_or_else(|| anyhow!("no proposer"))?;
+    Ok(obj(vec![("proposer_key_id", hex_str(&seats[idx].key_id))]))
+}
+fn k_backup_flag(i: &Value) -> Result<Value> {
+    let opt = |k: &str| -> Result<Option<B32>> { if field(i, k)?.is_null() { Ok(None) } else { Ok(Some(h32(i, k)?)) } };
+    let m = proposer::Makers { primary: opt("primary")?, backup: opt("backup")?, roster_slot: false };
+    let flag = match proposer::proposer_valid(&m, &h32(i, "proposer")?) {
+        Ok(false) => json!(0),
+        Ok(true) => json!(1),
+        Err(_) => Value::Null,
+    };
+    Ok(obj(vec![("flag", flag)]))
+}
+
+fn k_committee(i: &Value) -> Result<Value> {
+    let ids: Result<Vec<B32>> = field(i, "roster_key_ids")?
+        .as_array()
+        .ok_or_else(|| anyhow!("roster"))?
+        .iter()
+        .map(|x| hex::decode(x.as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("key len")))
+        .collect();
+    let all = committees::construct(&ids?, u64f(i, "epoch")?, &h32(i, "mix_epoch_minus_2")?, &NETWORK_ID);
+    let cm = &all[u64f(i, "slot_in_epoch")? as usize][0];
+    let want = i.get("contains_voters");
+    let _ = want;
+    let mut cat = vec![];
+    for c in cm {
+        cat.extend_from_slice(c);
+    }
+    Ok(obj(vec![("committee_members", Value::Array(cm.iter().map(|c| hex_str(c)).collect())), ("committee_size", json!(cm.len())), ("committee_sha256", Value::String(sha256_hex(&cat)))]))
+}
+fn k_shuffle(i: &Value) -> Result<Value> {
+    let p = committees::shuffle(u64f(i, "n")? as usize, &h32(i, "seed")?);
+    let mut cat = vec![];
+    for x in &p {
+        cat.extend_from_slice(&(*x as u32).to_be_bytes());
+    }
+    Ok(obj(vec![("perm_sha256", Value::String(sha256_hex(&cat))), ("first8", json!(p.iter().take(8).collect::<Vec<_>>()))]))
+}
+
+fn k_tree_roots(c: &Ctx, i: &Value) -> Result<Value> {
+    // `records_file` is a path in the spec repo (data/state-full/state-live.txt); the same file lives in testdata/state-full
+    let name = Path::new(st(i, "records_file")?).file_name().ok_or_else(|| anyhow!("records_file"))?.to_owned();
+    let txt = std::fs::read_to_string(c.testdata.join("state-full").join(name))?;
+    let rec = state::load_records(&txt)?;
+    let ((a, na), (r, nr)) = state::roots(&rec);
+    Ok(obj(vec![("app_root", hex_str(&a)), ("reg_root", hex_str(&r)), ("n_app", json!(na)), ("n_reg", json!(nr))]))
+}
+fn k_tree(i: &Value) -> Result<Value> {
+    let mut m = BTreeMap::new();
+    for (k, v) in field(i, "records")?.as_object().ok_or_else(|| anyhow!("records"))? {
+        m.insert(hex::decode(k)?, hex::decode(v.as_str().unwrap_or(""))?);
+    }
+    Ok(obj(vec![("root", hex_str(&state::tree_root(st(i, "tag")?, &m).0))]))
+}
+
+fn entries_of(v: &Value) -> Result<Vec<settle::Entry>> {
+    v.as_array().ok_or_else(|| anyhow!("entries"))?.iter().map(|e| Ok((num_of(&e[0])? as u32, num_of(&e[1])?, num_of(&e[2])?))).collect()
+}
+fn entries_json(e: &[settle::Entry]) -> Value {
+    Value::Array(e.iter().map(|x| json!([x.0, x.1 as u64, x.2 as u64])).collect())
+}
+fn k_issuance(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("amount", dec(settle::issuance(u64f(i, "n")?, num(i, "issued")?)))]))
+}
+fn k_split_pool(i: &Value) -> Result<Value> {
+    let (p, v) = settle::split_pool(num(i, "A")?);
+    Ok(obj(vec![("proposal", dec(p)), ("vote", dec(v))]))
+}
+fn k_add_entry(i: &Value) -> Result<Value> {
+    let r = settle::add_entry(&entries_of(field(i, "entries")?)?, u64f(i, "day")? as u32, num(i, "amount")?).ok_or_else(|| anyhow!("add_entry refused"))?;
+    Ok(obj(vec![("entries", entries_json(&r))]))
+}
+fn k_vest(i: &Value) -> Result<Value> {
+    let (rel, out) = settle::vest_range(&entries_of(field(i, "entries")?)?, u64f(i, "frm")?, u64f(i, "to")?);
+    Ok(obj(vec![("released", dec(rel)), ("entries", entries_json(&out))]))
+}
+fn k_bucket(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("owner", hex_str(&predict_settle::bucket_id(&hx(i, "account")?, &hx(i, "key_id")?)))]))
+}
+fn k_make_split(i: &Value) -> Result<Value> {
+    let mut ents = vec![];
+    for e in field(i, "entries")?.as_array().ok_or_else(|| anyhow!("entries"))? {
+        let k: B32 = hex::decode(e[0].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("key len"))?;
+        ents.push((k, num_of(&e[1])?));
+    }
+    let (r, pv) = settle::make_split(num(i, "N")?, num(i, "D")?, &ents).ok_or_else(|| anyhow!("make_split: no leftover"))?;
+    Ok(obj(vec![("R", dec(r)), ("pivot", hex_str(&pv))]))
+}
+
+fn k_next_fee(c: &mut Ctx, i: &Value) -> Result<Value> {
+    if c.schedule.is_none() {
+        c.schedule = Some(state::parse_schedule(&std::fs::read(c.testdata.join("state-full/schedule-v1-v5.bin"))?)?);
+    }
+    let ents = c.schedule.as_ref().unwrap();
+    let rule = u64f(i, "rule")? as u32;
+    let pid = match u64f(i, "resource")? {
+        1 => 0x711,
+        2 => 0x712,
+        r => bail!("resource {r}"),
+    };
+    let p = verify_all::params_at(ents, rule);
+    let res = p.get(&pid).and_then(|v| verify_all::fee_res(v)).ok_or_else(|| anyhow!("no fee resource {pid:x} at rule {rule}"))?;
+    Ok(match verify_all::next_base_fee(&res, num(i, "price")?, num(i, "used")?, num(i, "elapsed")?) {
+        Some(n) => obj(vec![("next_price", dec(n))]),
+        None => obj(vec![("error", json!(true))]),
+    })
+}
+fn k_tx_fee(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("fee", dec(tx::fee(num(i, "tx_bytes")?, num(i, "computation_ru")?)))]))
+}
+
+fn k_chain_tag(i: &Value) -> Result<Value> {
+    let (n, g) = (h32(i, "network_id")?, h32(i, "genesis_block_root")?);
+    Ok(obj(vec![("activation_id", hex_str(&ids::chain_activation_id(&n, &g))), ("chain_tag", hex_str(&ids::chain_tag(&n, &g)))]))
+}
+fn k_tdh_net(i: &Value) -> Result<Value> {
+    let n = ids::tdh_network_id_of(st(i, "chain_id")?, &h32(i, "genesis")?);
+    let tags = ids::NetworkTags { chain_tag: [0; 8], topic_tag: n[..4].try_into()? };
+    Ok(obj(vec![("network_id", hex_str(&n)), ("identify_tag", hex_str(&n[..4])), ("protocol_version", Value::String(tags.identify_protocol_version()))]))
+}
+fn k_topics(i: &Value) -> Result<Value> {
+    let tags = ids::NetworkTags { chain_tag: hx(i, "chain_tag")?.try_into().map_err(|_| anyhow!("chain tag"))?, topic_tag: hx(i, "tdh_tag")?.try_into().map_err(|_| anyhow!("tdh tag"))? };
+    Ok(obj(vec![
+        ("chain_block", Value::String(tags.chain_topic(ids::ChainTopic::Block))),
+        ("chain_tx", Value::String(tags.chain_topic(ids::ChainTopic::Tx))),
+        ("chain_tdh_attest", Value::String(tags.chain_topic(ids::ChainTopic::TdhAttest))),
+        ("votes", Value::String(tags.general_topic("votes"))),
+    ]))
+}
+fn k_status(i: &Value) -> Result<Value> {
+    let fr = hx(i, "frame")?;
+    let s = status::decode_response(&fr)?;
+    Ok(obj(vec![
+        ("len_prefix", json!(u32::from_be_bytes(fr[..4].try_into()?))),
+        ("version", json!(1)),
+        ("A", json!(s.a)),
+        ("B", hex_str(&s.b)),
+        ("C", json!(s.c)),
+        ("D", hex_str(&s.d)),
+        ("E", json!(s.e)),
+        ("F", json!(s.f)),
+    ]))
+}
+fn k_block_msg(i: &Value) -> Result<Value> {
+    let p = hx(i, "payload")?;
+    let m = blocks::BlockMessage::parse(&p)?;
+    let n_sections = body::parse_body(&m.body)?.sections.len();
+    Ok(obj(vec![
+        ("prefix", hex_str(&p[..8])),
+        ("mid_tag", hex_str(&blocks::BODY_TAG)),
+        ("height", json!(m.header.height)),
+        ("block_root", hex_str(&m.root)),
+        ("body_root_ok", json!(m.body_root_matches()?)),
+        ("n_sections", json!(n_sections)),
+        ("payload_len", json!(p.len())),
+    ]))
+}
+fn k_tx_frame(i: &Value) -> Result<Value> {
+    let txs: Result<Vec<Vec<u8>>> = field(i, "txs")?.as_array().ok_or_else(|| anyhow!("txs"))?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?)).collect();
+    Ok(obj(vec![("payload", hex_str(&frame::encode_list(&txs?)))]))
+}
+
+/// kind -> reason there is no Rust function to call.
+fn not_implemented(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "op.exec_model" => "no Rust op-handler execution model (only wire decode, txId and type strings exist); the vectors are model text compared with spec/data/op-vectors.json",
+        "net.peer_id" => "no PeerId derivation in the default build (libp2p is behind the `live` feature and not called by any library function)",
+        "net.votes_page" => "no Inbound::votes_answer paging function (the follower never serves votes)",
+        "settle.price_slot" => "settle.rs has the table-A prices as loose constants (P_BASE, P_ACCT, ...), no SettleRules price table A/B lookup by offset",
+        "settle.pay_out_entry" => "no pay_out entry-charge function with table A/B and delivery mode (only the P_PAY constant)",
+        "scan.bindings_call" => "010d binding scan exists only inside state prediction (predict_sys::bind_scan, one fixed step per block), not as bs_call(record, applied, budget, lists)",
+        "scan.pace" => "roster scan pace (scan_step accounts per block from budget) is an input of predict_sys::scan_pass, not computed",
+        "replay.cmd" => "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)",
+        k if k.starts_with("release.") => "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
+        _ => return None,
+    })
+}
+
+const PARTIAL: &[(&str, &str)] = &[("tx.op", "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)")];
+
+fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
+    if let Some(why) = not_implemented(kind) {
+        return Outcome::NotImpl(why.to_string());
+    }
+    let mut partial = None;
+    let got = match kind {
+        "block.roots" => k_block_roots(i),
+        "block.results_root" => k_results_root(i),
+        "tx.transfer" => k_transfer(i),
+        "tx.op" => {
+            if e.get("op_check").is_some_and(|x| !x.is_null()) || e.get("sig_list").is_some_and(|x| !x.is_null()) {
+                return Outcome::NotImpl("op validity check / signature-list admission (`op_check`, `sig_list`) has no Rust implementation".into());
+            }
+            partial = Some("sig_list and op_check (null in the vector) not checked".to_string());
+            k_op(i)
+        }
+        "tx.eip712_type" => k_eip712(i),
+        "randao.anchor" => k_anchor(i),
+        "randao.fold" => k_fold(i),
+        "proposer.roster" => k_roster(c, i),
+        "proposer.primary" => k_primary(c, i),
+        "proposer.backup_flag" => k_backup_flag(i),
+        "committee.members" => k_committee(i),
+        "committee.shuffle" => k_shuffle(i),
+        "state.tree_roots" => k_tree_roots(c, i),
+        "state.tree_root" => k_tree(i),
+        "settle.issuance" => k_issuance(i),
+        "settle.split_pool" => k_split_pool(i),
+        "settle.add_entry" => k_add_entry(i),
+        "settle.vest_range" => k_vest(i),
+        "settle.bucket_id" => k_bucket(i),
+        "settle.make_split" => k_make_split(i),
+        "fee.next_base_fee" => k_next_fee(c, i),
+        "fee.tx_fee" => k_tx_fee(i),
+        "net.chain_tag" => k_chain_tag(i),
+        "net.tdh_network_id" => k_tdh_net(i),
+        "net.topics" => k_topics(i),
+        "net.status" => k_status(i),
+        "net.block_msg" => k_block_msg(i),
+        "net.tx_frame" => k_tx_frame(i),
+        other => return Outcome::NotImpl(format!("unknown kind {other}")),
+    };
+    let got = match got {
+        Ok(g) => g,
+        // an error is a legitimate answer only when the vector expects one
+        Err(err) => {
+            if e.get("error") == Some(&Value::Bool(true)) {
+                obj(vec![("error", json!(true))])
+            } else {
+                return Outcome::Fail(format!("error: {err:#}"));
+            }
+        }
+    };
+    // block.roots also requires the computed body root to equal the header's
+    if kind == "block.roots" && got["header_body_root_matches"] != json!(true) {
+        return Outcome::Fail("computed body root differs from the header's body root".into());
+    }
+    // committee.members: contains_voters must all lie inside the committee
+    if kind == "committee.members" {
+        let members: Vec<&str> = got["committee_members"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        let missing = e["contains_voters"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).any(|v| !members.contains(&v))).unwrap_or(false);
+        if missing {
+            return Outcome::Fail("a voter of a real vote is not in the computed committee".into());
+        }
+        let mut e2 = e.clone();
+        e2.as_object_mut().map(|o| o.remove("contains_voters"));
+        return match compare(&got, &e2) {
+            Ok(()) => Outcome::Pass,
+            Err(m) => Outcome::Fail(m),
+        };
+    }
+    let mut e = e.clone();
+    if partial.is_some() {
+        if let Some(o) = e.as_object_mut() {
+            o.remove("sig_list");
+            o.remove("op_check");
+        }
+    }
+    match compare(&got, &e) {
+        Ok(()) => partial.map_or(Outcome::Pass, Outcome::Partial),
+        Err(m) => Outcome::Fail(m),
+    }
+}
+
+fn add(c: &mut Counts, o: &Outcome) {
+    c.total += 1;
+    match o {
+        Outcome::Pass => c.pass += 1,
+        Outcome::Partial(_) => {
+            c.pass += 1;
+            c.partial += 1
+        }
+        Outcome::Fail(_) => c.fail += 1,
+        Outcome::NotImpl(_) => c.not_implemented += 1,
+    }
+}
+
+pub fn run(o: &Opts) -> Result<Report> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&o.vectors)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    let mut ctx = Ctx { testdata: o.testdata.clone(), rosters: BTreeMap::new(), schedule: None };
+    let mut rep = Report { vectors_dir: o.vectors.display().to_string(), totals: Counts::default(), files: vec![], not_implemented_kinds: BTreeMap::new(), partial_kinds: BTreeMap::new() };
+    for f in files {
+        let j: Value = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+        let mut fr = FileReport {
+            file: f.file_name().unwrap().to_string_lossy().into_owned(),
+            area: j["area"].as_str().unwrap_or("").to_string(),
+            counts: Counts::default(),
+            by_kind: BTreeMap::new(),
+            failures: vec![],
+        };
+        for v in j["vectors"].as_array().ok_or_else(|| anyhow!("{}: no vectors", fr.file))? {
+            let kind = v["kind"].as_str().unwrap_or("").to_string();
+            let out = run_kind(&mut ctx, &kind, &v["input"], &v["expected"]);
+            add(&mut fr.counts, &out);
+            add(fr.by_kind.entry(kind.clone()).or_default(), &out);
+            match &out {
+                Outcome::Fail(d) => fr.failures.push(Failure { name: v["name"].as_str().unwrap_or("").to_string(), kind: kind.clone(), detail: d.clone() }),
+                Outcome::NotImpl(why) => {
+                    rep.not_implemented_kinds.entry(kind.clone()).or_insert_with(|| why.clone());
+                }
+                Outcome::Partial(_) => {
+                    if let Some((_, n)) = PARTIAL.iter().find(|p| p.0 == kind) {
+                        rep.partial_kinds.insert(kind.clone(), n.to_string());
+                    }
+                }
+                Outcome::Pass => {}
+            }
+        }
+        for (a, b) in [
+            (&mut rep.totals.total, fr.counts.total),
+            (&mut rep.totals.pass, fr.counts.pass),
+            (&mut rep.totals.partial, fr.counts.partial),
+            (&mut rep.totals.fail, fr.counts.fail),
+            (&mut rep.totals.not_implemented, fr.counts.not_implemented),
+        ] {
+            *a += b;
+        }
+        rep.files.push(fr);
+    }
+    Ok(rep)
+}
+
+impl Report {
+    pub fn print(&self) {
+        println!("{:<18} {:>6} {:>6} {:>6} {:>8}", "file", "total", "pass", "fail", "not-impl");
+        for f in &self.files {
+            let c = &f.counts;
+            println!("{:<18} {:>6} {:>6} {:>6} {:>8}", f.file, c.total, c.pass, c.fail, c.not_implemented);
+            for (k, c) in &f.by_kind {
+                println!("    {:<24} {:>4} pass {:>4} fail {:>4} not-impl{}", k, c.pass, c.fail, c.not_implemented, if c.partial > 0 { format!(" ({} partial)", c.partial) } else { String::new() });
+            }
+            for x in f.failures.iter().take(10) {
+                println!("    FAIL {} [{}]: {}", x.name, x.kind, x.detail);
+            }
+        }
+        let t = &self.totals;
+        println!("\nconformance: {} vectors, {} pass ({} partial), {} fail, {} not implemented", t.total, t.pass, t.partial, t.fail, t.not_implemented);
+        for (k, why) in &self.not_implemented_kinds {
+            println!("  not implemented: {k}: {why}");
+        }
+    }
+}
