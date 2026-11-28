@@ -4,8 +4,8 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 78,
-      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 89%."
+      "pct": 79,
+      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 90%."
     },
     {
       "name": "Full validator",
