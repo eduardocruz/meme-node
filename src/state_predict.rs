@@ -215,6 +215,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
     // set when a vote of that epoch's committee seat with multiplicity > 0 is included.
     let mut bm: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
     let mut credited: Vec<(B32, u64, u64)> = vec![]; // (key, vote epoch, vote slot), in order
+    let mut credited_slot: Vec<(B32, u64)> = vec![]; // (key, vote slot): the t_last renewals of this block
     let mut credits_ok = true;
     if let Some(votes) = b.sections.iter().find(|s| s.0 == 3) {
         for it in &votes.1 {
@@ -256,6 +257,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                         entry[i / 8] |= 1 << (i % 8);
                         if valid && !was {
                             credited.push((*key, e, v.slot));
+                            credited_slot.push((*key, v.slot));
                         }
                     } else {
                         credits_ok = false;
@@ -411,6 +413,27 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     let mut v15 = r15.clone();
                     v15[54..62].copy_from_slice(&ms.to_be_bytes());
                     out.push((k15, Some(v15)));
+                }
+            }
+        }
+    }
+    // V11.2 / LAPSE.md: the 22:00 roster fix (lease pass, lapse queue, 0c16, 0c17) in the first block at or after 22:00 UTC
+    if let Some(ps) = cx.parent_slot {
+        let start = |sl: u64| crate::state::GENESIS_MS + sl * crate::state::SLOT_MS;
+        if let Some((t_ms, day)) = crate::roster_derive::fix_between(start(ps), start(slot)) {
+            if let Some(prev) = rosters.get(&(day as u64 - 1)) {
+                let mut touches: BTreeMap<B32, u64> = BTreeMap::new();
+                for (key, vs) in &credited_slot {
+                    let mut kk = vec![0x0c, 0x13];
+                    kk.extend(key);
+                    if let Some(a) = prior.get(&kk).and_then(|v| v.get(4..36)) {
+                        let e = touches.entry(a.try_into()?).or_default();
+                        *e = (*e).max(start(*vs));
+                    }
+                }
+                let pa = crate::roster_derive::accounts_of_keys(prior, prev);
+                if let Ok(f) = crate::roster_derive::fix_predict(prior, day, t_ms, &pa, &touches) {
+                    out.extend(f.ops);
                 }
             }
         }
