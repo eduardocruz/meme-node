@@ -1,0 +1,542 @@
+//! The `meme-node follow` session: connect over Tor, identify, one Status poll, a BlocksRequest by range, then a
+//! polling loop that pulls new blocks each slot. Every received block is verified (`check::check_block`: header,
+//! body root, BLS proposal signature and RANDAO reveal) before it is stored. Nothing is ever sent except
+//! `chain-status` and `chain-blocks` requests (and the libp2p identify/ping/gossipsub housekeeping).
+use super::net::{self, FollowBehaviourEvent, FollowSwarm};
+use crate::follower::blocks::{BlockMessage, BlocksRequest, BlocksResponse};
+use crate::follower::check::{check_block, sanitize_pubkeys, Pubkeys, Verdict};
+use crate::follower::ids::{ChainTopic, NetworkTags};
+use crate::follower::status::{self, Status};
+use crate::follower::store::{guard_path, hex_short, outside_git, BlockStore, DataDir, Kind, SessionLog};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use libp2p::gossipsub::{self, MessageAcceptance};
+use libp2p::request_response::{self, Message, OutboundRequestId};
+use libp2p::swarm::SwarmEvent;
+use libp2p::{identify, identity, Multiaddr, PeerId};
+use futures::StreamExt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::time::{timeout, Instant};
+
+/// How far a run goes. Each stage includes the earlier ones (docs/FOLLOWER.md section 6 steps 2 to 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Dial, identify, compare the protocol list, stop.
+    Identify,
+    /// Identify plus one `chain-status`.
+    Status,
+    /// Status plus one `chain-blocks` by-range request, stored and verified.
+    Blocks,
+    /// The polling loop.
+    Follow,
+}
+
+impl std::str::FromStr for Stage {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "identify" => Ok(Self::Identify),
+            "status" => Ok(Self::Status),
+            "blocks" => Ok(Self::Blocks),
+            "follow" => Ok(Self::Follow),
+            x => Err(format!("unknown stage {x:?}, expected identify|status|blocks|follow")),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub socks: SocketAddr,
+    pub peers_file: PathBuf,
+    pub data_dir: PathBuf,
+    pub pubkeys: Option<PathBuf>,
+    pub stage: Stage,
+    pub gossip: bool,
+    /// First height of the `blocks` stage and of an empty store (default: a window ending at the peer's head).
+    pub start_height: Option<u64>,
+    /// Blocks per request, 1..=64 (the doc's rate budget for the loop is 16).
+    pub count: u16,
+    /// Seconds between status polls in the follow loop, at least 30 (one mainnet slot).
+    pub poll_secs: u64,
+    /// Stop the follow loop after this many polls (default: until Ctrl-C).
+    pub max_polls: Option<u64>,
+    pub keep_identity: bool,
+    /// Test hook only (not reachable from the CLI): the lowest allowed `poll_secs`. The rule is 30, one mainnet slot.
+    #[doc(hidden)]
+    pub poll_floor_secs: u64,
+    /// Dial attempts over all peers before giving up.
+    pub max_dials: u32,
+    pub tags: NetworkTags,
+}
+
+impl Config {
+    pub fn new(socks: SocketAddr, peers_file: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            socks,
+            peers_file,
+            data_dir,
+            pubkeys: None,
+            stage: Stage::Identify,
+            gossip: false,
+            start_height: None,
+            count: 16,
+            poll_secs: 30,
+            max_polls: None,
+            keep_identity: false,
+            poll_floor_secs: 30,
+            max_dials: 6,
+            tags: NetworkTags::MAINNET,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Summary {
+    pub head: Option<u64>,
+    pub verified: usize,
+    pub unsigned: usize,
+    pub rejected: usize,
+    pub top: Option<u64>,
+    pub polls: u64,
+    pub gossip_msgs: usize,
+}
+
+/// One address per line, `#` comments. Only `/onion3/...[/p2p/<id>]` is accepted; anything else is an error
+/// (the message names the line number, never the content).
+pub fn parse_peers(text: &str) -> Result<Vec<Multiaddr>> {
+    let mut out: Vec<Multiaddr> = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        let l = l.split('#').next().unwrap_or("").trim();
+        if l.is_empty() {
+            continue;
+        }
+        let a: Multiaddr = l.parse().map_err(|_| anyhow!("peers file line {}: not a multiaddr", i + 1))?;
+        ensure!(super::socks::onion_target(&a).is_some(), "peers file line {}: only /onion3/<host>:<port> addresses are dialed (Tor only)", i + 1);
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    ensure!(!out.is_empty(), "the peers file has no address");
+    Ok(out)
+}
+
+/// Check the SOCKS address: loopback only, and not the default Tor ports (9050, 9150), which belong to other Tor clients.
+pub fn check_socks(a: SocketAddr) -> Result<()> {
+    ensure!(a.ip().is_loopback(), "--socks must be a loopback address");
+    ensure!(!matches!(a.port(), 9050 | 9150), "--socks must not be a default Tor port (9050, 9150): start the follower's own Tor on another port");
+    Ok(())
+}
+
+#[derive(Debug)]
+enum Ev {
+    Connected(PeerId),
+    Closed(PeerId),
+    DialFailed(String),
+    Identified { peer: PeerId, agent: String, proto: String, protocols: Vec<String> },
+    Status { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
+    Blocks { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
+    Other,
+}
+
+struct Session {
+    swarm: FollowSwarm,
+    log: SessionLog,
+    store: BlockStore,
+    keys: Pubkeys,
+    cfg: Config,
+    sum: Summary,
+    stop: bool,
+}
+
+const DIAL_WAIT: Duration = Duration::from_secs(150);
+const IDENTIFY_WAIT: Duration = Duration::from_secs(70);
+const REQUEST_WAIT: Duration = Duration::from_secs(75);
+/// Per-peer limits of docs/FOLLOWER.md section 5 (rate budget for P1).
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+const MAX_CATCHUP_REQUESTS: u32 = 64;
+const CATCHUP_PACE: Duration = Duration::from_secs(2);
+const GOSSIP_STORE_CAP: usize = 2000;
+
+fn load_identity(d: &DataDir, keep: bool) -> Result<identity::Keypair> {
+    if !keep {
+        return Ok(identity::Keypair::generate_ed25519());
+    }
+    let p = d.p2p().join("identity.key");
+    if p.exists() {
+        return identity::Keypair::from_protobuf_encoding(&std::fs::read(&p)?).map_err(|e| anyhow!("identity.key: {e}"));
+    }
+    let k = identity::Keypair::generate_ed25519();
+    std::fs::write(&p, k.to_protobuf_encoding().map_err(|e| anyhow!("{e}"))?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(k)
+}
+
+pub async fn run(cfg: Config) -> Result<Summary> {
+    ensure!((1..=64).contains(&cfg.count), "--count must be 1..=64");
+    ensure!(cfg.poll_secs >= cfg.poll_floor_secs, "--poll-secs must be at least {} (one slot)", cfg.poll_floor_secs);
+    check_socks(cfg.socks)?;
+    for p in [&cfg.peers_file, &cfg.data_dir].into_iter().chain(cfg.pubkeys.as_ref()) {
+        guard_path(p)?;
+    }
+    outside_git(&cfg.peers_file)?;
+    let peers = parse_peers(&std::fs::read_to_string(&cfg.peers_file).context("reading the peers file")?)?;
+    let dir = DataDir::open(&cfg.data_dir)?;
+    let mut log = SessionLog::open(&dir, "follow")?;
+    let keys = match &cfg.pubkeys {
+        Some(p) => {
+            let all = crate::data::load_pubkeys(p)?;
+            let n = all.len();
+            let ok = sanitize_pubkeys(all);
+            log.line(&format!("pubkeys: {} usable of {n}", ok.len()));
+            ok
+        }
+        None => {
+            log.line("pubkeys: none given, blocks can only be stored as unsigned");
+            Pubkeys::new()
+        }
+    };
+    let store = BlockStore::open(&dir)?;
+    log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
+    let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags)?;
+    let mut s = Session { swarm, log, store, keys, cfg, sum: Summary::default(), stop: false };
+    if s.cfg.gossip {
+        for t in ChainTopic::ALL {
+            net::subscribe(&mut s.swarm, &s.cfg.tags, t)?;
+        }
+        s.log.line("gossip: subscribed to the 3 chain topics, every message is reported Ignore");
+    }
+    s.log.line(&format!("stage {:?}, {} peer addresses, socks on loopback", s.cfg.stage, peers.len()));
+
+    let mut failures = 0u32;
+    for dialed in 0..s.cfg.max_dials {
+        if s.stop {
+            break;
+        }
+        let addr = peers[dialed as usize % peers.len()].clone();
+        s.log.line(&format!("dial attempt {} of {}", dialed + 1, s.cfg.max_dials));
+        match s.on_peer(addr).await {
+            Ok(()) => break,
+            Err(e) => {
+                failures += 1;
+                s.log.line(&format!("peer session ended: {e:#}"));
+                let back = Duration::from_secs((5u64 << failures.min(6)).min(300));
+                s.log.line(&format!("backoff {} s", back.as_secs()));
+                tokio::time::sleep(back).await;
+            }
+        }
+    }
+    s.sum.top = s.store.top().map(|t| t.0);
+    s.log.line(&format!("done: {:?}", s.sum));
+    Ok(s.sum)
+}
+
+fn topic_suffix(t: &str) -> &str {
+    t.rsplit('/').next().unwrap_or(t)
+}
+
+impl Session {
+    /// Next event, translated. Gossip events are handled (and answered with Ignore) right here.
+    async fn next_ev(&mut self) -> Ev {
+        let ev = self.swarm.select_next_some().await;
+        match ev {
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => Ev::Connected(peer_id),
+            SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => Ev::Closed(peer_id),
+            SwarmEvent::OutgoingConnectionError { error, .. } => Ev::DialFailed(format!("{error}")),
+            SwarmEvent::Behaviour(b) => match b {
+                FollowBehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. }) => Ev::Identified {
+                    peer: peer_id,
+                    agent: info.agent_version,
+                    proto: info.protocol_version,
+                    protocols: info.protocols.iter().map(|p| p.to_string()).collect(),
+                },
+                FollowBehaviourEvent::Status(request_response::Event::Message { message: Message::Response { request_id, response }, .. }) => {
+                    Ev::Status { id: request_id, resp: Ok(response) }
+                }
+                FollowBehaviourEvent::Status(request_response::Event::OutboundFailure { request_id, error, .. }) => {
+                    Ev::Status { id: request_id, resp: Err(error.to_string()) }
+                }
+                FollowBehaviourEvent::Blocks(request_response::Event::Message { message: Message::Response { request_id, response }, .. }) => {
+                    Ev::Blocks { id: request_id, resp: Ok(response) }
+                }
+                FollowBehaviourEvent::Blocks(request_response::Event::OutboundFailure { request_id, error, .. }) => {
+                    Ev::Blocks { id: request_id, resp: Err(error.to_string()) }
+                }
+                FollowBehaviourEvent::Gossip(g) => {
+                    self.on_gossip(g);
+                    Ev::Other
+                }
+                _ => Ev::Other,
+            },
+            _ => Ev::Other,
+        }
+    }
+
+    fn on_gossip(&mut self, ev: gossipsub::Event) {
+        match ev {
+            gossipsub::Event::Message { propagation_source, message_id, message } => {
+                let topic = message.topic.as_str().to_string();
+                let short = topic_suffix(&topic).to_string();
+                let verdict = if short == ChainTopic::Block.name() {
+                    match BlockMessage::parse(&message.data) {
+                        Ok(m) => format!("h{} {:?}", m.header.height, check_block(&m, &self.keys)),
+                        Err(_) => "unparsable".to_string(),
+                    }
+                } else {
+                    "-".to_string()
+                };
+                self.sum.gossip_msgs += 1;
+                self.log.line(&format!("gossip topic={short} len={} id={} check={verdict} verdict=ignore", message.data.len(), hex::encode(message_id.0.as_slice())));
+                if self.sum.gossip_msgs <= GOSSIP_STORE_CAP {
+                    let _ = self.store.put_gossip(&short, &message_id.0, &message.data);
+                }
+                // The only validation result this program ever reports: Ignore (never Accept, so nothing is forwarded).
+                if let Some(g) = self.swarm.behaviour_mut().gossip.as_mut() {
+                    g.report_message_validation_result(&message_id, &propagation_source, MessageAcceptance::Ignore);
+                }
+            }
+            gossipsub::Event::Subscribed { topic, .. } => self.log.line(&format!("gossip: a peer subscribed to {}", topic_suffix(topic.as_str()))),
+            gossipsub::Event::Unsubscribed { topic, .. } => self.log.line(&format!("gossip: a peer unsubscribed from {}", topic_suffix(topic.as_str()))),
+            _ => {}
+        }
+    }
+
+    /// Pump events until `f` returns a value. Fails on timeout or when `peer` disconnects.
+    async fn wait<T>(&mut self, peer: Option<PeerId>, dur: Duration, what: &str, mut f: impl FnMut(&Ev) -> Option<T>) -> Result<T> {
+        let deadline = Instant::now() + dur;
+        loop {
+            let ev = timeout(deadline.saturating_duration_since(Instant::now()), self.next_ev()).await.map_err(|_| anyhow!("timed out waiting for {what}"))?;
+            if let Some(t) = f(&ev) {
+                return Ok(t);
+            }
+            match ev {
+                Ev::Closed(p) if Some(p) == peer => bail!("connection closed while waiting for {what}"),
+                Ev::DialFailed(e) if peer.is_none() => bail!("dial failed: {e}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Keep the connection (and gossip) alive for `dur`; ends early on Ctrl-C or when the peer goes away.
+    async fn idle(&mut self, peer: PeerId, dur: Duration) -> Result<()> {
+        let deadline = Instant::now() + dur;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => { self.stop = true; self.log.line("interrupted"); return Ok(()); }
+                r = timeout(left, self.next_ev()) => match r {
+                    Err(_) => return Ok(()),
+                    Ok(Ev::Closed(p)) if p == peer => bail!("peer closed the connection"),
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+
+    async fn on_peer(&mut self, addr: Multiaddr) -> Result<()> {
+        net::dial(&mut self.swarm, addr)?;
+        let peer = self.wait(None, DIAL_WAIT, "the connection", |e| if let Ev::Connected(p) = e { Some(*p) } else { None }).await?;
+        self.log.line("connected (Noise + yamux over Tor)");
+        let (agent, proto, protocols) = self
+            .wait(Some(peer), IDENTIFY_WAIT, "identify", |e| match e {
+                Ev::Identified { peer: p, agent, proto, protocols } if *p == peer => Some((agent.clone(), proto.clone(), protocols.clone())),
+                _ => None,
+            })
+            .await?;
+        let expected = self.cfg.tags.expected_identify_protocols();
+        let missing: Vec<&str> = expected.iter().filter(|e| !protocols.contains(e)).map(|e| e.rsplit('/').next().unwrap_or("?")).collect();
+        self.log.line(&format!(
+            "identify: agent={agent} protocol_version={proto} protocols={} expected_found={}/{} missing={missing:?}",
+            protocols.len(),
+            expected.len() - missing.len(),
+            expected.len()
+        ));
+        for p in &protocols {
+            self.log.line(&format!("identify protocol {p}"));
+        }
+        if proto != self.cfg.tags.identify_protocol_version() {
+            bail!("identify protocol_version differs from ours; stopping (docs/FOLLOWER.md section 6 step 3)");
+        }
+        if self.cfg.stage == Stage::Identify {
+            if !missing.is_empty() {
+                self.log.line("identify list differs from the 12 expected ids: stop and report");
+            }
+            return Ok(());
+        }
+        ensure!(missing.is_empty() || !missing.iter().any(|m| matches!(*m, "chain-status" | "chain-blocks")), "peer lacks chain-status or chain-blocks");
+
+        let st = self.poll_status(peer).await?;
+        self.sum.head = Some(st.head_slot());
+        if self.cfg.stage == Stage::Status {
+            return Ok(());
+        }
+        if self.cfg.stage == Stage::Blocks {
+            let start = self.cfg.start_height.unwrap_or_else(|| st.head_slot().saturating_sub(self.cfg.count as u64 - 1).max(1));
+            let n = self.fetch(peer, start).await?;
+            self.log.line(&format!("blocks stage: {n} blocks stored"));
+            return Ok(());
+        }
+        self.follow(peer, st).await
+    }
+
+    async fn poll_status(&mut self, peer: PeerId) -> Result<Status> {
+        let id = net::send_status(&mut self.swarm, &peer)?;
+        let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-status", |e| if let Ev::Status { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
+        let raw = resp.map_err(|e| anyhow!("chain-status failed: {e}"))?;
+        let _ = self.store.put_raw("status", &raw);
+        let st = status::decode_response(&raw)?;
+        // Head slot and head root are public chain data.
+        self.log.line(&format!("status: head slot {} head root {}", st.head_slot(), hex_short(st.head_root())));
+        Ok(st)
+    }
+
+    /// One by-range request from `start`, then verify and store. Returns the number of blocks stored.
+    async fn fetch(&mut self, peer: PeerId, start: u64) -> Result<usize> {
+        let req = BlocksRequest::ByRange { start, count: self.cfg.count };
+        let id = net::send_blocks(&mut self.swarm, &peer, &req)?;
+        let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
+        let raw = resp.map_err(|e| anyhow!("chain-blocks failed: {e}"))?;
+        self.store.put_raw(&format!("blocks-{start}-{}", self.cfg.count), &raw)?;
+        self.ingest(&raw, start)
+    }
+
+    /// Decode a `chain-blocks` answer, check linkage and every block, store what passes.
+    fn ingest(&mut self, raw: &[u8], start: u64) -> Result<usize> {
+        let items = BlocksResponse::decode_frame(raw)?;
+        ensure!(items.0.len() <= self.cfg.count as usize, "peer returned {} blocks for a request of {}", items.0.len(), self.cfg.count);
+        let blocks = items.parse_linked()?;
+        if blocks.is_empty() {
+            self.log.line(&format!("blocks: empty answer for start {start}"));
+            return Ok(0);
+        }
+        ensure!(blocks.windows(2).all(|w| w[1].header.height == w[0].header.height + 1), "heights in the answer are not consecutive");
+        let first = &blocks[0];
+        ensure!(first.header.height >= start, "answer starts at {} below the requested {start}", first.header.height);
+        if let Some((th, troot)) = self.store.top() {
+            if start == th + 1 {
+                ensure!(first.header.height == start && first.header.parent == troot, "answer does not continue our stored chain at height {start}");
+            }
+        } else {
+            self.log.line("blocks: store was empty, the first block is not anchored to an earlier one");
+        }
+        let mut stored = 0;
+        for (m, raw) in blocks.iter().zip(&items.0) {
+            let v = check_block(m, &self.keys);
+            match &v {
+                Verdict::Bad(why) => {
+                    self.sum.rejected += 1;
+                    self.log.line(&format!("block {} REJECTED: {why}; later blocks of this answer are dropped", m.header.height));
+                    break;
+                }
+                Verdict::NoKey => self.sum.unsigned += 1,
+                Verdict::Verified => self.sum.verified += 1,
+            }
+            self.store.put(m, raw, &v)?;
+            stored += 1;
+            self.log.line(&format!("block {} slot {} root {} {v:?}", m.header.height, m.header.slot, hex_short(&m.root)));
+        }
+        Ok(stored)
+    }
+
+    async fn follow(&mut self, peer: PeerId, mut st: Status) -> Result<()> {
+        let mut fails = 0u32;
+        loop {
+            self.sum.polls += 1;
+            // Catch up: one request in flight, `count` blocks each, paced.
+            for _ in 0..MAX_CATCHUP_REQUESTS {
+                let top = self.store.top().map(|t| t.0);
+                let behind = top.is_none_or(|t| st.head_slot() > t);
+                if !behind {
+                    break;
+                }
+                let start = match top {
+                    Some(t) => t + 1,
+                    None => self.cfg.start_height.unwrap_or_else(|| st.head_slot().saturating_sub(self.cfg.count as u64 - 1).max(1)),
+                };
+                match self.fetch(peer, start).await {
+                    Ok(0) => break, // nothing new (or a rejected block): wait for the next poll
+                    Ok(_) => fails = 0,
+                    Err(e) => {
+                        fails += 1;
+                        self.log.line(&format!("blocks request failed ({fails} of {MAX_CONSECUTIVE_FAILURES}): {e:#}"));
+                        if fails >= MAX_CONSECUTIVE_FAILURES {
+                            bail!("three consecutive failures, dropping the connection");
+                        }
+                        break;
+                    }
+                }
+                self.idle(peer, CATCHUP_PACE).await?;
+                if self.stop {
+                    return Ok(());
+                }
+            }
+            if self.stop || self.cfg.max_polls.is_some_and(|m| self.sum.polls >= m) {
+                return Ok(());
+            }
+            self.idle(peer, Duration::from_secs(self.cfg.poll_secs)).await?;
+            if self.stop {
+                return Ok(());
+            }
+            match self.poll_status(peer).await {
+                Ok(s) => {
+                    st = s;
+                    self.sum.head = Some(st.head_slot());
+                    fails = 0;
+                }
+                Err(e) => {
+                    fails += 1;
+                    self.log.line(&format!("status poll failed ({fails} of {MAX_CONSECUTIVE_FAILURES}): {e:#}"));
+                    if fails >= MAX_CONSECUTIVE_FAILURES {
+                        bail!("three consecutive failures, dropping the connection");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read a path argument and refuse forbidden ones (used by the CLI before `run`).
+pub fn ensure_allowed(p: &Path) -> Result<()> {
+    guard_path(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peers_file_rules() {
+        let a = "a".repeat(56);
+        let ok = parse_peers(&format!("# comment\n\n/onion3/{a}:6529\n/onion3/{a}:6529 # again\n")).unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(parse_peers("/ip4/127.0.0.1/tcp/4001").is_err());
+        assert!(parse_peers("/dns4/example.org/tcp/4001").is_err());
+        assert!(parse_peers("nonsense").is_err());
+        assert!(parse_peers("# nothing").is_err());
+        // The error never echoes the line.
+        let e = parse_peers("/ip4/203.0.113.9/tcp/4001").unwrap_err().to_string();
+        assert!(!e.contains("203.0.113.9"));
+    }
+
+    #[test]
+    fn socks_rules() {
+        assert!(check_socks("127.0.0.1:9250".parse().unwrap()).is_ok());
+        assert!(check_socks("127.0.0.1:9050".parse().unwrap()).is_err());
+        assert!(check_socks("127.0.0.1:9150".parse().unwrap()).is_err());
+        assert!(check_socks("10.0.0.2:9250".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn stage_order() {
+        assert!(Stage::Identify < Stage::Status && Stage::Status < Stage::Blocks && Stage::Blocks < Stage::Follow);
+        assert_eq!("follow".parse::<Stage>().unwrap(), Stage::Follow);
+        assert!("x".parse::<Stage>().is_err());
+    }
+}
