@@ -1,0 +1,2354 @@
+{
+ "area": "proposer",
+ "doc": "PROPOSER.md, proposer.py",
+ "regenerate": "python3 conformance/gen_vectors.py",
+ "source_tools": [
+  "proposer.py",
+  "tools/verify_proposer.py",
+  "tools/proposer_replay.py"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data / node API / captured packets, independent of the reference code",
+  "golden": "expected value is the reference code output, pinned; the code path is verified by the replay named in `doc`",
+  "model": "expected value is spec-derived [BIN]; never observed on chain"
+ },
+ "count": 106,
+ "vectors": [
+  {
+   "name": "roster day 20769 (key_id, weight), sorted by key_id",
+   "kind": "proposer.roster",
+   "evidence": "data",
+   "input": {
+    "id": "roster-2d5495-day20769",
+    "entries": [
+     [
+      "009751e314d95b57e5e6fd6a2071e00266c41e9b711592cf5aae3754798f61ea",
+      16
+     ],
+     [
+      "01a9357137f469bc0e9ffeb4546c4d64dc48ab75b378cfb31954fae431a0d3bb",
+      3
+     ],
+     [
+      "0384976502c989805a5a6bb7c6aa3ebebcea192a8d6e3723edafe5650308a52c",
+      504785
+     ],
+     [
+      "041158613c4d21f72d17b204be646ee75b0569b049522add9f62329b5bc6c7a7",
+      2575156
+     ],
+     [
+      "047cadf3b9560af42191ae5d9a23ea761aac43b3440cbf154e93d7b2bda345ef",
+      97197
+     ],
+     [
+      "052e2b0bfebe0d38a4f91bab8e7aed836905ccdb827d16336ef79042a8e08d86",
+      268
+     ],
+     [
+      "05402d58ec6e3dea3b014ef53afed9db17f81181905a963aafec6cfda0287c7e",
+      1384
+     ],
+     [
+      "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381",
+      31803806
+     ],
+     [
+      "0656c87f5ac0b76f0a9a813b144e040e3986cd6c824fe56af39fb91b2730e004",
+      7548609
+     ],
+     [
+      "06a0bdb43d979071ec9b5f63f69a28030e0352a4734848aaea75152984580a41",
+      2375
+     ],
+     [
+      "0713a5dbc49d8b4945e33a06910f11a8101efdd7c1336d31c6126751c7b21ab8",
+      1016782
+     ],
+     [
+      "0757231954c2e78f43bc506f50cbac501b629daaf98154ce63b1a6d5c60cefd7",
+      3038
+     ],
+     [
+      "09b07d360c276e0bb66517482fa8b39842551b1da7bd464a6b95b4c492adca47",
+      54668
+     ],
+     [
+      "0a3099f78bf0fda320b98cc23a9cb6500c31d528c181b2b941561a5617c163df",
+      945269
+     ],
+     [
+      "0a7f8cf65974910a27e6eed7db31bf2ed16c6acff1d3df59c07b92fa4433beee",
+      12
+     ],
+     [
+      "0b0ffb8b80da18f5f1752b2a6fc0d500ff1ac9cb12326e0e476ad47356c041d7",
+      1395254
+     ],
+     [
+      "0b2edc4ba4509430d9ada7e289fb2cf6003b07b28f474f6055dddbba1d763373",
+      1438
+     ],
+     [
+      "0e5cc69ce58f850c9d22219068e332f300f4cbd5800950fb28125b90a71d9967",
+      3109211
+     ],
+     [
+      "0e743739da6c8ab92055ef6dc61998a63272e522a32c5e20ada46c28088cacb6",
+      29
+     ],
+     [
+      "0f9d4db548622a3addee99d474988aaa47daa8df422324711caee1e3514ad37a",
+      1004732
+     ],
+     [
+      "10a57937222d1a90eb0a69e1dbe8040b6df62e702fe53c4acb0cd77f97d1ace3",
+      174075
+     ],
+     [
+      "10ddfd443932309c74a3d17f4333064099134c492da5e7dc8acfaf80737ee9a5",
+      361
+     ],
+     [
+      "127ded82496cae59c4fbf24e54ff94062cce24603bbd609a6b0399a8e26ec7f9",
+      28378
+     ],
+     [
+      "14741496c654659c8ebcaf52e2848d99d1865c97c4e3a7e782cfe0d41d693059",
+      61
+     ],
+     [
+      "163dd789d1e9cb066c2bdb02108c44e8165dcf749693d9777aeaff7ac9de7a02",
+      8287
+     ],
+     [
+      "18f522b942509db20cdbb73b65165f0009058c56357ff3efbc501cc565f3d4be",
+      141164
+     ],
+     [
+      "19851332eace254f05c369827cd2a0495c3985499f367856b8bcbb3e8e88ef17",
+      1989447
+     ],
+     [
+      "1a0361c184d61ac8f42348877afb39e5d537676b9bce8e49cd7fa64faa72152a",
+      451486
+     ],
+     [
+      "1a56f33abace34fafe9a46acb1c289cdff1e4a2ce7d5ce51a17e7da13bfed828",
+      1854600
+     ],
+     [
+      "1b07de0ac3f63ea1655c9ebb93b54c7b7ac4e7573cf917a16696063ab598334b",
+      4353
+     ],
+     [
+      "1b83512767d2ab07fd937195b9144152b00050ab3619622792d87c2ff1517f07",
+      7803025
+     ],
+     [
+      "1ba960bb02f9388e29a9dbb99411e43d82f7b33e3189cbf119459e49cd8e2412",
+      1660149
+     ],
+     [
+      "1cf9a0aff494d69a616978f0320f71c0888ad2f6a999c8024ce636cd2a5f55b4",
+      5224751
+     ],
+     [
+      "1e1f877eae038f7257a3ed736813592650737704ee9491ca77fc5d8e3fc13551",
+      235209
+     ],
+     [
+      "1e5c4c4a09416779fe7f1d9ba3146a536a37a6631757754cc6ace8f6fc46d6e8",
+      577507
+     ],
+     [
+      "1e7ef83e99a2e0fa3fff3395f8050c7702cdb49b14c8be162cf8ce3c27541d38",
+      77625
+     ],
+     [
+      "1f89247ae22cbb31ab9132df7f3cfbf77292f278ff3cbe82516ca81693c3c244",
+      8160
+     ],
+     [
+      "1fda60568928a070e3935f9b3c92bd22a05ca3c3d0aec44e771041a9fe530b99",
+      3357540
+     ],
+     [
+      "21241d370132f8502b980a09f423c8dfc3be8ebfd01797937ce72af1632272d8",
+      623612
+     ],
+     [
+      "215c170cd1e2b0417efe4b92f18b0cb27a3bcc2b145e08f946deb0d139d3e9ed",
+      1576
+     ],
+     [
+      "216ea40063071f66c020e1f6b2d5d04e96b864ee7ea638c9d1dc6b6c13c1cef6",
+      2104945
+     ],
+     [
+      "21e46d973f13ca7dcf35f2131927215d58298ad61e60498d6e325db26f8c28b8",
+      46434
+     ],
+     [
+      "2234587625f367ab0e8b22c8abc30cefc7f673b18b38a04564d2d32c1ad34e87",
+      907558
+     ],
+     [
+      "22c80c87ff961f882a5b393ceb89e7864bad53a6ba7657722c1676adbf3746aa",
+      239019
+     ],
+     [
+      "23d6b3eb56c89a85281e883057412edfdd8025007e71a9050316c6bbfe3a359c",
+      5962306
+     ],
+     [
+      "2597f496255772d8844b9d106ec13d7e9f9d1da6c9d1f973676ed6bd2e7cba7e",
+      16
+     ],
+     [
+      "25afb384d464a841320b0d8366c5367533e5b10d4b73aef44f00d95729c9449b",
+      965509
+     ],
+     [
+      "26b6225fd3cafa7e8b63647c50eb0505b119ddd516cee7bd85605d1cc859c1c0",
+      62579
+     ],
+     [
+      "2700eb5746f401922cd7f19738ec6330ef436ac15335974e9bdee99027bd7501",
+      22047582
+     ],
+     [
+      "270c6d4ba35b0dc2ec036943625d78693f3cf79481eb0a0509ebb22248ffd1f5",
+      20003
+     ],
+     [
+      "28ba323b527df83681e3b77c67ebb12eb03039e2710053830304cdd5dcb66273",
+      2068933
+     ],
+     [
+      "29cfe3a83cfccf9334ba23a2ea6420b74ee427c46b27b25f7f6e8fbe34f99bb8",
+      1729
+     ],
+     [
+      "2af9cfc529ebfb408d1f7338cc890a803c01dbfae19e8b4682ef688fe468ed66",
+      449093
+     ],
+     [
+      "2e84641db4c62679ea500887edef8bca3b07c464e40ab93435c8c9feae8ccc26",
+      7620
+     ],
+     [
+      "2ec5f6fa3eeebce1a9cd22df9a6d80c56b721a8db8477093486a0bae332dc31d",
+      2819301
+     ],
+     [
+      "30c003a7892433b9f4bed5c11e14ee50ca34bb41092730f38617d65eb7369939",
+      702300
+     ],
+     [
+      "30dd282a77c83da33077dfb118f4fbc7552219055e5b7420ebc8bb942fd82ee7",
+      412907
+     ],
+     [
+      "32291a4b9b9de9b918db4afcb1777cbe4c6f1faecca5d19abb8781c57ee1baee",
+      68580
+     ],
+     [
+      "326feeb08ed04931f535ce6672692e14a8560a4ee2e23bd2d3a20e7b35427cf7",
+      3043890
+     ],
+     [
+      "34c6e5fbe06fa1a9deb6e6c6ada8b119531b9215533947345ad9e09a8eb839e7",
+      75466
+     ],
+     [
+      "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb",
+      17638065
+     ],
+     [
+      "35a45692abe16e3eeb7d6777d9928a82eb4fa64627c33c472dedafde60de6a9e",
+      12566
+     ],
+     [
+      "37d8973aa596f65e6c96e7b1179aad5dc5d7e871b6f20a04f6b112a19392e2b5",
+      11846
+     ],
+     [
+      "384abb08aeaad40c545aa212eabb824a77533704fed537e2d4e57049c31e5475",
+      1523911
+     ],
+     [
+      "38bc5cbdbb8e4520fed11dcd9bd6d236af7c0cbbbfc96cebfe8d636474ad2dec",
+      77622
+     ],
+     [
+      "3c31983f96e4a0b907bf2adbf62ad06c11c3a4faef09275c4bfbccc48addd755",
+      2623508
+     ],
+     [
+      "3cb9843ab1841c36d1915ed640eb5b6150e7ce9a474351345789608422aaeacb",
+      937456
+     ],
+     [
+      "3d4ca6124a5401d3b82c30436dbfd8a2881164952b2d1cdd2457653ce594e911",
+      738595
+     ],
+     [
+      "3f465f15f5a9c37d91c899591bb6e7ac6d6fc51382ecd6df2c2df244c777bc59",
+      1780850
+     ],
+     [
+      "41566a694346df4dda8c635b87d51a4a1bc40ea19c20db5b975ec38e77194a57",
+      54287
+     ],
+     [
+      "444091658c3ec1edc4fe000892bead0d1670c496f11a2c0b712939ae37714d1d",
+      46433
+     ],
+     [
+      "444a8aa09aa21b2b49c0094f8bb5e5f764eca03dc4d704c319ef17d61c0c6cdb",
+      6597
+     ],
+     [
+      "45624e6c5e892caa548c2037cdb1a38bc1e9d6a7093a5a6b26fe2fd10b0f1de9",
+      1293784
+     ],
+     [
+      "4782bf6caab2913fd7ae59d3662a4e4637355b1138641e4701b0b91028248983",
+      1953574
+     ],
+     [
+      "47b25b54136a5821523e2b053eec8765c022a91baa17eb7061262291d8898d73",
+      555439
+     ],
+     [
+      "485631634db14edc02639739f0924065dc55910cf586e81b184eeda775e7ac98",
+      1144613
+     ],
+     [
+      "48e6a597ddf2218502e7a7d4a5f777176d9ea256dba7290485e23d2b4e0218fb",
+      1184246
+     ],
+     [
+      "4c78cd7d62c838d381f5c1d89154cdac256d9927c57ed98b373db13b818f5b48",
+      203136
+     ],
+     [
+      "4cf0229df35f14c6247a46611d8cc81d50b29b10b23bee35d854983f3dd009fa",
+      96941
+     ],
+     [
+      "4eac92b1e9fa8c82dd01b4160fc98f721ba72a2a83344bfe0709a975a4e5bd6f",
+      829170
+     ],
+     [
+      "4f3636d325d6c90c8c13c8b3b1a52b2c1cf005af04e2e43af03d34da66f89645",
+      2732638
+     ],
+     [
+      "4fb76c8ab96b79795bd8f3d7c96ddb37f3e549c126c67b1025d1024126efb9f8",
+      8822938
+     ],
+     [
+      "50fbdbb3d4ad7c3bb9decc6a2e9cae2cb46bbfa4e2a7211d93b69fc161e75f51",
+      115379
+     ],
+     [
+      "519d770abf67adbfb6195929667a80f2913ef043000bb0a7b54729d5e522eee7",
+      1665348
+     ],
+     [
+      "5349dea54fbef0c44a1d669830ae1a5a906fcf824f91ed0e585ca2e851df9d8b",
+      114599
+     ],
+     [
+      "541d81ea899e9d3e174aec8846d957ac1eedb69e5a30ad2a6236521eed8f7622",
+      12547921
+     ],
+     [
+      "550a5915cdde9ebeb74dbeb67b1b956601857f0f341928f7957d732351f121ed",
+      557035
+     ],
+     [
+      "593e727ba4c5030b161249baca300a969a995f11471a9734fd6d1a9214eaa0a1",
+      16
+     ],
+     [
+      "59b970728f22ad8fdd9758c39c473ed18e754a79b4dae40c6cc3d698b3216219",
+      7388195
+     ],
+     [
+      "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3",
+      8080435
+     ],
+     [
+      "5ee1352099bf147e6528fb5d8d195cec321f59a11f3490a12656cb7419686f2d",
+      2906862
+     ],
+     [
+      "5ff1b91ba1797501c1f4d61cc777a3ad5d3b4977acf32c4161d6523f6b78830d",
+      51596
+     ],
+     [
+      "60b205678970025cc8bf48c0bdbb680ada3c3ec0c4c08867a235325b770b1c77",
+      152329
+     ],
+     [
+      "60fbea65b726357ef78179d58e1397bff17c607184c8490205a802189a75c349",
+      212970
+     ],
+     [
+      "615e64bafcec2c0aca807d521b0499afe937162bd226bff7059be33bb8556988",
+      12
+     ],
+     [
+      "645b97fca7068eed9cb114551642d8f35b63880cb934d4543b39a4ee89ea622e",
+      174075
+     ],
+     [
+      "6558adfbe38b10894dc597afca4d76a127ddc9d3612cd607ea7f2d7e0dd07944",
+      8856072
+     ],
+     [
+      "6592d77decf0e2e5bd9df953a5d4318fc108dbd229cf733cf6be95fecc346835",
+      48876
+     ],
+     [
+      "65ac618ed022ca4e4386b88bffe8a90eb206392fbf1c5238f735cf7d51708e47",
+      12111
+     ],
+     [
+      "664a0a7c03df13fdecd6a35fba0988e0c82f604da6d4b2b61e27d10ef7140230",
+      868658
+     ],
+     [
+      "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35",
+      12884923
+     ],
+     [
+      "66e837758d1c51b4925f7d3e5eb5abea420d8006bf2e407b2b4214e1ed6d61df",
+      1007012
+     ],
+     [
+      "6ec686e79a24e59feecff4a229a8ba4343fbc86f1e6192c026d1125b433918fb",
+      12295
+     ],
+     [
+      "6eec5cb80f86ad371b9bd5a468453608c0a32f01fe12decf49ae527edf53814f",
+      252094
+     ],
+     [
+      "6f30d572411ac64eae7673d0875d25f9e7266469384359594129619c2e7bc92f",
+      1034099
+     ],
+     [
+      "6f749d6c4ec139700161574b6e20a8584ab25c87b825c1cdd881bcab8d70d11c",
+      14210604
+     ],
+     [
+      "7049575c7526b4ab5f27ccd0f7a08565bc0e08dc175ecbb17b016ad37f7ff1ac",
+      92364
+     ],
+     [
+      "710455c50eb6e28949cf56788e8506a0564047d9878b54157d26fe76cfcbdce3",
+      333516
+     ],
+     [
+      "71c5016ee814f89624c6e76dc579251b1db01e7ad45e6d772f260b148e3cc650",
+      1903754
+     ],
+     [
+      "742d0255d70f7d17d90b08afc3d63b878f3145f1aafa85a15863f352873e745d",
+      11819171
+     ],
+     [
+      "74cf443d1244c1c24ff4bc8d8efc1f9fa77c0407f446466959d793cfd4879190",
+      1054234
+     ],
+     [
+      "74df37d40408b9f05d16600c17deefb6c673ce837b7b11e61c50e51b6c395b67",
+      202181
+     ],
+     [
+      "76144502421baafb535f82fbe4864889beba7b693fe3580244b60ed71ca3627e",
+      202820
+     ],
+     [
+      "77e95c067aeca6e2358b7d5b545d393e267f63d10e256a274cdf127a6468ac70",
+      9
+     ],
+     [
+      "784e2afd2e0094be1946115e99003ff96c9bfc71e7847a30ea03c4491d389e4f",
+      256267
+     ],
+     [
+      "78b0c2cb84b5133a72f66ca4ce31b629143a40ffcd8ff720b9dd26cfe916f247",
+      12441
+     ],
+     [
+      "7a04d3f8fc14b10f818c49fa534763456ec70fab7f93bfca7b16705d54322423",
+      193092
+     ],
+     [
+      "7a09ba8fedab00612beec08d422ed00844c4c717b86ee4289b682ea54b9886bd",
+      469210
+     ],
+     [
+      "7db669839895695270e8d239888b55b00aee68ac098b310f6aa5c9d3f89182ea",
+      1243
+     ],
+     [
+      "7f0850a1a3606fb8ffbb25110a7a152c4b419250c44b1aa81423610137fca82f",
+      813
+     ],
+     [
+      "807f7747b5cc79e33deb7ef4030c9ac753cb0fc3305af0ada98b315ff76f82aa",
+      179494
+     ],
+     [
+      "84d7d44c55209bb89ab9635d2a5134978ab980db0ba426ffe1ffc757049108f9",
+      87470
+     ],
+     [
+      "8585abb58a83ba084f82949b821356b4b86db4048ca1185bd999e11cfe045b5c",
+      43673
+     ],
+     [
+      "86b442975ddb4ae05e92fb7726bb7a0f061b7593688d302fef7ab08828176892",
+      137564
+     ],
+     [
+      "87b969a66999153993b7b7cc265f0348906abd3865a5031e0de346068f5ec622",
+      19176652
+     ],
+     [
+      "88cdcc6fa008bcdb38a367b850414f80cacee46bce1494d63d3501ac72e04e5e",
+      10575613
+     ],
+     [
+      "8b02167443b2167a962b0bffad74ff51bb1cad8c2b3857bacad46f633a9984f5",
+      526244
+     ],
+     [
+      "909c6750676fc90a8fc98dcedb92a83c8b0986b20747b6fe3f0867f90f4895c7",
+      1027908
+     ],
+     [
+      "90d865907734c15bc3e0c975069e7395ffb08bc7aa6f4daa3e11cfeec5284fa6",
+      88971
+     ],
+     [
+      "9109effe9cebac3bb25ecdf5982cad1ddf23882b4bfd4bea0145cdc231903c78",
+      25
+     ],
+     [
+      "940da84b2f51d3c9f2c1beac67bdd3f97373393cd612649dd02d63466fb13db2",
+      268365
+     ],
+     [
+      "9472648619add573fac15cd8eb3541d31791181b85ffa57b87fc19264a5f1736",
+      14223
+     ],
+     [
+      "95edce779dfdda0481026236020edb494a13f0843fa56c1944f92c877989ada8",
+      839453
+     ],
+     [
+      "9964427c0976bbedc267b22b89612e35a00f179c7c44532c4984abe809c451b2",
+      5507566
+     ],
+     [
+      "99c58f7f77221e5b3c94f639626a8c042e2f3857462adf4b8f93f2b8e1d781df",
+      22567
+     ],
+     [
+      "9a55223794e1e92ba763485d06b2f78e63460e65ca40ba19dd92bae296ae7273",
+      1224130
+     ],
+     [
+      "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2",
+      26457098
+     ],
+     [
+      "9e669f7df17025b6cefac7b09da3443e3ed13ffca3dc3bb36bae5270827f339c",
+      8916507
+     ],
+     [
+      "9fba25549d602cbbaf0ac9264e345952b55efb8d23fb118fc03dc23e8ad9a006",
+      242421
+     ],
+     [
+      "a1ce05158b0b721ff6ae1c8c3a96168016b1a0ab4223b60a5bf5ca452a870b0e",
+      504624
+     ],
+     [
+      "a234b395401135b262ebc555e808e2359c14f4ee4e632aac72507a39d7612f00",
+      4597905
+     ],
+     [
+      "a417dbe9d2baa6e8554ad617286a3a1d9b25caad011b1af4e558132a69c7ce7a",
+      5465
+     ],
+     [
+      "a54be67bbf3ac1c0059d06c18a4ff4737c02d9a1cf24894468e401d1a8808b3e",
+      29175
+     ],
+     [
+      "a5dca39cb226684f5e130ffe85da13e9fe38e6fc7d466b6717e0b040088aa26e",
+      1660149
+     ],
+     [
+      "a735e586523c770ee9260df6925a9c6fb5e0d8cf253abbead5f1d3e32143c292",
+      9812
+     ],
+     [
+      "aaf1c5efb07bc9e67ade47e28e219c9e18905ac0c76362d61c1dcbb6ba2365cd",
+      546
+     ],
+     [
+      "ad1ca49b0ab04a446505816a88fd0405f13105c135ce80a74c694fd439cf4f78",
+      3166
+     ],
+     [
+      "ad639c6c4f313d2afb813432142b68862970397a459655f500d30fbb0b567a72",
+      1802494
+     ],
+     [
+      "b35d592f4be59fc5e9db28299563af59c0b9a9808ec94296ace1661393a1c515",
+      8696122
+     ],
+     [
+      "b57d27b2aab9592aa0640146733e94bc96a342d4b757c6089323821a10e07511",
+      582182
+     ],
+     [
+      "b584686656241820fb6b3762b30278e46d919c7abbd5c42816c14a59cbdf3337",
+      22047581
+     ],
+     [
+      "b7e26f26cc8dca6bd3b9824fc4e3ba4c279065bbc32ff8061501af11a6756684",
+      1383518
+     ],
+     [
+      "b7e8a676c8d1d9c8ee9a6ae816cd9f86973333bed0286616013341f460d1f9e5",
+      87055
+     ],
+     [
+      "bc4e05111ba00defa7bff1ed384a728afd3b10dd363be37e3c0b7ada5c082533",
+      8165156
+     ],
+     [
+      "bce21ee8f260058eb51c53745ef5286ee8a53de5bc487e12108638c15f2d1689",
+      2151068
+     ],
+     [
+      "bdcca2e8d4835bfc3f6ca19d41c92e7f1567edbd45ce65d4ddc7b423d8de15fa",
+      3838
+     ],
+     [
+      "c01761a53fd10ad5ac199290e3a19402437d6e241ea1bed6942a24b228629d28",
+      10044740
+     ],
+     [
+      "c2988cd69ca5ddf6107e99144ee55fbb499950003f7ef512cb2a474009db1f72",
+      195477
+     ],
+     [
+      "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962",
+      38424711
+     ],
+     [
+      "c46ecfc102f7298337fc6ce75b791a651e582a8cb06dd394d730fff50da138e4",
+      58802
+     ],
+     [
+      "c5380474797fd716739a29a73d1fc73159311e142700fa1fe0d2ad9fdaf935ab",
+      12825
+     ],
+     [
+      "c75f3bff9668e34a382fdde731479bd77f29104374d8907bffc7ce4ed1b656c6",
+      28
+     ],
+     [
+      "c8a3091748f1fb3f0fb7682745cca85903ed484cab04cc2df1343ed4b72f85e3",
+      1665347
+     ],
+     [
+      "c8ac8720576f39e046aaf57c0788846889b1143c28f80ad3236a9f903e0953e5",
+      422353
+     ],
+     [
+      "c947f7d8931c94ac8760bf73c1260ed8d82916e07403eba39fa482c95f0c8f59",
+      3522
+     ],
+     [
+      "cb19a7948ccb2cbe45133bb43d97a9edb2c83ea6352860dd898711b7bf0d4876",
+      203568
+     ],
+     [
+      "cb75ef59c7f77df98ed92c2b99962b3abe8fc35922fb642b16346960229c58de",
+      147980
+     ],
+     [
+      "cc58823832ff909a1818630de784c3c342c701cf42d8159c29b2bd353d562c39",
+      3372944
+     ],
+     [
+      "cf4ffc48e452055b88483938a098ec6116da866cba935b14759bc761d305077b",
+      8495125
+     ],
+     [
+      "cf7357564c17e01925c093b919afc5d36d7f64022778ee188baa167cfd5e90b5",
+      242420
+     ],
+     [
+      "cfc7a4b608ac45aa84d440f7c8ec4d6f5602b83a456245a1a5da399ccdb02621",
+      9180247
+     ],
+     [
+      "d49ed2c6f10ff27252e9243897721b6a84fc54253058e433410de2defcd8a00b",
+      5966362
+     ],
+     [
+      "d4edb226a35af3e00098e60cea2b2f6733caa594398dadd5a9aa5efe8ca3a8f3",
+      536900
+     ],
+     [
+      "d7a49dd9f26ba3594483991cda6d41055977051dd3d9f55283171bbc9b110bb0",
+      9625777
+     ],
+     [
+      "d81e5cb6b405af3eae71e0fc348a0354d8bbaac4af9eb25ffc6e288780cd5349",
+      367
+     ],
+     [
+      "da76797a08f822259e5df860bb4d608954d5cb3c0562f28977e07dbce7a76052",
+      8961905
+     ],
+     [
+      "db3964a2f50a789d1a5cadb124c7fb87273d28386c7fc2413d92f59ade44f7cd",
+      11701938
+     ],
+     [
+      "dc10668415e2332d4357aaede469cd7a49555ed3da1c6efe7e4a90589697310d",
+      10383
+     ],
+     [
+      "dd483a5cdb299e3a45ab3520e46241421d95f9be557fc79775b3343c8f5dbb5b",
+      63672
+     ],
+     [
+      "dea2e721c11b3ff6c0d8d3442cf72dbcfda89c5337898ba2448f0e42f186192b",
+      809098
+     ],
+     [
+      "df6205b7d3eadf1541a854ca39f9349bce4809a34b4fdaa493c96ceedad71aa0",
+      11315
+     ],
+     [
+      "e16526e3c91a90d4656f4a4514959d9b5c4c1bf89e1b0f057c528542a1f72f92",
+      895126
+     ],
+     [
+      "e369c475f7d69bcc1a344f5f011995488f57f45e5962b2e9b3ee9d1904f7ab2f",
+      2251
+     ],
+     [
+      "e3d91c5661e2783d680c5eca7ed423a94087648167f6c117d7f4ccb1217cfee1",
+      125208
+     ],
+     [
+      "e714e165de5de036e279b9dcb15962e4450e5c642d53ea15d76e666568378013",
+      2131804
+     ],
+     [
+      "e7ab5169c955d1117782689185f46c88ce26f510e29724cb706defda25ff5d90",
+      7948140
+     ],
+     [
+      "e80397b8d6859084536bcea890e3a6404dc2cbc659532d49ccdf81b8450a21e6",
+      237576
+     ],
+     [
+      "e8369f5352b393e2a7fc97d1236e1a14a6681bc9198befb271426ddf5532de8f",
+      952006
+     ],
+     [
+      "e8d659935a65527c9a5e9aa9b4a4da60fdd656507a6c67fb9c3eab54831df48b",
+      179578
+     ],
+     [
+      "ead09ad40f0e781a4713f01f250300144bd752ed16d18e9c14f4ce23b3291f60",
+      24279
+     ],
+     [
+      "ed11fd27ecd9b46e7119cc8e54263424a3f3ef0d1c71e3c8b391bbe599ff3560",
+      398951
+     ],
+     [
+      "ef13f6caf09d2e48b012383e97bdcd09eb161bad252e94250893132dbfe8742d",
+      107703
+     ],
+     [
+      "f08047e3b475a942b99592138e4783eacfb0a43f7b3b8e8bb953f919d3fad81b",
+      20018
+     ],
+     [
+      "f0d49fd56377f58b3aa662b7cb95f103a674ba8b2d800207ca8bec078733e773",
+      129547
+     ],
+     [
+      "f1db663882022e7bec4245da1547ffc2dc85127013a216b6133d8d03a410bbc9",
+      20933
+     ],
+     [
+      "f4060f992049c6b7c767ce97c34c8bbfb67f353d35cddb7de49af17ebd72dab7",
+      7819209
+     ],
+     [
+      "f539a9299f734507c88b733a876d5aa61901c2a96b8ca0274a318e25570207fb",
+      9
+     ],
+     [
+      "f677c4e4197234e0ab77ec243fcf6af195f8edd2a3b86089630e40bbfda4f783",
+      1162410
+     ],
+     [
+      "f6e9cc518cb3d6fb1b680d90101dc2de1ffa9826cdd097adcf0c7abce27934bb",
+      211
+     ],
+     [
+      "f747ac992bc937d6c202b1b6a7b78e1e61148d180e191235da6624030143a50f",
+      144423
+     ],
+     [
+      "f898ec111a95ad2e93f5337f62b5376ea7041063895b7ca6ca1595220ea3a34c",
+      1607207
+     ],
+     [
+      "f89b1060fdd231b72120d97864d47fb97478a8f6c352dad7f27566bf4b3eb833",
+      7020292
+     ],
+     [
+      "f91abfbc78aad0ae1b159103c53738c4986e5bd643acc1692e96ad8ce6f3030a",
+      1550
+     ],
+     [
+      "f9e25eec4d89efb69c41382c71742c9161bbb755724870fe573a5089d58586bd",
+      12545
+     ],
+     [
+      "fa933b033717187d16e4319f1b8128849bf8f5f4bb6592e4b059b5ed2201edd3",
+      1726
+     ],
+     [
+      "fbc308d3f8c15ad787abfc8ee62da486d1d72b5bda61d01313908fe52efdd384",
+      3605979
+     ],
+     [
+      "fc093c73ebb3fc3dc995a8ed4568ef3dc233c99c482b7abb5703b38d371831ea",
+      929418
+     ],
+     [
+      "fc38bf7ea29b6617ab0fab9f579f17e348a4288c77e7b0f9434b3c734d3eff99",
+      1109070
+     ],
+     [
+      "fcd153d21a75a47780eba2d35d6831dbb0e8ba5a1e79e35d99dd91645ff3f71b",
+      33859
+     ],
+     [
+      "fd49ee410cd7789abbf2f2d958dcfc2561df4ed684a0316417debe66812edb10",
+      464266
+     ],
+     [
+      "feb0bad0a17dbf3bf8a84ee4a2c4622b5980417ed6a3e944ab073504bbc155f4",
+      8170509
+     ],
+     [
+      "ff077b7bf0ea538c1b6302ffee125889eb77f0e803499fb074ed7732fc977815",
+      471581
+     ]
+    ]
+   },
+   "expected": {
+    "n": 212,
+    "total_weight": "533205004"
+   }
+  },
+  {
+   "name": "proposer of height 1 slot 1",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1,
+    "M": "933b1377d2b86b0c8612d0c5848755cf21e4b63eda8e03e06e97e213a6e48e86",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "1cf9a0aff494d69a616978f0320f71c0888ad2f6a999c8024ce636cd2a5f55b4"
+   }
+  },
+  {
+   "name": "proposer of height 98 slot 141",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 141,
+    "M": "ad651538e5fb6bd53f79458623250087bcd9cef6e08e1aaf42af936cc8897d77",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9e669f7df17025b6cefac7b09da3443e3ed13ffca3dc3bb36bae5270827f339c"
+   }
+  },
+  {
+   "name": "proposer of height 195 slot 281",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 281,
+    "M": "2c039ce2b059c251483275089eca6dc5b8a88b22a1a94f707c26d07912f5a7bc",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cfc7a4b608ac45aa84d440f7c8ec4d6f5602b83a456245a1a5da399ccdb02621"
+   }
+  },
+  {
+   "name": "proposer of height 292 slot 425",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 425,
+    "M": "4637914482b5910e62ee9fc430db8c238457aa9f79f978c0ad747f0556c860be",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 389 slot 571",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 571,
+    "M": "e1359ac87c657f1faeff76a6137e3ef0d6991599e5492a0d472e6f6733a32c9e",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "da76797a08f822259e5df860bb4d608954d5cb3c0562f28977e07dbce7a76052"
+   }
+  },
+  {
+   "name": "proposer of height 486 slot 707",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 707,
+    "M": "cdb633471813232e6e82d32d4080a0915b3dbb94db6d7787bb4b114dc45ad404",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 583 slot 843",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 843,
+    "M": "efd54530dd2aa87be695b937ad0b82d18ec293020a87fa5e9b8ce7547ddb3355",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "bc4e05111ba00defa7bff1ed384a728afd3b10dd363be37e3c0b7ada5c082533"
+   }
+  },
+  {
+   "name": "proposer of height 680 slot 990",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 990,
+    "M": "7ec44d1f9fa3712f762f4ad0c3aa5d6c584b7049e82c6e8f7891f34db85cc3de",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 777 slot 1133",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1133,
+    "M": "b770ef8a0163692a97f4b329c1fcaf0868d14b9610c64dc0b42816298f1920bf",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "a234b395401135b262ebc555e808e2359c14f4ee4e632aac72507a39d7612f00"
+   }
+  },
+  {
+   "name": "proposer of height 874 slot 1275",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1275,
+    "M": "6db8781d5361ad155dadfb0d79fc471820af820ece65d61e9b57e9a4cc6a41b0",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "28ba323b527df83681e3b77c67ebb12eb03039e2710053830304cdd5dcb66273"
+   }
+  },
+  {
+   "name": "proposer of height 971 slot 1418",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1418,
+    "M": "c0d105f8909d874608254d2e957446e3e273cdb4c9e5792d510f1d54e9e79f3b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35"
+   }
+  },
+  {
+   "name": "proposer of height 1068 slot 1551",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1551,
+    "M": "0fc7f808cabe6e458a1f4fa48819fa64953d6cac8cb5b08412102dcefb2af42f",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35"
+   }
+  },
+  {
+   "name": "proposer of height 1165 slot 1677",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1677,
+    "M": "89261d4e4377dd637ed54567427cfaf2c8f16188d80e26f20643477162585553",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "25afb384d464a841320b0d8366c5367533e5b10d4b73aef44f00d95729c9449b"
+   }
+  },
+  {
+   "name": "proposer of height 1262 slot 1809",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1809,
+    "M": "fc4813414d56d1538226def7271d0a4c34f18e839ff7b315c301d169d83e0603",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cf4ffc48e452055b88483938a098ec6116da866cba935b14759bc761d305077b"
+   }
+  },
+  {
+   "name": "proposer of height 1359 slot 1942",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 1942,
+    "M": "78fe613287e2e8551c50505092c4847e753a57047b1af87c1215557508098d63",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "d7a49dd9f26ba3594483991cda6d41055977051dd3d9f55283171bbc9b110bb0"
+   }
+  },
+  {
+   "name": "proposer of height 1456 slot 2083",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2083,
+    "M": "11d79ccdf01a1e49e33466e08098b4128953f3f3b185d59aca34b5e31d0e450d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "6558adfbe38b10894dc597afca4d76a127ddc9d3612cd607ea7f2d7e0dd07944"
+   }
+  },
+  {
+   "name": "proposer of height 1553 slot 2233",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2233,
+    "M": "83fc4238a7e949ccb63f0b07cb9e6aa8baeb46dc4951d8db96aa777963f45706",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b584686656241820fb6b3762b30278e46d919c7abbd5c42816c14a59cbdf3337"
+   }
+  },
+  {
+   "name": "proposer of height 1650 slot 2375",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2375,
+    "M": "f336c9debe03aae2380d39dc08b57a071aaec5892fc5c5533fccbdfddcb28d2d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381"
+   }
+  },
+  {
+   "name": "proposer of height 1747 slot 2525",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2525,
+    "M": "9d5ea7844795c64cc032c55dbc587f834b395ad3761808a53ae1fa7bd74f0e37",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "ed11fd27ecd9b46e7119cc8e54263424a3f3ef0d1c71e3c8b391bbe599ff3560"
+   }
+  },
+  {
+   "name": "proposer of height 1844 slot 2679",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2679,
+    "M": "6dd2b0899d21e11b93f48fd92940c565b801d758296e9db0749954f3441aa50b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "bc4e05111ba00defa7bff1ed384a728afd3b10dd363be37e3c0b7ada5c082533"
+   }
+  },
+  {
+   "name": "proposer of height 1941 slot 2795",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2795,
+    "M": "b384cc6a818528aadf07cb572514523f4d626aef7297f40148886bee9ab0df50",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "742d0255d70f7d17d90b08afc3d63b878f3145f1aafa85a15863f352873e745d"
+   }
+  },
+  {
+   "name": "proposer of height 2038 slot 2934",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 2934,
+    "M": "b3ed762883ffcecabccff5ed9b24c1d6345403033e4275931684d5c9ea3f06c3",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "742d0255d70f7d17d90b08afc3d63b878f3145f1aafa85a15863f352873e745d"
+   }
+  },
+  {
+   "name": "proposer of height 2135 slot 3080",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3080,
+    "M": "424c2a4083460987da3341aa93427eb81f140212ea42f30126bf7502cdd76765",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "a234b395401135b262ebc555e808e2359c14f4ee4e632aac72507a39d7612f00"
+   }
+  },
+  {
+   "name": "proposer of height 2232 slot 3210",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3210,
+    "M": "dbc0499ea60347986deb6c56e997894ec351bdfeaff4941fab9db5587ceee465",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9e669f7df17025b6cefac7b09da3443e3ed13ffca3dc3bb36bae5270827f339c"
+   }
+  },
+  {
+   "name": "proposer of height 2329 slot 3348",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3348,
+    "M": "d0fff71808950ca37f966671ca71ad3fa826449524181b4b23390716026ea70b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 2426 slot 3485",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3485,
+    "M": "60b043e4f7c76fcbcc403281eb83e42aecb7c64e8ea2e37001814e5122e8c63f",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "bce21ee8f260058eb51c53745ef5286ee8a53de5bc487e12108638c15f2d1689"
+   }
+  },
+  {
+   "name": "proposer of height 2523 slot 3621",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3621,
+    "M": "bf8a46cfa46c190d65b768f37ac314ac32e7a00044f5501554d73d2b1aabeacd",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 2620 slot 3748",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3748,
+    "M": "5d8cc98229159b819e1455216db6059082c3828f69d1b7a26b6932c514358254",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "4fb76c8ab96b79795bd8f3d7c96ddb37f3e549c126c67b1025d1024126efb9f8"
+   }
+  },
+  {
+   "name": "proposer of height 2717 slot 3891",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 3891,
+    "M": "9a83fa4ae3ef055a886d0e6d9843446026f02517f68c253eeac6e32bb64e45fc",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 2814 slot 4040",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4040,
+    "M": "db36a0786559b4c0c3f017270f75d47017f26882756707e9442174cafe88978f",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 2911 slot 4181",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4181,
+    "M": "db9191ea6d641f479b195e24c26e060d0d9c6ff5437ec2b408335e62ebd61939",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "f4060f992049c6b7c767ce97c34c8bbfb67f353d35cddb7de49af17ebd72dab7"
+   }
+  },
+  {
+   "name": "proposer of height 3008 slot 4306",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4306,
+    "M": "4d9b95c96dd19c2bb1c00051e15bcc184a6adb6a8e94ade0a60ed24f6574ef2a",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "da76797a08f822259e5df860bb4d608954d5cb3c0562f28977e07dbce7a76052"
+   }
+  },
+  {
+   "name": "proposer of height 3105 slot 4433",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4433,
+    "M": "ef60d557d24493ae53960078b995c9224c0837246a2a2a51977fcdb962a11fdf",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2"
+   }
+  },
+  {
+   "name": "proposer of height 3202 slot 4561",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4561,
+    "M": "d386d4144d1f6e84891b138a8ed988d98a344082e54eacb8eb14a6a8eadce233",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b35d592f4be59fc5e9db28299563af59c0b9a9808ec94296ace1661393a1c515"
+   }
+  },
+  {
+   "name": "proposer of height 3299 slot 4692",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4692,
+    "M": "95d6212c1af9fcd7fe519cd9b3622dfd420bfad1c0bca0d6f6e7ad27e1c7f1e8",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "2700eb5746f401922cd7f19738ec6330ef436ac15335974e9bdee99027bd7501"
+   }
+  },
+  {
+   "name": "proposer of height 3396 slot 4831",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4831,
+    "M": "fdebc0004ae20612eda8850aad4bbb5e17eb3937b91fd0a7c4815fe94ccd9de7",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 3493 slot 4971",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 4971,
+    "M": "1b86b321f1485f32b648c3a1de937f492222c4f71f1026ef97dec9718226c6f8",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "3c31983f96e4a0b907bf2adbf62ad06c11c3a4faef09275c4bfbccc48addd755"
+   }
+  },
+  {
+   "name": "proposer of height 3590 slot 5106",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5106,
+    "M": "5c732131bb7da0472ce0912f4dac3925be3dd0a1f8a29aa2ad29b111486bac10",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381"
+   }
+  },
+  {
+   "name": "proposer of height 3687 slot 5240",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5240,
+    "M": "806d96c2f17a0f4a5c109753b4b77466795d0c64fdcce268447a46bc6e2cb8eb",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b584686656241820fb6b3762b30278e46d919c7abbd5c42816c14a59cbdf3337"
+   }
+  },
+  {
+   "name": "proposer of height 3784 slot 5385",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5385,
+    "M": "0d770941f6c00a7bb2636c86fa33b629db21fa63f7e3e8f9dd018eb4ab475f6c",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b35d592f4be59fc5e9db28299563af59c0b9a9808ec94296ace1661393a1c515"
+   }
+  },
+  {
+   "name": "proposer of height 3881 slot 5508",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5508,
+    "M": "c111f66c1a0383155b465bece8a4fc0305cc86698f394f178c070a6f4e8f0cea",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "041158613c4d21f72d17b204be646ee75b0569b049522add9f62329b5bc6c7a7"
+   }
+  },
+  {
+   "name": "proposer of height 3978 slot 5638",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5638,
+    "M": "f06f56ef81c6395f18565f5bea5babe53ea963f6259134902f738b92fb13a46d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "74cf443d1244c1c24ff4bc8d8efc1f9fa77c0407f446466959d793cfd4879190"
+   }
+  },
+  {
+   "name": "proposer of height 4075 slot 5777",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5777,
+    "M": "f0931379bf036668acbdfa7d9ac4b14f979dbc4cd37ddb6b38b354bfdeeb845a",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 4172 slot 5921",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 5921,
+    "M": "efb40243e7024eebcbcb8ea0a08ef0b7fd4afa17801ea3aa59f246db32a071e5",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b584686656241820fb6b3762b30278e46d919c7abbd5c42816c14a59cbdf3337"
+   }
+  },
+  {
+   "name": "proposer of height 4269 slot 6070",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6070,
+    "M": "0bb3b3793a235fea65990243af90720b3850eff8b76ce8bb4ffbbdd41d6a815e",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 4366 slot 6205",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6205,
+    "M": "b38e0f8bf6707ca34d41a68a75a50d7fa9d0a1ae5c62fe061118e6ecb12dfbe0",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "d7a49dd9f26ba3594483991cda6d41055977051dd3d9f55283171bbc9b110bb0"
+   }
+  },
+  {
+   "name": "proposer of height 4463 slot 6340",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6340,
+    "M": "cbff8b4bb0e42329858d227e5ddce57faeebac9560da52d85af1dd4a78a2ee96",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "a234b395401135b262ebc555e808e2359c14f4ee4e632aac72507a39d7612f00"
+   }
+  },
+  {
+   "name": "proposer of height 4560 slot 6489",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6489,
+    "M": "65139acff9ee684ebd56e117d59d7d61876a5d025566908382db79485c10b9a8",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "909c6750676fc90a8fc98dcedb92a83c8b0986b20747b6fe3f0867f90f4895c7"
+   }
+  },
+  {
+   "name": "proposer of height 4657 slot 6614",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6614,
+    "M": "4e886a19f77e951ba5637f98e547e943a2bee11315368d5cfd2b805557f07154",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35"
+   }
+  },
+  {
+   "name": "proposer of height 4754 slot 6759",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6759,
+    "M": "eaab27e91d0f5f4971c41b3d1d8e07856ef1decf35a5825d377c0b3fbfba9cbc",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9e669f7df17025b6cefac7b09da3443e3ed13ffca3dc3bb36bae5270827f339c"
+   }
+  },
+  {
+   "name": "proposer of height 4851 slot 6898",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 6898,
+    "M": "35b8c1a967885c0a3ce5fd542166870d03aa26c094aed2c3f8edb183ff428b71",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "4c78cd7d62c838d381f5c1d89154cdac256d9927c57ed98b373db13b818f5b48"
+   }
+  },
+  {
+   "name": "proposer of height 4948 slot 7039",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7039,
+    "M": "a29a77bc18b6befe87a6ddb897629f287e3ffab862765221b1b45131041a1508",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "feb0bad0a17dbf3bf8a84ee4a2c4622b5980417ed6a3e944ab073504bbc155f4"
+   }
+  },
+  {
+   "name": "proposer of height 5045 slot 7165",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7165,
+    "M": "69dc4fd41bd2aaf9df9c7f720e0e75ed9c6c627175feee3ac7fa920820a00a59",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 5142 slot 7303",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7303,
+    "M": "6dc59e1a7ef3ec22518b38bf87fa6f05d30fdd89c1f5582daec36e698de4979d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2"
+   }
+  },
+  {
+   "name": "proposer of height 5239 slot 7438",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7438,
+    "M": "1dc09c2917e7a84555ca295008c1e7515a920531eaf8304d23e8ba48302a1bea",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 5336 slot 7570",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7570,
+    "M": "91504342e0463f0ff8629ab3a87ce4263e9e9d62415fa3fc381c7e47f64c3fa3",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cc58823832ff909a1818630de784c3c342c701cf42d8159c29b2bd353d562c39"
+   }
+  },
+  {
+   "name": "proposer of height 5433 slot 7712",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7712,
+    "M": "bda768f0ee0fef4067b0e6636de570bb2fc178aa3a01e7acd87a9a5ed9664593",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "4fb76c8ab96b79795bd8f3d7c96ddb37f3e549c126c67b1025d1024126efb9f8"
+   }
+  },
+  {
+   "name": "proposer of height 5530 slot 7852",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7852,
+    "M": "bc11c9e2517ca5f373987b2d1403b32834f633f8ffe3569ba2c500302d85643e",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "feb0bad0a17dbf3bf8a84ee4a2c4622b5980417ed6a3e944ab073504bbc155f4"
+   }
+  },
+  {
+   "name": "proposer of height 5627 slot 7976",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 7976,
+    "M": "5a65e1240ba218d262022e1016825822764f7142f059c933115cda78f1f250e9",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "4fb76c8ab96b79795bd8f3d7c96ddb37f3e549c126c67b1025d1024126efb9f8"
+   }
+  },
+  {
+   "name": "proposer of height 5724 slot 8112",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8112,
+    "M": "9632336a63c586af45e9cba67e76a22c7ca64aabdae28619bb358508c4cfcf4b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 5821 slot 8242",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8242,
+    "M": "2da6e8a8ead6ec3380591d370ead35dd13f685ab966bc9a30ce0865f3047c188",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 5918 slot 8376",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8376,
+    "M": "df1888a728317f17790a557aa144211acc186fe448d792e36f9cd1f414bd14b9",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 6015 slot 8498",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8498,
+    "M": "dac94f77fb4d2e8cd44afad96318a26803b433b7e4f7aba09d990d45022cac82",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "519d770abf67adbfb6195929667a80f2913ef043000bb0a7b54729d5e522eee7"
+   }
+  },
+  {
+   "name": "proposer of height 6112 slot 8614",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8614,
+    "M": "409b25b8301d9061da58a648ffefd0c9bae1718a24f7fc144d778b13230c5868",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "88cdcc6fa008bcdb38a367b850414f80cacee46bce1494d63d3501ac72e04e5e"
+   }
+  },
+  {
+   "name": "proposer of height 6209 slot 8746",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8746,
+    "M": "80d6c4d86d03f0f80beda5f2c9ca049165784d47df7ab937caa021d904da749b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cf4ffc48e452055b88483938a098ec6116da866cba935b14759bc761d305077b"
+   }
+  },
+  {
+   "name": "proposer of height 6306 slot 8869",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8869,
+    "M": "4c303f60c7aa2db550618e172af1f922ed737daef31184f34f88692637fe3abe",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "0656c87f5ac0b76f0a9a813b144e040e3986cd6c824fe56af39fb91b2730e004"
+   }
+  },
+  {
+   "name": "proposer of height 6403 slot 8994",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 8994,
+    "M": "af43b15708cc7983faffe7176af5976fab40e68f050d70f9b03fd9b597512037",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2"
+   }
+  },
+  {
+   "name": "proposer of height 6500 slot 9121",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9121,
+    "M": "c53df059b275618617f6479caf205d3e2da6d0e17e486966f98be184bfc820a7",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35"
+   }
+  },
+  {
+   "name": "proposer of height 6597 slot 9244",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9244,
+    "M": "586b1ca09043803df68bd7f37ea41b44d59cbc86f245183ba31176725395a3bc",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 6694 slot 9360",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9360,
+    "M": "0ccb6d18aaf15b3acb2115f480b034db87327c877f1509b744ddbb8c5496630a",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2"
+   }
+  },
+  {
+   "name": "proposer of height 6791 slot 9499",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9499,
+    "M": "8c57061d52bb66574d95adcac0817f8d5ddad8691f06f9c765d5c81581a66173",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b7e26f26cc8dca6bd3b9824fc4e3ba4c279065bbc32ff8061501af11a6756684"
+   }
+  },
+  {
+   "name": "proposer of height 6888 slot 9625",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9625,
+    "M": "9f896b3bb12b62df573276605ae5f295480b6ee29ea1160a28f59be042e8eef9",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 6985 slot 9752",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9752,
+    "M": "676338556440b1fb6812496869f8f55e15a511a160745507e1db90a1ad2dd5fe",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9e669f7df17025b6cefac7b09da3443e3ed13ffca3dc3bb36bae5270827f339c"
+   }
+  },
+  {
+   "name": "proposer of height 7082 slot 9887",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 9887,
+    "M": "054b1451d3693cf7c91cf716a1a61e50240beb164b273a65707fb77a49f41bdb",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 7179 slot 10011",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10011,
+    "M": "aad95aaffa72e9f9029d802a79b7821671d991d521e4cd8f01e96e5f91aca39f",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381"
+   }
+  },
+  {
+   "name": "proposer of height 7276 slot 10135",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10135,
+    "M": "d34308336e3f763684c0fc0f2a29f3ffdcd8f74e0800c6f147b4943d75f8837b",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "b584686656241820fb6b3762b30278e46d919c7abbd5c42816c14a59cbdf3337"
+   }
+  },
+  {
+   "name": "proposer of height 7373 slot 10263",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10263,
+    "M": "150f3c95d8eec93dfc91c41a01e359e20e4f0e1b398ebf725f2ad427ece17e3d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "f4060f992049c6b7c767ce97c34c8bbfb67f353d35cddb7de49af17ebd72dab7"
+   }
+  },
+  {
+   "name": "proposer of height 7470 slot 10380",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10380,
+    "M": "a09e8f480c306fd2d99fc191547a17f0e4d7a667444bee7e0393ee847513f213",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381"
+   }
+  },
+  {
+   "name": "proposer of height 7567 slot 10501",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10501,
+    "M": "90a8abac4e86776ed3aa040df19e6c4f9fffe0bc52cd9816c8566d8bc2e39c18",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "35480c24548e4475d1a8eb0ac40bc2079a08ad1edf789a0aa6f36923d8f293fb"
+   }
+  },
+  {
+   "name": "proposer of height 7664 slot 10622",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10622,
+    "M": "f752fbcae18815ff5eb54d216786274f18cf38cc61fcb605d13a4b974a44f1a6",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "5a01f6e5eeea8a81340e5fede06ef237143cc23d20808002c049c4b751c36df3"
+   }
+  },
+  {
+   "name": "proposer of height 7761 slot 10738",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10738,
+    "M": "bcd629c7eaca67d0bef3bf2c63d82aaccae523aa90d70778f167593a67134723",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "3c31983f96e4a0b907bf2adbf62ad06c11c3a4faef09275c4bfbccc48addd755"
+   }
+  },
+  {
+   "name": "proposer of height 7858 slot 10876",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 10876,
+    "M": "f41b2bbfa548bcd83ed6b84ad060a6e9f4f83ba22332bc67558d69f200dedfd8",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "87b969a66999153993b7b7cc265f0348906abd3865a5031e0de346068f5ec622"
+   }
+  },
+  {
+   "name": "proposer of height 7955 slot 11000",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11000,
+    "M": "f28755ac5d12788fbe81539d94d8fca252a6773e572a237e9a46ffac87452992",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "da76797a08f822259e5df860bb4d608954d5cb3c0562f28977e07dbce7a76052"
+   }
+  },
+  {
+   "name": "proposer of height 8052 slot 11121",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11121,
+    "M": "4da7bb073c276b18e32337ca8ae14e979d56ea8e9d4209d3f055aadc7566bc74",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "fbc308d3f8c15ad787abfc8ee62da486d1d72b5bda61d01313908fe52efdd384"
+   }
+  },
+  {
+   "name": "proposer of height 8149 slot 11239",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11239,
+    "M": "eb64dc0722d2d6482d0c3c25205ed63e17f876a214a29aa6e992e8d70fcd9f72",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cfc7a4b608ac45aa84d440f7c8ec4d6f5602b83a456245a1a5da399ccdb02621"
+   }
+  },
+  {
+   "name": "proposer of height 8246 slot 11354",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11354,
+    "M": "a1c564558900ce6dbeb4c10da1cb9f99199bf5d00047b5149f9cf4c90cc1dc7d",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "3c31983f96e4a0b907bf2adbf62ad06c11c3a4faef09275c4bfbccc48addd755"
+   }
+  },
+  {
+   "name": "proposer of height 8343 slot 11473",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11473,
+    "M": "671efe7f47dbc7d13bd5622847f11bca4600e2fab00e2d5a4187d5b9846d94b3",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "a234b395401135b262ebc555e808e2359c14f4ee4e632aac72507a39d7612f00"
+   }
+  },
+  {
+   "name": "proposer of height 8440 slot 11598",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11598,
+    "M": "6d354c749acda513c9ba2b334224d71bfd16e4695b4f90f72f261b0515484598",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "e714e165de5de036e279b9dcb15962e4450e5c642d53ea15d76e666568378013"
+   }
+  },
+  {
+   "name": "proposer of height 8537 slot 11717",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11717,
+    "M": "a45a7a471b251c0399f2bb03eaa7da0ce195314930a202b84d10eaa3d36d3d2e",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "db3964a2f50a789d1a5cadb124c7fb87273d28386c7fc2413d92f59ade44f7cd"
+   }
+  },
+  {
+   "name": "proposer of height 8634 slot 11837",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11837,
+    "M": "1bf06e9d08916521e07e121b8a09db943ec25ea9dda663ed8ac8bfa6d208906e",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "664a846e652857e5f3044716f2c9a1c9ae711d3c064fc1d2e28229f0cf265b35"
+   }
+  },
+  {
+   "name": "proposer of height 8731 slot 11954",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 11954,
+    "M": "576dbedc006e52d9d239c2ab0e55e2da22e92bcdf73f67e3bdf404fcf7382dea",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "055c5c57a301d1c54d7ef94607a16871c039a8b114c7e52b97bcf5bc5cf5a381"
+   }
+  },
+  {
+   "name": "proposer of height 8828 slot 12068",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12068,
+    "M": "0d6a1937809b25d0420750741212cfab7c77b785a97c78e3c17b7c5247090d32",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c3319d98e5080541b246a6ac63b542200bc3f5b6a396dbc6fa128e81d9ce3962"
+   }
+  },
+  {
+   "name": "proposer of height 8925 slot 12184",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12184,
+    "M": "7888a29565f20e61cba7f30394805f01869e4be9144a8703d9e54052c1ba0124",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "c8ac8720576f39e046aaf57c0788846889b1143c28f80ad3236a9f903e0953e5"
+   }
+  },
+  {
+   "name": "proposer of height 9022 slot 12304",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12304,
+    "M": "916df0d61a49c66f3d2b26390188bdf0a7e12a8da9240e5507cf1fa7e6a4dca5",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "cfc7a4b608ac45aa84d440f7c8ec4d6f5602b83a456245a1a5da399ccdb02621"
+   }
+  },
+  {
+   "name": "proposer of height 9119 slot 12426",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12426,
+    "M": "287d104f905ff987b527781b2b76972f17a4c9404a0e49e29faf3f3c18c97840",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "87b969a66999153993b7b7cc265f0348906abd3865a5031e0de346068f5ec622"
+   }
+  },
+  {
+   "name": "proposer of height 9216 slot 12541",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12541,
+    "M": "dc7293a5977d8d9169f3dda3271f0b0d9751139191ee41be32e78d95e280398a",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9c576befb3879e2056f04ac318fe5b46c983a2dab5c87f5cc263d75b50dcf5a2"
+   }
+  },
+  {
+   "name": "proposer of height 9313 slot 12667",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12667,
+    "M": "47edcbab358500cd8b684ae3dc716d6ee06e0c6434e591b5c39de73588311413",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "88cdcc6fa008bcdb38a367b850414f80cacee46bce1494d63d3501ac72e04e5e"
+   }
+  },
+  {
+   "name": "proposer of height 9410 slot 12791",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12791,
+    "M": "654f99e34c2058586f4f8cefdd3d08ac3d0cbb6cdd4a9123cf4772287b9edca3",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "326feeb08ed04931f535ce6672692e14a8560a4ee2e23bd2d3a20e7b35427cf7"
+   }
+  },
+  {
+   "name": "proposer of height 9507 slot 12915",
+   "kind": "proposer.primary",
+   "evidence": "data",
+   "input": {
+    "R": "f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf",
+    "slot": 12915,
+    "M": "2538332a1d035a96caad8cd0938779c8017e2b17537e46538e28b0964e5dbbd7",
+    "roster_ref": "roster-2d5495-day20769"
+   },
+   "expected": {
+    "proposer_key_id": "9964427c0976bbedc267b22b89612e35a00f179c7c44532c4984abe809c451b2"
+   }
+  },
+  {
+   "name": "backup flag: primary maker",
+   "kind": "proposer.backup_flag",
+   "evidence": "model",
+   "input": {
+    "proposer": "0101010101010101010101010101010101010101010101010101010101010101",
+    "primary": "0101010101010101010101010101010101010101010101010101010101010101",
+    "backup": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "expected": {
+    "flag": 0
+   }
+  },
+  {
+   "name": "backup flag: backup maker (Applied+0x8f8 = 1)",
+   "kind": "proposer.backup_flag",
+   "evidence": "model",
+   "input": {
+    "proposer": "0202020202020202020202020202020202020202020202020202020202020202",
+    "primary": "0101010101010101010101010101010101010101010101010101010101010101",
+    "backup": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "expected": {
+    "flag": 1
+   }
+  },
+  {
+   "name": "backup flag: neither maker: rejected",
+   "kind": "proposer.backup_flag",
+   "evidence": "model",
+   "input": {
+    "proposer": "0303030303030303030303030303030303030303030303030303030303030303",
+    "primary": "0101010101010101010101010101010101010101010101010101010101010101",
+    "backup": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "expected": {
+    "flag": null
+   }
+  },
+  {
+   "name": "backup flag: no backup in the slot, proposer is primary",
+   "kind": "proposer.backup_flag",
+   "evidence": "model",
+   "input": {
+    "proposer": "0101010101010101010101010101010101010101010101010101010101010101",
+    "primary": "0101010101010101010101010101010101010101010101010101010101010101",
+    "backup": null
+   },
+   "expected": {
+    "flag": 0
+   }
+  },
+  {
+   "name": "backup flag: no backup in the slot, other key: rejected",
+   "kind": "proposer.backup_flag",
+   "evidence": "model",
+   "input": {
+    "proposer": "0202020202020202020202020202020202020202020202020202020202020202",
+    "primary": "0101010101010101010101010101010101010101010101010101010101010101",
+    "backup": null
+   },
+   "expected": {
+    "flag": null
+   }
+  },
+  {
+   "name": "every canonical block of days 20770-20785 is the primary (38,582) or the backup (617) maker, so flag = 1 on exactly 617 blocks",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/proposer_replay.py"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "'backup': 617",
+     "match 100.000%",
+     "'primary': 38582"
+    ],
+    "stdout_absent": [
+     "MISMATCH"
+    ],
+    "rc": 0
+   }
+  }
+ ]
+}

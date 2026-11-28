@@ -1,0 +1,512 @@
+{
+ "area": "state-execution",
+ "doc": "STATE-TRANSITION.md V13, LAPSE.md 9",
+ "regenerate": "python3 conformance/gen_vectors.py",
+ "source_tools": [
+  "tools/binding_scan.py"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data / node API / captured packets, independent of the reference code",
+  "golden": "expected value is the reference code output, pinned; the code path is verified by the replay named in `doc`",
+  "model": "expected value is spec-derived [BIN]; never observed on chain"
+ },
+ "count": 22,
+ "vectors": [
+  {
+   "name": "010d BindingScan call at block 37874 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d00010000000000000000000000000000005130000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131010000000000000001000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37875 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131010000000000000001000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131010000000000000002000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37876 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131010000000000000002000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131010000000000000003000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37877 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131010000000000000003000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131010000000000000004000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37878 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131010000000000000004000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131020000000000000001000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37879 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131020000000000000001000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131020000000000000002000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37880 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131020000000000000002000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131020000000000000003000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37881 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131020000000000000003000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d000100005131020000000000000004000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000"
+   }
+  },
+  {
+   "name": "010d BindingScan call at block 37882 (budget 0: the settlement walk used the system work)",
+   "kind": "scan.bindings_call",
+   "evidence": "data",
+   "input": {
+    "record": "010d000100005131020000000000000004000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20785,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "record": "010d00010000000000000000000000000000005131000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "name": "010d: with the whole 2,000,000 budget the pass of day 20785 takes 8 item steps in one call",
+   "kind": "scan.bindings_call",
+   "evidence": "model",
+   "input": {
+    "record": "010d00010000000000000000000000000000005130000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "applied": 20785,
+    "budget": 2000000,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ]
+   },
+   "expected": {
+    "items": 8,
+    "record": "010d00010000000000000000000000000000005131000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   }
+  },
+  {
+   "name": "010d: end of phase 2 on a day divisible by 7 enters phase 3 (step 1), one identity step with budget 0 [BIN, never on chain]",
+   "kind": "scan.bindings_call",
+   "evidence": "model",
+   "input": {
+    "record": "010d000100005136020000000000000004000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "applied": 20790,
+    "budget": 0,
+    "day_pairs": [
+     [
+      "6b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab26733710",
+      11196
+     ],
+     [
+      "f8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c9",
+      4
+     ],
+     [
+      "ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672",
+      1258
+     ],
+     [
+      "4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af",
+      0
+     ]
+    ],
+    "numbers_next": 5
+   },
+   "expected": {
+    "record": "010d000100005136030000000000000002000051306b07586a604bfc2b595e4665e0a66a4310addc8e08f3c70f118500ab2673371000002bbcf8ae855f89b77812cf004bef10b88c4739eddd2427595317a087f2718a3bc7c900000004ae91a628a041a4d6cfff33f5f425982353a3e202168db96782697949b67fe672000004ea4031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000",
+    "items": 1
+   }
+  },
+  {
+   "name": "roster scan_step at block 37882: accounts handled with budget 0",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 295,
+    "budget": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 1
+   }
+  },
+  {
+   "name": "roster scan_step at block 37883: accounts handled with budget 0",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 294,
+    "budget": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 1
+   }
+  },
+  {
+   "name": "roster scan_step at block 37884: accounts handled with budget 0",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 293,
+    "budget": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 1
+   }
+  },
+  {
+   "name": "roster scan_step at block 37885: accounts handled with budget 0",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 292,
+    "budget": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 1
+   }
+  },
+  {
+   "name": "roster scan_step at block 37886: accounts handled with budget 346100",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 291,
+    "budget": 346100,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 17
+   }
+  },
+  {
+   "name": "roster scan_step at block 37887: accounts handled with budget 2000000",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 274,
+    "budget": 2000000,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 100
+   }
+  },
+  {
+   "name": "roster scan_step at block 37888: accounts handled with budget 2000000",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 174,
+    "budget": 2000000,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 100
+   }
+  },
+  {
+   "name": "roster scan_step at block 37889: accounts handled with budget 2000000",
+   "kind": "scan.pace",
+   "evidence": "data",
+   "input": {
+    "remaining": 74,
+    "budget": 2000000,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 74
+   }
+  },
+  {
+   "name": "roster scan: first account is always taken even with no budget",
+   "kind": "scan.pace",
+   "evidence": "model",
+   "input": {
+    "remaining": 5,
+    "budget": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "n": 1
+   }
+  },
+  {
+   "name": "roster scan: bound account with 3 wallets costs 12,600 + 3 x 7,400",
+   "kind": "scan.pace",
+   "evidence": "model",
+   "input": {
+    "remaining": 100,
+    "budget": 2000000,
+    "wallets": 3
+   },
+   "expected": {
+    "n": 57
+   }
+  },
+  {
+   "name": "0c13 last byte is the key slot (0c14 index) for 342/342 key records; record is 92 bytes",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/binding_scan.py"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "342/342",
+     "binding_scan: ALL PASS"
+    ],
+    "stdout_absent": [
+     "FAIL"
+    ],
+    "rc": 0
+   }
+  }
+ ]
+}
