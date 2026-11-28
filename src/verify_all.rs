@@ -1,0 +1,990 @@
+//! `meme-node verify-all`: runs, in Rust, every VERIFIER.md check (spec `VERIFIER.md`, ids B1.. T6) for which this
+//! repo has code and prints one table (id, passed/total, status). Checks with no Rust code are listed as
+//! `python-only` (or `decoded-only` / `missing` when the spec itself says nothing in the archive exercises them), so
+//! the gaps stay visible. The existing modules do the work; this file only wires data in and counts results. The
+//! cheap block-level checks that had no Rust code (B1-B8 over the whole of `bodies-all`, canonical parent links,
+//! section limits, results root with the per-tx RU search, PoP and rejoin signatures) are implemented here.
+//!
+//! Inputs: `--data` is the spec repo's `spec/data` (headers, `bodies-all/*.gz`, rosters, canonical chain, anchor,
+//! live roster, mixes, finality records). `--sf` is an optional directory of state fixtures (snapshot, commit log,
+//! beside); any state file missing there falls back to `<data>/state-full`, then to `testdata/state-full`.
+//! Read-only: nothing is written except a temporary working directory, removed at the end, and `--report`.
+use crate::body::{body_root, parse_body, results_root, Body};
+use crate::hash::*;
+use crate::header::{block_root, parse_header, Header};
+use crate::{auth, bls, tx};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub struct Opts {
+    pub data: PathBuf,
+    pub sf: Option<PathBuf>,
+    /// Only these check ids (empty = all).
+    pub only: Vec<String>,
+    pub threads: usize,
+    pub report: Option<PathBuf>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    /// `rust` (computed here), `python-only`, `decoded-only` or `missing`.
+    pub tool: String,
+    pub passed: u64,
+    pub total: u64,
+    /// PASS, PARTIAL (short of total, and the spec documents the gap), FAIL, ERROR (inputs unusable), NO-DATA,
+    /// PYTHON-ONLY, DECODED-ONLY, MISSING.
+    pub status: String,
+    pub note: String,
+    pub seconds: f64,
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    pub rows: usize,
+    pub pass: usize,
+    pub partial: usize,
+    pub fail: usize,
+    pub error: usize,
+    pub not_rust: usize,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub data: String,
+    pub sf: Option<String>,
+    pub summary: Summary,
+    pub rows: Vec<Row>,
+}
+
+/// (id, name, what VERIFIER.md says when there is no Rust code: tool kind, note)
+const CATALOG: &[(&str, &str, &str, &str)] = &[
+    ("B1", "Header parse, header-fields hash, block root", "", ""),
+    ("B2", "Body root (f9) and body_len (f11)", "", ""),
+    ("B3", "Section 1 context item equals header", "", ""),
+    ("B4", "Rule at slot, canonical parent links, increasing slots", "", ""),
+    ("B5", "Body section limits per rule", "", ""),
+    ("B6", "Results root, fee and RU of BalanceTransfer", "", ""),
+    ("B7", "Tx decode, txId, sender recovery, tx rules", "", ""),
+    ("B8", "Section 4 auth items: grant sig, PoP, rejoin", "", ""),
+    ("B9", "Non-transfer ops (25 executable)", "decoded-only", "no such op in the archive; opschema decodes wire layouts, nothing to reproduce on"),
+    ("B10", "Section 5 fault items", "decoded-only", "no section 5 item in the archive"),
+    ("S1", "Block proposal signature (ChainProposal.v1)", "", ""),
+    ("S2", "RANDAO reveal signature (ChainRandao.v1)", "", ""),
+    ("S3", "Every block's signature and reveal verified", "", ""),
+    ("S4", "Vote aggregate BLS over committee seats", "", ""),
+    ("S5", "TDH attest BLS over the bitmap keys", "", ""),
+    ("C1", "RANDAO mix fold vs stored mixes", "", ""),
+    ("C2", "Committees: seed, shuffle, cut, seat order", "", ""),
+    ("C3", "Roster root of each day equals vote x", "python-only", "tools/roster_replay.py, roster_x.py; no Rust roster-root recompute"),
+    ("C4", "Roster derived by rule (22:00 fix, 0c17)", "", ""),
+    ("C5", "Primary proposer draw (primary or rank-1 backup)", "", ""),
+    ("C6", "Backup proposer (rank 1), roster-slot mode", "", ""),
+    ("C7", "proposer_valid rule", "", ""),
+    ("C8", "FFG epoch step", "", ""),
+    ("C9", "Fork choice (LMD-GHOST)", "", ""),
+    ("C10", "Votes::apply validity", "", ""),
+    ("R1", "State root formula (stored state vs header)", "", ""),
+    ("R2", "Beside accumulators from bodies alone", "python-only", "tools/beside_check.py; Rust state-replay reads the exported Beside, it does not rebuild it"),
+    ("R3", "Root after each block from the real commits", "", ""),
+    ("R4", "Per-block write set predicted from pre-state", "", ""),
+    ("R5", "Forward prediction past the last commit", "python-only", "tools/forward_tail.py"),
+    ("R6", "state_root of heights < 37415", "missing", "no state before commit 37414 in the archive; header-authenticated only"),
+    ("R7", "Genesis state and the height-0 root", "decoded-only", "root not reproduced in ~125,000 variants (spec VERIFIER section 4)"),
+    ("T1", "TDH v1.4 recomputation (124 vectors)", "", ""),
+    ("T2", "Daily item fields, cycle root", "", ""),
+    ("T3", "Settlement walk and payout writes", "", ""),
+    ("T4", "Ethereum ingestion: cutoff, floors, history_root", "python-only", "tools/eth_ingest.py; Rust has the cutoff in tdh::cutoff (covered by T1 vectors) but no archive-data check"),
+    ("T5", "Fee market update", "python-only", "tools/fee_market_check.py"),
+    ("T6", "Rule params per version v1-v5 as effects on blocks", "python-only", "tools/rules_full.py; Rust covers the effects partly (B5, B6, B7)"),
+];
+
+fn mk(id: &str, passed: u64, total: u64, gap: Option<&str>, note: String) -> Row {
+    let status = if total == 0 {
+        "NO-DATA"
+    } else if passed == total {
+        "PASS"
+    } else if gap.is_some() {
+        "PARTIAL"
+    } else {
+        "FAIL"
+    };
+    let note = match (gap, passed == total) {
+        (Some(g), false) => format!("{note}{}known gap: {g}", if note.is_empty() { "" } else { "; " }),
+        _ => note,
+    };
+    Row { id: id.into(), name: catalog_name(id).into(), tool: "rust".into(), passed, total, status: status.into(), note, seconds: 0.0 }
+}
+
+fn err_row(id: &str, e: &anyhow::Error) -> Row {
+    Row { id: id.into(), name: catalog_name(id).into(), tool: "rust".into(), passed: 0, total: 0, status: "ERROR".into(), note: format!("{e:#}"), seconds: 0.0 }
+}
+
+fn catalog_name(id: &str) -> &'static str {
+    CATALOG.iter().find(|c| c.0 == id).map(|c| c.1).unwrap_or("")
+}
+
+// ---------------------------------------------------------------------------------------------- inputs
+
+fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
+    c.iter().find(|p| p.exists()).cloned()
+}
+
+fn crate_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Remove the working directory at the end, whatever happens.
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn chunk_start(p: &Path) -> u64 {
+    p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("bodies-")).and_then(|n| n.split('-').next()).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn chunk_end(p: &Path) -> u64 {
+    p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('-').nth(2)).and_then(|n| n.split('.').next()).and_then(|n| n.parse().ok()).unwrap_or(u64::MAX)
+}
+
+fn body_chunks(data: &Path) -> Result<Vec<PathBuf>> {
+    let dir = data.join("bodies-all");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
+    v.sort_by_key(|p| chunk_start(p));
+    if v.is_empty() {
+        bail!("no bodies-*.gz in {}", dir.display());
+    }
+    Ok(v)
+}
+
+#[derive(Deserialize)]
+struct Line {
+    height: u64,
+    slot: u64,
+    root: String,
+    header: String,
+    body: String,
+}
+
+struct Blk {
+    height: u64,
+    slot: u64,
+    root: String,
+    header: Vec<u8>,
+    body: Vec<u8>,
+    hdr: Option<Header>,
+    parsed: Option<Body>,
+    broot: Option<B32>,
+}
+
+/// Every stored block (forks and header-only rows included); writes the concatenated JSON lines to `concat` for
+/// the tools that read one body file.
+fn load_corpus(data: &Path, concat: &Path) -> Result<Vec<Blk>> {
+    use std::io::{Read, Write};
+    let mut out = Vec::new();
+    let mut w = std::io::BufWriter::new(std::fs::File::create(concat)?);
+    for f in body_chunks(data)? {
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&f)?).read_to_string(&mut s).with_context(|| format!("reading {}", f.display()))?;
+        w.write_all(s.as_bytes())?;
+        if !s.ends_with('\n') {
+            w.write_all(b"\n")?;
+        }
+        for l in s.lines().filter(|l| !l.trim().is_empty()) {
+            let d: Line = serde_json::from_str(l)?;
+            let header = unhex(&d.header)?;
+            let body = unhex(&d.body)?;
+            let hdr = parse_header(&header).ok();
+            let parsed = if body.is_empty() { None } else { parse_body(&body).ok() };
+            let broot = hdr.as_ref().map(block_root);
+            out.push(Blk { height: d.height, slot: d.slot, root: d.root.to_lowercase(), header, body, hdr, parsed, broot });
+        }
+    }
+    w.flush()?;
+    Ok(out)
+}
+
+/// Merge state fixture directories into one (symlinks): `--sf` first, then `<data>/state-full`, then `testdata/state-full`.
+fn merged_state_dir(tmp: &Path, sf: Option<&Path>, data: &Path) -> Result<PathBuf> {
+    let dir = tmp.join("state");
+    std::fs::create_dir_all(&dir)?;
+    let mut srcs: Vec<PathBuf> = Vec::new();
+    if let Some(s) = sf {
+        srcs.push(s.to_path_buf());
+    }
+    srcs.push(data.join("state-full"));
+    srcs.push(crate_root().join("testdata/state-full"));
+    for s in srcs {
+        let Ok(rd) = std::fs::read_dir(&s) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let dst = dir.join(e.file_name());
+            if p.is_file() && !dst.exists() {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&p, &dst)?;
+                #[cfg(not(unix))]
+                std::fs::copy(&p, &dst).map(|_| ())?;
+            }
+        }
+    }
+    Ok(dir)
+}
+
+fn schedule(data: &Path, state: &Path) -> Result<Vec<crate::state::SchedEntry>> {
+    let p = first_existing(&[data.join("../extracted/genesis/schedule-v1-v5.bin"), state.join("schedule-v1-v5.bin"), crate_root().join("testdata/state-full/schedule-v1-v5.bin")]).ok_or_else(|| anyhow!("schedule-v1-v5.bin not found"))?;
+    crate::state::parse_schedule(&std::fs::read(p)?)
+}
+
+// ---------------------------------------------------------------------------------------------- B1..B8
+
+const GENESIS_MS: u64 = 1_794_571_200_000;
+const NATIVE: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
+
+fn res_of(h: &Header, kind: u8) -> Option<(u64, u128)> {
+    h.resources.iter().find(|r| r.0 == kind).map(|r| (r.1, r.2))
+}
+
+/// DFS over per-tx RU choices (history_check.py `solve`): the RU list whose results root equals the header's.
+fn solve(ids: &[B32], nonces: &[u64], total: u64, p1: u128, p2: u128, target: &B32) -> Option<Vec<u128>> {
+    const NEW: [[u128; 3]; 2] = [[152600, 175250, 157100], [145300, 167950, 157100]];
+    let cand: Vec<&[u128; 3]> = nonces.iter().map(|n| &NEW[(*n > 0) as usize]).collect();
+    let n = ids.len();
+    let mut sufmin = vec![0i128; n + 1];
+    let mut sufmax = vec![0i128; n + 1];
+    for i in (0..n).rev() {
+        sufmin[i] = sufmin[i + 1] + *cand[i].iter().min().unwrap() as i128;
+        sufmax[i] = sufmax[i + 1] + *cand[i].iter().max().unwrap() as i128;
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rec(i: usize, left: i128, acc: &mut Vec<u128>, cand: &[&[u128; 3]], sufmin: &[i128], sufmax: &[i128], ids: &[B32], p1: u128, p2: u128, target: &B32) -> bool {
+        if i == ids.len() {
+            if left != 0 {
+                return false;
+            }
+            let rs: Vec<(B32, u128, u128, u128, u128)> = ids.iter().zip(acc.iter()).map(|(t, c)| (*t, 0, 0, 342 * p1 + c * p2, *c)).collect();
+            return results_root(&rs) == *target;
+        }
+        if left < sufmin[i] || left > sufmax[i] {
+            return false;
+        }
+        for c in cand[i] {
+            acc.push(*c);
+            if rec(i + 1, left - *c as i128, acc, cand, sufmin, sufmax, ids, p1, p2, target) {
+                return true;
+            }
+            acc.pop();
+        }
+        false
+    }
+    let mut acc = Vec::new();
+    rec(0, total as i128, &mut acc, &cand, &sufmin, &sufmax, ids, p1, p2, target).then_some(acc)
+}
+
+fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpus: &[Blk], rows: &mut Vec<Row>) {
+    let n_all = corpus.len() as u64;
+    let with_body: Vec<&Blk> = corpus.iter().filter(|b| b.parsed.is_some()).collect();
+
+    if want(&["B1"]) {
+        let ok = corpus
+            .iter()
+            .filter(|b| {
+                b.hdr.as_ref().is_some_and(|h| h.size == b.header.len() && h.network == NETWORK_ID && h.height == b.height && h.slot == b.slot) && b.broot.map(|r| hex0x(&r)) == Some(b.root.clone())
+            })
+            .count() as u64;
+        rows.push(mk("B1", ok, n_all, None, format!("{n_all} stored headers (forks included): parse, network id, height/slot, block root == listed root")));
+    }
+    if want(&["B2"]) {
+        let ok = with_body
+            .iter()
+            .filter(|b| {
+                let (Some(h), Some(p)) = (&b.hdr, &b.parsed) else { return false };
+                p.trailing.len() == 2 && h.body_len as usize == b.body.len() && body_root(&p.sections).is_ok_and(|r| r == h.body_root)
+            })
+            .count() as u64;
+        rows.push(mk("B2", ok, with_body.len() as u64, None, format!("{} bodies: body_len (f11), 2 trailing tag bytes, body root == f9; {} header-only rows skipped", with_body.len(), n_all - with_body.len() as u64)));
+    }
+    if want(&["B3"]) {
+        // the genesis block (height 0) has an empty body: no context item
+        let ctx: Vec<&&Blk> = with_body.iter().filter(|b| b.height > 0).collect();
+        let ok = ctx
+            .iter()
+            .filter(|b| {
+                let (Some(h), Some(p)) = (&b.hdr, &b.parsed) else { return false };
+                let Some((_, items)) = p.sections.iter().find(|s| s.0 == 1) else { return false };
+                if items.len() != 1 || items[0].len() != 128 {
+                    return false;
+                }
+                let s1 = &items[0];
+                let (sl, ms, ep) = (be(&s1[0..8]) as u64, be(&s1[8..16]) as u64, be(&s1[16..24]) as u64);
+                sl == h.slot && ms == GENESIS_MS + 30_000 * sl && ep == sl / 8 && be(&s1[24..28]) as u64 == ms / 86_400_000 && be(&s1[28..32]) as u32 == h.rule && s1[32..64] == h.parent
+            })
+            .count() as u64;
+        rows.push(mk("B3", ok, ctx.len() as u64, None, "section 1 (slot, ms, epoch, day, rule, parent) == header; genesis block (empty body) excluded".into()));
+    }
+    if want(&["B4"]) {
+        match schedule(data, state) {
+            Err(e) => rows.push(err_row("B4", &e)),
+            Ok(ents) => {
+                let acts: Vec<u64> = ents.iter().map(|e| e.a).collect();
+                let rule_ok = corpus.iter().filter(|b| b.hdr.as_ref().is_some_and(|h| h.rule as usize == acts.iter().filter(|a| **a <= h.slot).count())).count() as u64;
+                // canonical chain: ancestors of the tip (highest height, latest slot) by parent links
+                let by_root: HashMap<B32, usize> = corpus.iter().enumerate().filter_map(|(i, b)| b.broot.map(|r| (r, i))).collect();
+                let tip = corpus.iter().enumerate().filter(|(_, b)| b.hdr.is_some()).max_by_key(|(_, b)| (b.height, b.slot)).map(|x| x.0);
+                let mut chain: Vec<usize> = Vec::new();
+                let mut cur = tip;
+                while let Some(i) = cur {
+                    chain.push(i);
+                    cur = corpus[i].hdr.as_ref().and_then(|h| by_root.get(&h.parent).copied());
+                    if chain.len() > corpus.len() {
+                        break;
+                    }
+                }
+                chain.reverse();
+                let links_total = chain.len().saturating_sub(1) as u64;
+                let links_ok = chain.windows(2).filter(|w| corpus[w[1]].height == corpus[w[0]].height + 1 && corpus[w[1]].slot > corpus[w[0]].slot).count() as u64;
+                // the stored canonical list (canonical-chain.txt) must agree with the derived chain
+                let (mut c_ok, mut c_tot) = (0u64, 0u64);
+                if let Ok(txt) = std::fs::read_to_string(data.join("canonical-chain.txt")) {
+                    let at: HashMap<u64, usize> = chain.iter().map(|i| (corpus[*i].height, *i)).collect();
+                    for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+                        let f: Vec<&str> = l.split_whitespace().collect();
+                        if f.len() < 3 {
+                            continue;
+                        }
+                        c_tot += 1;
+                        if let (Ok(h), Ok(s)) = (f[0].parse::<u64>(), f[1].parse::<u64>()) {
+                            if at.get(&h).is_some_and(|i| corpus[*i].slot == s && corpus[*i].root == format!("0x{}", f[2].to_lowercase())) {
+                                c_ok += 1;
+                            }
+                        }
+                    }
+                }
+                rows.push(mk(
+                    "B4",
+                    rule_ok + links_ok + c_ok,
+                    n_all + links_total + c_tot,
+                    None,
+                    format!("rule == schedule rule at slot {rule_ok}/{n_all}; canonical parent links with height+1 and increasing slot {links_ok}/{links_total} (chain {} blocks); canonical-chain.txt agrees {c_ok}/{c_tot}", chain.len()),
+                ));
+            }
+        }
+    }
+    if want(&["B5"]) {
+        match schedule(data, state) {
+            Err(e) => rows.push(err_row("B5", &e)),
+            Ok(ents) => {
+                let mut lim: BTreeMap<u16, (u64, u64)> = BTreeMap::new();
+                for (pid, v) in &ents[0].params {
+                    if (0x211..=0x21c).contains(pid) && v.len() >= 14 {
+                        lim.insert(pid - 0x210, (be(&v[0..2]) as u64, be(&v[2..6]) as u64));
+                    }
+                }
+                let (mut ok, mut tot) = (0u64, 0u64);
+                for b in &with_body {
+                    for (sid, items) in &b.parsed.as_ref().unwrap().sections {
+                        tot += 1;
+                        if lim.get(sid).is_some_and(|(mi, mb)| items.len() as u64 <= *mi && items.iter().map(|i| i.len() as u64).sum::<u64>() <= *mb) {
+                            ok += 1;
+                        }
+                    }
+                }
+                rows.push(mk("B5", ok, tot, None, format!("section items <= max_items and bytes <= max_bytes of schedule entry 1 (params 0x211-0x21c, {} sections)", lim.len())));
+            }
+        }
+    }
+    if want(&["B6"]) {
+        let (mut ok, mut tot, mut txb, mut txs) = (0u64, 0u64, 0u64, 0u64);
+        for b in &with_body {
+            let (h, p) = (b.hdr.as_ref().unwrap(), b.parsed.as_ref().unwrap());
+            tot += 1;
+            let (r1, r2) = (res_of(h, 1), res_of(h, 2));
+            let items: Vec<&Vec<u8>> = p.sections.iter().filter(|s| s.0 == 6).flat_map(|s| &s.1).collect();
+            let good = if items.is_empty() {
+                h.results_root == EMPTY_RESULTS_ROOT && r1.is_some_and(|x| x.0 == 0) && r2.is_some_and(|x| x.0 == 0)
+            } else {
+                txb += 1;
+                txs += items.len() as u64;
+                match (r1, r2) {
+                    (Some((u1, p1)), Some((u2, p2))) => {
+                        let mut ids = Vec::new();
+                        let mut nonces = Vec::new();
+                        let mut fine = u1 == 342 * items.len() as u64;
+                        for t in &items {
+                            match (tx::tx_id(t), tx::parse_tx(t)) {
+                                (Ok(id), Ok(x)) if t.len() == 342 => {
+                                    ids.push(id);
+                                    nonces.push(x.env.nonce);
+                                }
+                                _ => fine = false,
+                            }
+                        }
+                        fine && solve(&ids, &nonces, u2, p1, p2, &h.results_root).is_some()
+                    }
+                    _ => false,
+                }
+            };
+            ok += good as u64;
+        }
+        rows.push(mk("B6", ok, tot, None, format!("{tot} blocks: tx-less -> empty results root and zero RU; {txb} tx blocks / {txs} txs -> code 0, fee = 342*price1 + RU*price2, RU per tx found by exact root search")));
+    }
+    if want(&["B7"]) {
+        let (mut ok, mut tot) = (0u64, 0u64);
+        for b in &with_body {
+            let (h, p) = (b.hdr.as_ref().unwrap(), b.parsed.as_ref().unwrap());
+            for t in p.sections.iter().filter(|s| s.0 == 6).flat_map(|s| &s.1) {
+                tot += 1;
+                let good = (|| -> Option<bool> {
+                    let x = tx::parse_tx(t).ok()?;
+                    let tx::Op::Transfer(tr) = &x.op else { return Some(false) };
+                    tx::tx_id(t).ok()?;
+                    tx::tx_sender(t).ok()?;
+                    Some(
+                        hex::encode(tr.asset_id) == NATIVE
+                            && tr.recipient_kind == 2
+                            && tr.memo.is_none_or(|m| m == [0u8; 32])
+                            && (1..=21 * 10u128.pow(27)).contains(&tr.amount)
+                            && x.env.nonce_lane == 0
+                            && x.env.fee_mode == 3
+                            && x.env.tip_per_ru == 0
+                            && x.env.rule_version == h.rule
+                            && t.len() <= 4096,
+                    )
+                })()
+                .unwrap_or(false);
+                ok += good as u64;
+            }
+        }
+        rows.push(mk("B7", ok, tot, None, "decode, EIP-712 txId, secp256k1 sender recovery; native asset, kind 2, memo 0, 1 <= amount <= cap, lane 0, fee mode 3, tip 0, rule == block rule, len <= 4096".into()));
+    }
+    if want(&["B8"]) {
+        // pubkeys by key id: the key list plus every key of every grant
+        let mut pks: BTreeMap<String, Vec<u8>> = data::load_pubkeys(&data.join("validator-pubkeys.txt")).unwrap_or_default();
+        let items: Vec<(u64, auth::Item)> = with_body.iter().flat_map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).flat_map(move |s| s.1.iter().map(move |it| (b.height, auth::parse_item(it))))).filter_map(|(h, r)| r.ok().map(|i| (h, i))).collect();
+        let parse_total = with_body.iter().map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).map(|s| s.1.len() as u64).sum::<u64>()).sum::<u64>();
+        for (_, it) in &items {
+            if let auth::Item::Grant(g) = it {
+                for k in &g.keys {
+                    pks.insert(hex0x(&auth::key_id(&k.pubkey)), k.pubkey.to_vec());
+                }
+            }
+        }
+        let salt = unhex32(auth::REGISTRY_DOMAIN).unwrap();
+        let (mut sig_ok, mut sig_n, mut pop_ok, mut pop_n, mut rj_ok, mut rj_n) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for (_, it) in &items {
+            match it {
+                auth::Item::Grant(g) => {
+                    sig_n += 1;
+                    sig_ok += auth::grant_signer(g).is_ok_and(|a| a == g.account) as u64;
+                    for k in &g.keys {
+                        pop_n += 1;
+                        let d = crate::hash::k(&[&t("6529.ValidatorKeyPoP.v1"), &salt, &auth::key_id(&k.pubkey), &[0u8; 12], &g.account]);
+                        pop_ok += bls::verify_pop(&k.pubkey, &d, &k.pop) as u64;
+                    }
+                }
+                auth::Item::Rejoin(r) => {
+                    rj_n += 1;
+                    let d = crate::hash::k(&[&t("6529.ChainRejoin.v1"), &NETWORK_ID, &r.account, &u(r.day)]);
+                    rj_ok += pks.get(&hex0x(&r.key_id)).is_some_and(|pk| bls::verify(pk, &d, &r.sig)) as u64;
+                }
+            }
+        }
+        let parsed = items.len() as u64;
+        rows.push(mk(
+            "B8",
+            parsed + sig_ok + pop_ok + rj_ok,
+            parse_total + sig_n + pop_n + rj_n,
+            None,
+            format!("{parsed}/{parse_total} items parse; grant wallet signature {sig_ok}/{sig_n}; per-key PoP {pop_ok}/{pop_n}; rejoin digest {rj_ok}/{rj_n}"),
+        ));
+    }
+}
+
+use crate::data;
+
+// ---------------------------------------------------------------------------------------------- runner
+
+fn pubkeys(data: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut pk = data::load_pubkeys(&data.join("validator-pubkeys.txt")).or_else(|_| data::load_pubkeys(&crate_root().join("testdata/validator-pubkeys.txt"))).unwrap_or_default();
+    if let Ok(m) = crate::consensus::roster::pubkeys_from_dir(&data.join("rosters")) {
+        for (k, v) in m {
+            pk.entry(k).or_insert(v);
+        }
+    }
+    pk
+}
+
+fn timed(rows: &mut Vec<Row>, from: usize, t0: Instant) {
+    let secs = t0.elapsed().as_secs_f64();
+    let n = rows.len() - from;
+    for r in &mut rows[from..] {
+        r.seconds = secs / n.max(1) as f64;
+    }
+}
+
+pub fn run(opts: &Opts) -> Result<Report> {
+    let data = std::fs::canonicalize(&opts.data).with_context(|| format!("--data {}", opts.data.display()))?;
+    let sf = match &opts.sf {
+        Some(p) => Some(std::fs::canonicalize(p).with_context(|| format!("--sf {}", p.display()))?),
+        None => None,
+    };
+    // some existing modules read `testdata/...` relative to the crate root
+    if !Path::new("testdata/consensus/account-weights.txt").exists() {
+        std::env::set_current_dir(crate_root())?;
+    }
+    let only = &opts.only;
+    let want = |ids: &[&str]| only.is_empty() || ids.iter().any(|i| only.iter().any(|o| o.eq_ignore_ascii_case(i)));
+    let tmp = TempDir(std::env::temp_dir().join(format!("meme-verify-all-{}", std::process::id())));
+    std::fs::create_dir_all(&tmp.0)?;
+    let state = merged_state_dir(&tmp.0, sf.as_deref(), &data)?;
+    let concat = tmp.0.join("bodies.jsonl");
+    let mut rows: Vec<Row> = Vec::new();
+    let log = |s: &str| eprintln!("[verify-all] {s}");
+    let tc = crate_root().join("testdata/consensus");
+    let pick = |names: &[PathBuf]| first_existing(names);
+    let chunks = body_chunks(&data);
+
+    // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
+    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"]);
+    let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
+    let mut corpus: Vec<Blk> = Vec::new();
+    if need_concat {
+        let t0 = Instant::now();
+        log("loading bodies-all");
+        match load_corpus(&data, &concat) {
+            Ok(c) => {
+                log(&format!("{} blocks loaded in {:.1}s", c.len(), t0.elapsed().as_secs_f64()));
+                corpus = c;
+            }
+            Err(e) => {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                    if want(&[id]) {
+                        rows.push(err_row(id, &e));
+                    }
+                }
+            }
+        }
+    }
+    let have_corpus = !corpus.is_empty();
+
+    if need_corpus && have_corpus {
+        log("B1-B8");
+        let (t0, from) = (Instant::now(), rows.len());
+        blocks_group(&want, &data, &state, &corpus, &mut rows);
+        timed(&mut rows, from, t0);
+    }
+
+    // S1-S3: every block's proposal signature and RANDAO reveal
+    if want(&["S1", "S2", "S3"]) {
+        log("S1-S3 bls sweep (every block)");
+        let (t0, from) = (Instant::now(), rows.len());
+        let r = chunks.as_ref().map_err(|e| anyhow!("{e:#}")).and_then(|c| crate::bls_sweep::run(c, &[data.join("validator-pubkeys.txt")], Some(&data.join("rosters")), opts.threads));
+        match r {
+            Ok(r) => {
+                let n = (r.blocks - r.skipped_genesis) as u64;
+                let note = format!("{} blocks, genesis skipped {}, unknown keys {}", r.blocks, r.skipped_genesis, r.no_key);
+                if want(&["S1"]) {
+                    rows.push(mk("S1", r.sig_ok as u64, n, None, note.clone()));
+                }
+                if want(&["S2"]) {
+                    rows.push(mk("S2", r.randao_ok as u64, n, None, note.clone()));
+                }
+                if want(&["S3"]) {
+                    let both = n.saturating_sub(r.sig_fail.len() as u64 + r.randao_fail.len() as u64 + r.no_key as u64);
+                    rows.push(mk("S3", both, n, None, format!("population coverage of S1/S2: every archived block verified; {note}")));
+                }
+            }
+            Err(e) => {
+                for id in ["S1", "S2", "S3"] {
+                    if want(&[id]) {
+                        rows.push(err_row(id, &e));
+                    }
+                }
+            }
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // S4, C2, C5-C7: full chain run (roster per day from the BLS oracle cache, votes, proposer draws)
+    if want(&["S4", "C2", "C5", "C6", "C7"]) && have_corpus {
+        log("S4/C2/C5-C7 full chain (about 1.5 min)");
+        let (t0, from) = (Instant::now(), rows.len());
+        let res = (|| -> Result<serde_json::Value> {
+            let scan = data.join("headers-all-parents.txt");
+            let anchor = data.join("anchor.hex");
+            let roster = data.join("roster-current-20784.json");
+            let reg_data = data.join("state-registry-records.txt");
+            let registry = if std::fs::read_to_string(&reg_data).ok().and_then(|t| crate::consensus::rosterfit::load_registry(&t).ok()).is_some_and(|m| m.len() > 100) { reg_data } else { tc.join("registry-0c13.txt") };
+            let cache = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).ok_or_else(|| anyhow!("day-rosters.txt not found"))?;
+            let out = tmp.0.join("day-rosters.txt");
+            std::fs::copy(&cache, &out)?;
+            let rosters = if data.join("rosters").is_dir() { data.join("rosters") } else { tc.join("rosters") };
+            crate::consensus::rosterfit::run(&concat, &scan, &anchor, &registry, &roster, &rosters, &out, 3e6, opts.threads, true)
+        })();
+        match res {
+            Ok(v) => {
+                let (mut votes, mut ok, mut norost, mut early) = (0u64, 0u64, 0u64, 0u64);
+                for d in v["days"].as_array().into_iter().flatten() {
+                    votes += d["votes"].as_u64().unwrap_or(0);
+                    ok += d["bls_ok"].as_u64().unwrap_or(0);
+                    norost += d["no_roster"].as_u64().unwrap_or(0);
+                    early += d["epoch_lt_2"].as_u64().unwrap_or(0);
+                }
+                let checked = votes - norost - early;
+                let gap = "failures sit on days 20770/20771 and single votes on fork mixes (VERIFIER S4: 73,081/73,181)";
+                if want(&["S4"]) {
+                    rows.push(mk("S4", ok, checked, Some(gap), format!("{votes} votes of days 20770-20784; {early} with epoch < 2 and {norost} of day 20785 (no recovered roster) not checked; roster per day from the BLS fit cache")));
+                }
+                if want(&["C2"]) {
+                    rows.push(mk("C2", ok, checked, Some(gap), "committee = seed, shuffle, per-slot cut, seat order rebuilt from roster + RANDAO mix; a vote aggregate verifies only if the seat order is right (same oracle as S4)".into()));
+                }
+                let (mut blocks, mut prim, mut back, mut valid, mut rej, mut rs, mut rs_ok, mut nowin) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+                for (k, d) in v["proposer"].as_object().into_iter().flatten() {
+                    if k.starts_with('_') {
+                        continue;
+                    }
+                    let g = |f: &str| d[f].as_u64().unwrap_or(0);
+                    blocks += g("blocks");
+                    prim += g("primary_match");
+                    back += g("backup_match");
+                    valid += g("valid_primary") + g("valid_backup");
+                    rej += g("rejected");
+                    rs += g("roster_slot_slots");
+                    rs_ok += g("roster_slot_primary") + g("roster_slot_backup");
+                    nowin += g("no_window_data");
+                }
+                if want(&["C5"]) {
+                    rows.push(mk("C5", prim + back, blocks, None, format!("canonical blocks of days 20770-20784 (roster-slot slots aside) equal to the drawn primary ({prim}) or the rank-1 backup ({back}); {nowin} blocks without window data")));
+                }
+                if want(&["C6"]) {
+                    let tot = blocks - prim + rs;
+                    rows.push(mk("C6", back + rs_ok, tot, None, format!("rank-1 backup {back}/{} of the non-primary blocks; roster-slot slots (primary or backup) {rs_ok}/{rs}", blocks - prim)));
+                }
+                if want(&["C7"]) {
+                    rows.push(mk("C7", valid, valid + rej, None, "proposer_valid (primary or backup) over the canonical blocks; rejected = NOT_PROPOSER 0x2c0b".into()));
+                }
+            }
+            Err(e) => {
+                for id in ["S4", "C2", "C5", "C6", "C7"] {
+                    if want(&[id]) {
+                        rows.push(err_row(id, &e));
+                    }
+                }
+            }
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // S5, T2 through the existing verify mode on the blocks that carry section 2 items
+    if want(&["S5", "T2"]) && have_corpus {
+        log("S5/T2 (verify mode on section 2 blocks)");
+        let (t0, from) = (Instant::now(), rows.len());
+        let res = (|| -> Result<crate::report::Report> {
+            struct Subset(Vec<data::RawBlock>);
+            impl data::BlockSource for Subset {
+                fn blocks(&self) -> Result<Vec<data::RawBlock>> {
+                    Ok(self.0.iter().map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.rule, header: b.header.clone(), body: b.body.clone() }).collect())
+                }
+            }
+            let sub: Vec<data::RawBlock> = corpus
+                .iter()
+                .filter(|b| b.parsed.as_ref().is_some_and(|p| p.sections.iter().any(|s| s.0 == 2)))
+                .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
+                .collect();
+            let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
+            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true })
+        })();
+        match res {
+            Ok(r) => {
+                let fam = |names: &[&str]| -> (u64, u64) {
+                    let c: Vec<_> = r.checks.iter().filter(|c| names.contains(&c.family.as_str())).collect();
+                    (c.iter().filter(|c| c.ok).count() as u64, c.len() as u64)
+                };
+                if want(&["S5"]) {
+                    let (p, n) = fam(&["tdh.attest_sig"]);
+                    rows.push(mk("S5", p, n, Some("only items of the roster's own day (20784) are checkable; other days need that day's roster (VERIFIER S5: 111/346)"), "TdhAttest aggregate over the bitmap keys of the live roster".into()));
+                }
+                if want(&["T2"]) {
+                    let (p, n) = fam(&["tdh.daily_apply", "tdh.cycle_root"]);
+                    rows.push(mk("T2", p, n, None, "daily-apply item fields == stored cycle header and cycle root (tdh.daily_apply) plus the bundled cycle roots (tdh.cycle_root)".into()));
+                }
+            }
+            Err(e) => {
+                for id in ["S5", "T2"] {
+                    if want(&[id]) {
+                        rows.push(err_row(id, &e));
+                    }
+                }
+            }
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // C1: RANDAO mixes folded from the canonical headers vs the stored 0c11 mixes
+    if want(&["C1"]) {
+        let (t0, from) = (Instant::now(), rows.len());
+        let r = (|| -> Result<(u64, u64)> {
+            let (chain, _) = crate::consensus::scan::load_parents(&data.join("headers-all-parents.txt"))?;
+            let bin = unhex(std::fs::read_to_string(data.join("anchor.hex"))?.trim())?;
+            let root = crate::consensus::model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor too short"))?;
+            let em = crate::consensus::model::EpochMixes::fold(&chain, &crate::consensus::model::anchor_mix(&root));
+            let txt = std::fs::read_to_string(data.join("randao-mixes-all.txt"))?;
+            let mut by_epoch: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
+            for l in txt.lines() {
+                if l.starts_with('#') {
+                    continue;
+                }
+                let f: Vec<&str> = l.split_whitespace().collect();
+                if f.len() >= 3 {
+                    if let (Ok(e), Ok(v)) = (f[0].parse::<u64>(), unhex(f[2])) {
+                        if v.len() == 36 {
+                            by_epoch.entry(e).or_default().push(v[4..].to_vec());
+                        }
+                    }
+                }
+            }
+            let last = em.last_epoch().unwrap_or(0);
+            let (mut ok, mut tot) = (0, 0);
+            for (e, vs) in &by_epoch {
+                if *e > last {
+                    continue;
+                }
+                tot += 1;
+                ok += vs.iter().any(|v| v[..] == em.mix_of(*e)[..]) as u64;
+            }
+            Ok((ok, tot))
+        })();
+        match r {
+            Ok((p, n)) => rows.push(mk("C1", p, n, Some("epochs on fork mixes / the tail of the scan (VERIFIER C1: 2,564/2,569)"), "mix of epoch k = running fold of the canonical reveals (parent-link chain) == a stored 0c11 record of epoch k".into())),
+            Err(e) => rows.push(err_row("C1", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // C4: roster rule: roster(D+1) from 0c13/0c15 vs stored 0c17, and the 22:00 fix replayed op for op
+    if want(&["C4"]) {
+        log("C4 roster derivation");
+        let (t0, from) = (Instant::now(), rows.len());
+        let r = (|| -> Result<(u64, u64, String)> {
+            let (mut ok, mut tot) = (0u64, 0u64);
+            for d in crate::roster_derive::derive(&state)? {
+                if d.day == 20785 {
+                    if let Some((n, a, w)) = d.stored {
+                        tot += 1;
+                        ok += (n as usize == d.keys && a as usize == d.accounts && w == d.w) as u64;
+                    }
+                }
+            }
+            let cache = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).ok_or_else(|| anyhow!("day-rosters.txt not found"))?;
+            let rosters = crate::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(cache)?)?;
+            let f = crate::roster_derive::fix_report(&state, &rosters)?;
+            let (po, pt) = (f["fix_ops_matched"].as_u64().unwrap_or(0), f["fix_ops_predicted"].as_u64().unwrap_or(0));
+            ok += po;
+            tot += pt;
+            let (mut dm, mut dn) = (0u64, 0u64);
+            for d in f["stored_roster_days"].as_array().into_iter().flatten() {
+                dn += 1;
+                dm += (d["match"] == true) as u64;
+            }
+            ok += dm;
+            tot += dn;
+            let other = f["other_commits_with_fix_family_writes"].as_u64().unwrap_or(0);
+            let missed = f["fix_family_ops_not_predicted"].as_u64().unwrap_or(0);
+            tot += 1;
+            ok += (other == 0 && missed == 0) as u64;
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; other days' rosters come from the BLS fit, not the rule (VERIFIER C4: 7 of 16 days)", other == 0 && missed == 0)))
+        })();
+        match r {
+            Ok((p, n, note)) => rows.push(mk("C4", p, n, Some("rosters of other days come from the BLS fit, not derived by rule (VERIFIER C4: 7 of 16 days)"), note)),
+            Err(e) => rows.push(err_row("C4", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // C8 and C9: finality step and fork choice over the whole archive's votes
+    if want(&["C8", "C9"]) && have_corpus {
+        let i = crate::consensus::report::Inputs { scan: Some(data.join("headers-all-parents.txt")), anchor: Some(data.join("anchor.hex")), rosters: Some(data.join("rosters")), roster: Some(data.join("roster-current-20784.json")), ..Default::default() };
+        if want(&["C8"]) {
+            log("C8 finality replay");
+            let t0 = Instant::now();
+            let from = rows.len();
+            match crate::consensus::report::ffg_replay(&i, std::slice::from_ref(&concat), &data.join("finality-records-all.txt")) {
+                Ok(r) => rows.push(mk("C8", r.matched as u64, r.steps as u64, None, format!("epoch steps replayed against stored 0c1a records (justified, finalized, bits); B tally == stored last B in {}/{} epoch groups", r.versions_consistent, r.versions_checked))),
+                Err(e) => rows.push(err_row("C8", &e)),
+            }
+            timed(&mut rows, from, t0);
+        }
+        if want(&["C9"]) {
+            log("C9 fork choice");
+            let t0 = Instant::now();
+            let from = rows.len();
+            match crate::consensus::report::fork_check(&i, std::slice::from_ref(&concat), 8) {
+                Ok(r) => rows.push(mk("C9", r.agree as u64, r.forks as u64, Some("boost and tie-break never occur on chain (VERIFIER C9: 2 of 4 features)"), format!("LMD-GHOST over {} forks (votes up to 8 slots later): {} decided by votes, {} of those agree", r.forks, r.decided_by_votes, r.agree_decided))),
+                Err(e) => rows.push(err_row("C9", &e)),
+            }
+            timed(&mut rows, from, t0);
+        }
+    }
+
+    // C10: Votes::apply structural rules on every vote
+    if want(&["C10"]) && have_corpus {
+        let (t0, from) = (Instant::now(), rows.len());
+        match crate::votes_check::run(&concat) {
+            Ok(v) => {
+                let (b, bad) = (v["blocks"].as_u64().unwrap_or(0), v["blocks_violating"].as_u64().unwrap_or(0));
+                rows.push(mk("C10", b - bad, b, None, format!("{} votes in {} blocks: target, window, source/target structure, committee layout; repeats never occur", v["votes"], v["blocks_with_votes"])));
+            }
+            Err(e) => rows.push(err_row("C10", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // R1, R3: state root
+    if want(&["R1"]) {
+        log("R1 state root");
+        let (t0, from) = (Instant::now(), rows.len());
+        match crate::state::verify_dir(&state) {
+            Ok(r) => rows.push(mk("R1", r.ok as u64, 1, None, format!("header {} state_root recomputed from the stored state ({} + {} trie leaves)", r.height, r.tree1_leaves, r.tree2_leaves))),
+            Err(e) => rows.push(err_row("R1", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+    if want(&["R3"]) {
+        log("R3 state replay (about 30 s)");
+        let (t0, from) = (Instant::now(), rows.len());
+        match crate::state::replay(&state) {
+            Ok(r) => rows.push(mk("R3", r.matched as u64, r.with_header as u64, None, format!("snapshot 37414 + every commit replayed to {}; {} blocks recomputed, skipped for missing Beside: {:?}", r.last_height, r.blocks, r.skipped_no_beside))),
+            Err(e) => rows.push(err_row("R3", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // R4: write set predicted from pre-state and bodies
+    if want(&["R4"]) {
+        log("R4 state predict");
+        let (t0, from) = (Instant::now(), rows.len());
+        let r = (|| -> Result<crate::state_predict::Report> {
+            let bodies: Vec<PathBuf> = body_chunks(&data)?.into_iter().filter(|p| chunk_end(p) >= 37415 && chunk_start(p) <= 38281).collect();
+            let cache = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).ok_or_else(|| anyhow!("day-rosters.txt not found"))?;
+            let rosters = crate::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(cache)?)?;
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(first_existing(&[data.join("roster-current-20784.json"), tc.join("roster-current-20784.json")]).ok_or_else(|| anyhow!("roster-current-20784.json not found"))?)?)?;
+            let kid = |k: &serde_json::Value| unhex32(k["key_id"].as_str()?).ok();
+            let w: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, k["weight"].as_str()?.parse().ok()?))).collect();
+            let act: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
+            crate::state_predict::run(&state, &bodies, &rosters, &w, &act)
+        })();
+        match r {
+            Ok(r) => rows.push(mk("R4", r.fully_predicted as u64, r.commits as u64, Some("the Rust model lacks the named inputs the python tools read from the commit (settlement registrations, TDH clean chunk, scan pace, key weights at join, L); VERIFIER R4 826/826"), format!("commits fully predicted; ops predicted {}/{} (value equal)", r.real_ops_predicted, r.real_ops))),
+            Err(e) => rows.push(err_row("R4", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // T1: the TDH vectors
+    if want(&["T1"]) {
+        let (t0, from) = (Instant::now(), rows.len());
+        let dir = first_existing(&[data.join("tdh-vectors"), crate_root().join("testdata/tdh-vectors")]).unwrap();
+        match crate::tdh::vectors::run_dir(&dir) {
+            Ok((ok, bad)) => rows.push(mk("T1", ok as u64, (ok + bad.len()) as u64, None, format!("TDH v1.4 conformance vectors ({}); the 16 per-day recomputations from Ethereum data are python-only{}", dir.file_name().and_then(|n| n.to_str()).unwrap_or(""), if bad.is_empty() { String::new() } else { format!("; failing: {}", bad.iter().map(|b| b.0.clone()).take(5).collect::<Vec<_>>().join(",")) }))),
+            Err(e) => rows.push(err_row("T1", &anyhow!(e))),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // T3: settlement per-key amounts and walk
+    if want(&["T3"]) {
+        let (t0, from) = (Instant::now(), rows.len());
+        match crate::settle::check(&state) {
+            Ok(r) => {
+                let (ok, n) = r.checks.values().fold((0u64, 0u64), |a, c| (a.0 + c.ok as u64, a.1 + c.total as u64));
+                let bad: Vec<String> = r.checks.iter().filter(|(_, c)| c.ok != c.total).map(|(k, c)| format!("{k} {}/{}", c.ok, c.total)).collect();
+                rows.push(mk("T3", ok, n, Some("0901 kind-3 bucket puts, work limit L is fitted (VERIFIER T3 judged 0.85)"), format!("{} settlement commits, {} keys, {} sub-checks{}", r.blocks, r.keys, r.checks.len(), if bad.is_empty() { String::new() } else { format!("; short: {}", bad.join(", ")) })));
+            }
+            Err(e) => rows.push(err_row("T3", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // complete the table with the checks this repo has no code for
+    let mut all: Vec<Row> = Vec::new();
+    for (id, name, kind, note) in CATALOG {
+        if !want(&[id]) {
+            continue;
+        }
+        if let Some(r) = rows.iter().find(|r| r.id == *id) {
+            all.push(r.clone());
+        } else if !kind.is_empty() {
+            let status = kind.to_uppercase();
+            all.push(Row { id: id.to_string(), name: name.to_string(), tool: kind.to_string(), passed: 0, total: 0, status, note: note.to_string(), seconds: 0.0 });
+        } else {
+            all.push(Row { id: id.to_string(), name: name.to_string(), tool: "rust".into(), passed: 0, total: 0, status: "ERROR".into(), note: "not run (inputs unavailable)".into(), seconds: 0.0 });
+        }
+    }
+    let c = |s: &str| all.iter().filter(|r| r.status == s).count();
+    let summary = Summary { rows: all.len(), pass: c("PASS"), partial: c("PARTIAL"), fail: c("FAIL"), error: c("ERROR") + c("NO-DATA"), not_rust: all.iter().filter(|r| r.tool != "rust").count() };
+    let report = Report { data: data.display().to_string(), sf: sf.map(|s| s.display().to_string()), summary, rows: all };
+    if let Some(p) = &opts.report {
+        std::fs::write(p, serde_json::to_string_pretty(&report)?)?;
+    }
+    Ok(report)
+}
+
+impl Report {
+    pub fn print(&self) {
+        println!("{:<4} {:<52} {:<12} {:>17}  {:<12} {}", "ID", "Check", "Tool", "passed/total", "Status", "Note");
+        for r in &self.rows {
+            let cnt = if r.tool == "rust" && r.status != "ERROR" { format!("{}/{}", r.passed, r.total) } else { "-".into() };
+            let note: String = r.note.chars().take(110).collect();
+            println!("{:<4} {:<52} {:<12} {:>17}  {:<12} {}", r.id, r.name.chars().take(52).collect::<String>(), r.tool, cnt, r.status, note);
+        }
+        let s = &self.summary;
+        println!("\n{} checks: {} PASS, {} PARTIAL (documented gap), {} FAIL, {} ERROR/NO-DATA, {} without Rust code", s.rows, s.pass, s.partial, s.fail, s.error, s.not_rust);
+    }
+    /// Exit code is success unless a check FAILed or could not run.
+    pub fn ok(&self) -> bool {
+        self.summary.fail == 0 && self.summary.error == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_rules() {
+        assert_eq!(mk("B1", 5, 5, None, String::new()).status, "PASS");
+        assert_eq!(mk("B1", 4, 5, None, String::new()).status, "FAIL");
+        let r = mk("S4", 4, 5, Some("fork mixes"), "n".into());
+        assert_eq!(r.status, "PARTIAL");
+        assert!(r.note.contains("known gap: fork mixes"));
+        assert_eq!(mk("B1", 0, 0, None, String::new()).status, "NO-DATA");
+    }
+
+    #[test]
+    fn every_catalog_id_is_unique_and_named() {
+        let mut ids: Vec<&str> = CATALOG.iter().map(|c| c.0).collect();
+        assert_eq!(ids.len(), 38);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 38);
+        assert!(CATALOG.iter().all(|c| !c.1.is_empty()));
+    }
+
+    #[test]
+    fn ru_search_finds_the_results_root() {
+        let (p1, p2) = (160u128 * 10u128.pow(12), 1600u128 * 10u128.pow(9));
+        let ids = [[1u8; 32], [2u8; 32]];
+        // tx 0 has nonce 0 (152600), tx 1 nonce > 0 (167950)
+        let rs: Vec<_> = ids.iter().zip([152600u128, 167950]).map(|(i, c)| (*i, 0u128, 0u128, 342 * p1 + c * p2, c)).collect();
+        let target = results_root(&rs);
+        assert_eq!(solve(&ids, &[0, 3], 152600 + 167950, p1, p2, &target), Some(vec![152600, 167950]));
+        assert_eq!(solve(&ids, &[0, 3], 152600 + 167950 + 1, p1, p2, &target), None);
+        assert_eq!(solve(&[], &[], 0, p1, p2, &EMPTY_RESULTS_ROOT), Some(vec![]));
+    }
+}
