@@ -1,8 +1,9 @@
 # FOLLOWER: a read-only, non-voting peer for the 6529 chain
 
-Status: **offline preparation only.** No code in this repository opens a socket, starts Tor or runs a
-validator. The live connection is **not approved** (Eduardo has not signed off in this thread); the
-steps that need it are listed in section 6. Source of every wire fact below: the spec repository
+Status: **live client written, never run against a real network.** Eduardo approved a read-only, non-voting
+follower over Tor (decision card, 2026-11-28). It is `meme-node follow`, behind the cargo feature `live` (off by
+default, so a plain `cargo build` and `cargo test` stay socket-free). Its only test so far is the loopback test
+`tests/follow_loopback.rs` (mock peer and mock SOCKS proxy on 127.0.0.1). Section 6 is the run book. Source of every wire fact below: the spec repository
 (`spec/NETWORK*.md`, `SYNC.md`, `TDH-LISTS.md`, `spec/data/network`), static analysis of the 0.27.1
 binary and the probe captures. Evidence tags as in the spec: **[verified]** reproduced on captured or
 chain data, **[BIN]** read from the binary, **[INF]** inferred, **[UNKNOWN]** not resolved.
@@ -50,15 +51,23 @@ The follower **must never**:
    data folder. (The follower's own `tor/` directory is a different directory and is its own.)
 8. Call the operator's local API except the public GET routes of HANDOFF section 1.
 9. Write an IP address, onion address or PeerId into a log, note, issue, commit or report.
-10. Connect at all before Eduardo approves the live phase in the thread. Until then the code has no socket,
-    Tor or libp2p dependency, and a live implementation must sit behind a cargo feature that is off by default.
+10. Connect in any way other than the approved one: `meme-node follow`, built with `--features live`, through the
+    follower's own Tor, with the follower's own data directory. The live code stays behind that cargo feature.
 
 Enforcement in code: `src/follower/policy.rs` (`check(Action)`: every network action must pass through it,
 tests assert nothing that publishes, votes, signs or dials clearnet is allowed; `forbidden_path`; `redact`).
+In `src/follower/live/net.rs` the only functions that touch the send side of the swarm (`dial`, `send_status`,
+`send_blocks`, `subscribe`) call `policy::check` first; the request-response protocols are registered outbound-only
+(the follower answers nothing), no listener is ever opened (`SocksTransport::listen_on` refuses), and the only gossip
+verdict the code can report is Ignore. `store::guard_path` refuses any path with a `keys`, `signer` or `secrets`
+component or inside a `6529-validator` folder (which covers the validator's `tor` dir), for the data dir, the peers file
+and the key list; data dir and peers file must also sit outside any git work tree. `--socks` must be loopback and not
+9050 or 9150.
 
 Redaction: IPv4 addresses, onion3 hosts and `12D3KooW...` PeerIds are replaced by `<ip>`, `<onion>`, `<peer>`
-(`policy::redact`) before any text leaves the process. Bootstrap data is read from the spec repository's
-`spec/data/bootstrap.txt` at run time, not copied into this repository.
+(`policy::redact`) before any text leaves the process (the session log redacts every line it writes). The dial list
+is a local file given with `--peers` (one `/onion3/<host>:6529` multiaddr per line, optional trailing `/p2p/<id>`),
+built by hand from the spec repository's `spec/data/bootstrap.txt`; it is never read from or written to this repository.
 
 ## 3. Data directory and Tor
 
@@ -66,20 +75,24 @@ Default `--data-dir` is a new directory (suggested `~/.meme-follower`), never th
 
 ```
 <data-dir>/
-  chain/    blocks and roots the follower fetched (public chain data), its own layout
-  p2p/      identity.key: a throwaway Ed25519 libp2p key, fresh per start by default
-  tor/      the follower's own Tor client state (arti), never shared with the validator's
-  log/      redacted logs only
+  chain/blocks/    verified blocks, `<height:012>-<root8>.bin`, raw gossip-form block messages
+  chain/unsigned/  blocks whose body root checks out but whose proposer key is not in the key list (signature unchecked)
+  chain/raw/       raw status and chain-blocks response frames (captures, public chain data)
+  chain/gossip/    raw gossip payloads (only with --gossip, first 2000)
+  p2p/             identity.key only with --keep-identity; otherwise a fresh Ed25519 key per start, never written
+  tor/             the follower's own Tor: torrc and its DataDirectory (written by you, see section 6)
+  log/             redacted session logs, `<unix_ms> <text>` per line
 ```
 
 - The libp2p identity is random and not tied to any account. Real home validators also use a fresh PeerId at
   each start (`p2p.identity = "fresh"`) [BIN], so a fresh id is not conspicuous.
 - Startup must refuse a `--data-dir` that has a `keys`, `signer` or `secrets` path component
   (`policy::forbidden_path`) or that equals or sits inside the validator's folder.
-- Tor: the validator embeds `arti-client` 0.48 and bundles `lyrebird` for bridges [BIN]. The follower would use
-  the arti crate in process, with its own state directory and no bridges in phase 1. It must not run the
-  bundled `lyrebird` or use the validator's Tor state. A direct Tor connection to onion3 addresses needs
-  no exit node.
+- Tor: the validator embeds `arti-client` 0.48 and bundles `lyrebird` for bridges [BIN]. The follower does not
+  embed Tor: it talks SOCKS5 to a separate `tor` process (Homebrew `tor`) that you start with its own torrc, its own
+  `DataDirectory` under `<data-dir>/tor` and a non-default `SocksPort` bound to 127.0.0.1, no bridges. It must not run
+  the bundled `lyrebird` or use the validator's Tor state. A direct Tor connection to onion3 addresses needs
+  no exit node. The onion host is passed to Tor as a domain name; nothing is resolved locally.
 
 ## 4. Protocol map
 
@@ -248,16 +261,44 @@ Still [UNKNOWN] (cannot be closed from static analysis plus the existing capture
 Rate budget for P1 (conservative against item 9): at most 2 peers connected, 1 `chain-status` per peer per 30 s, 1 `chain-blocks` request in flight per peer
 with `count <= 16`, at most 3 consecutive failed requests per peer before dropping the connection (the validator does the same, 3 [BIN]), exponential backoff after that.
 
-## 6. Live connection checklist (not approved yet)
+## 6. Live run book (approved 2026-11-28, built, not yet run on a real network)
 
-Everything below needs Eduardo's explicit approval in the thread first. Nothing here has been run.
-1. Add a cargo feature `live`, off by default, holding the libp2p, arti and tokio dependencies. `cargo test` without the feature must stay socket-free.
-2. Tor client with its own state dir, connect to one bootstrap onion3 address; run identify only, log the redacted agent and protocol list, and stop.
-3. Compare the identify list with `ids` (expected: all 12 ids). If it differs, stop and report.
-4. Send one `chain-status`; decode with `status::decode_response`; log head slot only. Compare with the public explorer or the local read-only API on the Mac.
-5. Send one `chain-blocks` by-range request of count 2 near the head; save the raw response bytes to `spec/data/network/` (public chain data) so item 1 of section 5 closes.
-6. Subscribe to the three chain topics for a few minutes with the Ignore verdict policy; save raw messages and message ids for item 3.
-7. Only then run a longer follow with the rates above.
+1. Done: cargo feature `live` (libp2p 0.57.1 with a custom SOCKS5 transport, Noise, yamux, identify, ping,
+   request-response, gossipsub; tokio 1.54.1), off by default. `cargo test` without the feature is socket-free;
+   `cargo test --features live` adds the loopback test.
+2. `--stage identify`: dial one onion3 address through the follower's own Tor, log the redacted agent and protocol list, stop.
+3. The identify list is compared with `NetworkTags::expected_identify_protocols` (the 12 ids). A different `protocol_version`
+   stops the run; missing ids are logged (`missing=[...]`), and a peer without `chain-status` or `chain-blocks` ends the session. Stop and report on any difference.
+4. `--stage status`: one `chain-status`; logs head slot and the first 8 bytes of the head root; the raw 102-byte frame goes to `chain/raw/`. Compare with the public explorer or the local read-only API on the Mac.
+5. `--stage blocks --count 2`: one `chain-blocks` by-range request near the head; the raw response frame is saved in `chain/raw/` (copy it to `spec/data/network/` by hand: public chain data) so item 1 of section 5 closes. Every block is verified (header, body root, empty-block results root, proposal signature and RANDAO reveal with the key list) before it is stored; a failing block and the rest of its answer are dropped.
+6. `--stage follow --gossip`: adds the three chain topics (Ignore for every message, id, length, check and timestamp logged, raw payloads kept) for item 3.
+7. `--stage follow` without `--gossip`: the longer follow with the rates above (one status per 30 s, one blocks request in flight, `--count` 16, three consecutive failures drop the peer, exponential backoff, at most `max_dials` dials).
+
+Not checked on received blocks (needs execution, P2): the results root of a block with transactions, the state root, vote and attestation aggregates.
+A proposer whose key is not in the `--pubkeys` list gives a block in `chain/unsigned/` instead of `chain/blocks/`.
+
+Mac commands, in order (the follower's Tor on SOCKS port 9250; nothing of the official validator, its Tor or its folders is used):
+
+```sh
+brew install tor                       # once; do not start the brew service, run it by hand below
+D=$HOME/.meme-follower                 # the follower's own data dir; any path is refused if it holds keys, signer, secrets or 6529-validator
+mkdir -p -m 700 "$D/tor/data"
+cat > "$D/tor/torrc" <<EOF
+DataDirectory $D/tor/data
+SocksPort 127.0.0.1:9250
+ClientOnly 1
+AvoidDiskWrites 1
+Log notice file $D/tor/tor.log
+EOF
+tor -f "$D/tor/torrc" &                # wait for "Bootstrapped 100%" in $D/tor/tor.log
+# peers: one /onion3/<host>:6529 per line, from spec/data/bootstrap.txt, saved as $D/peers.txt (never inside a git repo)
+cargo build --release --features live
+./target/release/meme-node follow --socks 127.0.0.1:9250 --peers "$D/peers.txt" --data-dir "$D" --pubkeys testdata/validator-pubkeys.txt --stage identify
+```
+then repeat with `--stage status`, `--stage blocks --count 2`, `--stage follow --gossip --max-polls 10`, and last `--stage follow`. Stop with Ctrl-C, then `kill %1` for Tor.
+
+What would help from the Mac without touching the validator (all optional, public routes or static analysis only): none of the open items needs it. They need a live
+capture from the follower itself, which is step 5 and 6 above.
 
 What would help from the Mac without touching the validator (all optional, public routes or static analysis only): none of the open items needs it. They need a live
 capture from the follower itself, which is step 5 and 6 above.
@@ -266,7 +307,10 @@ capture from the follower itself, which is step 5 and 6 above.
 
 | File | Contents |
 |---|---|
-| `mod.rs` | module overview, no I/O |
+| `mod.rs` | module overview |
+| `check.rs` | `check_block`: network id, body root, empty results root, proposal signature and RANDAO reveal (Verified / NoKey / Bad) |
+| `store.rs` | data dir, `guard_path` and `outside_git`, block store, redacted session log (no network code) |
+| `live/` | feature `live`: `socks.rs` (SOCKS5 + onion3-only transport), `codec.rs` (SyncCodec for request-response), `net.rs` (swarm, gated sends), `run.rs` (the `follow` session) |
 | `frame.rs` | `u32` SyncCodec frame, list framing, `u16` stream framing |
 | `ids.rs` | protocol ids, topics, identify string, agent rule, ChainTag and TDH network id derivations, message id |
 | `status.rs` | Status codec and chain-status request/response frames |
