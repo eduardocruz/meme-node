@@ -906,18 +906,20 @@ pub fn epoch_voters(em: &EpochMixes, votes: &[VoteRec], rosters: &BTreeMap<u64, 
     voters
 }
 
-/// Account word of the two genesis keys the registry no longer knows ("gone" keys, PROPOSER 14.6). The chain's real
-/// word is unknown; the roster-slot order (account, key id) pins it to an interval [verified: day 20775 rule 3, 70 of 70
-/// roster-slot primaries with these two placed, 49 of 70 before]: fbc308d3 sorts between accounts 0x53be.. and 0x53cd..,
-/// b7e26f26 between 0xa530.. and 0xa5dc... A mid-interval address stands in for it.
+/// Account word of the two genesis keys the registry no longer knows ("gone" keys, PROPOSER 14.6). The 20-byte account
+/// addresses are the genesis-roster accounts the python replay (`roster_replay.py`) carries for them [verified: the
+/// roster-slot order (account, key id) then gives 899/899 on days 20775-20784]: fbc308d3 belongs to 0x590e2ccd..
+/// (the identity of PROPOSER 14.8), b7e26f26 to 0xabfb3a0a...
 pub fn gone_account(k: &B32) -> Option<B32> {
-    let addr: [u8; 2] = match &k[..4] {
-        [0xfb, 0xc3, 0x08, 0xd3] => [0x53, 0xc5],
-        [0xb7, 0xe2, 0x6f, 0x26] => [0xa5, 0x80],
+    let hex = match &k[..4] {
+        [0xfb, 0xc3, 0x08, 0xd3] => "590e2ccd3b14227f6252617fa1a58bf8b2333d50",
+        [0xb7, 0xe2, 0x6f, 0x26] => "abfb3a0a0e4c1bc2ad036f4531217e2becd215ee",
         _ => return None,
     };
     let mut a = [0u8; 32];
-    a[12..14].copy_from_slice(&addr);
+    for (i, b) in a[12..].iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
     Some(a)
 }
 
