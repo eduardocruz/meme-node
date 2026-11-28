@@ -816,7 +816,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let out = tmp.0.join("day-rosters.txt");
             std::fs::copy(&cache, &out)?;
             let rosters = if data.join("rosters").is_dir() { data.join("rosters") } else { tc.join("rosters") };
-            crate::consensus::rosterfit::run(&concat, &scan, &anchor, &registry, &roster, &rosters, &out, 3e6, opts.threads, true)
+            crate::consensus::rosterfit::run(&concat, &scan, &anchor, &registry, &roster, &rosters, &out, 3e6, opts.threads, true, Some(&state))
         })();
         match res {
             Ok(v) => {
@@ -827,13 +827,13 @@ pub fn run(opts: &Opts) -> Result<Report> {
                     norost += d["no_roster"].as_u64().unwrap_or(0);
                     early += d["epoch_lt_2"].as_u64().unwrap_or(0);
                 }
-                let checked = votes - norost - early;
-                let gap = "failures sit on days 20770/20771 and single votes on fork mixes (VERIFIER S4: 73,081/73,181)";
+                let checked = votes - norost;
+                let gap = "votes whose head is not in the header scan fall back to the canonical mix; day-20785 votes need the scan to reach height 39199 (headers-all-parents.txt of the spec repo)";
                 if want(&["S4"]) {
-                    rows.push(mk("S4", ok, checked, Some(gap), format!("{votes} votes of days 20770-20784; {early} with epoch < 2 and {norost} of day 20785 (no recovered roster) not checked; roster per day from the BLS fit cache")));
+                    rows.push(mk("S4", ok, checked, Some(gap), format!("{votes} votes of days 20770-20785 (every distinct vote of the archive, forks included); {early} with epoch < 2 use the anchor mix and the genesis roster; {norost} without a roster; mix of epoch-2 folded along the chain of the vote's head (fork mixes); roster of 20770-20784 from the BLS fit cache, roster of 20785 replayed from the state log at the fix commit (0c13 listed and 0c15 weight > 0)")));
                 }
                 if want(&["C2"]) {
-                    rows.push(mk("C2", ok, checked, Some(gap), "committee = seed, shuffle, per-slot cut, seat order rebuilt from roster + RANDAO mix; a vote aggregate verifies only if the seat order is right (same oracle as S4)".into()));
+                    rows.push(mk("C2", ok, checked, Some(gap), "committee = seed, shuffle, per-slot cut, seat order rebuilt from roster + the RANDAO mix of the vote's own fork; a vote aggregate verifies only if the seat order is right (same oracle as S4)".into()));
                 }
                 let (mut blocks, mut prim, mut back, mut valid, mut rej, mut rs, mut rs_ok, mut nowin) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
                 for (k, d) in v["proposer"].as_object().into_iter().flatten() {
