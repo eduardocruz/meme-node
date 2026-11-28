@@ -14,5 +14,5 @@ fn spec_vector_pack_has_no_failures() {
     assert_eq!(r.totals.fail, 0);
     // guard against the runner silently skipping implemented kinds
     assert_eq!(r.totals.total, 883);
-    assert!(r.totals.pass >= 669, "pass count regressed: {}", r.totals.pass);
+    assert!(r.totals.pass >= 828, "pass count regressed: {}", r.totals.pass);
 }
