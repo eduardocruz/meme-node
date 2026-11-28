@@ -39,6 +39,8 @@ pub struct EpochTally {
     pub wrong_target: usize,
     /// voters as a bit vector over the key_id-sorted roster (bit i of byte i/8 is `1 << (i % 8)`), hex
     pub bitmap: String,
+    /// weight counting only votes included in a block of epoch <= target + lag, for lag 0, 1, 2
+    pub weight_lag: [u64; 9],
 }
 
 pub struct Inputs<'a> {
@@ -58,7 +60,7 @@ fn checkpoint_root(canon: &[(u64, u64, B32)], e: u64, inclusive: bool) -> Option
 
 pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
     let canon_set: BTreeSet<B32> = i.canon.iter().map(|c| c.2).collect();
-    let mut per: BTreeMap<u64, (usize, BTreeSet<B32>, usize)> = BTreeMap::new();
+    let mut per: BTreeMap<u64, (usize, BTreeMap<B32, u64>, usize)> = BTreeMap::new();
     let mut seen_votes: BTreeSet<(u64, u64, B32)> = BTreeSet::new();
     for p in i.bodies {
         for b in (DumpFile(p.clone())).blocks()? {
@@ -79,7 +81,7 @@ pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
                     e.0 += 1;
                     if Some(v.tgt_root) != checkpoint_root(i.canon, v.tgt_epoch, i.inclusive) { e.2 += 1; continue }
                     for (k, m) in c.iter().zip(&v.seats) {
-                        if *m != 0 && seen_votes.insert((v.tgt_epoch, v.slot, *k)) { e.1.insert(*k); }
+                        if *m != 0 && seen_votes.insert((v.tgt_epoch, v.slot, *k)) { let inc = b.slot; let x = e.1.entry(*k).or_insert(inc); if inc < *x { *x = inc } }
                     }
                 }
             }
@@ -95,10 +97,12 @@ pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
         let mut sorted: Vec<B32> = ros.iter().map(|s| s.key_id).collect();
         sorted.sort();
         let mut bytes = vec![0u8; sorted.len().div_ceil(8)];
-        for k in &voters { if let Ok(ix) = sorted.binary_search(k) { bytes[ix / 8] |= 1 << (ix % 8); } }
+        for k in voters.keys() { if let Ok(ix) = sorted.binary_search(k) { bytes[ix / 8] |= 1 << (ix % 8); } }
         let bm = hex0x(&bytes)[2..].to_string();
-        let weight: u64 = voters.iter().map(|k| w.get(k).copied().unwrap_or(0)).sum();
-        out.push(EpochTally { epoch: e, votes: n, voters: voters.len(), weight, total, ratio: weight as f64 / total as f64, justified: 3 * weight as u128 > 2 * total as u128, wrong_target: wrong, bitmap: bm });
+        let weight: u64 = voters.keys().map(|k| w.get(k).copied().unwrap_or(0)).sum();
+        let lag = |l: u64| -> u64 { voters.iter().filter(|(_, inc)| **inc <= e * 8 + 7 + l).map(|(k, _)| w.get(k).copied().unwrap_or(0)).sum() };
+        let weight_lag = [lag(0), lag(1), lag(2), lag(3), lag(4), lag(5), lag(6), lag(7), lag(8)];
+        out.push(EpochTally { epoch: e, votes: n, voters: voters.len(), weight, total, ratio: weight as f64 / total as f64, justified: 3 * weight as u128 > 2 * total as u128, wrong_target: wrong, bitmap: bm, weight_lag });
     }
     let _ = roster::parse_ce;
     Ok(out)

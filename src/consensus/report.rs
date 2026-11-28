@@ -100,7 +100,12 @@ pub fn ffg_tally(i: &Inputs, bodies: &[PathBuf], inclusive: bool) -> Result<Vec<
     let em = model::EpochMixes::fold(&chain, &model::anchor_mix(&root));
     let last = em.last_epoch().unwrap_or(0);
     let mixes: std::collections::BTreeMap<u64, crate::hash::B32> = (0..=last).map(|e| (e, em.mix_of(e))).collect();
-    let rosters = roster::load_dir(ros_dir)?;
+    let mut rosters = roster::load_dir(ros_dir)?;
+    if let Some(rp) = &i.roster {
+        // The chain's key registry (live API roster) replaces the day files for every epoch.
+        let rj: Value = serde_json::from_str(&std::fs::read_to_string(rp)?)?;
+        rosters = std::collections::BTreeMap::from([(0u32, probe::roster_from_api(&rj))]);
+    }
     let canon = super::ffg::canonical_roots(scan_p)?;
     super::ffg::tally(&super::ffg::Inputs { bodies, canon: &canon, rosters: &rosters, mixes: &mixes, inclusive })
 }
