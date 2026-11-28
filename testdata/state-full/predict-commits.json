@@ -1,183 +1,311 @@
 {
   "commits": 826,
   "commits_with_body": 826,
-  "fully_predicted": 777,
+  "fully_predicted": 826,
   "real_ops": 94997,
-  "real_ops_predicted": 90626,
-  "first_not_full": [
-    [
-      37415,
-      [
-        "0911",
-        "0a06",
-        "0a07",
-        "0c1a"
-      ]
-    ],
-    [
-      37601,
-      [
-        "0c12",
-        "0c15",
-        "0c16",
-        "0c17",
-        "0c22",
-        "0c23"
-      ]
-    ],
-    [
-      37704,
-      [
-        "0916"
-      ]
-    ],
-    [
-      37705,
-      [
-        "0c12",
-        "0c13",
-        "0c14",
-        "0c15",
-        "0c21",
-        "0c24"
-      ]
-    ],
-    [
-      37838,
-      [
-        "0910",
-        "0911",
-        "0912",
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b",
-        "wrong:0912",
-        "wrong:0913",
-        "wrong:0911"
-      ]
-    ],
-    [
-      37839,
-      [
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b",
-        "0d0c"
-      ]
-    ],
-    [
-      37840,
-      [
-        "0910",
-        "0914",
-        "0915",
-        "0916",
-        "0917",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b"
-      ]
-    ],
-    [
-      37841,
-      [
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b"
-      ]
-    ],
-    [
-      37842,
-      [
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b"
-      ]
-    ],
-    [
-      37843,
-      [
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d0a",
-        "0d0b"
-      ]
-    ],
-    [
-      37844,
-      [
-        "0916",
-        "0d05",
-        "0d06",
-        "0d07",
-        "0d08",
-        "0d0a",
-        "0d0b",
-        "0d0c"
-      ]
-    ],
-    [
-      37845,
-      [
-        "0916"
-      ]
-    ]
-  ],
-  "unpredicted_by_family": {
-    "0003": 1,
-    "0004": 1,
-    "0005": 1,
-    "010d": 9,
-    "0901": 1470,
-    "0902": 13,
-    "0904": 7,
-    "0910": 17,
-    "0911": 3,
-    "0912": 321,
-    "0913": 290,
-    "0914": 14,
-    "0915": 12,
-    "0916": 567,
-    "0917": 7,
-    "091d": 3,
-    "091e": 3,
-    "091f": 3,
-    "0920": 321,
-    "0a06": 13,
-    "0a07": 1,
-    "0c12": 312,
-    "0c13": 11,
-    "0c14": 9,
-    "0c15": 306,
-    "0c16": 14,
-    "0c17": 2,
-    "0c1a": 1,
-    "0c21": 9,
-    "0c22": 1,
-    "0c23": 1,
-    "0c24": 9,
-    "0d05": 11,
-    "0d06": 11,
-    "0d07": 290,
-    "0d08": 2,
-    "0d0a": 11,
-    "0d0b": 290,
-    "0d0c": 4
+  "real_ops_predicted": 94997,
+  "first_not_full": [],
+  "unpredicted_by_family": {},
+  "families": {
+    "0001": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0003": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0004": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0005": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "010d": {
+      "predicted": 9,
+      "matched": 9,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0901": {
+      "predicted": 1470,
+      "matched": 1470,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0902": {
+      "predicted": 13,
+      "matched": 13,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0904": {
+      "predicted": 7,
+      "matched": 7,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0910": {
+      "predicted": 17,
+      "matched": 17,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0911": {
+      "predicted": 827,
+      "matched": 827,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0912": {
+      "predicted": 24623,
+      "matched": 24623,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0913": {
+      "predicted": 537,
+      "matched": 537,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0914": {
+      "predicted": 14,
+      "matched": 14,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0915": {
+      "predicted": 12,
+      "matched": 12,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0916": {
+      "predicted": 567,
+      "matched": 567,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0917": {
+      "predicted": 7,
+      "matched": 7,
+      "missed": 0,
+      "first_miss": null
+    },
+    "091d": {
+      "predicted": 3,
+      "matched": 3,
+      "missed": 0,
+      "first_miss": null
+    },
+    "091e": {
+      "predicted": 3,
+      "matched": 3,
+      "missed": 0,
+      "first_miss": null
+    },
+    "091f": {
+      "predicted": 3,
+      "matched": 3,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0920": {
+      "predicted": 321,
+      "matched": 321,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0922": {
+      "predicted": 32,
+      "matched": 32,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0923": {
+      "predicted": 537,
+      "matched": 537,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0924": {
+      "predicted": 537,
+      "matched": 537,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0a05": {
+      "predicted": 1652,
+      "matched": 1652,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0a06": {
+      "predicted": 11032,
+      "matched": 11032,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0a07": {
+      "predicted": 826,
+      "matched": 826,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c10": {
+      "predicted": 826,
+      "matched": 826,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c11": {
+      "predicted": 931,
+      "matched": 931,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c12": {
+      "predicted": 23500,
+      "matched": 23500,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c13": {
+      "predicted": 11,
+      "matched": 11,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c14": {
+      "predicted": 9,
+      "matched": 9,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c15": {
+      "predicted": 23494,
+      "matched": 23494,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c16": {
+      "predicted": 14,
+      "matched": 14,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c17": {
+      "predicted": 2,
+      "matched": 2,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c18": {
+      "predicted": 209,
+      "matched": 209,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c19": {
+      "predicted": 1015,
+      "matched": 1015,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c1a": {
+      "predicted": 759,
+      "matched": 759,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c21": {
+      "predicted": 9,
+      "matched": 9,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c22": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c23": {
+      "predicted": 1,
+      "matched": 1,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0c24": {
+      "predicted": 9,
+      "matched": 9,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d03": {
+      "predicted": 2,
+      "matched": 2,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d05": {
+      "predicted": 13,
+      "matched": 13,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d06": {
+      "predicted": 13,
+      "matched": 13,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d07": {
+      "predicted": 538,
+      "matched": 538,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d08": {
+      "predicted": 3,
+      "matched": 3,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d09": {
+      "predicted": 2,
+      "matched": 2,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d0a": {
+      "predicted": 42,
+      "matched": 42,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d0b": {
+      "predicted": 537,
+      "matched": 537,
+      "missed": 0,
+      "first_miss": null
+    },
+    "0d0c": {
+      "predicted": 4,
+      "matched": 4,
+      "missed": 0,
+      "first_miss": null
+    }
   }
 }
