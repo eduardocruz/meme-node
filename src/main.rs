@@ -122,6 +122,11 @@ enum Mode {
         #[arg(long, default_value = "testdata/state-full")]
         dir: PathBuf,
     },
+    /// Derive the roster from 0c13/0c15 state (listed keys of candidates with weight > 0) and compare with 0c17.
+    RosterDerive {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
     /// Replay the state snapshot plus every commit and recompute the state_root of each block.
     StateReplay {
         #[arg(long, default_value = "testdata/state-full")]
@@ -197,6 +202,17 @@ fn main() -> Result<ExitCode> {
             println!("height {} slot {}: tree1 {} leaves, tree2 {} leaves", r.height, r.slot, r.tree1_leaves, r.tree2_leaves);
             println!("computed 0x{}\nheader   0x{}\n{}", hex::encode(r.computed), hex::encode(r.header), if r.ok { "MATCH" } else { "NO MATCH" });
             Ok(if r.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::RosterDerive { dir } => {
+            let mut ok = true;
+            for d in meme_node::roster_derive::derive(&dir)? {
+                let (n, a, w) = d.stored.unwrap();
+                let m = n as usize == d.keys && a as usize == d.accounts && w == d.w;
+                // only the newest stored roster is comparable with the live candidate list
+                println!("0c17 day {}: stored N {} accounts {} W {} | derived N {} accounts {} W {} (zero-weight candidates {}) {}", d.day, n, a, w, d.keys, d.accounts, d.w, d.zero_weight_candidates, if m { "MATCH" } else { "-" });
+                if d.day == 20785 { ok &= m; }
+            }
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::StateReplay { dir } => {
             let r = meme_node::state::replay(&dir)?;
