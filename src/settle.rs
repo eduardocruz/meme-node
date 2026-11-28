@@ -397,6 +397,25 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                     rep.note("walk last settled account = model", got == want);
                 }
             }
+            // Key retire (SETTLEMENT.md section 3 item 10): a deleted 0916 of (acct, key != 0) next to a new 0916 of (acct, key 0):
+            // the old key's kind-3 bucket is added to the account's key-0 kind-3 bucket and deleted.
+            for (k, v) in &ops {
+                if k.len() == 66 && k[0] == 0x09 && k[1] == 0x16 && v.is_none() && k[34..66] != [0u8; 32] {
+                    let (acct, key) = (&k[2..34], &k[34..66]);
+                    let mut k0 = k[..34].to_vec();
+                    k0.extend([0u8; 32]);
+                    if !ops.iter().any(|(k2, v2)| k2 == &k0 && v2.is_some()) {
+                        continue;
+                    }
+                    let asset = hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e").unwrap();
+                    let bal = |owner: &[u8]| -> Vec<u8> { let mut kk = vec![0x09, 0x01, 3]; kk.extend(owner); kk.extend(&asset); kk };
+                    let old_owner = crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), acct, key]).to_vec();
+                    let (old_k, key0_k) = (bal(&old_owner), bal(acct));
+                    let old_amt = rec.get(&old_k).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);
+                    *acc3.entry(key0_k).or_default() += old_amt as i128;
+                    rep.note("key retire: old kind-3 bucket deleted", ops.iter().any(|(k2, v2)| k2 == &old_k && v2.is_none()) || old_amt == 0);
+                }
+            }
             for (kk, add) in &acc2 {
                 if let Some((_, Some(p2))) = ops.iter().find(|(k2, _)| k2 == kk) {
                     let pre = rec.get(kk).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);

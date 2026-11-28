@@ -4,7 +4,7 @@ use std::path::Path;
 fn run(blocks: &str, bls: bool) -> meme_node::report::Report {
     let api = data::Api::load(Path::new("testdata/node-json.txt")).unwrap();
     let pk = data::load_pubkeys(Path::new("testdata/validator-pubkeys.txt")).unwrap();
-    verify::verify(&data::DumpFile(blocks.into()), Some(&api), &pk, &verify::Options { bls }).unwrap()
+    verify::verify(&data::DumpFile(blocks.into()), Some(&api), &pk, &verify::Options { bls, ..Default::default() }).unwrap()
 }
 
 #[test]
