@@ -122,6 +122,11 @@ enum Mode {
         #[arg(long, default_value = "testdata/state-full")]
         dir: PathBuf,
     },
+    /// Replay the state snapshot plus every commit and recompute the state_root of each block.
+    StateReplay {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -177,6 +182,11 @@ fn main() -> Result<ExitCode> {
             println!("height {} slot {}: tree1 {} leaves, tree2 {} leaves", r.height, r.slot, r.tree1_leaves, r.tree2_leaves);
             println!("computed 0x{}\nheader   0x{}\n{}", hex::encode(r.computed), hex::encode(r.header), if r.ok { "MATCH" } else { "NO MATCH" });
             Ok(if r.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StateReplay { dir } => {
+            let r = meme_node::state::replay(&dir)?;
+            println!("replayed to height {}: {} blocks recomputed; {} with a stored header, {} match; {} computed without header; ambiguous beside {}; skipped {:?}; fail heights (first 20) {:?}", r.last_height, r.blocks, r.with_header, r.matched, r.no_header_computed, r.ambiguous_beside, r.skipped_no_beside, &r.fail_heights[..r.fail_heights.len().min(20)]);
+            Ok(if r.matched == r.with_header && r.with_header > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
             let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;

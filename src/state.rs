@@ -215,6 +215,189 @@ pub fn verify_dir(dir: &Path) -> Result<StateRootReport> {
     Ok(StateRootReport { height, slot, tree1_leaves: n1, tree2_leaves: n2, computed, header, ok: computed == header })
 }
 
+/// Pre-hashed trie: path -> K(value).
+type Hashed = BTreeMap<B32, B32>;
+
+fn hashed_root(tag: &str, m: &Hashed) -> B32 {
+    let items: Vec<(B32, B32)> = m.iter().map(|(a, b)| (*a, *b)).collect();
+    k(&[&t(tag), &u(items.len() as u64), &node_hash(&items, 0)])
+}
+
+#[derive(Default)]
+pub struct ReplayReport {
+    pub blocks: usize,
+    pub with_header: usize,
+    pub matched: usize,
+    pub first_fail: Option<u64>,
+    pub fail_heights: Vec<u64>,
+    pub last_height: u64,
+    pub no_header_computed: usize,
+    pub skipped_no_beside: Vec<u64>,
+    pub ambiguous_beside: usize,
+}
+
+fn gz(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut s = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(path)?).read_to_string(&mut s)?;
+    Ok(s)
+}
+
+/// Replay the snapshot plus every commit and recompute the state root of each block that has a Beside entry;
+/// blocks with a stored header are compared against its f8.
+pub fn replay(dir: &Path) -> Result<ReplayReport> {
+    use serde_json::Value;
+    // snapshot
+    let raw = {
+        use std::io::Read;
+        let mut v = vec![];
+        flate2::read::GzDecoder::new(std::fs::File::open(dir.join("state-snapshot-37414.snap.gz"))?).read_to_end(&mut v)?;
+        v
+    };
+    if &raw[..10] != b"6529STATE1" {
+        bail!("bad snapshot magic");
+    }
+    let snap_commit = u64::from_be_bytes(raw[10..18].try_into()?);
+    let n = u64::from_be_bytes(raw[18..26].try_into()?) as usize;
+    let mut o = 26;
+    let mut rec: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    for _ in 0..n {
+        let kl = u32::from_be_bytes(raw[o..o + 4].try_into()?) as usize;
+        let key = raw[o + 4..o + 4 + kl].to_vec();
+        o += 4 + kl;
+        let vl = u32::from_be_bytes(raw[o..o + 4].try_into()?) as usize;
+        rec.insert(key, raw[o + 4..o + 4 + vl].to_vec());
+        o += 4 + vl;
+    }
+    let mut t1: Hashed = BTreeMap::new();
+    let mut t2: Hashed = BTreeMap::new();
+    let path_of = |key: &[u8]| k(&[&t("6529.StatePath.v1"), key]);
+    for (key, v) in &rec {
+        (if key[0] == 0x0c { &mut t2 } else { &mut t1 }).insert(path_of(key), k(&[v]));
+    }
+    // beside entries by height (candidates)
+    let mut beside: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
+    for l in gz(&dir.join("beside-by-block.jsonl.gz"))?.lines() {
+        let v: Value = serde_json::from_str(l)?;
+        beside.entry(v["height"].as_u64().unwrap_or(0)).or_default().push(v);
+    }
+    // headers: height -> (block_root, f8, rule)
+    let mut hdr: BTreeMap<u64, Vec<(B32, B32)>> = BTreeMap::new();
+    for l in std::fs::read_to_string(dir.join("headers-37400-37825.txt"))?.lines().filter(|l| !l.starts_with('#')) {
+        let p: Vec<&str> = l.split_whitespace().collect();
+        if p.len() >= 7 {
+            hdr.entry(p[0].parse()?).or_default().push((crate::hash::unhex32(p[5])?, crate::hash::unhex32(p[6])?));
+        }
+    }
+    let ents = parse_schedule(&std::fs::read(dir.join("schedule-v1-v5.bin"))?)?;
+    let mut rep = ReplayReport::default();
+    let mut next = snap_commit + 1;
+    for l in gz(&dir.join("state-log-commits.jsonl.gz"))?.lines().skip(1) {
+        let c: Value = serde_json::from_str(l)?;
+        let seq = c["seq"].as_u64().ok_or_else(|| anyhow!("no seq"))?;
+        if seq != next {
+            bail!("commit gap: expected {next}, got {seq}");
+        }
+        next += 1;
+        for op in c["ops"].as_array().ok_or_else(|| anyhow!("no ops"))? {
+            let key = hex::decode(op[0].as_str().unwrap())?;
+            let tr = if key[0] == 0x0c { &mut t2 } else { &mut t1 };
+            if op[1] == "put" {
+                let v = hex::decode(op[2].as_str().unwrap())?;
+                tr.insert(path_of(&key), k(&[&v]));
+                rec.insert(key, v);
+            } else {
+                tr.remove(&path_of(&key));
+                rec.remove(&key);
+            }
+        }
+        let h = seq;
+        rep.last_height = h;
+        // Beside after block h = the complete entry whose TxHistory count is h (stored with block h-1, h or h+1).
+        let mut cands: Vec<&Value> = vec![];
+        for hh in [h - 1, h, h + 1] {
+            for e in beside.get(&hh).into_iter().flatten() {
+                if e["complete"] == true && e["tx_count"].as_u64() == Some(h) {
+                    cands.push(e);
+                }
+            }
+        }
+        let own = beside.get(&h).and_then(|v| v.iter().find(|e| e["complete"] == true).or(v.first()));
+        let hd = hdr.get(&h);
+        if cands.is_empty() || own.is_none() {
+            rep.skipped_no_beside.push(h);
+            continue;
+        }
+        if cands.len() > 1 {
+            rep.ambiguous_beside += 1;
+        }
+        let ent = cands[0];
+        let own = own.unwrap();
+        let slot = own["slot"].as_u64().unwrap();
+        let blob = hex::decode(ent["beside_hex"].as_str().unwrap())?;
+        let txc = ent["tx_count"].as_u64().ok_or_else(|| anyhow!("no tx_count"))?;
+        // locate ListAcc(TxHistory): u32 len | u64 count == tx_count | u32 n ...
+        let off = (0..blob.len().saturating_sub(16))
+            .find(|&i| {
+                u64::from_be_bytes(blob[i + 4..i + 12].try_into().unwrap()) == txc
+                    && u32::from_be_bytes(blob[i..i + 4].try_into().unwrap()) as u64 == 12 + 32 * txc.count_ones() as u64
+                    && u32::from_be_bytes(blob[i + 12..i + 16].try_into().unwrap()) == txc.count_ones()
+            })
+            .ok_or_else(|| anyhow!("TxHistory not found in Beside of {h}"))?;
+        let l1 = u32::from_be_bytes(blob[off..off + 4].try_into()?) as usize;
+        let a1 = &blob[off + 4..off + 4 + l1];
+        let o2 = off + 4 + l1;
+        let l2 = u32::from_be_bytes(blob[o2..o2 + 4].try_into()?) as usize;
+        let a2 = &blob[o2 + 4..o2 + 4 + l2];
+        let b32: B32 = blob[o2 + 4 + l2..o2 + 4 + l2 + 32].try_into()?;
+        let (cnt, peaks) = listacc_decode(a1)?;
+        if cnt != h {
+            bail!("TxHistory count {cnt} at height {h}");
+        }
+        let txh = listacc_root("6529.TxHistory.v2", cnt, &peaks);
+        let (c2, p2) = listacc_decode(a2)?;
+        let tdh = listacc_root("6529.TdhCycleAcc.v1", c2, &p2);
+        let sched = schedule_root(&ents, slot);
+        let rule = ents.iter().filter(|e| e.a <= slot).map(|e| e.version).max().unwrap_or(1);
+        let slot_start_ms = GENESIS_MS + SLOT_MS * slot;
+        let day = (slot_start_ms / 86_400_000) as u32;
+        let roster = |d: u32| {
+            let mut key = vec![0x0c, 0x17];
+            key.extend(d.to_be_bytes());
+            rec.get(&key).map(|v| -> B32 { v[4..36].try_into().unwrap() })
+        };
+        let Some(rd) = roster(day) else {
+            rep.fail_heights.push(h);
+            continue;
+        };
+        let (rd1, nd) = match roster(day + 1) {
+            Some(r) => (r, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
+            None => (ZERO, 0),
+        };
+        let w = Words {
+            r: NETWORK_ID,
+            tree1: hashed_root("6529.AppStateRoot.v1", &t1),
+            tree2: hashed_root("6529.RegistrationRoot.v1", &t2),
+            b80: b32, tdh, roster_d: rd, roster_d1: rd1, txh, sched, height: h, slot_start_ms, epoch: slot / 8, next_day_slot: nd, rule,
+        };
+        let root = commitment(&w);
+        rep.blocks += 1;
+        match hd {
+            Some(hs) => {
+                rep.with_header += 1;
+                if hs.iter().any(|x| x.1 == root) {
+                    rep.matched += 1;
+                } else {
+                    rep.fail_heights.push(h);
+                    rep.first_fail.get_or_insert(h);
+                }
+            }
+            None => rep.no_header_computed += 1,
+        }
+    }
+    Ok(rep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +406,10 @@ mod tests {
         let r = verify_dir(Path::new("testdata/state-full")).unwrap();
         assert!(r.ok, "computed {} header {}", hex::encode(r.computed), hex::encode(r.header));
         assert_eq!((r.tree1_leaves, r.tree2_leaves), (4649, 4431));
+    }
+    #[test]
+    fn replay_matches_every_header() {
+        let r = replay(Path::new("testdata/state-full")).unwrap();
+        assert!(r.with_header >= 400 && r.matched == r.with_header, "{} of {} match, fails {:?}", r.matched, r.with_header, r.fail_heights);
     }
 }
