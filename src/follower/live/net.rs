@@ -1,6 +1,7 @@
 //! The follower's libp2p stack: Noise + yamux over the Tor SOCKS5 transport, identify, ping, two outbound-only
 //! request-response protocols (`chain-status`, `chain-blocks`) and, only with `--gossip`, a gossipsub instance
-//! that subscribes to the three chain topics and reports every message as Ignore.
+//! that subscribes to the three chain topics and reports every message as Ignore. It keeps no mesh, emits no IHAVE and
+//! serves no IWANT: nothing is re-broadcast, relayed or answered.
 //!
 //! Every send goes through the `send_*`, `subscribe` and `dial` functions at the bottom, and each of those calls
 //! `policy::check` first. The request-response behaviours are registered `ProtocolSupport::Outbound`, so the follower
@@ -42,6 +43,15 @@ pub fn gossip_behaviour(tags: &NetworkTags) -> Result<gossipsub::Behaviour> {
         .validate_messages()
         // The chain instance's largest payload cap plus framing, 16693 [BIN].
         .max_transmit_size(16693)
+        // Eduardo's rule: send nothing the official validator could duplicate. No own mesh (no GRAFT, no forwarding),
+        // no IHAVE gossip emission; IWANT cannot be served because every message is Ignored and so leaves the cache.
+        .mesh_n(0)
+        .mesh_n_low(0)
+        .mesh_n_high(0)
+        .mesh_outbound_min(0)
+        .gossip_lazy(0)
+        .gossip_factor(0.0)
+        .flood_publish(false)
         .message_id_fn(|m| MessageId::from(crate::follower::ids::message_id(m.topic.as_str(), &m.data).to_vec()))
         .build()
         .map_err(|e| anyhow!("gossipsub config: {e}"))?;
@@ -125,4 +135,13 @@ pub fn subscribe(swarm: &mut FollowSwarm, tags: &NetworkTags, t: ChainTopic) -> 
     let g = swarm.behaviour_mut().gossip.as_mut().ok_or_else(|| anyhow!("gossip is off"))?;
     g.subscribe(&IdentTopic::new(tags.chain_topic(t))).map_err(|e| anyhow!("subscribe: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod nofwd_tests {
+    use super::*;
+    #[test]
+    fn gossip_config_builds_with_no_mesh_and_no_ihave() {
+        gossip_behaviour(&NetworkTags::MAINNET).expect("config with zero mesh must validate");
+    }
 }
