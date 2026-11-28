@@ -14,6 +14,7 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .b.ok{background:var(--ok)}.b.bad{background:var(--bad)}.b.sel{border-color:var(--fg)}
 .pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;color:#fff}.done{background:var(--ok)}.partial{background:var(--warn)}.blocked{background:var(--bad)}.todo{background:var(--mut)}
 .pass{color:var(--ok);font-weight:600}.fail{color:var(--bad);font-weight:600}code{font-size:12.5px;color:var(--mut);word-break:break-all}
+.goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:14px}.goal b{font-size:32px}.goal .gname{font-weight:600;margin:2px 0 8px}.goal.opt{opacity:.75}.goal .bar{margin-bottom:8px}
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 #detail{margin-top:10px}.scroll{overflow-x:auto}
@@ -35,7 +36,11 @@ function render(){
   const byBlock={},fam={};
   for(const c of D.checks){const h=blockOf(c);if(h!=null)(byBlock[h]??=[]).push(c);const f=(fam[c.family]??={p:0,n:0});f.n++;f.p+=c.ok}
   const total=D.passed+D.failed;
-  let h=`<div class="cards">
+  let h='';
+  const P=D.progress;
+  if(P&&P.goals){h+='<h2>Spec progress</h2><div class="goals">'+P.goals.map(g=>`<div class="card goal${g.optional?' opt':''}"><b>${g.pct}%</b><div class="gname">${esc(g.name)}</div><div class="bar"><i style="width:${g.pct}%"></i></div><span>${esc(g.line)}</span></div>`).join('')+'</div>'+
+    `<div class="scroll"><table><tr><th>Area</th><th>%</th><th></th><th>State</th><th>Status</th></tr>`+P.areas.map(a=>`<tr><td>${esc(a.name)}</td><td>${a.pct}</td><td><div class="bar"><i style="width:${a.pct}%"></i></div></td><td class="${a.state=='verified'?'pass':a.state=='open'?'fail':''}">${esc(a.state)}</td><td>${esc(a.line)}</td></tr>`).join('')+`</table></div><p class="sub">Estimates, updated ${esc(P.updated||'')}. Source: testdata/progress.json.</p>`}
+  h+=`<div class="cards">
    <div class="card"><b class="${D.failed?'fail':'pass'}">${D.failed?D.failed+' failing':'All passing'}</b><span>${D.passed} of ${total} checks</span></div>
    <div class="card"><b>${D.blocks.length}</b><span>blocks checked</span></div>
    <div class="card"><b>${Object.keys(fam).length}</b><span>check families</span></div>
