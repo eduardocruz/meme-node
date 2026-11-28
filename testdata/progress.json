@@ -108,7 +108,7 @@
       "name": "Settlement per-key amounts",
       "pct": 97,
       "state": "verified",
-      "line": "Per-key payout amounts reproduce the stored records almost everywhere."
+      "line": "Issuance, split, per-key award, vesting and totals reproduce all 13 settlement blocks of day 20784 in meme-node (ported from settlement.py); w2 (fee-pool share) is open."
     },
     {
       "name": "Genesis state root",
