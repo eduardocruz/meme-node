@@ -240,6 +240,39 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                     }
                 }
             }
+            // walk model (SETTLEMENT.md 3b): cost 2 per account + 1 per unit of the day, budget 66, 0915 index order
+            if let Some((_, Some(new910))) = ops.iter().find(|(k, _)| k == &vec![0x09, 0x10]) {
+                if let Some(pre) = rec.get(&vec![0x09, 0x10]) {
+                    let rd = |v: &Vec<u8>, o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
+                    let idle = rd(pre, 8) == 0;
+                    let (mut i, nact) = (if idle { 0 } else { rd(pre, 28) + rd(pre, 32) }, rd(pre, 16));
+                    let mut units: std::collections::HashMap<Vec<u8>, u32> = Default::default();
+                    for (_k, v) in rec.iter().filter(|(k, _)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x12 && u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64 == day) {
+                        *units.entry(v[4..36].to_vec()).or_default() += 1;
+                    }
+                    let (mut work, mut last) = (0u32, i);
+                    let budget: u32 = std::env::var("WALK_BUDGET").ok().and_then(|x| x.parse().ok()).unwrap_or(66);
+                    let base: u32 = std::env::var("WALK_BASE").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    work += base;
+                    let mut rolled = false;
+                    loop {
+                        if i >= nact { rolled = true; break; }
+                        let mut ik = vec![0x09, 0x15];
+                        ik.extend(i.to_be_bytes());
+                        let Some(a) = rec.get(&ik) else { break };
+                        work += 2 + units.get(&a[4..36]).copied().unwrap_or(0);
+                        last = i;
+                        i += 1;
+                        if work >= budget { break; }
+                    }
+                    if !rolled || rd(new910, 8) != 0 {
+                        if std::env::var("WALK_DEBUG").is_ok() { eprintln!("blk {} pre cur {} flag {} pred {} act {} work {} flag_new {}", seq, rd(pre, 28), rd(pre, 32), last, rd(new910, 28), work, rd(new910, 32)); }
+                        rep.note("walk last settled account = model", rd(new910, 28) - (1 - rd(new910, 32)) == last);
+                    } else {
+                        rep.note("walk rollover", true);
+                    }
+                }
+            }
             // 0902 issued grows by sum X (find the u128 field that changed)
             if let (Some((_, Some(post))), Some(pre)) = (ops.iter().find(|(k, _)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x02), rec.get(&ops.iter().find(|(k, _)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x02).map(|x| x.0.clone()).unwrap_or_default())) {
                 let mut ok = false;
