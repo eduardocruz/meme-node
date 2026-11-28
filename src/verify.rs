@@ -157,6 +157,34 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
         }
     }
 
+    // TDH attestations (section 2, kind 2): aggregate BLS signature of the roster members named by the bitmap
+    // (sorted-by-key_id index, least-significant bit first) over K(T("6529.TdhAttest.v1") || NETWORK_ID || U(a) || U(b)
+    // || agree_root || U(f)). Only for items of the roster's own day (the registry roster of other days is not known).
+    if opt.bls {
+        if let Some(rj) = api.and_then(|a| a.0.get("/api/v1/chain/roster")) {
+            let roster = crate::consensus::committee::roster_ids(rj);
+            let day = rj["day"].as_u64().unwrap_or(0);
+            for b in blocks.iter() {
+                let Ok(body) = parse_body(&b.body) else { continue };
+                for (sid, items) in &body.sections {
+                    if *sid != 2 { continue }
+                    for it in items {
+                        if it.len() < 183 || be(&it[0..2]) != 2 { continue }
+                        let (a, bb) = (be(&it[2..6]) as u64, be(&it[6..10]) as u64);
+                        if a != day { continue }
+                        let (c, d, e, f) = (&it[10..42], &it[42..74], be(&it[74..82]) as u64, it[82]);
+                        let len = be(&it[83..87]) as usize;
+                        if it.len() != 87 + len + 96 { r.add("tdh.attest_sig", format!("block {} attest", b.height), false, "bad length"); continue }
+                        let agree = if c.iter().all(|z| *z == 0) { [0u8; 32] } else { k(&[&t("6529.TdhAgree.v1"), c, d, &u(e)]) };
+                        let dig = k(&[&t("6529.TdhAttest.v1"), &NETWORK_ID, &u(a), &u(bb), &agree, &u(f as u64)]);
+                        let signers: Vec<(Vec<u8>, u16)> = (0..roster.len()).filter(|i| it[87 + i / 8] >> (i % 8) & 1 == 1).filter_map(|i| pubkeys.get(&hex0x(&roster[i])).map(|p| (p.clone(), 1u16))).collect();
+                        r.add("tdh.attest_sig", format!("block {} attest, {} signers", b.height, signers.len()), !signers.is_empty() && bls::verify_weighted(&signers, &dig, &it[87 + len..]), "");
+                    }
+                }
+            }
+        }
+    }
+
     // TDH cycle roots of the five real cycle records.
     for l in crate::tdh_commit::BUNDLED_CYCLES.lines().filter(|l| !l.trim().is_empty()) {
         let v: Value = serde_json::from_str(l)?;
