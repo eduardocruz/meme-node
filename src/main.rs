@@ -190,6 +190,43 @@ enum Mode {
         #[arg(long, default_value_t = 6529)]
         port: u16,
     },
+    /// Read-only, non-voting follower peer over Tor (docs/FOLLOWER.md). Needs `--features live`. Signs and sends nothing
+    /// except chain-status and chain-blocks requests; never touches the official validator or its folders.
+    Follow {
+        /// SOCKS5 address of the follower's OWN Tor (loopback, not 9050 or 9150).
+        #[arg(long)]
+        socks: std::net::SocketAddr,
+        /// Local file with one `/onion3/<host>:6529` multiaddr per line. Keep it outside any git repository.
+        #[arg(long)]
+        peers: PathBuf,
+        /// The follower's own data directory (default ~/.meme-follower); never the validator folder.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Validator public keys, `key_id pubkey48` per line (for the BLS check; unknown proposers are stored as unsigned).
+        #[arg(long)]
+        pubkeys: Option<PathBuf>,
+        /// identify (dial and compare protocols) | status | blocks (one by-range request) | follow (polling loop).
+        #[arg(long, default_value = "identify")]
+        stage: String,
+        /// Passively log the three chain gossip topics. Every message is reported Ignore. Off by default.
+        #[arg(long)]
+        gossip: bool,
+        /// First height for the blocks stage, or for an empty store (default: a window ending at the peer's head).
+        #[arg(long)]
+        start_height: Option<u64>,
+        /// Blocks per request, 1..=64.
+        #[arg(long, default_value_t = 16)]
+        count: u16,
+        /// Seconds between status polls in the follow stage (minimum 30).
+        #[arg(long, default_value_t = 30)]
+        poll_secs: u64,
+        /// Stop the follow stage after this many polls (default: run until Ctrl-C).
+        #[arg(long)]
+        max_polls: Option<u64>,
+        /// Keep one libp2p identity in <data-dir>/p2p/identity.key instead of a fresh one per start.
+        #[arg(long)]
+        keep_identity: bool,
+    },
     /// Run every VERIFIER.md check that has Rust code over the archived chain data and print one table.
     VerifyAll {
         /// The spec repo's `spec/data` directory (headers, bodies-all/*.gz, rosters, canonical chain, anchor, ...).
@@ -234,6 +271,34 @@ fn main() -> Result<ExitCode> {
                 report.print(verbose);
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::Follow { socks, peers, data_dir, pubkeys, stage, gossip, start_height, count, poll_secs, max_polls, keep_identity } => {
+            #[cfg(not(feature = "live"))]
+            {
+                let _ = (socks, peers, data_dir, pubkeys, stage, gossip, start_height, count, poll_secs, max_polls, keep_identity);
+                anyhow::bail!("`follow` is not compiled in: rebuild with `cargo build --release --features live` (docs/FOLLOWER.md)");
+            }
+            #[cfg(feature = "live")]
+            {
+                use meme_node::follower::live::run::{run, Config, Stage};
+                let data_dir = match data_dir {
+                    Some(d) => d,
+                    None => PathBuf::from(std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME: pass --data-dir"))?).join(".meme-follower"),
+                };
+                let mut cfg = Config::new(socks, peers, data_dir);
+                cfg.pubkeys = pubkeys;
+                cfg.stage = stage.parse::<Stage>().map_err(|e| anyhow::anyhow!(e))?;
+                cfg.gossip = gossip;
+                cfg.start_height = start_height;
+                cfg.count = count;
+                cfg.poll_secs = poll_secs;
+                cfg.max_polls = max_polls;
+                cfg.keep_identity = keep_identity;
+                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                let sum = rt.block_on(run(cfg))?;
+                println!("{sum:?}");
+                Ok(ExitCode::SUCCESS)
+            }
         }
         Mode::StateRoot { dir } => {
             let r = meme_node::state::verify_dir(&dir)?;
