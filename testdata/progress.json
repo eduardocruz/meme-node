@@ -9,7 +9,7 @@
     },
     {
       "name": "Full validator",
-      "pct": 75,
+      "pct": 78,
       "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
     },
     {
@@ -82,9 +82,9 @@
     },
     {
       "name": "Networking",
-      "pct": 50,
+      "pct": 68,
       "state": "partial",
-      "line": "Specified and partly confirmed; untested against live peers."
+      "line": "Gossipsub message id, validation mode, mesh and size limits, scoring thresholds and the topic list are read from the binary and checked against captures; the app-score counters, some content-level reject rules and live-peer behaviour are still open."
     },
     {
       "name": "Sync",
@@ -94,9 +94,9 @@
     },
     {
       "name": "Validator duties (propose, vote, attest)",
-      "pct": 10,
-      "state": "open",
-      "line": "TDH attestation duties are specified end to end (spec/TDH-WALKTHROUGH.md); signing and timing are not implemented; needs a node that may run."
+      "pct": 55,
+      "state": "partial",
+      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, vote format and inclusion window, signer guards, TDH attestation end to end. Open: exact wake and send offsets, vote seat grouping, backup proposer ranks, tx order across principals. Nothing is implemented; needs a node that may run."
     }
   ]
 }
