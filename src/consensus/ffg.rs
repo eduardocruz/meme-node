@@ -61,6 +61,7 @@ fn checkpoint_root(canon: &[(u64, u64, B32)], e: u64, inclusive: bool) -> Option
 pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
     let canon_set: BTreeSet<B32> = i.canon.iter().map(|c| c.2).collect();
     let mut per: BTreeMap<u64, (usize, BTreeMap<B32, u64>, usize)> = BTreeMap::new();
+    let mut srcs: BTreeMap<(u64, u64), BTreeSet<B32>> = BTreeMap::new();
     let mut seen_votes: BTreeSet<(u64, u64, B32)> = BTreeSet::new();
     for p in i.bodies {
         for b in (DumpFile(p.clone())).blocks()? {
@@ -81,11 +82,16 @@ pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
                     e.0 += 1;
                     if Some(v.tgt_root) != checkpoint_root(i.canon, v.tgt_epoch, i.inclusive) { e.2 += 1; continue }
                     for (k, m) in c.iter().zip(&v.seats) {
-                        if *m != 0 && seen_votes.insert((v.tgt_epoch, v.slot, *k)) { let inc = b.slot; let x = e.1.entry(*k).or_insert(inc); if inc < *x { *x = inc } }
+                        if *m != 0 && seen_votes.insert((v.tgt_epoch, v.slot, *k)) { srcs.entry((v.tgt_epoch, v.src_epoch)).or_default().insert(*k); let inc = b.slot; let x = e.1.entry(*k).or_insert(inc); if inc < *x { *x = inc } }
                     }
                 }
             }
         }
+    }
+    if std::env::var("FFG_SRC").is_ok() {
+        let ros = i.rosters.values().next_back().unwrap();
+        let w: BTreeMap<B32, u64> = ros.iter().map(|s| (s.key_id, s.weight)).collect();
+        for ((t, sr), ks) in &srcs { eprintln!("src {t} {sr} {} {}", ks.len(), ks.iter().map(|k| w.get(k).copied().unwrap_or(0)).sum::<u64>()); }
     }
     let _ = committee::BUNDLED_MIXES;
     let mut out = Vec::new();
