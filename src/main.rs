@@ -87,6 +87,33 @@ enum Mode {
         #[arg(long)]
         roster: Option<PathBuf>,
     },
+    /// Full chain: recover the roster of each UTC day with the BLS vote oracle, then BLS-check every vote against its day's roster.
+    Fullchain {
+        /// Body export, JSON lines (the concatenated `bodies-all` chunks).
+        #[arg(long)]
+        bodies: PathBuf,
+        #[arg(long)]
+        scan: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/anchor.hex")]
+        anchor: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/registry-0c13.txt")]
+        registry: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/roster-current-20784.json")]
+        roster: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/rosters")]
+        rosters: PathBuf,
+        /// Day rosters file (`day n id,id,...`). Read as a cache when it exists, rewritten with the result.
+        #[arg(long, default_value = "testdata/consensus/day-rosters.txt")]
+        out: PathBuf,
+        /// Search budget per day, in candidate rosters.
+        #[arg(long, default_value_t = 3e6)]
+        budget: f64,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+        /// Do not search; only use the cache.
+        #[arg(long)]
+        no_search: bool,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -136,6 +163,11 @@ fn main() -> Result<ExitCode> {
                 report.print(verbose);
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, no_search } => {
+            let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(ExitCode::SUCCESS)
         }
         Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, finality_records, tallies_out, fork_window, exclusive } => {
             if let [file, range] = &dump_mixes[..] {

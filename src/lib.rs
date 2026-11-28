@@ -3,6 +3,7 @@
 //! Staged modes on one program (see README): `verify` (read-only conformance of the spec
 //! against block data), then `consensus`, then `full`. This crate is the library; the CLI is in `main.rs`.
 
+pub mod auth;
 pub mod bls;
 pub mod body;
 pub mod consensus;

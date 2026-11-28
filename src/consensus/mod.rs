@@ -13,6 +13,7 @@ pub mod model;
 pub mod probe;
 pub mod proposer;
 pub mod roster;
+pub mod rosterfit;
 pub mod scan;
 pub mod randao;
 pub mod report;
