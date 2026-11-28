@@ -12,6 +12,8 @@ pub mod consensus;
 pub mod dashboard;
 pub mod data;
 pub mod duties;
+pub mod eth_ingest;
+pub mod forward_tail;
 pub mod hash;
 pub mod opschema;
 pub mod ops;
