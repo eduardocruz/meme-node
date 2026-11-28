@@ -1,0 +1,68 @@
+//! Dispatch (`handlers::run`) of the 25 executable ops, with `Op::check` first and rollback on any non-Ok result.
+use super::check::{check_op, Hdr};
+use super::rec::*;
+use super::*;
+use crate::opschema::Val;
+use crate::tx::Envelope;
+
+pub fn is_registered_op(op: u16) -> bool { crate::ops::lookup(op).is_some() }
+
+/// The 25 executable ops (OPS-TABLE.md).
+pub const EXECUTABLE: [u16; 25] = [0x101, 0x102, 0x103, 0x105, 0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x10d, 0x10e, 0x10f, 0x110, 0x120, 0x121, 0x201, 0x301, 0x303, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905];
+
+pub fn hdr_of(e: &Envelope) -> Hdr { Hdr { principal: e.principal, key_id: e.key_id, auth_ref: e.auth_ref, not_before: e.not_before } }
+
+/// Handler only (no `Op::check`).
+fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
+    use super::*;
+    match op {
+        0x101 => h1xx::identity_create(ex, b),
+        0x102 => h1xx::profile_replace(ex, b),
+        0x103 => h1xx::handle_claim(ex, b),
+        0x105 => policy::policy_set(ex, b),
+        0x106 => policy::recovery_start(ex, b),
+        0x10a => policy::shared_create(ex, b),
+        0x10b => policy::policy_cancel(ex, b),
+        0x108 => proposal::create(ex, b),
+        0x109 => proposal::approve(ex, b),
+        0x10c => proposal::execute(ex, b),
+        0x10d => { h1xx::gate_keep_leave(ex, op)?; h1xx::keep(ex, b) }
+        0x10e => { h1xx::gate_keep_leave(ex, op)?; h1xx::leave(ex, b) }
+        0x10f => h1xx::join(ex, b),
+        0x110 => h1xx::remove(ex, b),
+        0x120 => h1xx::delegation_set(ex, b),
+        0x121 => h1xx::delegation_revoke(ex, b),
+        0x201 => grant::nonce_skip(ex, b),
+        0x301 => grant::grant(ex, b),
+        0x303 => grant::revoke(ex, b),
+        0x701 => money::rating_set(ex, b),
+        0x901 => money::transfer(ex, b),
+        0x902 => money::payout_set(ex, b),
+        0x903 => money::pending_claim(ex, b),
+        0x904 => money::award_delivery_set(ex, b),
+        0x905 => money::award_claim(ex, b),
+        _ => Err(Res::Unsupported("an operation without a handler here")),
+    }
+}
+
+/// `Op::check` then the handler on a copy of `store`. Returns the outcome and the new store (Some only on Ok).
+pub fn apply(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, body: &Val) -> (Outcome, Option<BTreeMap<Vec<u8>, Vec<u8>>>) {
+    let b = Body(body);
+    let empty = |status, notes| Outcome { status, writes: vec![], work: 0, growth: 0, ru: 0, notes };
+    let Some(mut base) = base_op_work(op, ctx.rules.version) else { return (empty(Status::Unsupported("an operation without a handler here"), vec![]), None) };
+    if let Err((c, d)) = check_op(hdr, op, &b, &ctx.rules) { return (empty(Status::CheckReject(c, d), vec![]), None); }
+    if ctx.principal != Z32 {
+        if let Some(v) = store.get(&key(0x0109, &[&ctx.principal])) { base += 12 * v.len() as u64; }
+    }
+    let mut ex = Exec::new(store.clone(), ctx, base);
+    let r = dispatch(&mut ex, op, &b);
+    let r = match r { Ok(()) if ex.ru() > ex.ctx.max_work => Err(Res::Fail(0x1009, 0)), x => x };
+    let mk = |status, ex: &Exec, keep| Outcome { status, writes: if keep { ex.writes.clone() } else { vec![] }, work: ex.work, growth: ex.growth, ru: ex.work + 50 * ex.growth, notes: ex.notes.clone() };
+    match r {
+        Ok(()) => { let o = mk(Status::Ok, &ex, true); (o, Some(ex.st)) }
+        Err(e) => {
+            let s = match e { Res::Fail(c, d) => Status::Fail(c, d), Res::Internal(m) => Status::Internal(m), Res::Unsupported(m) => Status::Unsupported(m), Res::State(m) => Status::State(m), Res::Gap(m) => Status::Gap(m) };
+            (mk(s, &ex, false), None)
+        }
+    }
+}
