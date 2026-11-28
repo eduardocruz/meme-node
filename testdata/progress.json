@@ -155,20 +155,20 @@
     {
       "name": "Ethereum ingestion, history_root, floors",
       "weight": 5,
-      "verified": 85,
-      "decoded": 96,
-      "pct": 92,
+      "verified": 88,
+      "decoded": 99,
+      "pct": 95,
       "state": "partial",
-      "line": "Verified 85%, decoded 96%. Open: history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; open: weak-subjectivity epoch limit, floors second round (storage proof), roles of 3 ScanConfig numbers"
+      "line": "Verified 88%, decoded 99%. Open: history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; closed 2026-11-28 (last pass): weak-subjectivity limit 3532 epochs, floors rounds 1 (slot 8) and 2 (slot 7) with the Claim word"
     },
     {
       "name": "Daily item, attestation, chain-tdh-lists",
       "weight": 5,
       "verified": 90,
-      "decoded": 94,
-      "pct": 92,
+      "decoded": 96,
+      "pct": 94,
       "state": "verified",
-      "line": "Verified 90%, decoded 94%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN]; open: lists entry parse (`try_fold` 0x103099fb0) and peer order not read, no captured tdh-lists body"
+      "line": "Verified 90%, decoded 96%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN], entry parse and round-robin peer order read 2026-11-28 (TDH-LISTS.md 4); open: `lists_fit` / `Proposer::lists_of` filter, no captured tdh-lists body"
     },
     {
       "name": "Networking: transports, gossip, message ids, admission handshake",
