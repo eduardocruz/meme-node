@@ -41,7 +41,7 @@ fn coverage() -> Value {
 fn build(c: &Config) -> Result<Value> {
     let api = if c.api.exists() { Some(data::Api::load(&c.api)?) } else { None };
     let pk = data::load_pubkeys(&c.pubkeys)?;
-    let rep = verify::verify(&data::DumpFile(c.blocks.clone()), api.as_ref(), &pk, &verify::Options { bls: true })?;
+    let rep = verify::verify(&data::DumpFile(c.blocks.clone()), api.as_ref(), &pk, &verify::Options { bls: true, ..Default::default() })?;
     let blocks: Vec<Value> = data::DumpFile(c.blocks.clone()).blocks()?.iter().map(|b| json!({"height": b.height, "slot": b.slot, "rule": b.rule})).collect();
 
     let consensus = crate::consensus::report::run(&c.consensus).unwrap_or_else(|e| json!({"available": false, "error": e.to_string()}));

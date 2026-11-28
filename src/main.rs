@@ -224,8 +224,8 @@ fn main() -> Result<ExitCode> {
             let report = {
                 let range = match &heights { Some(h) => { let (a, b) = h.split_once(':').ok_or_else(|| anyhow::anyhow!("--heights is FIRST:LAST"))?; Some((a.parse()?, b.parse()?)) } None => None };
                 match seg {
-                    Some(dir) => verify::verify(&data::SegDir { dir, range }, api.as_ref(), &pk, &verify::Options { bls })?,
-                    None => verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls })?,
+                    Some(dir) => verify::verify(&data::SegDir { dir, range }, api.as_ref(), &pk, &verify::Options { bls, ..Default::default() })?,
+                    None => verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls, ..Default::default() })?,
                 }
             };
             if json {
