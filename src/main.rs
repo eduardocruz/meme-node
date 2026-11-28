@@ -200,7 +200,9 @@ fn main() -> Result<ExitCode> {
         }
         Mode::StatePredict { dir, bodies, rosters } => {
             let r = meme_node::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(rosters)?)?;
-            let st = meme_node::state_predict::run(&dir, &bodies, &r)?;
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string("testdata/consensus/roster-current-20784.json")?)?;
+            let w: std::collections::BTreeMap<[u8; 32], u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((meme_node::hash::unhex32(k["key_id"].as_str()?).ok()?, k["weight"].as_str()?.parse().ok()?))).collect();
+            let st = meme_node::state_predict::run(&dir, &bodies, &r, &w)?;
             println!("{}", serde_json::to_string_pretty(&st)?);
             Ok(ExitCode::SUCCESS)
         }
