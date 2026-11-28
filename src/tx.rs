@@ -179,16 +179,22 @@ pub fn tx_id(tx: &[u8]) -> Result<B32> {
     Ok(k(&[b"\x19\x01", &dom, &st]))
 }
 
-/// Recover the secp256k1 signer address (lowercase 0x hex) from the first 65-byte signature.
-pub fn tx_sender(tx: &[u8]) -> Result<String> {
+/// Recover the secp256k1 signer address (lowercase 0x hex) of a 65-byte signature over `digest`.
+pub fn recover_signer(sig: &[u8], digest: &B32) -> Result<String> {
     use k256::ecdsa::{RecoveryId, Signature as Sig, VerifyingKey};
-    let x = parse_tx(tx)?;
-    let s = x.signatures.iter().find(|s| s.sig.len() == 65).ok_or_else(|| anyhow::anyhow!("no 65-byte signature"))?;
-    let v = if s.sig[64] >= 27 { s.sig[64] - 27 } else { s.sig[64] };
+    ensure!(sig.len() == 65, "signature is {} bytes, not 65", sig.len());
+    let v = if sig[64] >= 27 { sig[64] - 27 } else { sig[64] };
     let Some(rid) = RecoveryId::from_byte(v) else { bail!("bad recovery id {v}") };
-    let vk = VerifyingKey::recover_from_prehash(&tx_id(tx)?, &Sig::from_slice(&s.sig[..64])?, rid)?;
+    let vk = VerifyingKey::recover_from_prehash(digest, &Sig::from_slice(&sig[..64])?, rid)?;
     let h = k(&[&vk.to_sec1_point(false).as_bytes()[1..]]);
     Ok(hex0x(&h[12..]))
+}
+
+/// Recover the secp256k1 signer address (lowercase 0x hex) from the first 65-byte signature.
+pub fn tx_sender(tx: &[u8]) -> Result<String> {
+    let x = parse_tx(tx)?;
+    let s = x.signatures.iter().find(|s| s.sig.len() == 65).ok_or_else(|| anyhow::anyhow!("no 65-byte signature"))?;
+    recover_signer(&s.sig, &tx_id(tx)?)
 }
 
 /// fee = bytes * 1.6e12 + RU * 1.6e10 (rule v5).
