@@ -92,13 +92,13 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("R2", "Beside accumulators from bodies alone", "", ""),
     ("R3", "Root after each block from the real commits", "", ""),
     ("R4", "Per-block write set predicted from pre-state", "", ""),
-    ("R5", "Forward prediction past the last commit", "python-only", "tools/forward_tail.py"),
+    ("R5", "Forward prediction past the last commit", "", ""),
     ("R6", "state_root of heights < 37415", "missing", "no state before commit 37414 in the archive; header-authenticated only"),
     ("R7", "Genesis state and the height-0 root", "decoded-only", "root not reproduced in ~125,000 variants (spec VERIFIER section 4)"),
     ("T1", "TDH v1.4 recomputation (124 vectors)", "", ""),
     ("T2", "Daily item fields, cycle root", "", ""),
     ("T3", "Settlement walk and payout writes", "", ""),
-    ("T4", "Ethereum ingestion: cutoff, floors, history_root", "python-only", "tools/eth_ingest.py; Rust has the cutoff in tdh::cutoff (covered by T1 vectors) but no archive-data check"),
+    ("T4", "Ethereum ingestion: cutoff, floors, history_root", "", ""),
     ("T5", "Fee market update", "", ""),
     ("T6", "Rule params per version v1-v5 as effects on blocks", "", ""),
 ];
@@ -575,6 +575,21 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             Err(e) => rows.push(err_row("C3", &e)),
         }
     }
+    if want(&["R5"]) {
+        let r = (|| -> Result<crate::forward_tail::Report> {
+            let last = 38438u64;
+            let chain: Vec<(u64, &Header, B32, Option<&Body>)> = canonical_chain(corpus).into_iter().filter(|i| corpus[*i].height >= 38240).filter_map(|i| Some((corpus[i].height, corpus[i].hdr.as_ref()?, corpus[i].broot?, corpus[i].parsed.as_ref()))).collect();
+            crate::forward_tail::check(&chain, state, last, &state.join("state-snap-38438-families.txt"))
+        })();
+        match r {
+            Ok(r) => {
+                let (p, n) = r.counts();
+                let unch: Vec<String> = r.unchanged.iter().map(|(f, (a, b))| format!("{f} {a}/{b}")).collect();
+                rows.push(mk("R5", p, n, None, format!("heights {}..{} ({} blocks) predicted from bodies alone on the replayed state after 38240, day-20785 roster of {} keys from the 22:00 fix state; {} vote items ({} with a valid target), {} credits, {} repeated seats, {} burned; vs the real families at commit {}: 0c12 t_last {}/{}, section-4 grants {}/{}, 0c12 other fields {}/{}, unchanged {} ; vote aggregates BLS-verified against the rebuilt committees {}/{}; mismatches {:?}; the state root itself cannot be recomputed (families 0901, 0910, 0913, 0d.. are not in the snapshot export)", r.first_height, r.last_height, r.tail_blocks, r.roster_n, r.vote_items, r.vote_items_valid_target, r.credits, r.seat_repeats, r.seats_burned_invalid_target, r.last_height, r.tlast_ok, r.tlast_total, r.grant_ok, r.grant_total, r.other_0c12_ok, r.other_0c12_total, unch.join(", "), r.bls_ok, r.bls_total, r.mismatches.iter().take(5).collect::<Vec<_>>())));
+            }
+            Err(e) => rows.push(err_row("R5", &e)),
+        }
+    }
     if want(&["B6"]) {
         let (mut ok, mut tot, mut txb, mut txs) = (0u64, 0u64, 0u64, 0u64);
         for b in &with_body {
@@ -727,8 +742,8 @@ pub fn run(opts: &Opts) -> Result<Report> {
     let chunks = body_chunks(&data);
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
-    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6"]);
-    let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
+    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6"]);
+    let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9", "S5", "T2"]);
     let mut corpus: Vec<Blk> = Vec::new();
     if need_concat {
         let t0 = Instant::now();
@@ -739,7 +754,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 corpus = c;
             }
             Err(e) => {
-                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9", "S5", "T2"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
@@ -874,7 +889,15 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
                 .collect();
             let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
-            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true })
+            let mut day_rosters = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).map(|p| std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::consensus::rosterfit::rosters_from_text(&t))).transpose()?;
+            // day 20785 is not in the BLS-fit list: its roster is the one derived from the state (310 keys == stored 0c17)
+            if let (Some(m), Ok((ks, n))) = (day_rosters.as_mut(), crate::roster_derive::roster_at_fix(&state, 20785)) {
+                // only when the list has as many keys as the stored 0c17 record says
+                if n == Some(ks.len() as u32) {
+                    m.entry(20785).or_insert(ks);
+                }
+            }
+            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true, day_rosters })
         })();
         match res {
             Ok(r) => {
@@ -884,7 +907,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 };
                 if want(&["S5"]) {
                     let (p, n) = fam(&["tdh.attest_sig"]);
-                    rows.push(mk("S5", p, n, Some("only items of the roster's own day (20784) are checkable; other days need that day's roster (VERIFIER S5: 111/346)"), "TdhAttest aggregate over the bitmap keys of the live roster".into()));
+                    rows.push(mk("S5", p, n, Some("items whose day-b roster is not available (VERIFIER S5 had 111/346 with the live roster only)"), "TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b (day-rosters.txt per day, the roster of day 20785 re-derived from the state at its 22:00 fix commit, 310 keys == stored 0c17)".into()));
                 }
                 if want(&["T2"]) {
                     let (p, n) = fam(&["tdh.daily_apply", "tdh.cycle_root"]);
@@ -905,7 +928,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     // C1: RANDAO mixes folded from the canonical headers vs the stored 0c11 mixes
     if want(&["C1"]) {
         let (t0, from) = (Instant::now(), rows.len());
-        let r = (|| -> Result<(u64, u64)> {
+        let r = (|| -> Result<(u64, u64, String)> {
             let (chain, _) = crate::consensus::scan::load_parents(&data.join("headers-all-parents.txt"))?;
             let bin = unhex(std::fs::read_to_string(data.join("anchor.hex"))?.trim())?;
             let root = crate::consensus::model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor too short"))?;
@@ -926,19 +949,55 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 }
             }
             let last = em.last_epoch().unwrap_or(0);
+            let last_stored = by_epoch.keys().next_back().copied().unwrap_or(0);
             let (mut ok, mut tot) = (0, 0);
+            let mut note = String::new();
             for (e, vs) in &by_epoch {
                 if *e > last {
                     continue;
                 }
                 tot += 1;
-                ok += vs.iter().any(|v| v[..] == em.mix_of(*e)[..]) as u64;
+                if vs.iter().any(|v| v[..] == em.mix_of(*e)[..]) {
+                    ok += 1;
+                } else if *e == last_stored {
+                    // The state copy ends mid-epoch: every block rewrites its epoch's 0c11 record, so the last
+                    // stored record is the running mix after the last block the copy had applied. Find that block.
+                    let mut mx = crate::consensus::model::anchor_mix(&root);
+                    for h in chain.iter().filter(|h| h.height >= 1) {
+                        mx = crate::header::randao_next_mix(&mx, &h.reveal);
+                        if h.slot / 8 == *e && vs.iter().any(|v| v[..] == mx[..]) {
+                            ok += 1;
+                            let in_epoch = chain.iter().filter(|c| c.height >= 1 && c.slot / 8 == *e).count();
+                            let applied = chain.iter().filter(|c| c.height >= 1 && c.slot / 8 == *e && c.height <= h.height).count();
+                            note = format!("explained: epoch {e} is the last stored epoch and its record is the running mix after block {} (slot {}, {applied} of {in_epoch} canonical blocks of that epoch): the state copy ends mid-epoch, the later blocks were never written to it", h.height, h.slot);
+                            break;
+                        }
+                    }
+                }
             }
-            Ok((ok, tot))
+            Ok((ok, tot, note))
         })();
         match r {
-            Ok((p, n)) => rows.push(mk("C1", p, n, Some("epochs on fork mixes / the tail of the scan (VERIFIER C1: 2,564/2,569)"), "mix of epoch k = running fold of the canonical reveals (parent-link chain) == a stored 0c11 record of epoch k".into())),
+            Ok((p, n, note)) => rows.push(mk("C1", p, n, Some("epochs on fork mixes (VERIFIER C1: 2,564/2,569)"), format!("{note}{}mix of epoch k = running fold of the canonical reveals (parent-link chain) == a stored 0c11 record of epoch k", if note.is_empty() { "" } else { "; " }))),
             Err(e) => rows.push(err_row("C1", &e)),
+        }
+        timed(&mut rows, from, t0);
+    }
+
+    // T4: Ethereum ingestion (cutoff rule on the 21 cycles; floors, history_root and the bundle have no data in the archive)
+    if want(&["T4"]) {
+        let (t0, from) = (Instant::now(), rows.len());
+        match crate::eth_ingest::check_cycles(&data.join("cycles.json")) {
+            Err(e) => rows.push(err_row("T4", &e)),
+            Ok(r) => {
+                let cut_ok = r.failures.is_empty() && r.per_cycle.0 == r.per_cycle.1 && r.consecutive.0 == r.consecutive.1;
+                // scored like VERIFIER T4: features (cutoff, floors, history_root, bundle check), one reproduced
+                let note = format!(
+                    "feature 1/4 reproduced: cutoff rule on {} cycles (days {}..{}): {}/{} per-cycle checks (cutoff_timestamp = boundary - 1 = opens - 1, boundary = day x 86400, finalized_unix - opens in 1000..1200, anchor > cutoff block) and {}/{} consecutive-day checks (cutoff_number +7000..7300 blocks, history_count strictly up; {}..{} logs/day, mean {:.1}); anchor - cutoff block = 18 on {} of {} cycles (others {:?}, documented 17 and 7092); history kinds {:?}; failures {:?}. No data in the archive for the other three: history_root (leaf TdhHistoryLog.v1 and root TdhLogHistoryRoot.v1 are in src/eth_ingest.rs and equal the python values on fixed vectors, but the raw logs behind the 21 stored roots, 420,954 for day 20784, are not archived, so no stored root is recomputed), floors_hash (no totalMax floors per token; the storage-slot first round is implemented, the second round is not pinned) and the HistoryBundle check (no bundle file; codec round-trips, header-chain link and receipt proofs are not decoded)",
+                    r.cycles, r.first_day, r.last_day, r.per_cycle.0, r.per_cycle.1, r.consecutive.0, r.consecutive.1, r.history_count_deltas.0, r.history_count_deltas.1, r.history_count_deltas.2, r.anchor_gap_18, r.cycles, r.anchor_gaps_other, r.history_kinds, r.failures
+                );
+                rows.push(mk("T4", cut_ok as u64, 4, Some("history_root, floors_hash and the bundle check need raw logs, claim floors and a HistoryBundle that are not in the archive (VERIFIER T4: 1 of 4 features)"), note));
+            }
         }
         timed(&mut rows, from, t0);
     }

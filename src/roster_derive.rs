@@ -351,3 +351,47 @@ pub fn accounts_of_keys(rec: &Rec, keys: &[B32]) -> BTreeSet<B32> {
         rec.get(&kk).and_then(|v| v.get(4..36)).map(|a| a.try_into().unwrap())
     }).collect()
 }
+
+/// Key ids of the roster a state yields: 0c13 records with `state == 1` whose account is a 0c15 candidate with
+/// weight > 0 (ROSTER-APPLY section 3: re-derived exactly, equals the stored 0c17).
+pub fn keys_of_records(m: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Vec<[u8; 32]>> {
+    let mut cand: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+    for (k, v) in m {
+        if k.len() == 6 && k[0] == 0x0c && k[1] == 0x15 && v.len() >= 4 + 40 {
+            cand.insert(v[4..36].to_vec(), u64::from_be_bytes(v[36..44].try_into()?));
+        }
+    }
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    for (k, v) in m {
+        if k.len() == 34 && k[0] == 0x0c && k[1] == 0x13 && v.len() >= 4 + 32 + 48 + 3 && v[4 + 32 + 48 + 2] == 1 && cand.get(&v[4..36]).is_some_and(|w| *w > 0) {
+            out.push(k[2..34].try_into()?);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The roster of `day` as it stood when its 0c17 record was written (the 22:00 fix commit): the snapshot plus every
+/// commit up to and including the one that puts `0c17 day`, then `keys_of_records`. Also returns the key count stored
+/// in that 0c17 record, so the caller can check the list against it.
+pub fn roster_at_fix(dir: &Path, day: u32) -> Result<(Vec<[u8; 32]>, Option<u32>)> {
+    let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
+    let want = [&[0x0cu8, 0x17][..], &day.to_be_bytes()[..]].concat();
+    for c in commits {
+        let mut hit = false;
+        for o in c["ops"].as_array().ok_or_else(|| anyhow!("no ops"))? {
+            let kk = hex::decode(o[0].as_str().ok_or_else(|| anyhow!("bad op"))?)?;
+            if o[1] == "put" {
+                rec.insert(kk.clone(), hex::decode(o[2].as_str().ok_or_else(|| anyhow!("bad op"))?)?);
+            } else {
+                rec.remove(&kk);
+            }
+            hit |= kk == want && o[1] == "put";
+        }
+        if hit {
+            let n = rec.get(&want).filter(|v| v.len() >= 72).map(|v| u32::from_be_bytes(v[68..72].try_into().unwrap()));
+            return Ok((keys_of_records(&rec)?, n));
+        }
+    }
+    Err(anyhow!("no commit puts 0c17 of day {day}"))
+}
