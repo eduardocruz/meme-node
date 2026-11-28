@@ -98,7 +98,7 @@ pub fn tally(i: &Inputs) -> Result<Vec<EpochTally>> {
     for (e, (n, voters, wrong)) in per {
         let day = super::model::day_of_slot(e * 8) as u32;
         let Some(ros) = i.rosters.range(..=day).next_back().map(|x| x.1) else { continue };
-        let w: BTreeMap<B32, u64> = ros.iter().map(|s| (s.key_id, s.weight)).collect();
+        let w: BTreeMap<B32, u64> = ros.iter().map(|s| (s.key_id, if std::env::var("FFG_ACTIVE").is_ok() && !s.active { 0 } else { s.weight })).collect();
         let total: u64 = ros.iter().map(|s| s.weight).sum();
         let mut sorted: Vec<B32> = ros.iter().map(|s| s.key_id).collect();
         sorted.sort();
