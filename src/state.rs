@@ -243,6 +243,29 @@ fn gz(path: &Path) -> Result<String> {
     Ok(s)
 }
 
+/// Snapshot records plus every commit of the export, in order (`state-snapshot-37414.snap.gz`, `state-log-commits.jsonl.gz`).
+pub fn load_snapshot_and_commits(dir: &Path) -> Result<(BTreeMap<Vec<u8>, Vec<u8>>, Vec<serde_json::Value>)> {
+    use std::io::Read;
+    let mut raw = vec![];
+    flate2::read::GzDecoder::new(std::fs::File::open(dir.join("state-snapshot-37414.snap.gz"))?).read_to_end(&mut raw)?;
+    let n = u64::from_be_bytes(raw[18..26].try_into()?) as usize;
+    let mut o = 26;
+    let mut rec = BTreeMap::new();
+    for _ in 0..n {
+        let kl = u32::from_be_bytes(raw[o..o + 4].try_into()?) as usize;
+        let key = raw[o + 4..o + 4 + kl].to_vec();
+        o += 4 + kl;
+        let vl = u32::from_be_bytes(raw[o..o + 4].try_into()?) as usize;
+        rec.insert(key, raw[o + 4..o + 4 + vl].to_vec());
+        o += 4 + vl;
+    }
+    let mut commits = vec![];
+    for l in gz(&dir.join("state-log-commits.jsonl.gz"))?.lines().skip(1) {
+        commits.push(serde_json::from_str(l)?);
+    }
+    Ok((rec, commits))
+}
+
 /// Replay the snapshot plus every commit and recompute the state root of each block that has a Beside entry;
 /// blocks with a stored header are compared against its f8.
 pub fn replay(dir: &Path) -> Result<ReplayReport> {
