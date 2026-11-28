@@ -15,4 +15,5 @@ pub mod report;
 pub mod tx;
 pub mod verify;
 pub mod tdh;
+pub mod tdh_commit;
 pub mod votes;
