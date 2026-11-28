@@ -97,6 +97,24 @@
       "pct": 10,
       "state": "open",
       "line": "TDH attestation duties are specified end to end (spec/TDH-WALKTHROUGH.md); signing and timing are not implemented; needs a node that may run."
+    },
+    {
+      "name": "Settlement machinery",
+      "pct": 80,
+      "state": "partial",
+      "line": "Payout and settlement rules specified (SETTLEMENT.md, settlement.py); not yet ported to meme-node."
+    },
+    {
+      "name": "Settlement per-key amounts",
+      "pct": 97,
+      "state": "verified",
+      "line": "Per-key payout amounts reproduce the stored records almost everywhere."
+    },
+    {
+      "name": "Genesis state root",
+      "pct": 65,
+      "state": "partial",
+      "line": "Height-0 state root: the genesis build is partly decoded (60-70%), trees not yet reproduced."
     }
   ]
 }
