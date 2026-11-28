@@ -200,6 +200,8 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
             let (pv, w, pp, dp, rv, rp) = rules.clone().unwrap();
             rep.blocks += 1;
             let mut sum_x = 0u128;
+            let mut acc2: BTreeMap<Vec<u8>, u128> = BTreeMap::new();
+            let mut acc3: BTreeMap<Vec<u8>, i128> = BTreeMap::new();
             for (k, v) in &ops {
                 if k.len() != 66 || k[0] != 0x09 || k[1] != 0x16 {
                     continue;
@@ -224,6 +226,19 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                 let w0 = u128::from_be_bytes(v[16..32].try_into()?);
                 let w1 = u128::from_be_bytes(v[32..48].try_into()?);
                 rep.note("0916 w0 = X", w0 == x);
+                // 0901 balance puts (kind 2 owner = account word; kind 3 bucket owner = account word for key 0, else K(T(KeyBucket)||account||key))
+                {
+                    let asset = hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e").unwrap();
+                    let w2 = u128::from_be_bytes(v[48..64].try_into()?);
+                    let bal = |kind: u8, owner: &[u8]| -> Vec<u8> { let mut kk = vec![0x09, 0x01, kind]; kk.extend(owner); kk.extend(&asset); kk };
+                    let amt = |m: &BTreeMap<Vec<u8>, Vec<u8>>, kk: &Vec<u8>| -> u128 { m.get(kk).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0) };
+                    let post = |kk: &Vec<u8>| ops.iter().find(|(k2, _)| k2 == kk).and_then(|(_, v2)| v2.as_ref()).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap()));
+                    let owner3: Vec<u8> = if key == [0u8; 32] { acct.to_vec() } else { crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), &acct, &key]).to_vec() };
+                    let (k2, k3) = (bal(2, &acct), bal(3, &owner3));
+                    *acc2.entry(k2).or_default() += w1 + w2;
+                    *acc3.entry(k3).or_default() += x as i128 - w1 as i128;
+                    let _ = post;
+                }
                 // vesting: release first, then add
                 let mut vk = vec![0x09, 0x20];
                 vk.extend(&k[2..66]);
@@ -271,6 +286,18 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                     } else {
                         rep.note("walk rollover", true);
                     }
+                }
+            }
+            for (kk, add) in &acc2 {
+                if let Some((_, Some(p2))) = ops.iter().find(|(k2, _)| k2 == kk) {
+                    let pre = rec.get(kk).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);
+                    rep.note("0901 kind-2 balance = pre + sum(w1 + w2)", u128::from_be_bytes(p2[p2.len() - 16..].try_into().unwrap()) == pre + add);
+                }
+            }
+            for (kk, add) in &acc3 {
+                if let Some((_, Some(p3))) = ops.iter().find(|(k2, _)| k2 == kk) {
+                    let pre = rec.get(kk).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0) as i128;
+                    rep.note("0901 kind-3 balance = pre + sum(X - w1)", u128::from_be_bytes(p3[p3.len() - 16..].try_into().unwrap()) as i128 == pre + add);
                 }
             }
             // 0902 issued grows by sum X (find the u128 field that changed)
