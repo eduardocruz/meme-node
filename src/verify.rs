@@ -9,8 +9,11 @@ use crate::{bls, tx, votes};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[derive(Default)]
 pub struct Options {
     pub bls: bool,
+    /// Roster (key ids) of each UTC day, for TdhAttest items of days other than the live roster's day.
+    pub day_rosters: Option<BTreeMap<u64, Vec<[u8; 32]>>>,
 }
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -204,27 +207,36 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
 
     // TDH attestations (section 2, kind 2): aggregate BLS signature of the roster members named by the bitmap
     // (sorted-by-key_id index, least-significant bit first) over K(T("6529.TdhAttest.v1") || NETWORK_ID || U(a) || U(b)
-    // || agree_root || U(f)). Only for items of the roster's own day (the registry roster of other days is not known).
+    // || agree_root || U(f)). The roster is that of day b (the item's inclusion day): from `day_rosters`, else the live roster when it is day b.
     if opt.bls {
-        if let Some(rj) = api.and_then(|a| a.0.get("/api/v1/chain/roster")) {
-            let roster = crate::consensus::committee::roster_ids(rj);
-            let day = rj["day"].as_u64().unwrap_or(0);
-            for b in blocks.iter() {
-                let Ok(body) = parse_body(&b.body) else { continue };
-                for (sid, items) in &body.sections {
-                    if *sid != 2 { continue }
-                    for it in items {
-                        if it.len() < 183 || be(&it[0..2]) != 2 { continue }
-                        let (a, bb) = (be(&it[2..6]) as u64, be(&it[6..10]) as u64);
-                        if a != day { continue }
-                        let (c, d, e, f) = (&it[10..42], &it[42..74], be(&it[74..82]) as u64, it[82]);
-                        let len = be(&it[83..87]) as usize;
-                        if it.len() != 87 + len + 96 { r.add("tdh.attest_sig", format!("block {} attest", b.height), false, "bad length"); continue }
-                        let agree = if c.iter().all(|z| *z == 0) { [0u8; 32] } else { k(&[&t("6529.TdhAgree.v1"), c, d, &u(e)]) };
-                        let dig = k(&[&t("6529.TdhAttest.v1"), &NETWORK_ID, &u(a), &u(bb), &agree, &u(f as u64)]);
-                        let signers: Vec<(Vec<u8>, u16)> = (0..roster.len()).filter(|i| it[87 + i / 8] >> (i % 8) & 1 == 1).filter_map(|i| pubkeys.get(&hex0x(&roster[i])).map(|p| (p.clone(), 1u16))).collect();
-                        r.add("tdh.attest_sig", format!("block {} attest, {} signers", b.height, signers.len()), !signers.is_empty() && bls::verify_weighted(&signers, &dig, &it[87 + len..]), "");
-                    }
+        let live = api.and_then(|a| a.0.get("/api/v1/chain/roster")).map(|rj| (rj["day"].as_u64().unwrap_or(0), crate::consensus::committee::roster_ids(rj)));
+        for b in blocks.iter() {
+            let Ok(body) = parse_body(&b.body) else { continue };
+            for (sid, items) in &body.sections {
+                if *sid != 2 { continue }
+                for it in items {
+                    if it.len() < 183 || be(&it[0..2]) != 2 { continue }
+                    let (a, bb) = (be(&it[2..6]) as u64, be(&it[6..10]) as u64);
+                    // signers are bits over the key-sorted roster of day b, the UTC cycle day of the inclusion slot (STATE-TRANSITION V6; a is the day attested, a == b on 343 of 347 items, a == b-1 on 4)
+                    let sorted: Vec<[u8; 32]>;
+                    let roster: &Vec<[u8; 32]> = match (opt.day_rosters.as_ref().and_then(|m| m.get(&bb)), &live) {
+                        (Some(r), _) => {
+                            let mut v = r.clone();
+                            v.sort();
+                            sorted = v;
+                            &sorted
+                        }
+                        (None, Some((d, r))) if *d == bb => r,
+                        _ => continue,
+                    };
+                    let (c, d, e, f) = (&it[10..42], &it[42..74], be(&it[74..82]) as u64, it[82]);
+                    let len = be(&it[83..87]) as usize;
+                    if it.len() != 87 + len + 96 { r.add("tdh.attest_sig", format!("block {} attest", b.height), false, "bad length"); continue }
+                    let agree = if c.iter().all(|z| *z == 0) { [0u8; 32] } else { k(&[&t("6529.TdhAgree.v1"), c, d, &u(e)]) };
+                    let dig = k(&[&t("6529.TdhAttest.v1"), &NETWORK_ID, &u(a), &u(bb), &agree, &u(f as u64)]);
+                    let signers: Vec<(Vec<u8>, u16)> = (0..roster.len()).filter(|i| i / 8 < len && it[87 + i / 8] >> (i % 8) & 1 == 1).filter_map(|i| pubkeys.get(&hex0x(&roster[i])).map(|p| (p.clone(), 1u16))).collect();
+                    let okk = !signers.is_empty() && bls::verify_weighted(&signers, &dig, &it[87 + len..]);
+                    r.add("tdh.attest_sig", format!("block {} attest of day {a} by roster {bb}, {} signers", b.height, signers.len()), okk, "");
                 }
             }
         }
