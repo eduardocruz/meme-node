@@ -49,6 +49,8 @@ pub struct SignedTx {
     pub env: Envelope,
     pub op_type: u16,
     pub op_version: u16,
+    /// Offset where the op body starts (right after opType/opVersion).
+    pub body_start: usize,
     pub op: Op,
     /// Offset where the signature section starts (the TxLeaf hashes `tx[sigs_start..]`).
     pub sigs_start: usize,
@@ -121,6 +123,7 @@ pub fn parse_tx(tx: &[u8]) -> Result<SignedTx> {
     };
     let op_type = c.int(2)? as u16;
     let op_version = c.int(2)? as u16;
+    let body_start = c.p;
     let (op, sigs_start) = if op_type == 0x0901 && op_version == 1 {
         let t = Transfer { asset_id: c.b32()?, amount: c.int(16)?, recipient_kind: c.int(1)? as u8, recipient: c.b32()?, memo: c.opt(|c| c.b32())? };
         (Op::Transfer(t), c.p)
@@ -130,7 +133,7 @@ pub fn parse_tx(tx: &[u8]) -> Result<SignedTx> {
         (Op::Opaque, s)
     };
     let signatures = parse_sigs(tx, sigs_start)?;
-    Ok(SignedTx { env, op_type, op_version, op, sigs_start, signatures })
+    Ok(SignedTx { env, op_type, op_version, body_start, op, sigs_start, signatures })
 }
 
 /// Offset of the signature section (what the TxLeaf hashes from).
