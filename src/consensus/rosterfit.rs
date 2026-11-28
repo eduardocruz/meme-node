@@ -28,13 +28,14 @@ pub struct Reg {
     pub state: u8,
     pub day: u64,
     pub account: Option<[u8; 20]>,
+    pub bps: u16,
 }
 
 pub fn load_registry(txt: &str) -> Result<BTreeMap<B32, Reg>> {
     let mut m = BTreeMap::new();
     for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        m.insert(unhex32(f[0])?, Reg { pk: unhex(f[1])?, state: f[2].parse()?, day: f[3].parse()?, account: f.get(4).and_then(|a| unhex(a).ok()).and_then(|a| a.try_into().ok()) });
+        m.insert(unhex32(f[0])?, Reg { pk: unhex(f[1])?, state: f[2].parse()?, day: f[3].parse()?, account: f.get(4).and_then(|a| unhex(a).ok()).and_then(|a| a.try_into().ok()), bps: f.get(5).and_then(|x| x.parse().ok()).unwrap_or(10000) });
     }
     Ok(m)
 }
@@ -509,75 +510,34 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
     let res = check_all(&o, &votes, &f.rosters, threads);
     let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": f.rosters.get(d).map(|x| x.len())})).collect();
     let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
-    let prop = if let Ok(ce) = std::env::var("FIT_CE_DIR") {
-        let mut weights: BTreeMap<u64, BTreeMap<B32, u64>> = BTreeMap::new();
-        for (d, seats) in super::roster::load_dir(std::path::Path::new(&ce))? {
-            weights.insert(d as u64, seats.iter().map(|s| (s.key_id, s.weight)).collect());
-        }
-        // the live roster weights for day 20784 when no day file exists
+    let prop = {
+        let aw = load_account_weights(&std::fs::read_to_string("testdata/consensus/account-weights.txt")?);
+        let grants = load_grants(bodies)?;
         let lw: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((unhex32(k["key_id"].as_str()?.trim_start_matches("0x")).ok()?, k["weight"].as_str()?.parse().ok()?))).collect();
-        if std::env::var("FIT_LIVE_W").is_ok() { weights.insert(20784, lw); } else { weights.entry(20784).or_insert(lw); }
-        // Rules 1-2 days use the day-20769 file for 20770..20774 (the proven roster).
-        let w212 = weights.get(&20769).cloned();
-        if let Some(w) = w212 {
+        let mut weights: BTreeMap<u64, BTreeMap<B32, u64>> = BTreeMap::new();
+        let mut owners: BTreeMap<u64, BTreeMap<B32, [u8; 20]>> = BTreeMap::new();
+        if let Some(seats) = r212_seats.get(&20769) {
+            let w: BTreeMap<B32, u64> = seats.iter().map(|s| (s.key_id, s.weight)).collect();
             for d in 20770..=20774 {
                 weights.insert(d, w.clone());
             }
         }
-        if std::env::var("FIT_WEIGHTS_LIVE").is_ok() {
-            let lw = weights.get(&20784).cloned().unwrap_or_default();
-            for d in 20775..=20783 {
-                let mut m = weights.get(&d).cloned().unwrap_or_default();
-                for (k, w) in &lw {
-                    m.insert(*k, *w);
-                }
-                weights.insert(d, m);
-            }
+        let mut wlog = vec![];
+        for d in 20775..=20784u64 {
+            let Some(ids) = f.rosters.get(&d) else { continue };
+            let (w, own, missing) = key_weights(d, ids, &reg, &grants, aw.get(&d).unwrap_or(&BTreeMap::new()), &lw, ORACLE_W.iter().find(|x| x.0 == d).map(|x| x.1));
+            wlog.push(format!("day {d}: weights sum {} over {} keys, {missing} accounts without a cycle weight", w.values().sum::<u64>(), w.len()));
+            weights.insert(d, w);
+            owners.insert(d, own);
+        }
+        for l in &wlog {
+            eprintln!("{l}");
         }
         let voters = epoch_voters(&em, &votes, &f.rosters);
-        // Weight source per day: the day's .ce snapshot (of day D-1, D or D+1) that predicts the most primaries.
-        let mut snaps: BTreeMap<u64, Vec<(String, BTreeMap<B32, u64>)>> = BTreeMap::new();
-        for e in std::fs::read_dir(&ce)? {
-            let p = e?.path();
-            if p.extension().is_some_and(|x| x == "ce") {
-                if let Ok((day, seats)) = super::roster::parse_ce(&std::fs::read(&p)?) {
-                    snaps.entry(day as u64).or_default().push((p.file_name().unwrap().to_string_lossy()[..8].to_string(), seats.iter().map(|s| (s.key_id, s.weight)).collect()));
-                }
-            }
-        }
-        let mut rep: BTreeMap<u64, PropDay> = proposer_report(&chain, &em, &voters, &f.rosters, &weights, None).into_iter().filter(|(d, _)| *d <= 20774).collect();
-        let mut chosen: BTreeMap<String, String> = BTreeMap::new();
-        for d in 20775..=20784u64 {
-            let mut best: Option<(u64, String, PropDay)> = None;
-            let mut opts: Vec<(String, BTreeMap<B32, u64>)> = vec![];
-            for dd in [d - 1, d, d + 1] {
-                for (n, m) in snaps.get(&dd).into_iter().flatten() {
-                    opts.push((format!("{dd}/{n}"), m.clone()));
-                }
-            }
-            if d == 20784 {
-                opts.push(("api".into(), weights.get(&20784).cloned().unwrap_or_default()));
-            }
-            for (name, m) in opts {
-                // snapshots lack some roster keys: fill from the live weights so the pool is not truncated
-                let mut w = BTreeMap::new();
-                w.insert(d, m);
-                let r = proposer_report(&chain, &em, &voters, &f.rosters, &w, Some(d));
-                if let Some(pd) = r.into_iter().next().map(|x| x.1) {
-                    if best.as_ref().is_none_or(|b| pd.primary_match > b.0) {
-                        best = Some((pd.primary_match, name, pd));
-                    }
-                }
-            }
-            if let Some((_, n, pd)) = best {
-                chosen.insert(d.to_string(), n);
-                rep.insert(d, pd);
-            }
-        }
-        eprintln!("weight source per day: {chosen:?}");
-        serde_json::to_value(rep.iter().map(|(d, r)| (d.to_string(), r)).collect::<BTreeMap<_, _>>())?
-    } else {
-        serde_json::Value::Null
+        let rep = proposer_report(&chain, &em, &voters, &f.rosters, &weights, &owners, None);
+        let mut v = serde_json::to_value(rep.iter().map(|(d, r)| (d.to_string(), r)).collect::<BTreeMap<_, _>>())?;
+        v["_weights"] = serde_json::json!(wlog);
+        v
     };
     Ok(serde_json::json!({"votes": v, "bls_ok": ok, "days": days, "proposer": prop, "log": f.log}))
 }
@@ -756,6 +716,7 @@ pub struct GrantEvent {
     pub t: u64,
     pub account: [u8; 20],
     pub keys: Vec<(B32, Vec<u8>)>,
+    pub bps: Vec<u16>,
 }
 
 pub fn load_grants(bodies: &std::path::Path) -> Result<Vec<GrantEvent>> {
@@ -771,7 +732,7 @@ pub fn load_grants(bodies: &std::path::Path) -> Result<Vec<GrantEvent>> {
             }
             for (i, it) in items.iter().enumerate() {
                 if let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) {
-                    by_root.insert((h * 1000 + i as u64, slot), GrantEvent { t: 1_794_571_200 + 30 * slot, account: g.account, keys: g.keys.iter().map(|x| (crate::auth::key_id(&x.pubkey), x.pubkey.to_vec())).collect() });
+                    by_root.insert((h * 1000 + i as u64, slot), GrantEvent { t: 1_794_571_200 + 30 * slot, account: g.account, keys: g.keys.iter().map(|x| (crate::auth::key_id(&x.pubkey), x.pubkey.to_vec())).collect(), bps: g.keys.iter().map(|x| x.bps).collect() });
                 }
             }
         }
@@ -884,16 +845,27 @@ pub fn load_rejoins(bodies: &std::path::Path) -> Result<Rejoins> {
 pub struct PropDay {
     pub blocks: u64,
     pub primary_match: u64,
-    /// slots with slot % 8 == 1 and epoch % 4 == 0 (the roster-slot mode, not decoded), counted apart.
+    /// misses explained by the rank-1 backup draw (pool minus the primary).
+    pub backup_match: u64,
+    /// roster-slot slots (slot % 8 == 1, epoch % 4 == 0): draw over all seats ordered by (account, key id).
     pub roster_slot_slots: u64,
-    pub roster_slot_match: u64,
+    pub roster_slot_primary: u64,
+    pub roster_slot_backup: u64,
     pub no_window_data: u64,
     pub mode: &'static str,
 }
 
-/// Primary proposer of every canonical block against the per-day roster:
-/// rules 1 and 2 (blocks up to height 9541): the whole roster, weights of the day file (proven);
-/// from rule 3: only keys that voted in epochs E-7..E-4 (PROPOSER.md section 9), weights from `weights`.
+/// Weighted walk: subtract weights in order, first candidate whose weight exceeds the remainder.
+fn walk(cands: &[(B32, u64)], mut r: u64) -> Option<B32> {
+    for (k, w) in cands {
+        if r < *w {
+            return Some(*k);
+        }
+        r -= w;
+    }
+    None
+}
+
 pub fn epoch_voters(em: &EpochMixes, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>>) -> BTreeMap<u64, BTreeSet<B32>> {
     // voters per epoch (committee of each vote from its day roster)
     let mut voters: BTreeMap<u64, BTreeSet<B32>> = BTreeMap::new();
@@ -917,8 +889,12 @@ pub fn epoch_voters(em: &EpochMixes, votes: &[VoteRec], rosters: &BTreeMap<u64, 
     voters
 }
 
-pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
+pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
     let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
+    let rs_base = {
+        let h = k(&[&t("6529.ChainRosterSlot.v1"), &NETWORK_ID]);
+        be(&h[..8]) as u64
+    };
     for h in chain.iter().filter(|h| h.height >= 1) {
         let d = day_of_slot(h.slot);
         if only_day.is_some_and(|x| x != d) {
@@ -942,28 +918,160 @@ pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &B
         } else {
             None
         };
-        let cands: Vec<(B32, u64)> = sorted.iter().filter(|k| pool.as_ref().is_none_or(|p| p.contains(*k))).map(|k| (*k, w.and_then(|m| m.get(k)).cloned().unwrap_or(1))).collect();
+        let wt = |k: &B32| w.and_then(|m| m.get(k)).cloned().unwrap_or(1);
+        let cands: Vec<(B32, u64)> = sorted.iter().filter(|k| pool.as_ref().is_none_or(|p| p.contains(*k))).map(|k| (*k, wt(k))).collect();
         let total: u64 = cands.iter().map(|c| c.1).sum();
         if total == 0 {
             continue;
         }
-        let mut r = super::proposer::hash_mod(&super::proposer::proposer_hash(&NETWORK_ID, h.slot, &em.draw_mix(e)), total);
-        let mut pick = None;
-        for (k, wt) in &cands {
-            if r < *wt {
-                pick = Some(*k);
-                break;
+        let mix = em.draw_mix(e);
+        let primary = if rs_slot {
+            let mut seats: Vec<(B32, B32, u64)> = sorted
+                .iter()
+                .map(|k| {
+                    let mut acct = [0u8; 32];
+                    if let Some(a) = owners.get(&d).and_then(|m| m.get(k)) {
+                        acct[12..].copy_from_slice(a);
+                    } else {
+                        acct = *k;
+                    }
+                    (acct, *k, wt(k))
+                })
+                .collect();
+            seats.sort();
+            let tot: u64 = seats.iter().map(|x| x.2).sum();
+            let point = rs_base.wrapping_add((e >> 2).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let r = ((point as u128 * tot as u128) >> 64) as u64;
+            walk(&seats.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), r)
+        } else {
+            walk(&cands, super::proposer::hash_mod(&super::proposer::proposer_hash(&NETWORK_ID, h.slot, &mix), total))
+        };
+        let hit = primary == Some(h.proposer);
+        if let Ok(dd) = std::env::var("FIT_PROP_DEBUG") {
+            if dd.parse::<u64>().ok() == Some(d) {
+                eprintln!("PROP {} {} {}", e, rs_slot as u8, hit as u8);
             }
-            r -= wt;
         }
-        let hit = pick == Some(h.proposer);
+        let backup_hit = || {
+            let rest: Vec<(B32, u64)> = cands.iter().filter(|c| Some(c.0) != primary).cloned().collect();
+            let tot: u64 = rest.iter().map(|c| c.1).sum();
+            if tot == 0 {
+                return false;
+            }
+            let hb = k(&[&t("6529.ChainBackupProposer.v1"), &NETWORK_ID, &u(h.slot), &mix]);
+            walk(&rest, super::proposer::hash_mod(&hb, tot)) == Some(h.proposer)
+        };
         if rs_slot {
             day.roster_slot_slots += 1;
-            day.roster_slot_match += hit as u64;
+            if hit {
+                day.roster_slot_primary += 1;
+            } else if backup_hit() {
+                day.roster_slot_backup += 1;
+            }
         } else {
             day.blocks += 1;
-            day.primary_match += hit as u64;
+            if hit {
+                day.primary_match += 1;
+            } else if windowed && backup_hit() {
+                day.backup_match += 1;
+            }
         }
     }
     out
 }
+
+/// account weight of day D by wallet: `day wallet weight` lines (`testdata/consensus/account-weights.txt`).
+pub fn load_account_weights(txt: &str) -> BTreeMap<u64, BTreeMap<[u8; 20], u64>> {
+    let mut m: BTreeMap<u64, BTreeMap<[u8; 20], u64>> = BTreeMap::new();
+    for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if let (Ok(d), Ok(a), Ok(w)) = (f[0].parse::<u64>(), unhex(f[1]), f[2].parse::<u64>()) {
+            if let Ok(a) = <[u8; 20]>::try_from(a) {
+                m.entry(d).or_default().insert(a, w);
+            }
+        }
+    }
+    m
+}
+
+/// Largest remainder split of `total` by `shares`, ties to the smaller key id (`cap::apportion` 0x10324d4d0, ROSTER-APPLY.md).
+pub fn apportion(total: u64, shares: &[u64], ids: &[B32]) -> Vec<u64> {
+    let den: u128 = shares.iter().map(|x| *x as u128).sum();
+    if den == 0 {
+        return vec![0; shares.len()];
+    }
+    let mut base: Vec<u64> = shares.iter().map(|s| (total as u128 * *s as u128 / den) as u64).collect();
+    let rem: Vec<u128> = shares.iter().map(|s| total as u128 * *s as u128 % den).collect();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|a, b| rem[*b].cmp(&rem[*a]).then(ids[*a].cmp(&ids[*b])));
+    let left = total - base.iter().sum::<u64>();
+    for i in order.into_iter().take(left as usize) {
+        base[i] += 1;
+    }
+    base
+}
+
+/// Per-key weights of roster(D): the account's weight split over its roster keys by bps (latest grant bps at the fix, registry bps otherwise).
+/// Returns (weights, owner account of every key, number of accounts without a cycle weight).
+pub fn key_weights(day: u64, roster: &[B32], reg: &BTreeMap<B32, Reg>, grants: &[GrantEvent], aw: &BTreeMap<[u8; 20], u64>, fallback: &BTreeMap<B32, u64>, oracle_w: Option<u64>) -> (BTreeMap<B32, u64>, BTreeMap<B32, [u8; 20]>, usize) {
+    let cutoff = day * 86_400 - 2 * 3600;
+    let mut owner: BTreeMap<B32, [u8; 20]> = BTreeMap::new();
+    let mut bps: BTreeMap<B32, u16> = BTreeMap::new();
+    for k in roster {
+        if let Some(r) = reg.get(k) {
+            if let Some(a) = r.account {
+                owner.insert(*k, a);
+            }
+            bps.insert(*k, r.bps);
+        }
+    }
+    for g in grants.iter().filter(|g| g.t <= cutoff) {
+        for ((k, _), b) in g.keys.iter().zip(&g.bps) {
+            if roster.contains(k) {
+                owner.insert(*k, g.account);
+                bps.insert(*k, *b);
+            }
+        }
+    }
+    let mut by_acct: BTreeMap<[u8; 20], Vec<B32>> = BTreeMap::new();
+    let mut weights = BTreeMap::new();
+    for k in roster {
+        match owner.get(k) {
+            Some(a) => by_acct.entry(*a).or_default().push(*k),
+            None => {
+                weights.insert(*k, fallback.get(k).cloned().unwrap_or(0));
+            }
+        }
+    }
+    let mut missing = 0;
+    let mut forced: Option<Vec<B32>> = None;
+    for (a, mut ks) in by_acct {
+        ks.sort();
+        let Some(total) = aw.get(&a) else {
+            missing += 1;
+            for k in &ks {
+                weights.insert(*k, fallback.get(k).cloned().unwrap_or(0));
+            }
+            forced = Some(ks);
+            continue;
+        };
+        let shares: Vec<u64> = ks.iter().map(|k| *bps.get(k).unwrap_or(&10000) as u64).collect();
+        for (k, w) in ks.iter().zip(apportion(*total, &shares, &ks)) {
+            weights.insert(*k, w);
+        }
+    }
+    // The one account without a cycle leaf: its weight is forced by the 0c17 total W [INF, ROSTER-RULES.md].
+    if let (Some(w), Some(ks), 1) = (oracle_w, forced, missing) {
+        let others: u64 = weights.iter().filter(|(k, _)| !ks.contains(k)).map(|(_, v)| *v).sum();
+        if w > others {
+            let shares: Vec<u64> = ks.iter().map(|k| *bps.get(k).unwrap_or(&10000) as u64).collect();
+            for (k, x) in ks.iter().zip(apportion(w - others, &shares, &ks)) {
+                weights.insert(*k, x);
+            }
+        }
+    }
+    (weights, owner, missing)
+}
+
+/// 0c17 total weight W per day (state records, ROSTER-RULES.md section 4).
+pub const ORACLE_W: [(u64, u64); 6] = [(20779, 588_545_534), (20780, 601_049_933), (20781, 627_058_361), (20782, 631_006_544), (20783, 640_924_384), (20784, 641_952_491)];
