@@ -4,8 +4,8 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 74,
-      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 86%."
+      "pct": 78,
+      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 89%."
     },
     {
       "name": "Full validator",
@@ -47,20 +47,20 @@
     {
       "name": "Proposer and backup proposers",
       "weight": 6,
-      "verified": 95,
-      "decoded": 96,
-      "pct": 96,
+      "verified": 99,
+      "decoded": 100,
+      "pct": 100,
       "state": "verified",
-      "line": "Verified 95%, decoded 96%. Open: Primary draw reproduced on days 20775-20784 (94-99%; every miss is a roster-slot slot or a backup, both explained); no rank 2+ exists (one account-excluded backup); closed in PROPOSER 15.5-15.8: validity is primary-or-backup (NOT_PROPOSER 0x2c0b) with no time input; 0x105 registered only from rule 4 (rules 1-3 no backup, rule 3 days 5317/5317 primary [verified]); `"
+      "line": "Verified 99%, decoded 100%. Open: every canonical block of days 20770-20785 (39,199) is the drawn primary or the rank-1 backup with replayed rosters; roster-slot 899/899, backups 617/617, proposer_valid 0 canonical failures; open only: backup_delay timing (node-side, no arrival times on chain), days after 20785"
     },
     {
       "name": "Finality (FFG) and fork choice",
       "weight": 6,
-      "verified": 88,
-      "decoded": 90,
-      "pct": 89,
+      "verified": 85,
+      "decoded": 93,
+      "pct": 90,
       "state": "partial",
-      "line": "Verified 88%, decoded 90%. Open: Epoch step reproduced 53/53, forks 43/43; head function and boost read [BIN]; open: boost and long reorgs untested on data (no data), Y-Z>2X case, emitters of mark events 3/4/5 (FINALITY 14: marks come from block-included fault evidence, tag 0, and local network evidence, tag 2)"
+      "line": "Verified 85%, decoded 93%. Open: FFG record reproduced from genesis (396/396 stored versions, 55/55 steps, A/B exact: distinct active keys on the checkpoint root); API finalized/safe = replayed record; fork choice 96/96 forks (52 same-slot, 44 different-slot); open: proposer boost (smallest margin 13 x boost), equal-weight tie-break, marks, day-boundary weight map and X-day (not exercised), Y-Z>2X"
     },
     {
       "name": "State tree, state root, Beside, per-block transition (transfers, day roll, votes)",
