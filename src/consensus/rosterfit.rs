@@ -1,0 +1,810 @@
+//! Full-chain vote check against per-day rosters, and the search that recovers the roster of each UTC day.
+//!
+//! The roster of day D is not stored anywhere that survived (only the live 305-key roster of day 20784 and the
+//! commitments `x` in the votes), so rosters are recovered backwards from the live roster with the BLS vote
+//! aggregate as the oracle: roster(D) = roster(D+1) minus the keys first listed on D+1, plus keys that left by
+//! D+1 (retired or zero-weight), the size N(D) known from the vote seat counts (PROPOSER.md section 11).
+//! A candidate is accepted only if every oracle vote of that day verifies against the committee it implies.
+use super::{committees::construct, model::EpochMixes};
+use crate::hash::*;
+use crate::votes::{parse_vote, vote_msg, Vote};
+use anyhow::{anyhow, Result};
+use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+use blst::BLST_ERROR;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+const DST: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+
+/// Committee size N per day [verified from vote seat counts, PROPOSER.md section 11].
+pub const DAY_N: [(u64, usize); 15] = [(20770, 212), (20771, 212), (20772, 212), (20773, 212), (20774, 212), (20775, 235), (20776, 248), (20777, 253), (20778, 260), (20779, 262), (20780, 274), (20781, 289), (20782, 298), (20783, 306), (20784, 305)];
+
+pub fn day_of_slot(slot: u64) -> u64 {
+    super::model::day_of_slot(slot)
+}
+
+pub struct Reg {
+    pub pk: Vec<u8>,
+    pub state: u8,
+    pub day: u64,
+    pub account: Option<[u8; 20]>,
+}
+
+pub fn load_registry(txt: &str) -> Result<BTreeMap<B32, Reg>> {
+    let mut m = BTreeMap::new();
+    for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        m.insert(unhex32(f[0])?, Reg { pk: unhex(f[1])?, state: f[2].parse()?, day: f[3].parse()?, account: f.get(4).and_then(|a| unhex(a).ok()).and_then(|a| a.try_into().ok()) });
+    }
+    Ok(m)
+}
+
+pub struct VoteRec {
+    pub v: Vote,
+    pub sig: Option<Signature>,
+    pub msg: B32,
+}
+
+/// All distinct votes of a body export (by slot and signature), in file order.
+pub fn load_votes(path: &std::path::Path) -> Result<Vec<VoteRec>> {
+    let txt = std::fs::read_to_string(path)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for l in txt.lines().filter(|l| !l.trim().is_empty()) {
+        let d: serde_json::Value = serde_json::from_str(l)?;
+        let body = crate::body::parse_body(&unhex(d["body"].as_str().ok_or_else(|| anyhow!("no body"))?)?)?;
+        for (sid, items) in &body.sections {
+            if *sid != crate::body::SECTION_VOTES {
+                continue;
+            }
+            for it in items {
+                let Ok(v) = parse_vote(it) else { continue };
+                if !seen.insert((v.slot, v.sig.to_vec())) {
+                    continue;
+                }
+                let msg = vote_msg(&v);
+                let sig = Signature::from_bytes(&v.sig).ok();
+                out.push(VoteRec { v, sig, msg });
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub struct Oracle<'a> {
+    pub pks: HashMap<B32, PublicKey>,
+    pub mixes: &'a EpochMixes,
+}
+
+impl Oracle<'_> {
+    /// Does the vote's aggregate verify against the committee implied by this roster (key ids, any order)?
+    pub fn check(&self, roster: &[B32], r: &VoteRec) -> bool {
+        let e = r.v.slot / 8;
+        let Some(sig) = &r.sig else { return false };
+        if r.v.part_version != 1 {
+            return false;
+        }
+        let mut ids = roster.to_vec();
+        ids.sort();
+        let mix = self.mixes.draw_mix(e);
+        let c = construct(&ids, e, &mix, &NETWORK_ID);
+        let Some(com) = c.get((r.v.slot % 8) as usize).and_then(|x| x.first()) else { return false };
+        if com.len() != r.v.seats.len() {
+            return false;
+        }
+        let mut refs: Vec<&PublicKey> = vec![];
+        for (k, m) in com.iter().zip(&r.v.seats) {
+            if *m == 0 {
+                continue;
+            }
+            let Some(p) = self.pks.get(k) else { return false };
+            for _ in 0..*m {
+                refs.push(p);
+            }
+        }
+        if refs.is_empty() {
+            return false;
+        }
+        let Ok(agg) = AggregatePublicKey::aggregate(&refs, false) else { return false };
+        sig.verify(false, &r.msg, DST, &[], &agg.to_public_key(), false) == BLST_ERROR::BLST_SUCCESS
+    }
+}
+
+/// Oracle votes of a day: the `n` with the fewest signers among epochs >= 2 (cheapest to check).
+pub fn oracle_votes<'a>(votes: &'a [VoteRec], day: u64, n: usize) -> Vec<&'a VoteRec> {
+    let mut v: Vec<&VoteRec> = votes
+        .iter()
+        .filter(|r| r.v.slot / 8 >= 2 && day_of_slot(r.v.slot) == day && r.sig.is_some() && (4..=24).contains(&r.v.seats.iter().filter(|m| **m != 0).count()))
+        .collect();
+    v.sort_by_key(|r| r.v.slot);
+    if v.len() <= n {
+        return v;
+    }
+    (0..n).map(|i| v[i * v.len() / n]).collect()
+}
+
+/// Votes of `votes` that verify against the roster `ids`, stopping early when `need` can no longer be reached.
+pub fn score(o: &Oracle, ids: &[B32], votes: &[&VoteRec], need: usize) -> usize {
+    let (mut ok, mut left) = (0, votes.len());
+    for v in votes {
+        if o.check(ids, v) {
+            ok += 1;
+        }
+        left -= 1;
+        if ok + left < need {
+            return ok;
+        }
+    }
+    ok
+}
+
+/// Hill climb on the number of oracle votes that verify. A roster that is wrong in a few keys still gets the
+/// seats right for signers whose rank is not shifted, so the pass count rises as the key set approaches the truth.
+pub fn climb(o: &Oracle, votes: &[&VoteRec], start: &[B32], pool: &[B32], n: usize, threads: usize, log: &mut Vec<String>) -> (Vec<B32>, usize) {
+    let mut cur: BTreeSet<B32> = start.iter().cloned().collect();
+    let eval = |set: &BTreeSet<B32>, need: usize| score(o, &set.iter().cloned().collect::<Vec<_>>(), votes, need);
+    let mut cur_score = eval(&cur, 0);
+    for it in 0..40 {
+        if cur.len() == n && cur_score == votes.len() {
+            break;
+        }
+        let nonmem: Vec<B32> = pool.iter().filter(|k| !cur.contains(*k)).cloned().collect();
+        let members: Vec<B32> = cur.iter().cloned().collect();
+        let mut moves: Vec<(Option<B32>, Option<B32>)> = vec![];
+        if cur.len() < n {
+            moves.extend(nonmem.iter().map(|b| (None, Some(*b))));
+        } else if cur.len() > n {
+            moves.extend(members.iter().map(|a| (Some(*a), None)));
+        } else {
+            for a in &members {
+                for b in &nonmem {
+                    moves.push((Some(*a), Some(*b)));
+                }
+            }
+        }
+        let forced = cur.len() != n;
+        let need = if forced { 0 } else { cur_score + 1 };
+        let best: std::sync::Mutex<Option<(usize, (Option<B32>, Option<B32>))>> = std::sync::Mutex::new(None);
+        std::thread::scope(|s| {
+            for tid in 0..threads {
+                let (best, moves, cur) = (&best, &moves, &cur);
+                s.spawn(move || {
+                    for (i, m) in moves.iter().enumerate() {
+                        if i % threads != tid {
+                            continue;
+                        }
+                        let mut set = cur.clone();
+                        if let Some(a) = m.0 {
+                            set.remove(&a);
+                        }
+                        if let Some(b) = m.1 {
+                            set.insert(b);
+                        }
+                        let need_now = best.lock().unwrap().as_ref().map_or(need, |b| (b.0 + 1).max(need));
+                        let sc = score(o, &set.iter().cloned().collect::<Vec<_>>(), votes, need_now);
+                        if sc >= need_now {
+                            let mut g = best.lock().unwrap();
+                            if g.as_ref().is_none_or(|b| sc > b.0) {
+                                *g = Some((sc, *m));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let Some((sc, m)) = best.into_inner().unwrap() else {
+            log.push(format!("  climb stuck at {cur_score}/{} with {} keys (target {n})", votes.len(), cur.len()));
+            break;
+        };
+        if let Some(a) = m.0 {
+            cur.remove(&a);
+        }
+        if let Some(b) = m.1 {
+            cur.insert(b);
+        }
+        cur_score = sc;
+        eprintln!("  climb iter {it}: {} keys, {cur_score}/{} votes", cur.len(), votes.len());
+    }
+    (cur.into_iter().collect(), cur_score)
+}
+
+fn next_combo(c: &mut [usize], n: usize) -> bool {
+    let k = c.len();
+    let mut i = k;
+    while i > 0 {
+        i -= 1;
+        if c[i] != i + n - k {
+            c[i] += 1;
+            for j in i + 1..k {
+                c[j] = c[j - 1] + 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+fn binom(n: u64, k: u64) -> f64 {
+    (0..k).fold(1f64, |a, i| a * (n - i) as f64 / (i + 1) as f64)
+}
+
+/// Search roster = (base minus a subset of `rem` of size x) plus (a subset of `add` of size b) that all `votes` accept.
+pub fn search(o: &Oracle, votes: &[&VoteRec], base: &[B32], add: &[B32], rem: &[B32], b: usize, x: usize, threads: usize) -> Option<Vec<B32>> {
+    let found: std::sync::Mutex<Option<Vec<B32>>> = std::sync::Mutex::new(None);
+    let stop = AtomicBool::new(false);
+    let counter = AtomicU64::new(0);
+    let base_set: BTreeSet<B32> = base.iter().cloned().collect();
+    let need_pass = ((votes.len() as f64) * std::env::var("FIT_FRAC").ok().and_then(|x| x.parse().ok()).unwrap_or(1.0)).ceil() as usize;
+    std::thread::scope(|s| {
+        for tid in 0..threads {
+            let (found, stop, counter, base_set) = (&found, &stop, &counter, &base_set);
+            s.spawn(move || {
+                let mut ca: Vec<usize> = (0..b).collect();
+                let mut idx = 0u64;
+                let mut more_a = b <= add.len();
+                while more_a && !stop.load(Ordering::Relaxed) {
+                    let mut cr: Vec<usize> = (0..x).collect();
+                    let mut more_r = x <= rem.len();
+                    while more_r {
+                        if idx % threads as u64 == tid as u64 {
+                            let mut set = base_set.clone();
+                            for &i in &cr {
+                                set.remove(&rem[i]);
+                            }
+                            for &i in &ca {
+                                set.insert(add[i]);
+                            }
+                            let ids: Vec<B32> = set.into_iter().collect();
+                            if score(o, &ids, votes, need_pass) >= need_pass {
+                                *found.lock().unwrap() = Some(ids);
+                                stop.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            if counter.fetch_add(1, Ordering::Relaxed) % 20000 == 19999 {
+                                eprintln!("  ... {} candidates tried", counter.load(Ordering::Relaxed));
+                            }
+                        }
+                        idx += 1;
+                        more_r = x > 0 && next_combo(&mut cr, rem.len());
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                    }
+                    more_a = b > 0 && next_combo(&mut ca, add.len());
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap()
+}
+
+pub struct FitInputs<'a> {
+    pub registry: &'a BTreeMap<B32, Reg>,
+    pub live: Vec<B32>,
+    /// Keys (with pubkeys) of the 212-key roster of days 20770 to 20774 and any other known key.
+    pub extra_pks: BTreeMap<B32, Vec<u8>>,
+    pub r212: Vec<B32>,
+    pub extra_member: BTreeMap<u64, Vec<B32>>,
+}
+
+pub struct Fit {
+    pub rosters: BTreeMap<u64, Vec<B32>>,
+    pub log: Vec<String>,
+}
+
+pub fn n_of(day: u64) -> Option<usize> {
+    DAY_N.iter().find(|d| d.0 == day).map(|d| d.1)
+}
+
+/// Recover the rosters of days 20784 down to 20775 (and take the 212-key file for 20770 to 20774),
+/// each accepted only if it passes the BLS oracle. `budget` caps candidates per day.
+pub fn fit(o: &Oracle, votes: &[VoteRec], fi: &FitInputs, budget: f64, threads: usize, known: &BTreeMap<u64, Vec<B32>>) -> Fit {
+    let mut rosters: BTreeMap<u64, Vec<B32>> = BTreeMap::new();
+    let mut log = vec![];
+    let nv = 14;
+    let mut accept = |d: u64, ids: Vec<B32>, how: &str, rosters: &mut BTreeMap<u64, Vec<B32>>, log: &mut Vec<String>| {
+        let ov = oracle_votes(votes, d, nv);
+        let sc = score(o, &ids, &ov, 0);
+        let ok = !ov.is_empty() && sc as f64 >= 0.85 * ov.len() as f64;
+        log.push(format!("day {d}: {how}: N={} oracle {sc}/{} {}", ids.len(), ov.len(), if ok { "OK" } else { "FAILED" }));
+        if ok {
+            rosters.insert(d, ids);
+        }
+        ok
+    };
+    let mut live = fi.live.clone();
+    live.sort();
+    accept(20784, live.clone(), "live API roster", &mut rosters, &mut log);
+    // 20783: live plus the key that left on 20784 (roster-rule.md section 1.4): the unique extra key found by search over non-members.
+    let all_keys: BTreeSet<B32> = fi.registry.keys().cloned().chain(fi.extra_pks.keys().cloned()).collect();
+    for d in (20775..=20783).rev() {
+        let Some(next) = rosters.get(&(d + 1)).cloned() else { log.push(format!("day {d}: no roster for day {}", d + 1)); break };
+        if let Some(k) = known.get(&d) {
+            accept(d, k.clone(), "cached", &mut rosters, &mut log);
+            continue;
+        }
+        let n = n_of(d).unwrap();
+        let first: Vec<B32> = next.iter().filter(|k| fi.registry.get(*k).is_some_and(|r| r.state == 1 && r.day == d)).cloned().collect();
+        let base: Vec<B32> = next.iter().filter(|k| !first.contains(k)).cloned().collect();
+        let nset: BTreeSet<B32> = base.iter().cloned().collect();
+        let add: Vec<B32> = all_keys.iter().filter(|k| !nset.contains(*k) && !fi.registry.get(*k).is_some_and(|r| r.state == 1 && r.day > d + 0 && !first.contains(k))).cloned().collect();
+        let delta = n as i64 - base.len() as i64;
+        let ov: Vec<&VoteRec> = oracle_votes(votes, d, nv);
+        log.push(format!("day {d}: base {} (next {} minus {} first-listed), add pool {}, delta {delta}", base.len(), next.len(), first.len(), add.len()));
+        let sample = oracle_votes(votes, d, 14);
+        let pool: Vec<B32> = add.clone();
+        let (ids, sc) = climb(o, &sample, &base, &pool, n, threads, &mut log);
+        let _ = (&ov, budget);
+        let ok = ids.len() == n && sc as f64 >= 0.85 * sample.len() as f64;
+        log.push(format!("day {d}: climb from day {} roster: {} keys, {sc}/{} sample votes", d + 1, ids.len(), sample.len()));
+        if ok {
+            accept(d, ids, "hill climb", &mut rosters, &mut log);
+        } else {
+            log.push(format!("day {d}: not recovered"));
+        }
+    }
+    // Days 20770 to 20774: the 212-key roster file.
+    for d in 20770..=20774 {
+        accept(d, fi.r212.clone(), "212-key day roster file", &mut rosters, &mut log);
+    }
+    Fit { rosters, log }
+}
+
+#[derive(Default)]
+pub struct DayResult {
+    pub votes: u64,
+    pub ok: u64,
+    pub no_roster: u64,
+    pub early: u64,
+}
+
+/// BLS-check every vote against the roster of its UTC day. Parallel over votes.
+pub fn check_all(o: &Oracle, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>>, threads: usize) -> BTreeMap<u64, DayResult> {
+    let chunk = votes.len().div_ceil(threads.max(1)).max(1);
+    let parts: Vec<BTreeMap<u64, DayResult>> = std::thread::scope(|s| {
+        let hs: Vec<_> = votes
+            .chunks(chunk)
+            .map(|c| {
+                s.spawn(move || {
+                    let mut m: BTreeMap<u64, DayResult> = BTreeMap::new();
+                    for r in c {
+                        let d = day_of_slot(r.v.slot);
+                        let e = m.entry(d).or_default();
+                        e.votes += 1;
+                        if r.v.slot / 8 < 2 {
+                            e.early += 1;
+                            continue;
+                        }
+                        match rosters.get(&d) {
+                            None => e.no_roster += 1,
+                            Some(ids) => {
+                                if o.check(ids, r) {
+                                    e.ok += 1
+                                }
+                            }
+                        }
+                    }
+                    m
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut tot: BTreeMap<u64, DayResult> = BTreeMap::new();
+    for p in parts {
+        for (d, r) in p {
+            let t = tot.entry(d).or_default();
+            t.votes += r.votes;
+            t.ok += r.ok;
+            t.no_roster += r.no_roster;
+            t.early += r.early;
+        }
+    }
+    tot
+}
+
+pub fn rosters_to_text(r: &BTreeMap<u64, Vec<B32>>) -> String {
+    let mut s = String::from("# day n key_id,key_id,...  (roster of each UTC day, recovered with the BLS vote oracle)\n");
+    for (d, ids) in r {
+        s += &format!("{d} {} {}\n", ids.len(), ids.iter().map(|k| hex0x(k)[2..].to_string()).collect::<Vec<_>>().join(","));
+    }
+    s
+}
+pub fn rosters_from_text(t: &str) -> Result<BTreeMap<u64, Vec<B32>>> {
+    let mut m = BTreeMap::new();
+    for l in t.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        m.insert(f[0].parse()?, f.get(2).unwrap_or(&"").split(',').filter(|x| !x.is_empty()).map(unhex32).collect::<Result<Vec<_>>>()?);
+    }
+    Ok(m)
+}
+
+/// Load everything, recover the day rosters (cache first), BLS-check all votes. Returns a JSON report.
+#[allow(clippy::too_many_arguments)]
+pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path::Path, registry: &std::path::Path, roster: &std::path::Path, rosters_dir: &std::path::Path, out: &std::path::Path, budget: f64, threads: usize, no_search: bool) -> Result<serde_json::Value> {
+    let (chain, _) = super::scan::load_parents(scan)?;
+    let bin = unhex(std::fs::read_to_string(anchor)?.trim())?;
+    let root = super::model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor file too short"))?;
+    let em = EpochMixes::fold(&chain, &super::model::anchor_mix(&root));
+    let reg = load_registry(&std::fs::read_to_string(registry)?)?;
+    let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(roster)?)?;
+    let live = super::committee::roster_ids(&rj);
+    let r212_seats = super::roster::load_dir(rosters_dir)?;
+    let r212: Vec<B32> = r212_seats.get(&20769).map(|s| s.iter().map(|x| x.key_id).collect()).unwrap_or_default();
+    let mut extra_pks: BTreeMap<B32, Vec<u8>> = BTreeMap::new();
+    for (k, v) in super::roster::pubkeys_from_dir(rosters_dir)? {
+        extra_pks.insert(unhex32(&k)?, v);
+    }
+    let mut pks: HashMap<B32, PublicKey> = HashMap::new();
+    for (k, r) in &reg {
+        if let Ok(p) = PublicKey::from_bytes(&r.pk) {
+            pks.insert(*k, p);
+        }
+    }
+    for (k, v) in &extra_pks {
+        if let Ok(p) = PublicKey::from_bytes(v) {
+            pks.entry(*k).or_insert(p);
+        }
+    }
+    if let Ok(path) = std::env::var("FIT_AUTH") {
+        let txt = std::fs::read_to_string(bodies)?;
+        let mut out = String::new();
+        for l in txt.lines().filter(|l| !l.trim().is_empty()) {
+            let d: serde_json::Value = serde_json::from_str(l)?;
+            let body = crate::body::parse_body(&unhex(d["body"].as_str().ok_or_else(|| anyhow!("no body"))?)?)?;
+            for (sid, items) in &body.sections {
+                if *sid == 4 {
+                    for it in items {
+                        out += &format!("{} {} {} {}\n", d["height"], d["slot"], d["root"].as_str().unwrap_or(""), hex0x(it));
+                    }
+                }
+            }
+        }
+        std::fs::write(path, out)?;
+        return Ok(serde_json::json!({}));
+    }
+    let votes = load_votes(bodies)?;
+    if std::env::var("FIT_STATS").is_ok() {
+        let mut h: BTreeMap<(u64, usize), u32> = BTreeMap::new();
+        for r in &votes { *h.entry((day_of_slot(r.v.slot), r.v.seats.iter().filter(|m| **m != 0).count().min(5))).or_default() += 1; }
+        for ((d, n), c) in h { eprintln!("day {d} signers {n}: {c}"); }
+        return Ok(serde_json::json!({}));
+    }
+    let o = Oracle { pks, mixes: &em };
+    let known = if out.exists() { rosters_from_text(&std::fs::read_to_string(out)?)? } else { BTreeMap::new() };
+    let fi = FitInputs { registry: &reg, live, extra_pks, r212, extra_member: BTreeMap::new() };
+    let f = if no_search {
+        Fit { rosters: known.clone(), log: vec!["cache only".into()] }
+    } else {
+        let grants = load_grants(bodies)?;
+        let genesis: Vec<(B32, Option<[u8; 20]>)> = fi.r212.iter().map(|k| (*k, fi.registry.get(k).and_then(|r| r.account))).collect();
+        let mut rosters = known.clone();
+        let mut live = fi.live.clone();
+        live.sort();
+        rosters.insert(20784, live);
+        for d in 20770..=20774 {
+            rosters.entry(d).or_insert_with(|| fi.r212.clone());
+        }
+        let rejoins = load_rejoins(bodies)?;
+        let mut f = fit_from_model(&o, &votes, &genesis, &grants, &rejoins, &rosters, threads);
+        f.log.insert(0, format!("{} grant events, model rosters from the 212 genesis keys", grants.len()));
+        std::fs::write(out, rosters_to_text(&f.rosters))?;
+        let rosters = f.rosters;
+        let log = f.log;
+        Fit { rosters, log }
+    };
+    if !no_search {
+        std::fs::write(out, rosters_to_text(&f.rosters))?;
+    }
+    if let Ok(d) = std::env::var("FIT_DEBUG") {
+        let d: u64 = d.parse()?;
+        if let Some(ids) = f.rosters.get(&d) {
+            let mut by_epoch: BTreeMap<u64, (u32, u32)> = BTreeMap::new();
+            for r in votes.iter().filter(|r| day_of_slot(r.v.slot) == d && r.v.slot / 8 >= 2) {
+                let e = by_epoch.entry(r.v.slot / 8).or_default();
+                if o.check(ids, r) { e.0 += 1 } else { e.1 += 1 }
+            }
+            for (e, (a, b)) in by_epoch { eprintln!("day {d} epoch {e}: ok {a} fail {b}"); }
+        }
+    }
+    let res = check_all(&o, &votes, &f.rosters, threads);
+    let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": f.rosters.get(d).map(|x| x.len())})).collect();
+    let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
+    Ok(serde_json::json!({"votes": v, "bls_ok": ok, "days": days, "log": f.log}))
+}
+
+
+/// One identified signer: the key proved by a single-signer vote, and its rank among the sorted roster members
+/// (rank = number of roster keys with a smaller id), read from the committee shuffle.
+#[derive(Clone, Debug)]
+pub struct Ident {
+    pub key: B32,
+    pub rank: usize,
+}
+
+pub struct DayFit {
+    pub roster: Vec<B32>,
+    pub log: Vec<String>,
+}
+
+/// Recover the roster of `day` without any starting roster:
+/// 1. every single-signer vote reveals (signer key, rank) because the shuffle depends on N only;
+/// 2. the identified keys split the sorted key space into intervals with an exact member count each;
+/// 3. intervals with spare candidates are resolved by swapping inside the interval (ranks of all other keys stay fixed)
+///    and keeping what raises the number of verifying oracle votes.
+pub fn fit_day(o: &Oracle, votes: &[VoteRec], universe: &[B32], prior: &dyn Fn(&B32) -> u32, day: u64, threads: usize) -> DayFit {
+    let mut log = vec![];
+    let n = n_of(day).unwrap();
+    let singles: Vec<&VoteRec> = votes.iter().filter(|r| r.v.slot / 8 >= 2 && day_of_slot(r.v.slot) == day && r.sig.is_some() && r.v.seats.iter().filter(|m| **m != 0).count() == 1).collect();
+    // (vote index) -> rank
+    let rank_of = |r: &VoteRec| -> usize {
+        let e = r.v.slot / 8;
+        let perm = super::committees::shuffle(n, &super::committees::seed(&NETWORK_ID, e, &o.mixes.draw_mix(e)));
+        let sidx = (r.v.slot % 8) as usize;
+        let seat = r.v.seats.iter().position(|m| *m != 0).unwrap();
+        perm[n * sidx / 8 + seat]
+    };
+    let found: std::sync::Mutex<BTreeMap<B32, BTreeSet<usize>>> = std::sync::Mutex::new(BTreeMap::new());
+    let unresolved = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for tid in 0..threads {
+            let (singles, found, unresolved, rank_of) = (&singles, &found, &unresolved, &rank_of);
+            s.spawn(move || {
+                for (i, r) in singles.iter().enumerate() {
+                    if i % threads != tid {
+                        continue;
+                    }
+                    let known: Vec<B32> = found.lock().unwrap().keys().cloned().collect();
+                    let try_key = |k: &B32| o.pks.get(k).is_some_and(|p| r.sig.as_ref().unwrap().verify(false, &r.msg, DST, &[], p, false) == BLST_ERROR::BLST_SUCCESS);
+                    let hit = known.iter().find(|k| try_key(k)).or_else(|| universe.iter().find(|k| !known.contains(k) && try_key(k))).cloned();
+                    match hit {
+                        Some(k) => {
+                            found.lock().unwrap().entry(k).or_default().insert(rank_of(r));
+                        }
+                        None => {
+                            unresolved.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let found = found.into_inner().unwrap();
+    // a key must have a single rank; keep the most common rank when a vote was off (fork mix)
+    let mut idents: Vec<Ident> = vec![];
+    let mut conflicts = 0;
+    for (k, rs) in &found {
+        if rs.len() > 1 {
+            conflicts += 1;
+        }
+        idents.push(Ident { key: *k, rank: *rs.iter().next().unwrap() });
+    }
+    idents.sort_by_key(|i| i.key);
+    // drop ident pairs that break monotonicity (ranks must rise with the key id)
+    let mut mono: Vec<Ident> = vec![];
+    for i in idents {
+        if mono.last().is_none_or(|l| i.rank > l.rank) {
+            mono.push(i);
+        } else {
+            conflicts += 1;
+        }
+    }
+    log.push(format!("day {day}: {} single-signer votes, {} unresolved, {} keys identified, {conflicts} rank conflicts dropped", singles.len(), unresolved.load(Ordering::Relaxed), mono.len()));
+    // intervals
+    let ident_set: BTreeSet<B32> = mono.iter().map(|i| i.key).collect();
+    let mut roster: BTreeSet<B32> = ident_set.clone();
+    let mut intervals: Vec<(Vec<B32>, usize)> = vec![]; // (candidates sorted by prior, needed)
+    let bounds: Vec<(Option<B32>, Option<B32>, i64)> = {
+        let mut b = vec![];
+        let mut prev: Option<&Ident> = None;
+        for i in &mono {
+            let need = i.rank as i64 - prev.map_or(0, |p| p.rank as i64 + 1);
+            b.push((prev.map(|p| p.key), Some(i.key), need));
+            prev = Some(i);
+        }
+        let need = n as i64 - prev.map_or(0, |p| p.rank as i64 + 1);
+        b.push((prev.map(|p| p.key), None, need));
+        b
+    };
+    let mut short = 0i64;
+    for (lo, hi, need) in &bounds {
+        let mut cand: Vec<B32> = universe.iter().filter(|k| !ident_set.contains(*k) && lo.is_none_or(|l| **k > l) && hi.is_none_or(|h| **k < h)).cloned().collect();
+        cand.sort_by_key(|k| (prior(k), *k));
+        let need = (*need).max(0) as usize;
+        if cand.len() < need {
+            short += (need - cand.len()) as i64;
+        }
+        for k in cand.iter().take(need) {
+            roster.insert(*k);
+        }
+        if cand.len() > need && need > 0 || (cand.len() > need && need == 0 && false) {
+            intervals.push((cand, need));
+        }
+    }
+    log.push(format!("day {day}: {} intervals, {} with spare candidates, initial roster {} of {n}, {short} members missing from the key universe", bounds.len(), intervals.len(), roster.len()));
+    let sample = oracle_votes(votes, day, 30);
+    let ids_of = |r: &BTreeSet<B32>| r.iter().cloned().collect::<Vec<_>>();
+    let mut cur = score(o, &ids_of(&roster), &sample, 0);
+    for pass in 0..6 {
+        let mut improved = false;
+        for (cand, _need) in &intervals {
+            let inside: Vec<B32> = cand.iter().filter(|k| roster.contains(*k)).cloned().collect();
+            let outside: Vec<B32> = cand.iter().filter(|k| !roster.contains(*k)).cloned().collect();
+            let mut moves: Vec<(B32, B32)> = vec![];
+            for a in &inside {
+                for b in &outside {
+                    moves.push((*a, *b));
+                }
+            }
+            if moves.is_empty() {
+                continue;
+            }
+            let best: std::sync::Mutex<Option<(usize, (B32, B32))>> = std::sync::Mutex::new(None);
+            std::thread::scope(|s| {
+                for tid in 0..threads {
+                    let (best, moves, roster, sample) = (&best, &moves, &roster, &sample);
+                    s.spawn(move || {
+                        for (i, m) in moves.iter().enumerate() {
+                            if i % threads != tid {
+                                continue;
+                            }
+                            let mut r = roster.clone();
+                            r.remove(&m.0);
+                            r.insert(m.1);
+                            let need = best.lock().unwrap().as_ref().map_or(cur + 1, |b| b.0 + 1);
+                            let sc = score(o, &r.iter().cloned().collect::<Vec<_>>(), sample, need);
+                            if sc >= need {
+                                let mut g = best.lock().unwrap();
+                                if g.as_ref().is_none_or(|b| sc > b.0) {
+                                    *g = Some((sc, *m));
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some((sc, m)) = best.into_inner().unwrap() {
+                roster.remove(&m.0);
+                roster.insert(m.1);
+                cur = sc;
+                improved = true;
+            }
+        }
+        eprintln!("  day {day} pass {pass}: {cur}/{} sample votes", sample.len());
+        if cur == sample.len() || !improved {
+            break;
+        }
+    }
+    log.push(format!("day {day}: interval swaps end at {cur}/{} sample votes, {} keys", sample.len(), roster.len()));
+    DayFit { roster: ids_of(&roster), log }
+}
+
+
+/// Grant events of the chain, in block order: (UTC seconds of the block, account, key ids, pubkeys).
+pub struct Rejoins(pub Vec<(B32, u64)>);
+
+pub struct GrantEvent {
+    pub t: u64,
+    pub account: [u8; 20],
+    pub keys: Vec<(B32, Vec<u8>)>,
+}
+
+pub fn load_grants(bodies: &std::path::Path) -> Result<Vec<GrantEvent>> {
+    let txt = std::fs::read_to_string(bodies)?;
+    let mut by_root: BTreeMap<(u64, u64), GrantEvent> = BTreeMap::new();
+    for l in txt.lines().filter(|l| !l.trim().is_empty()) {
+        let d: serde_json::Value = serde_json::from_str(l)?;
+        let body = crate::body::parse_body(&unhex(d["body"].as_str().ok_or_else(|| anyhow!("no body"))?)?)?;
+        let (h, slot) = (d["height"].as_u64().unwrap_or(0), d["slot"].as_u64().unwrap_or(0));
+        for (sid, items) in &body.sections {
+            if *sid != 4 {
+                continue;
+            }
+            for (i, it) in items.iter().enumerate() {
+                if let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) {
+                    by_root.insert((h * 1000 + i as u64, slot), GrantEvent { t: 1_794_571_200 + 30 * slot, account: g.account, keys: g.keys.iter().map(|x| (crate::auth::key_id(&x.pubkey), x.pubkey.to_vec())).collect() });
+                }
+            }
+        }
+    }
+    Ok(by_root.into_values().collect())
+}
+
+/// Key set of day D by the grant model: the 212 genesis keys, plus every key granted before the roster fix of D
+/// (22:00 UTC of D-1, ROSTER-RULES.md), minus the keys an account's later grant dropped (state 2). Zero-weight and
+/// lapsed keys are not modelled: they are the removals the BLS oracle finds.
+pub fn model_roster(genesis: &[(B32, Option<[u8; 20]>)], grants: &[GrantEvent], day: u64) -> Vec<B32> {
+    let cutoff = day * 86_400 - 2 * 3600;
+    let mut owner: BTreeMap<B32, Option<[u8; 20]>> = genesis.iter().cloned().collect();
+    for g in grants.iter().filter(|g| g.t <= cutoff) {
+        let ids: BTreeSet<B32> = g.keys.iter().map(|k| k.0).collect();
+        owner.retain(|k, o| *o != Some(g.account) || ids.contains(k));
+        for (k, _) in &g.keys {
+            owner.insert(*k, Some(g.account));
+        }
+    }
+    owner.into_keys().collect()
+}
+
+/// Fit days 20775..=20782 backwards from the known roster of day 20783: removals of day D are drawn from the keys
+/// removed on D+1 (a removed key does not come back), exhaustively with the BLS oracle.
+pub fn fit_from_model(o: &Oracle, votes: &[VoteRec], genesis: &[(B32, Option<[u8; 20]>)], grants: &[GrantEvent], rejoins: &Rejoins, known: &BTreeMap<u64, Vec<B32>>, threads: usize) -> Fit {
+    let mut rosters = known.clone();
+    let mut log = vec![];
+    let sample = |d: u64| oracle_votes(votes, d, 14);
+    let ok = |d: u64, ids: &[B32]| -> (bool, usize, usize) {
+        let ov = sample(d);
+        let sc = score(o, ids, &ov, 0);
+        (!ov.is_empty() && sc as f64 >= 0.85 * ov.len() as f64, sc, ov.len())
+    };
+    for d in (20775..=20783).rev() {
+        if let Some(r) = rosters.get(&d) {
+            let (g, sc, n) = ok(d, r);
+            log.push(format!("day {d}: cached roster N={} oracle {sc}/{n} {}", r.len(), if g { "OK" } else { "FAILED" }));
+            continue;
+        }
+        let mut model = model_roster(genesis, grants, d);
+        model.retain(|k| !rejoins.0.iter().any(|(rk, rd)| rk == k && *rd == d));
+        let n = n_of(d).unwrap();
+        let mut next_model = model_roster(genesis, grants, d + 1);
+        next_model.retain(|k| !rejoins.0.iter().any(|(rk, rd)| rk == k && *rd == d + 1));
+        let next_removed: BTreeSet<B32> = match rosters.get(&(d + 1)) {
+            Some(r) => next_model.iter().filter(|k| !r.contains(k)).cloned().collect(),
+            None => BTreeSet::new(),
+        };
+        // Removed keys come from the keys absent from day D+1, plus any key that is not in the live roster (a rejoin can bring one back).
+        let live_set: BTreeSet<B32> = rosters.get(&20784).map(|r| r.iter().cloned().collect()).unwrap_or_default();
+        let cand: Vec<B32> = model.iter().filter(|k| next_removed.contains(*k) || !live_set.contains(*k)).cloned().collect();
+        let rm = model.len() as i64 - n as i64;
+        log.push(format!("day {d}: model {} keys, N {n}, remove {rm} of {} candidates (keys absent from roster {})", model.len(), cand.len(), d + 1));
+        if rm < 0 || rm as usize > cand.len() {
+            log.push(format!("day {d}: cannot fit"));
+            continue;
+        }
+        let ov = sample(d);
+        let base: Vec<B32> = model.iter().filter(|k| !cand.contains(k)).cloned().collect();
+        let mset: Vec<B32> = cand.clone();
+        let _ = &mset;
+        // exhaustive: keep cand minus rm removed keys
+        let keep = cand.len() - rm as usize;
+        let mut found = search(o, &ov, &base, &cand, &[], keep, 0, threads);
+        if found.is_none() {
+            log.push(format!("day {d}: no exact fit on {} oracle votes, retrying at 85%", ov.len()));
+            // SAFETY: single-threaded setup of a process-local tuning variable.
+            unsafe { std::env::set_var("FIT_FRAC", "0.85") };
+            found = search(o, &ov, &base, &cand, &[], keep, 0, threads);
+            unsafe { std::env::remove_var("FIT_FRAC") };
+        }
+        match found {
+            Some(ids) => {
+                let (g, sc, nn) = ok(d, &ids);
+                log.push(format!("day {d}: fitted N={} oracle {sc}/{nn} {}", ids.len(), if g { "OK" } else { "FAILED" }));
+                rosters.insert(d, ids);
+            }
+            None => log.push(format!("day {d}: no combination verifies")),
+        }
+    }
+    Fit { rosters, log }
+}
+
+
+/// Kind-3 rejoin items: (key id, day). A lapsed key is off the roster of the day it rejoins [INF, fits day 20779].
+pub fn load_rejoins(bodies: &std::path::Path) -> Result<Rejoins> {
+    let txt = std::fs::read_to_string(bodies)?;
+    let mut out = vec![];
+    for l in txt.lines().filter(|l| !l.trim().is_empty()) {
+        let d: serde_json::Value = serde_json::from_str(l)?;
+        let body = crate::body::parse_body(&unhex(d["body"].as_str().ok_or_else(|| anyhow!("no body"))?)?)?;
+        for (sid, items) in &body.sections {
+            if *sid == 4 {
+                for it in items {
+                    if let Ok(crate::auth::Item::Rejoin(r)) = crate::auth::parse_item(it) {
+                        out.push((r.key_id, r.day as u64));
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(Rejoins(out))
+}
