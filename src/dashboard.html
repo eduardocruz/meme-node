@@ -51,7 +51,7 @@ function render(){
   else if(c.mode=='model'){const s=c.summary;
     h+=`<div class="cards"><div class="card"><b class="${s.matched==s.scored?'pass':'fail'}">${s.matched} / ${s.scored}</b><span>proposers predicted</span></div>
      <div class="card"><b>${c.open_days.matched} / ${c.open_days.scored}</b><span>blocks from rule 3 on (expected to miss)</span></div>
-     <div class="card"><b>${c.headers}</b><span>canonical headers, ${c.rosters} rosters</span></div></div>
+     <div class="card"><b>${c.headers}</b><span>canonical headers, ${c.rosters} rosters</span></div>${c.finality?`<div class="card"><b class="${c.finality.matched==c.finality.steps?'pass':'fail'}">${c.finality.matched} / ${c.finality.steps}</b><span>finality steps equal the stored 0c1a record (epochs ${c.finality.timeline.length?c.finality.timeline[0][0]+' to '+c.finality.timeline[c.finality.timeline.length-1][0]:''})</span></div>`:''}</div>
      <p class="sub">Proposer model from the spec (R = network id, RANDAO anchor, mix of epoch E-2, previous-day roster). Proven for rules 1 and 2 (blocks 1 to 9541). From rule 3 (block 9542) the draw changes: roster in force or the voter-window filter (open).</p>
      <div class="scroll"><table><tr><th>Rule version</th><th>Matched (same roster)</th><th></th></tr>`+c.open_days.by_day.map(([d,m,n])=>`<tr><td>${d}</td><td class="${m==n?'pass':'fail'}">${m} / ${n}</td><td><div class="bar"><i style="width:${n?100*m/n:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
   else{

@@ -30,7 +30,7 @@ fn coverage() -> Value {
         {"area": "Vote aggregates and committees", "status": "done", "note": "committee rebuilt from roster + mix(E-2); 22/22 vote slots inside it, 39/39 aggregates verify in seat order (day 20784 only)"},
         {"area": "TDH v1.4 computation", "status": "done", "note": "124/124 embedded vectors; rule id matches mainnet; real cycles need Ethereum logs"},
         {"area": "Proposer selection", "status": "partial", "note": "proposer model reproduces blocks 1 to 9541 (rules 1 and 2); rule 3 on is open (roster in force or voter-window filter, 4.2)"},
-        {"area": "Finality (FFG)", "status": "partial", "note": "rules coded from binary; thresholds and tally fields unverified (4.3)"},
+        {"area": "Finality (FFG)", "status": "done", "note": "tallies A and B from the bodies and the step rule reproduce the stored 0c1a record: 46/46 steps (epochs 5164 to 5210, live roster)"},
         {"area": "State root and execution", "status": "todo", "note": "state tree and per-op semantics not read yet (4.4, Part 2 A)"},
         {"area": "Rule versions v1 to v4", "status": "todo", "note": "needed to replay history (4.5)"},
         {"area": "Ethereum ingestion", "status": "todo", "note": "needed for TDH inputs (Part 2 C)"},

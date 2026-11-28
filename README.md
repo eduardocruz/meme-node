@@ -2,7 +2,7 @@
 
 An independent validator for the 6529 network, built from scratch. It is an alternative to the official 6529 Validator, whose source isn't public.
 
-**Status:** verify mode works (381/381 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
+**Status:** verify mode works (387/387 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
 
 ## Run it
 
