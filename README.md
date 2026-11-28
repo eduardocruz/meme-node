@@ -86,3 +86,11 @@ Static data only. This program never runs the official binaries and never reads 
 ## Generic op decoder
 
 `src/opschema.rs` decodes any op body from `testdata/op-schema.json` (spec `data/op-schema.json`, 48 user ops plus variants such as IdentityCreate2) and hashes it with generic EIP-712 (`encodeType`/`hashStruct`, opt transparent). It reproduces the 5 real BalanceTransfer txIds and round-trips synthetic bodies for every op. Wire layouts of non-transfer ops are [INF] until a real example appears on chain; verify reports them as `tx.schema` when a block contains one.
+
+## Full-chain run (`meme-node fullchain`)
+
+Inputs: the 8 `bodies-all` chunks of the spec repo (37,914 bodies), the parents header scan, the registry (`testdata/consensus/registry-0c13.txt`), the live roster and the 212-key genesis roster.
+
+- `meme-node verify --blocks bodies-all.txt`: every structural check passes on all 37,914 bodies, including section-4 auth items (137 parse, 136/136 grant signatures recover the account).
+- Per-day rosters (`testdata/consensus/day-rosters.txt`): genesis keys plus section-4 grants at the 22:00 UTC fix, minus removed keys found exhaustively with the BLS vote aggregate as oracle (removals come from the keys absent on the next day, plus the kind-3 rejoin key of its day). 73,081 of 73,181 votes verify against their day's roster; the 100 others sit on days 20770/20771 and a few single votes (fork mixes).
+- Proposer: rules 1 and 2 are exact (9541/9541). From rule 3 the voter window E-7..E-4 gives 97.6% on day 20784 with the API weights. Other days are limited by per-key weights (per-day weight snapshots), reported honestly in the dashboard.

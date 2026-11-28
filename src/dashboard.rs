@@ -47,7 +47,8 @@ fn build(c: &Config) -> Result<Value> {
     let consensus = crate::consensus::report::run(&c.consensus).unwrap_or_else(|e| json!({"available": false, "error": e.to_string()}));
     Ok(json!({
         "passed": rep.passed(), "failed": rep.failed(), "checks": rep.checks, "blocks": blocks,
-        "coverage": coverage(), "consensus": consensus
+        "coverage": coverage(), "consensus": consensus,
+        "fullchain": std::fs::read_to_string("testdata/consensus/fullchain.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null)
     }))
 }
 
