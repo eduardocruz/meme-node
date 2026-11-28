@@ -57,10 +57,10 @@
       "name": "Finality (FFG) and fork choice",
       "weight": 6,
       "verified": 85,
-      "decoded": 93,
+      "decoded": 94,
       "pct": 90,
       "state": "partial",
-      "line": "Verified 85%, decoded 93%. Open: FFG record reproduced from genesis (396/396 stored versions, 55/55 steps, A/B exact: distinct active keys on the checkpoint root); API finalized/safe = replayed record; fork choice 96/96 forks (52 same-slot, 44 different-slot); open: proposer boost (smallest margin 13 x boost), equal-weight tie-break, marks, day-boundary weight map and X-day (not exercised), Y-Z>2X"
+      "line": "Verified 85%, decoded 94%. Open: FFG record reproduced from genesis (396/396 stored versions, 55/55 steps, A/B exact: distinct active keys on the checkpoint root); API finalized/safe = replayed record; fork choice 96/96 forks (52 same-slot, 44 different-slot); guard flag closed 2026-11-28 (the one `Store::new` call passes guard off: `guard_allows` is always true, FINALITY 13.4); open: proposer boo"
     },
     {
       "name": "State tree, state root, Beside, per-block transition (transfers, day roll, votes)",
@@ -69,16 +69,16 @@
       "decoded": 95,
       "pct": 95,
       "state": "verified",
-      "line": "Verified 95%, decoded 95%. Open: 0c13 trailing byte; scan-pass pace; 010d phase bounds; write order inside end_of_block"
+      "line": "Verified 95%, decoded 95%. Open: closed 2026-11-28 (V13): 0c13 trailing byte = key slot, scan pace and 010d bounds derived from the work budget, block-level order; open: phase-3 body, below-37415 state"
     },
     {
       "name": "Settlement and payout at the TDH cycle",
       "weight": 4,
       "verified": 85,
-      "decoded": 96,
+      "decoded": 97,
       "pct": 92,
       "state": "partial",
-      "line": "Verified 85%, decoded 96%. Open: work meter read: L = 1000 bps x 20,000,000 / 10,000 = 2,000,000 (no fitting), per-step charges from table A (key_unit class/day, run_days 5,700, pay_out 3,700 + 11,100, key-0 dispatch 22,700) reproduce all 13 stops and cursors; registration in the index = block of the key's first 0912 unit (826/826). Open: off-roster walk not exercised in the data, delivery/route p"
+      "line": "Verified 85%, decoded 97%. Open: work meter read: L = 1000 bps x 20,000,000 / 10,000 = 2,000,000 (no fitting), per-step charges from table A (key_unit class/day, run_days 5,700, pay_out 3,700 + 11,100, key-0 dispatch 22,700) reproduce all 13 stops and cursors; registration in the index = block of the key's first 0912 unit (826/826). pay_out entry charge closed 2026-11-28 (direct path = +0x148 only"
     },
     {
       "name": "Genesis state (height 0)",
@@ -128,11 +128,11 @@
     {
       "name": "Roster membership, lapse, lease, rejoin, admission",
       "weight": 5,
-      "verified": 78,
-      "decoded": 82,
-      "pct": 80,
+      "verified": 79,
+      "decoded": 84,
+      "pct": 82,
       "state": "partial",
-      "line": "Verified 78%, decoded 82%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); open: lease length 7 d is [BIN] but its provenance in rules per version, fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
+      "line": "Verified 79%, decoded 84%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); closed 2026-11-28: lease/active/cap/fix parameters are the genesis-file values in every rule version, lapse bitmap LSB-first; open: fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
     },
     {
       "name": "Votes::apply checks and section 5 faults",
@@ -174,28 +174,28 @@
       "name": "Networking: transports, gossip, message ids, admission handshake",
       "weight": 5,
       "verified": 25,
-      "decoded": 85,
-      "pct": 61,
+      "decoded": 86,
+      "pct": 62,
       "state": "open",
-      "line": "Verified 25%, decoded 85%. Open: Closed 2026-11-28 (fifth pass): chain-tx gossip verdict map (per list, `ShellPort::lists` 0x102b526ba: Accept 8, Ignore 9, Reject only for framing errors and bad peer-auth; no tx code Rejects), objects sub-kind names (`ObjectKind`) and the `CycleMem` typed layout, chain-keep wire bytes (request 1 keep / 2 unkeep, answer 1/2/3 = kept/full/refused, code 4 no answer),"
+      "line": "Verified 25%, decoded 86%. Open: Closed 2026-11-28 (sixth pass, NETWORK.md 17): address-book file (JSON `version`/`mono`/`book`, 60 s save cadence, atomic tmp+rename, random 32-byte seed), remembered-bridge file (`format`/`salt`/`networks`, `Remembered` field names, SHA-256 network key), votes page rule (4096 votes / 4 MiB, vector `net.votes_page`), the 100,000 `span` (flush pacing, ETH-INGEST 13."
     },
     {
       "name": "Sync, snapshot, seg/index files, 6529LOG1, configuration (CONFIG.md: CLI, config.toml keys, data dir)",
       "weight": 4,
       "verified": 55,
-      "decoded": 83,
+      "decoded": 84,
       "pct": 72,
       "state": "partial",
-      "line": "Verified 55%, decoded 83%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up writer found (SYNC 12: `ChainRun::info` rewrites stalled to catching_up while the refetch slot is Some; `ChainDays.catching_up = (state == 1)`; refetch ends at the release checkpoint); grants fetch Cfg read (SYNC 15); `check_answer`"
+      "line": "Verified 55%, decoded 84%. Open: Status C and F producers closed 2026-11-28 (SYNC 20: A, B finalized epoch and root, C height of the finalized block, D, E shown head root and height never below C, F height of the store's anchor block, 0 on a full history) [BIN data flow]; catching_up writer found (SYNC 12: `ChainRun::info` rewrites stalled to catching_up while the refetch slot is Some; `ChainDays."
     },
     {
       "name": "Duties: proposing, voting, block building, timing",
       "weight": 5,
-      "verified": 40,
-      "decoded": 84,
-      "pct": 66,
+      "verified": 41,
+      "decoded": 85,
+      "pct": 67,
       "state": "partial",
-      "line": "Verified 40%, decoded 84%. Open: closed 2026-11-28: the `check_body` 0x15 conflict (the tested vector is the kind-1 `TdhDailyApply` vector, not attests; section 4 and a daily apply cannot share a block at rule >= 5, attests may; 0 violations in 39,347 bodies, `tools/section4_apply_check.py`); block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = snapshot+0x1a0 stil"
+      "line": "Verified 41%, decoded 85%. Open: closed 2026-11-28: the `check_body` 0x15 conflict (the tested vector is the kind-1 `TdhDailyApply` vector, not attests; section 4 and a daily apply cannot share a block at rule >= 5, attests may; 0 violations in 39,347 bodies, `tools/section4_apply_check.py`); block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = pass-end time, clos"
     }
   ]
 }
