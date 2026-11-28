@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     pub rosters: &'a BTreeMap<u64, Vec<B32>>,
     /// Key weights of day 20784 (live roster); committee weight sums are only known for that day.
     pub weights: &'a BTreeMap<B32, u64>,
+    /// Same, zero for inactive keys (what a vote credit adds).
+    pub active: &'a BTreeMap<B32, u64>,
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
 }
@@ -159,6 +161,8 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
     // 0c19 participation: bit i (LSB first) of the epoch's bitmap = i-th key of the key_id-sorted roster of the vote's day,
     // set when a vote of that epoch's committee seat with multiplicity > 0 is included.
     let mut bm: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut credited: Vec<(B32, u64)> = vec![]; // (key, vote epoch), in order
+    let mut credits_ok = true;
     if let Some(votes) = b.sections.iter().find(|s| s.0 == 3) {
         for it in &votes.1 {
             let v = crate::votes::parse_vote(it)?;
@@ -185,11 +189,81 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     _ => vec![0; nbytes],
                 }
             });
+            // a vote is valid iff its target root is the stored checkpoint of its target epoch (V4)
+            let mut ck = vec![0x0c, 0x18];
+            ck.extend(v.tgt_epoch.to_be_bytes());
+            let valid = match prior.get(&ck).or_else(|| out_mix(&out, &ck)) {
+                Some(c) => c.len() == 36 && c[4..36] == v.tgt_root,
+                None => false,
+            };
             for (key, m) in seats.iter().zip(&v.seats) {
                 if *m != 0 {
                     if let Ok(i) = sorted.binary_search(key) {
+                        let was = entry[i / 8] >> (i % 8) & 1 == 1;
                         entry[i / 8] |= 1 << (i % 8);
+                        if valid && !was {
+                            credited.push((*key, e));
+                        }
+                    } else {
+                        credits_ok = false;
                     }
+                }
+            }
+        }
+    }
+    // V4: 0912 per-key stats (credited keys + proposer) and 0c1a accumulated weights, for blocks of day 20784
+    let day_now = crate::consensus::model::day_of_slot(slot);
+    if credits_ok && day_now == 20784 && !cx.weights.is_empty() {
+        let proposer: B32 = ctx[64..96].try_into()?;
+        let cycle_day = (day_now as u32).to_be_bytes();
+        let mut keys: BTreeMap<B32, (bool, u128)> = BTreeMap::new(); // key -> (is proposer, credited weight)
+        for (k, _) in &credited {
+            keys.entry(*k).or_default().1 += *cx.weights.get(k).unwrap_or(&0) as u128;
+        }
+        keys.entry(proposer).or_default().0 = true;
+        let mut all_ok = true;
+        let mut recs = vec![];
+        for (k, (is_prop, w)) in &keys {
+            let mut rk = vec![0x09, 0x12];
+            rk.extend(cycle_day);
+            rk.extend(k);
+            match prior.get(&rk) {
+                Some(p) if p.len() >= 60 => {
+                    let mut v = p.clone();
+                    let props = u32::from_be_bytes(v[36..40].try_into()?) + *is_prop as u32;
+                    let ws = u128::from_be_bytes(v[40..56].try_into()?) + w;
+                    v[36..40].copy_from_slice(&props.to_be_bytes());
+                    v[40..56].copy_from_slice(&ws.to_be_bytes());
+                    recs.push((rk, Some(v)));
+                }
+                _ => all_ok = false,
+            }
+        }
+        if all_ok {
+            out.extend(recs);
+        }
+        if let (Some(ps), Some(p)) = (cx.parent_slot, prior.get(&vec![0x0c, 0x1a])) {
+            if p.len() == 149 {
+                let eb = slot / 8;
+                let (mut wa, mut wb) = (u64::from_be_bytes(p[125..133].try_into()?), u64::from_be_bytes(p[133..141].try_into()?));
+                if eb != ps / 8 {
+                    wa = wb;
+                    wb = 0;
+                }
+                for (k, e) in &credited {
+                    let w = *cx.active.get(k).unwrap_or(&0);
+                    if *e == eb {
+                        wb += w;
+                    } else if *e + 1 == eb {
+                        wa += w;
+                    }
+                }
+                let mut v = p.clone();
+                v[125..133].copy_from_slice(&wa.to_be_bytes());
+                v[133..141].copy_from_slice(&wb.to_be_bytes());
+                // flags and checkpoints can only change at an epoch change (not predicted): only same-epoch blocks are compared
+                if eb == ps / 8 && &v != p {
+                    out.push((vec![0x0c, 0x1a], Some(v)));
                 }
             }
         }
@@ -224,7 +298,7 @@ fn out_mix<'a>(out: &'a [(Vec<u8>, Option<Vec<u8>>)], k: &[u8]) -> Option<&'a Ve
 }
 
 /// Replay: apply each real commit; before it, predict from the prior state and compare per family.
-pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<B32, u64>) -> Result<BTreeMap<String, FamilyStat>> {
+pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<B32, u64>, active: &BTreeMap<B32, u64>) -> Result<BTreeMap<String, FamilyStat>> {
     use std::io::{BufRead, BufReader, Read};
     let mut body_of: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
     for p in bodies {
@@ -261,7 +335,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters, weights, parent_slot }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters, weights, active, parent_slot }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
@@ -271,6 +345,13 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             }
             parent_slot = best_slot.or(parent_slot);
             if let Some((_, p)) = best {
+                if std::env::var("PRED_DEBUG").ok().and_then(|x| x.parse::<u64>().ok()) == Some(seq) {
+                    for (k, v) in &p {
+                        if actual.get(k) != Some(v) {
+                            eprintln!("MISS {} pred {:?} actual {:?}", hex::encode(k), v.as_ref().map(hex::encode), actual.get(k).map(|x| x.as_ref().map(hex::encode)));
+                        }
+                    }
+                }
                 for (k, v) in p {
                     let fam = hex::encode(&k[..2]);
                     let s = stats.entry(fam).or_default();
