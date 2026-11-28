@@ -36,13 +36,13 @@
       "name": "TDH computation",
       "pct": 100,
       "state": "verified",
-      "line": "Reproduced from live Ethereum for 16 days; 124 embedded vectors pass."
+      "line": "Reproduced from raw Ethereum logs for 21 days (20764-20784), all 8 checks per day; 124 embedded vectors pass."
     },
     {
       "name": "TDH commit, attest and Ethereum ingestion",
-      "pct": 88,
-      "state": "partial",
-      "line": "Commit and cycle accumulators match; ingestion of new Ethereum data is specified but not run live."
+      "pct": 96,
+      "state": "verified",
+      "line": "Wallet, token and cycle roots reproduced from live logs; the 286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists specified. Open: inactive-key weight, 0d06/0d08 layouts, list framing."
     },
     {
       "name": "Committees and RANDAO",
@@ -64,9 +64,9 @@
     },
     {
       "name": "Validator roster",
-      "pct": 90,
+      "pct": 92,
       "state": "partial",
-      "line": "Rosters of 15 days recovered and BLS-verified; the lease/zero-weight rule is not yet ported as a direct rule."
+      "line": "Rosters of 15 days recovered and BLS-verified; auth digests (key proof of possession, rejoin, EIP-712 grant) verified; the 19.99% weight cap is read from the binary but not binding in real data; the lease/zero-weight rule is not yet ported as a direct rule."
     },
     {
       "name": "State root",
@@ -96,7 +96,7 @@
       "name": "Validator duties (propose, vote, attest)",
       "pct": 10,
       "state": "open",
-      "line": "Signing and timing are not implemented; needs a node that may run."
+      "line": "TDH attestation duties are specified end to end (spec/TDH-WALKTHROUGH.md); signing and timing are not implemented; needs a node that may run."
     }
   ]
 }
