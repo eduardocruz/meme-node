@@ -80,7 +80,7 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("S5", "TDH attest BLS over the bitmap keys", "", ""),
     ("C1", "RANDAO mix fold vs stored mixes", "", ""),
     ("C2", "Committees: seed, shuffle, cut, seat order", "", ""),
-    ("C3", "Roster root of each day equals vote x", "python-only", "tools/roster_replay.py, roster_x.py; no Rust roster-root recompute"),
+    ("C3", "Roster root of each day equals vote x", "", ""),
     ("C4", "Roster derived by rule (22:00 fix, 0c17)", "", ""),
     ("C5", "Primary proposer draw (primary or rank-1 backup)", "", ""),
     ("C6", "Backup proposer (rank 1), roster-slot mode", "", ""),
@@ -89,7 +89,7 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("C9", "Fork choice (LMD-GHOST)", "", ""),
     ("C10", "Votes::apply validity", "", ""),
     ("R1", "State root formula (stored state vs header)", "", ""),
-    ("R2", "Beside accumulators from bodies alone", "python-only", "tools/beside_check.py; Rust state-replay reads the exported Beside, it does not rebuild it"),
+    ("R2", "Beside accumulators from bodies alone", "", ""),
     ("R3", "Root after each block from the real commits", "", ""),
     ("R4", "Per-block write set predicted from pre-state", "", ""),
     ("R5", "Forward prediction past the last commit", "python-only", "tools/forward_tail.py"),
@@ -99,8 +99,8 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("T2", "Daily item fields, cycle root", "", ""),
     ("T3", "Settlement walk and payout writes", "", ""),
     ("T4", "Ethereum ingestion: cutoff, floors, history_root", "python-only", "tools/eth_ingest.py; Rust has the cutoff in tdh::cutoff (covered by T1 vectors) but no archive-data check"),
-    ("T5", "Fee market update", "python-only", "tools/fee_market_check.py"),
-    ("T6", "Rule params per version v1-v5 as effects on blocks", "python-only", "tools/rules_full.py; Rust covers the effects partly (B5, B6, B7)"),
+    ("T5", "Fee market update", "", ""),
+    ("T6", "Rule params per version v1-v5 as effects on blocks", "", ""),
 ];
 
 fn mk(id: &str, passed: u64, total: u64, gap: Option<&str>, note: String) -> Row {
@@ -287,6 +287,122 @@ fn solve(ids: &[B32], nonces: &[u64], total: u64, p1: u128, p2: u128, target: &B
     rec(0, total as i128, &mut acc, &cand, &sufmin, &sufmax, ids, p1, p2, target).then_some(acc)
 }
 
+/// Canonical chain: ancestors of the tip (highest height, latest slot) by parent links, as corpus indices, genesis first.
+fn canonical_chain(corpus: &[Blk]) -> Vec<usize> {
+    let by_root: HashMap<B32, usize> = corpus.iter().enumerate().filter_map(|(i, b)| b.broot.map(|r| (r, i))).collect();
+    let tip = corpus.iter().enumerate().filter(|(_, b)| b.hdr.is_some()).max_by_key(|(_, b)| (b.height, b.slot)).map(|x| x.0);
+    let mut chain: Vec<usize> = Vec::new();
+    let mut cur = tip;
+    while let Some(i) = cur {
+        chain.push(i);
+        cur = corpus[i].hdr.as_ref().and_then(|h| by_root.get(&h.parent).copied());
+        if chain.len() > corpus.len() {
+            break;
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+/// Rule params in force at `rule` (schedule entries 1..=rule applied in order, later entries override).
+fn params_at(ents: &[crate::state::SchedEntry], rule: u32) -> BTreeMap<u16, Vec<u8>> {
+    let mut m = BTreeMap::new();
+    for e in ents.iter().filter(|e| e.version <= rule) {
+        for (id, v) in &e.params {
+            m.insert(*id, v.clone());
+        }
+    }
+    m
+}
+
+/// FeeResource of params 0x711 / 0x712: kind u8, u16 (6), u64 target per slot, u64 max per block, u128 min base fee, u16 den.
+struct FeeRes {
+    kind: u8,
+    target: u128,
+    max: u128,
+    min: u128,
+    den: u128,
+}
+
+fn fee_res(v: &[u8]) -> Option<FeeRes> {
+    (v.len() == 37).then(|| FeeRes { kind: v[0], target: be(&v[3..11]), max: be(&v[11..19]), min: be(&v[19..35]), den: be(&v[35..37]) })
+}
+
+/// `FeeResource::next_base_fee` 0x10335b980 [BIN]; None = the two error cases (used > max, elapsed 0).
+fn next_base_fee(r: &FeeRes, price: u128, used: u128, elapsed: u128) -> Option<u128> {
+    const MAXP: u128 = 21_000_000_000 * 1_000_000_000_000_000_000;
+    if used > r.max || elapsed == 0 {
+        return None;
+    }
+    let tt = r.max.min(r.target * elapsed);
+    Some(if used > tt { MAXP.min(price + 1u128.max(price * (used - tt) / (tt * r.den))) } else { r.min.max(price - price * (tt - used) / (tt * r.den)) })
+}
+
+/// T5 (fee market: base fee update replayed over every canonical transition) and T6 (rule params of each version as
+/// effects on blocks). Params come from the embedded schedule, not from constants.
+fn fee_and_rules(want: &dyn Fn(&[&str]) -> bool, ents: &[crate::state::SchedEntry], corpus: &[Blk], rows: &mut Vec<Row>) {
+    let chain: Vec<&Blk> = canonical_chain(corpus).into_iter().map(|i| &corpus[i]).collect();
+    let pcache: BTreeMap<u32, BTreeMap<u16, Vec<u8>>> = (1..=ents.len() as u32).map(|r| (r, params_at(ents, r))).collect();
+    let res = |rule: u32, pid: u16| pcache.get(&rule).and_then(|m| m.get(&pid)).and_then(|v| fee_res(v));
+    if want(&["T5"]) {
+        let (mut ok, mut tot, mut used_pos, mut over_target, mut discr, mut gap_ge2) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for h in 0..chain.len().saturating_sub(1) {
+            let (Some(a), Some(b)) = (chain[h].hdr.as_ref(), chain[h + 1].hdr.as_ref()) else { continue };
+            // elapsed = slot - parent slot of block h (exec::end::end_of_block); the genesis block has no parent: 1
+            let gap = if h == 0 { 1 } else { chain[h - 1].hdr.as_ref().map_or(1, |p| (a.slot - p.slot) as u128) };
+            gap_ge2 += (gap >= 2) as u64;
+            for (kind, pid) in [(1u8, 0x711u16), (2, 0x712)] {
+                let (Some(r), Some((used, price)), Some((_, nx))) = (res(a.rule, pid), res_of(a, kind), res_of(b, kind)) else { continue };
+                tot += 1;
+                let e_gap = next_base_fee(&r, price, used as u128, gap);
+                ok += (r.kind == kind && e_gap == Some(nx)) as u64;
+                discr += (e_gap != next_base_fee(&r, price, used as u128, 1)) as u64;
+                used_pos += (used > 0) as u64;
+                over_target += (used as u128 > r.target) as u64;
+            }
+        }
+        rows.push(mk("T5", ok, tot, None, format!("{tot} base-fee transitions (both resources, every canonical block, elapsed = slot gap, {gap_ge2} blocks with gap >= 2): floor, target, max, den from schedule params 0x711/0x712 of the block's rule; {used_pos} with used > 0 (all clamp at the floor), {over_target} with used > target, {discr} where elapsed > 1 changes the price; the increase path and the elapsed multiplier never act on chain (unit tests only)")));
+    }
+    if want(&["T6"]) {
+        let native = |rule: u32| pcache.get(&rule).and_then(|m| m.get(&0x909)).map(|v| hex::encode(v));
+        let limits = |rule: u32| -> BTreeMap<u16, (u64, u64)> { pcache.get(&rule).into_iter().flat_map(|m| m.iter()).filter(|(pid, v)| (0x211..=0x21c).contains(*pid) && v.len() >= 14).map(|(pid, v)| (pid - 0x210, (be(&v[0..2]) as u64, be(&v[2..6]) as u64))).collect() };
+        let (mut ok, mut tot) = (0u64, 0u64);
+        let (mut n_sec, mut n_price, mut n_tx, mut rules_seen) = (0u64, 0u64, 0u64, std::collections::BTreeSet::new());
+        for b in corpus.iter().filter(|b| b.parsed.is_some() && b.height > 0) {
+            let (Some(h), Some(p)) = (b.hdr.as_ref(), b.parsed.as_ref()) else { continue };
+            rules_seen.insert(h.rule);
+            let lim = limits(h.rule);
+            for (sid, items) in &p.sections {
+                tot += 1;
+                n_sec += 1;
+                ok += lim.get(sid).is_some_and(|(mi, mb)| items.len() as u64 <= *mi && items.iter().map(|i| i.len() as u64).sum::<u64>() <= *mb) as u64;
+            }
+            // header prices respect the floor of the rule, and the bytes resource used equals the section-6 bytes
+            for (kind, pid) in [(1u8, 0x711u16), (2, 0x712)] {
+                tot += 1;
+                n_price += 1;
+                ok += (res(h.rule, pid).zip(res_of(h, kind)).is_some_and(|(r, (_, price))| price >= r.min)) as u64;
+            }
+            let txs: Vec<&Vec<u8>> = p.sections.iter().filter(|s| s.0 == 6).flat_map(|s| &s.1).collect();
+            tot += 1;
+            n_price += 1;
+            ok += (res_of(h, 1).is_some_and(|(used, _)| used == txs.iter().map(|t| t.len() as u64).sum::<u64>())) as u64;
+            for t in txs {
+                tot += 1;
+                n_tx += 1;
+                let good = (|| -> Option<bool> {
+                    let x = tx::parse_tx(t).ok()?;
+                    let tx::Op::Transfer(tr) = &x.op else { return Some(false) };
+                    Some(Some(hex::encode(tr.asset_id)) == native(h.rule) && x.env.rule_version == h.rule && t.len() <= 4096 && (1..=21 * 10u128.pow(27)).contains(&tr.amount))
+                })()
+                .unwrap_or(false);
+                ok += good as u64;
+            }
+        }
+        rows.push(mk("T6", ok, tot, None, format!("params of rule versions {:?} from the embedded schedule applied cumulatively: {n_sec} section limits (0x211-0x21c), {n_price} header price floors / used bytes (0x711/0x712), {n_tx} tx rules (native asset 0x909, ruleVersion == rule, cap, len); the binary-derived 64-param table of rules_full.py is not in the archive and stays python-only", rules_seen)));
+    }
+}
+
 fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpus: &[Blk], rows: &mut Vec<Row>) {
     let n_all = corpus.len() as u64;
     let with_body: Vec<&Blk> = corpus.iter().filter(|b| b.parsed.is_some()).collect();
@@ -334,19 +450,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             Ok(ents) => {
                 let acts: Vec<u64> = ents.iter().map(|e| e.a).collect();
                 let rule_ok = corpus.iter().filter(|b| b.hdr.as_ref().is_some_and(|h| h.rule as usize == acts.iter().filter(|a| **a <= h.slot).count())).count() as u64;
-                // canonical chain: ancestors of the tip (highest height, latest slot) by parent links
-                let by_root: HashMap<B32, usize> = corpus.iter().enumerate().filter_map(|(i, b)| b.broot.map(|r| (r, i))).collect();
-                let tip = corpus.iter().enumerate().filter(|(_, b)| b.hdr.is_some()).max_by_key(|(_, b)| (b.height, b.slot)).map(|x| x.0);
-                let mut chain: Vec<usize> = Vec::new();
-                let mut cur = tip;
-                while let Some(i) = cur {
-                    chain.push(i);
-                    cur = corpus[i].hdr.as_ref().and_then(|h| by_root.get(&h.parent).copied());
-                    if chain.len() > corpus.len() {
-                        break;
-                    }
-                }
-                chain.reverse();
+                let chain = canonical_chain(corpus);
                 let links_total = chain.len().saturating_sub(1) as u64;
                 let links_ok = chain.windows(2).filter(|w| corpus[w[1]].height == corpus[w[0]].height + 1 && corpus[w[1]].slot > corpus[w[0]].slot).count() as u64;
                 // the stored canonical list (canonical-chain.txt) must agree with the derived chain
@@ -397,6 +501,78 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
                 }
                 rows.push(mk("B5", ok, tot, None, format!("section items <= max_items and bytes <= max_bytes of schedule entry 1 (params 0x211-0x21c, {} sections)", lim.len())));
             }
+        }
+    }
+    if want(&["R2"]) {
+        let chain: Vec<(u64, B32, &Body)> = canonical_chain(corpus).into_iter().filter(|i| corpus[*i].height >= 1).filter_map(|i| Some((corpus[i].height, corpus[i].broot?, corpus[i].parsed.as_ref()?))).collect();
+        match crate::beside::check(&chain, &state.join("beside-by-block.jsonl.gz")) {
+            Err(e) => rows.push(err_row("R2", &e)),
+            Ok(r) => rows.push(mk(
+                "R2",
+                r.all_match,
+                r.exported,
+                None,
+                format!("{} blocks from empty genesis: {} TxHistory pushes, {} TdhCycleAcc pushes; exported Besides equal: TxHistory {}, TdhCycleAcc {}, b32 {} (first diff {:?})", r.blocks, r.tx_pushes, r.cycle_pushes, r.tx_match, r.tdh_match, r.b32_match, r.first_diff),
+            )),
+        }
+    }
+    if want(&["T5", "T6"]) {
+        match schedule(data, state) {
+            Err(e) => {
+                rows.push(err_row("T5", &e));
+                rows.push(err_row("T6", &e));
+            }
+            Ok(ents) => fee_and_rules(want, &ents, corpus, rows),
+        }
+    }
+    if want(&["C3"]) {
+        let r = (|| -> Result<(u64, u64, String)> {
+            let live = crate::state::load_records(&std::fs::read_to_string(state.join("state-live.txt"))?)?;
+            let stored: BTreeMap<u64, B32> = live.iter().filter(|(k, v)| k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.len() >= 36).map(|(k, v)| (be(&k[2..6]) as u64, v[4..36].try_into().unwrap())).collect();
+            // vote field x of every vote, by the UTC day of the vote's slot
+            let (mut ok, mut tot) = (0u64, 0u64);
+            let mut votes_by_day: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+            for b in corpus.iter().filter(|b| b.parsed.is_some()) {
+                for (sid, items) in &b.parsed.as_ref().unwrap().sections {
+                    if *sid != 3 {
+                        continue;
+                    }
+                    for it in items {
+                        let Ok(v) = crate::votes::parse_vote(it) else { continue };
+                        let d = 20770 + (v.slot + 1440) / 2880;
+                        if let Some(root) = stored.get(&d) {
+                            let e = votes_by_day.entry(d).or_default();
+                            e.0 += (v.x == *root) as u64;
+                            e.1 += 1;
+                        }
+                    }
+                }
+            }
+            for (a, n) in votes_by_day.values() {
+                ok += a;
+                tot += n;
+            }
+            // recompute the root from the entries of day 20784 (roster-current-20784.json): leaf, MerkleSum tree, W, X, F
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("roster-current-20784.json"))?)?;
+            let mut es: Vec<crate::roster_derive::Entry> = Vec::new();
+            for kj in rj["keys"].as_array().ok_or_else(|| anyhow!("no keys"))? {
+                let mut acct = [0u8; 32];
+                acct[12..].copy_from_slice(&unhex(kj["account"].as_str().unwrap_or(""))?);
+                es.push(crate::roster_derive::Entry { key_id: unhex32(kj["key_id"].as_str().unwrap_or(""))?, account: acct, weight: kj["weight"].as_str().unwrap_or("0").parse()?, first: kj["first"].as_bool().unwrap_or(false), active: kj["active"].as_bool().unwrap_or(false) });
+            }
+            es.sort_by_key(|e| e.key_id);
+            let (rec, root, counts) = crate::roster_derive::roster_record(20784, &es);
+            let mut kk = vec![0x0c, 0x17];
+            kk.extend(20784u32.to_be_bytes());
+            let st = live.get(&kk);
+            let rec_ok = st.is_some_and(|v| v.len() >= rec.len() - 1 && v[4..rec.len() - 1] == rec[4..rec.len() - 1]);
+            tot += 2;
+            ok += (st.is_some_and(|v| v[4..36] == root)) as u64 + rec_ok as u64;
+            Ok((ok, tot, format!("vote x == stored 0c17 rosterRoot for {} days ({} votes: {}); day 20784 root recomputed from its {} entries (n, accounts, W, X, F = {:?}) equals the stored 0c17 record: {rec_ok}; the other days (VERIFIER C3: 16 days) need the python genesis replay and stay python-only", votes_by_day.len(), votes_by_day.values().map(|x| x.1).sum::<u64>(), votes_by_day.iter().map(|(d, x)| format!("{d}:{}/{}", x.0, x.1)).collect::<Vec<_>>().join(" "), es.len(), counts)))
+        })();
+        match r {
+            Ok((p, n, note)) => rows.push(mk("C3", p, n, Some("the roster entries of days other than 20784 come from the python genesis replay (roster_replay.py, VERIFIER C3 16/16 days), not in Rust"), note)),
+            Err(e) => rows.push(err_row("C3", &e)),
         }
     }
     if want(&["B6"]) {
@@ -551,7 +727,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     let chunks = body_chunks(&data);
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
-    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"]);
+    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6"]);
     let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
     let mut corpus: Vec<Blk> = Vec::new();
     if need_concat {
@@ -563,7 +739,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 corpus = c;
             }
             Err(e) => {
-                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
@@ -958,6 +1134,14 @@ mod tests {
 
     #[test]
     fn status_rules() {
+        let r = FeeRes { kind: 1, target: 8192, max: 15760, min: 1_600_000_000_000, den: 8 };
+        // decay clamps at the floor; increase path: used 15760 -> price + price * (15760 - 8192) / (8192 * 8)
+        assert_eq!(next_base_fee(&r, 1_600_000_000_000, 0, 1), Some(1_600_000_000_000));
+        assert_eq!(next_base_fee(&r, 1_000_000_000_000_000, 15760, 1), Some(1_000_000_000_000_000 + 1_000_000_000_000_000 * 7568 / (8192 * 8)));
+        assert_eq!(next_base_fee(&r, 100, 15761, 1), None);
+        assert_eq!(next_base_fee(&r, 100, 0, 0), None);
+        // elapsed 2 doubles the target: used 8192 is then below target and decays
+        assert!(next_base_fee(&r, 10_000_000_000_000_000, 8192, 2).unwrap() < 10_000_000_000_000_000);
         assert_eq!(mk("B1", 5, 5, None, String::new()).status, "PASS");
         assert_eq!(mk("B1", 4, 5, None, String::new()).status, "FAIL");
         let r = mk("S4", 4, 5, Some("fork mixes"), "n".into());
