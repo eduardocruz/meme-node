@@ -4,7 +4,7 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 79,
+      "pct": 80,
       "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 90%."
     },
     {
@@ -75,19 +75,19 @@
       "name": "Settlement and payout at the TDH cycle",
       "weight": 4,
       "verified": 85,
-      "decoded": 92,
-      "pct": 89,
+      "decoded": 96,
+      "pct": 92,
       "state": "partial",
-      "line": "Verified 85%, decoded 92%. Open: per-block work limit L: binary gives <= 2,000,000 but the exactly read step charges alone reach ~2.2M at the observed stops, so L stays fitted (2.72M proxy); charges inside settle_bucket/run_days/pay_out undecoded; off-roster walk not exercised in the data. Closed: 0910 u16@36 = maxPayoutCredits (Rules+0x404), records 3/4 = FORFEIT_POOL split (zero on day 20784)"
+      "line": "Verified 85%, decoded 96%. Open: work meter read: L = 1000 bps x 20,000,000 / 10,000 = 2,000,000 (no fitting), per-step charges from table A (key_unit class/day, run_days 5,700, pay_out 3,700 + 11,100, key-0 dispatch 22,700) reproduce all 13 stops and cursors; registration in the index = block of the key's first 0912 unit (826/826). Open: off-roster walk not exercised in the data, delivery/route p"
     },
     {
       "name": "Genesis state (height 0)",
       "weight": 4,
       "verified": 25,
-      "decoded": 60,
-      "pct": 46,
+      "decoded": 63,
+      "pct": 48,
       "state": "open",
-      "line": "Verified 25%, decoded 60%. Open: height-0 state_root 994ba7bd... not reproduced (0904 set, asset-record middle bytes, 0001/0c16 values)"
+      "line": "Verified 25%, decoded 63%. Open: height-0 state_root 994ba7bd... not reproduced; closed 2026-11-28: asset record (7 values, middle bytes zero) and 0904 source (one address per roster entry); open: 0c12 weight/weightDay/lastVoteMs/candidateAt, 0c16 day/oldest, per-block families at genesis, S+0x198; no partial oracle, no pre-37414 state"
     },
     {
       "name": "Fee market",
@@ -101,29 +101,29 @@
     {
       "name": "Rule params and rule versions v1-v6",
       "weight": 4,
-      "verified": 60,
-      "decoded": 92,
-      "pct": 79,
+      "verified": 80,
+      "decoded": 96,
+      "pct": 90,
       "state": "partial",
-      "line": "Verified 60%, decoded 92%. Open: per-version registered-key sets (`keys_in_force`); `Rules+0x208`; rule 6 not scheduled (upgrade mechanism); values are [BIN] reads cross-checked against the genesis file (63 of 64 table params equal) and against 37,914 blocks, not independently re-observed"
+      "line": "Verified 80%, decoded 96%. Open: `keys_in_force` per version closed (tools/registered_keys.py: 81/81, 5/5 schedule entries; the 34 unset params classified 9/10/15); rule 6 needs a release (import hash param 0x061b), `native_membership` false before rule 6 (corrects an earlier [INF]); `Rules+0x208` only; values are [BIN] reads cross-checked against the genesis file (63 of 64 table params equal) and"
     },
     {
       "name": "Op wire, EIP-712, Op::check, signature ladder (all ops)",
       "weight": 5,
       "verified": 5,
-      "decoded": 75,
-      "pct": 47,
+      "decoded": 78,
+      "pct": 49,
       "state": "open",
-      "line": "Verified 5%, decoded 75%. Open: only 0x901 on chain; 0xc01-0xc03 no schema; `Policy::check` per-code detail closed (single call site, detail always 0, OPS-HANDLERS-2xx-3xx 11.7)"
+      "line": "Verified 5%, decoded 78%. Open: only 0x901 on chain; 0xc01-0xc03 no schema; `Policy::check` per-code detail closed (single call site, detail always 0, OPS-HANDLERS-2xx-3xx 11.7)"
     },
     {
       "name": "Op handlers except transfer (0x1xx, 0x2xx-0x3xx, 0x701, 0x9xx)",
       "weight": 8,
       "verified": 0,
-      "decoded": 73,
-      "pct": 44,
+      "decoded": 76,
+      "pct": 46,
       "state": "open",
-      "line": "Verified 0%, decoded 73%. Open: no non-transfer op on chain, nothing data-verified. Closed 2026-11-28 (fifth pass): `keep_due` decision core (1xx 9f), `binding_moved` per-item body, `move_incident` merge rule, legacy-create selector (`native_membership` = rule registers param 0x061c), proposal status values 1/2/4, `WeightSum` = {weight u128, count u32} + `tdh_add` rule, cap M = identity_final, `pa"
+      "line": "Verified 0%, decoded 76%. Open: no non-transfer op on chain, nothing data-verified. Closed 2026-11-28 (fifth pass): `keep_due` decision core (1xx 9f), `binding_moved` per-item body, `move_incident` merge rule, legacy-create selector (`native_membership` = rule registers param 0x061c), proposal status values 1/2/4, `WeightSum` = {weight u128, count u32} + `tdh_add` rule, cap M = identity_final, `pa"
     },
     {
       "name": "Roster membership, lapse, lease, rejoin, admission",
@@ -137,11 +137,11 @@
     {
       "name": "Votes::apply checks and section 5 faults",
       "weight": 2,
-      "verified": 40,
-      "decoded": 60,
-      "pct": 52,
+      "verified": 70,
+      "decoded": 82,
+      "pct": 77,
       "state": "partial",
-      "line": "Verified 40%, decoded 60%. Open: fault/slashing layout [BIN] only; duplicate and repeat votes never exercised"
+      "line": "Verified 70%, decoded 82%. Open: structural rules 0x414/0x2c05/0x2c06/0x2c09 measured on all 76,298 votes, src/tgt epoch names settled; fault/slashing layout [BIN] only; rejection paths never occur on chain"
     },
     {
       "name": "TDH v1.4 algorithm and commitments",
