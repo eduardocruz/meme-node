@@ -9,6 +9,7 @@ pub mod body;
 pub mod consensus;
 pub mod dashboard;
 pub mod data;
+pub mod duties;
 pub mod hash;
 pub mod opschema;
 pub mod ops;
