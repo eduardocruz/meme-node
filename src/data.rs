@@ -24,6 +24,7 @@ pub trait BlockSource {
 struct DumpLine {
     height: u64,
     slot: u64,
+    #[serde(default)]
     rule: u32,
     header: String,
     body: String,

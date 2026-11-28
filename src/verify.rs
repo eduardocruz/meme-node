@@ -89,6 +89,20 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
             }
         } else if txs.is_empty() {
             r.add("results.root", id("empty results root"), hdr.results_root == EMPTY_RESULTS_ROOT, "");
+        } else {
+            // No API page: structural checks only. Results root needs per-tx result codes from the API.
+            for (i, t) in txs.iter().enumerate() {
+                let name = format!("block {h} tx {i}");
+                match tx::parse_tx(t) {
+                    Ok(x) => {
+                        r.add("tx.decode", &name, x.sigs_start <= t.len(), format!("op 0x{:04x}", x.op_type));
+                        if matches!(x.op, tx::Op::Transfer(_)) {
+                            r.add("tx.sender", &name, tx::tx_sender(t).is_ok(), "no sender recovered");
+                        }
+                    }
+                    Err(e) => r.add("tx.decode", &name, false, e.to_string()),
+                }
+            }
         }
 
         // Header vs API page.

@@ -42,3 +42,23 @@ pub fn load_dir(dir: &Path) -> Result<BTreeMap<u32, Vec<Seat>>> {
     }
     Ok(m)
 }
+
+/// key_id (0x hex) -> BLS pubkey from every `.ce` file in `dir`, to cover keys of earlier days.
+pub fn pubkeys_from_dir(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut m = BTreeMap::new();
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.extension().is_some_and(|x| x == "ce") {
+            let b = std::fs::read(&p)?;
+            if b.len() < 44 || b[0..2] != [0x53, 0x07] {
+                continue;
+            }
+            let n = be(&b[40..44]) as usize;
+            for i in 0..n.min((b.len() - 44) / 152) {
+                let e = &b[44 + 152 * i..44 + 152 * (i + 1)];
+                m.insert(hex0x(&e[..32]), e[32..80].to_vec());
+            }
+        }
+    }
+    Ok(m)
+}
