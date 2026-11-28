@@ -1,0 +1,564 @@
+{
+ "area": "settlement",
+ "doc": "SETTLEMENT.md",
+ "regenerate": "python3 conformance/gen_vectors.py",
+ "source_tools": [
+  "tools/settlement.py",
+  "tools/settlement_check.py"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data / node API / captured packets, independent of the reference code",
+  "golden": "expected value is the reference code output, pinned; the code path is verified by the replay named in `doc`",
+  "model": "expected value is spec-derived [BIN]; never observed on chain"
+ },
+ "count": 35,
+ "vectors": [
+  {
+   "name": "issuance day index 0",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 0,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "8975396000000000000000000"
+   }
+  },
+  {
+   "name": "issuance day index 1",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 1,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "8971138782425760823705233"
+   }
+  },
+  {
+   "name": "issuance day index 14",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 14,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "8915978360906670588497917"
+   }
+  },
+  {
+   "name": "issuance day index 100",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 100,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "8559516604449676281825792"
+   }
+  },
+  {
+   "name": "issuance day index 1460",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 1460,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "4489827618909797947841794"
+   }
+  },
+  {
+   "name": "issuance day index 1461",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 1461,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "4487698000000000000000000"
+   }
+  },
+  {
+   "name": "issuance day index 1462",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 1462,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "4485569391212880411852616"
+   }
+  },
+  {
+   "name": "issuance day index 5000",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 5000,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "837210383023710799199719"
+   }
+  },
+  {
+   "name": "issuance day index 11687",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 11687,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "35076778272732796466976"
+   }
+  },
+  {
+   "name": "issuance day index 11688",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 11688,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "35060140625000000000000"
+   }
+  },
+  {
+   "name": "issuance day index 20000",
+   "kind": "settle.issuance",
+   "evidence": "golden",
+   "input": {
+    "n": 20000,
+    "issued": 0
+   },
+   "expected": {
+    "amount": "35060140625000000000000"
+   }
+  },
+  {
+   "name": "issuance capped by supply",
+   "kind": "settle.issuance",
+   "evidence": "model",
+   "input": {
+    "n": 0,
+    "issued": "20999999999999999999999999995"
+   },
+   "expected": {
+    "amount": "5"
+   }
+  },
+  {
+   "name": "split pool 0",
+   "kind": "settle.split_pool",
+   "evidence": "golden",
+   "input": {
+    "A": "0"
+   },
+   "expected": {
+    "proposal": "0",
+    "vote": "0"
+   }
+  },
+  {
+   "name": "split pool 1",
+   "kind": "settle.split_pool",
+   "evidence": "golden",
+   "input": {
+    "A": "1"
+   },
+   "expected": {
+    "proposal": "0",
+    "vote": "1"
+   }
+  },
+  {
+   "name": "split pool 1000000000000000000000000",
+   "kind": "settle.split_pool",
+   "evidence": "golden",
+   "input": {
+    "A": "1000000000000000000000000"
+   },
+   "expected": {
+    "proposal": "500000000000000000000000",
+    "vote": "500000000000000000000000"
+   }
+  },
+  {
+   "name": "split pool 8975396000000000000012345",
+   "kind": "settle.split_pool",
+   "evidence": "golden",
+   "input": {
+    "A": "8975396000000000000012345"
+   },
+   "expected": {
+    "proposal": "4487698000000000000006172",
+    "vote": "4487698000000000000006173"
+   }
+  },
+  {
+   "name": "vest add_entry same day merge",
+   "kind": "settle.add_entry",
+   "evidence": "model",
+   "input": {
+    "entries": [
+     [
+      20770,
+      10,
+      900
+     ]
+    ],
+    "day": 20770,
+    "amount": 450
+   },
+   "expected": {
+    "entries": [
+     [
+      20770,
+      15,
+      1350
+     ]
+    ]
+   }
+  },
+  {
+   "name": "vest_range 20771..20771",
+   "kind": "settle.vest_range",
+   "evidence": "model",
+   "input": {
+    "entries": [
+     [
+      20770,
+      11,
+      990
+     ],
+     [
+      20772,
+      5,
+      450
+     ]
+    ],
+    "frm": 20771,
+    "to": 20771
+   },
+   "expected": {
+    "released": "11",
+    "entries": [
+     [
+      20770,
+      11,
+      979
+     ],
+     [
+      20772,
+      5,
+      450
+     ]
+    ]
+   }
+  },
+  {
+   "name": "vest_range 20771..20800",
+   "kind": "settle.vest_range",
+   "evidence": "model",
+   "input": {
+    "entries": [
+     [
+      20770,
+      11,
+      990
+     ],
+     [
+      20772,
+      5,
+      450
+     ]
+    ],
+    "frm": 20771,
+    "to": 20800
+   },
+   "expected": {
+    "released": "470",
+    "entries": [
+     [
+      20770,
+      11,
+      660
+     ],
+     [
+      20772,
+      5,
+      310
+     ]
+    ]
+   }
+  },
+  {
+   "name": "vest_range 20771..20860",
+   "kind": "settle.vest_range",
+   "evidence": "model",
+   "input": {
+    "entries": [
+     [
+      20770,
+      11,
+      990
+     ],
+     [
+      20772,
+      5,
+      450
+     ]
+    ],
+    "frm": 20771,
+    "to": 20860
+   },
+   "expected": {
+    "released": "1430",
+    "entries": [
+     [
+      20772,
+      5,
+      10
+     ]
+    ]
+   }
+  },
+  {
+   "name": "vest_range 20771..20900",
+   "kind": "settle.vest_range",
+   "evidence": "model",
+   "input": {
+    "entries": [
+     [
+      20770,
+      11,
+      990
+     ],
+     [
+      20772,
+      5,
+      450
+     ]
+    ],
+    "frm": 20771,
+    "to": 20900
+   },
+   "expected": {
+    "released": "1440",
+    "entries": []
+   }
+  },
+  {
+   "name": "key bucket id",
+   "kind": "settle.bucket_id",
+   "evidence": "golden",
+   "input": {
+    "account": "0101010101010101010101010101010101010101010101010101010101010101",
+    "key_id": "0202020202020202020202020202020202020202020202020202020202020202"
+   },
+   "expected": {
+    "owner": "db38294c31be824d0b8f07d21dbd08c124ddbf1bdc75d711c3e569d3885ea047"
+   }
+  },
+  {
+   "name": "key-0 bucket is the account word",
+   "kind": "settle.bucket_id",
+   "evidence": "golden",
+   "input": {
+    "account": "0101010101010101010101010101010101010101010101010101010101010101",
+    "key_id": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "owner": "0101010101010101010101010101010101010101010101010101010101010101"
+   }
+  },
+  {
+   "name": "SettleRules price slot A+0x158 (route_at_settle base work)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "A",
+    "offset": 344
+   },
+   "expected": {
+    "value": 3700
+   }
+  },
+  {
+   "name": "SettleRules price slot A+0x160 (route_at_settle per-item work)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "A",
+    "offset": 352
+   },
+   "expected": {
+    "value": 130
+   }
+  },
+  {
+   "name": "SettleRules price slot A+0x168 (per-credit work, pay_out end of the direct path)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "A",
+    "offset": 360
+   },
+   "expected": {
+    "value": 11100
+   }
+  },
+  {
+   "name": "SettleRules price slot A+0x148 (pay_out entry)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "A",
+    "offset": 328
+   },
+   "expected": {
+    "value": 3700
+   }
+  },
+  {
+   "name": "SettleRules price slot B+0x168 (per-credit work, table B)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "B",
+    "offset": 360
+   },
+   "expected": {
+    "value": 1500
+   }
+  },
+  {
+   "name": "SettleRules price slot B+0x158 (route base, table B)",
+   "kind": "settle.price_slot",
+   "evidence": "data",
+   "input": {
+    "table": "B",
+    "offset": 344
+   },
+   "expected": {
+    "value": 500
+   }
+  },
+  {
+   "name": "pay_out entry charge, table A, delivery mode 1 (no 0919 record: the archived path, 0 of 9,080 live records are family 0919, 13/13 stops fit)",
+   "kind": "settle.pay_out_entry",
+   "evidence": "data",
+   "input": {
+    "table": "A",
+    "mode": 1
+   },
+   "expected": {
+    "work": 3700
+   }
+  },
+  {
+   "name": "pay_out entry charge, table A, delivery mode 2 (0919 record present (claim mode): +0x148 + +0x150, never on chain)",
+   "kind": "settle.pay_out_entry",
+   "evidence": "model",
+   "input": {
+    "table": "A",
+    "mode": 2
+   },
+   "expected": {
+    "work": 7400
+   }
+  },
+  {
+   "name": "pay_out entry charge, table B, delivery mode 1 (table B direct path)",
+   "kind": "settle.pay_out_entry",
+   "evidence": "model",
+   "input": {
+    "table": "B",
+    "mode": 1
+   },
+   "expected": {
+    "work": 500
+   }
+  },
+  {
+   "name": "pay_out entry charge, table B, delivery mode 2 (table B claim mode)",
+   "kind": "settle.pay_out_entry",
+   "evidence": "model",
+   "input": {
+    "table": "B",
+    "mode": 2
+   },
+   "expected": {
+    "work": 1000
+   }
+  },
+  {
+   "name": "make_split rounding rule",
+   "kind": "settle.make_split",
+   "evidence": "golden",
+   "input": {
+    "N": "1000000000000000003",
+    "D": 144000,
+    "entries": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      107
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      207
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      307
+     ],
+     [
+      "0404040404040404040404040404040404040404040404040404040404040404",
+      407
+     ],
+     [
+      "0505050505050505050505050505050505050505050505050505050505050505",
+      507
+     ]
+    ]
+   },
+   "expected": {
+    "R": "80321",
+    "pivot": "0101010101010101010101010101010101010101010101010101010101010101"
+   }
+  },
+  {
+   "name": "settlement walk: 13 stops 37874..37886 reproduced from state-full",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/settlement_check.py",
+     "data/state-full"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "(consistent)",
+     "13 /   13"
+    ],
+    "stdout_absent": [
+     "MISMATCH"
+    ],
+    "rc": 0
+   }
+  }
+ ]
+}

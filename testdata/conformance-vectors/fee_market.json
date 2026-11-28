@@ -1,0 +1,3467 @@
+{
+ "area": "fee-market",
+ "doc": "FEE-MARKET.md",
+ "regenerate": "python3 conformance/gen_vectors.py",
+ "source_tools": [
+  "tools/fee_market_check.py",
+  "spec6529.py fee()"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data / node API / captured packets, independent of the reference code",
+  "golden": "expected value is the reference code output, pinned; the code path is verified by the replay named in `doc`",
+  "model": "expected value is spec-derived [BIN]; never observed on chain"
+ },
+ "count": 231,
+ "vectors": [
+  {
+   "name": "base fee h0 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h0 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h1 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h1 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h2 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h2 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h3 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h3 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h389 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h389 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h778 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h778 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h1167 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h1167 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h1556 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h1556 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h1945 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h1945 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h2334 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h2334 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h2723 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h2723 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h3112 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h3112 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h3501 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h3501 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h3890 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h3890 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h4279 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h4279 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h4668 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h4668 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h5057 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h5057 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h5446 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h5446 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h5835 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h5835 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h6224 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h6224 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h6613 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h6613 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h7002 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h7002 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 1,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h7391 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h7391 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h7780 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h7780 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h8169 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h8169 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h8558 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h8558 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h8947 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h8947 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h9336 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h9336 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 2,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h9725 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h9725 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h10114 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 342,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h10114 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 152600,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h10503 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h10503 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h10892 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h10892 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h11281 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h11281 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h11670 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h11670 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12059 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12059 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12448 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12448 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12837 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12837 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12959 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12959 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12960 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12960 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h12961 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h12961 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h13226 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h13226 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h13615 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h13615 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h14004 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h14004 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h14393 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h14393 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h14782 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h14782 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 3,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h15171 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h15171 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h15560 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h15560 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h15949 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h15949 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h16338 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h16338 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h16727 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h16727 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h17116 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h17116 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h17505 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h17505 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h17894 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h17894 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h18283 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h18283 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h18672 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h18672 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h18719 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h18719 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h18720 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h18720 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h19061 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h19061 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h19450 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h19450 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h19839 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h19839 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h20228 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h20228 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h20617 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h20617 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h21006 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h21006 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h21395 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h21395 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h21784 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h21784 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h22173 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h22173 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h22562 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h22562 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h22951 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h22951 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h23340 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 1,
+    "price": "160000000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "160000000000000"
+   }
+  },
+  {
+   "name": "base fee h23340 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 4,
+    "resource": 2,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h23729 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h23729 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h24118 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h24118 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h24507 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h24507 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h24896 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h24896 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h25285 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h25285 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h25674 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h25674 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h26063 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h26063 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h26452 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h26452 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h26841 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h26841 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h27230 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h27230 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h27359 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h27359 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h27360 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h27360 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h27619 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h27619 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h28008 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h28008 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h28397 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h28397 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h28786 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h28786 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h29175 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h29175 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h29564 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h29564 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h29953 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h29953 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h30342 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h30342 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h30731 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h30731 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h31120 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h31120 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h31509 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h31509 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h31898 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h31898 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h32287 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h32287 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h32676 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h32676 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h33065 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h33065 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h33454 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h33454 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h33843 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h33843 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h34232 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h34232 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h34621 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h34621 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h35010 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h35010 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h35399 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h35399 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h35788 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h35788 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h36177 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h36177 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h36566 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h36566 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h36955 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h36955 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h37344 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h37344 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h37733 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h37733 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h38122 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h38122 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h38511 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h38511 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "base fee h38900 resource 1",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1600000000000"
+   }
+  },
+  {
+   "name": "base fee h38900 resource 2",
+   "kind": "fee.next_base_fee",
+   "evidence": "data",
+   "input": {
+    "rule": 5,
+    "resource": 2,
+    "price": "16000000000",
+    "used": 0,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "16000000000"
+   }
+  },
+  {
+   "name": "tx fee, block 32659",
+   "kind": "fee.tx_fee",
+   "evidence": "data",
+   "input": {
+    "tx_bytes": 342,
+    "computation_ru": 145300
+   },
+   "expected": {
+    "fee": "2872000000000000"
+   }
+  },
+  {
+   "name": "tx fee, block 32664",
+   "kind": "fee.tx_fee",
+   "evidence": "data",
+   "input": {
+    "tx_bytes": 342,
+    "computation_ru": 145300
+   },
+   "expected": {
+    "fee": "2872000000000000"
+   }
+  },
+  {
+   "name": "tx fee, block 32685",
+   "kind": "fee.tx_fee",
+   "evidence": "data",
+   "input": {
+    "tx_bytes": 342,
+    "computation_ru": 145300
+   },
+   "expected": {
+    "fee": "2872000000000000"
+   }
+  },
+  {
+   "name": "tx fee, block 33308",
+   "kind": "fee.tx_fee",
+   "evidence": "data",
+   "input": {
+    "tx_bytes": 342,
+    "computation_ru": 175250
+   },
+   "expected": {
+    "fee": "3351200000000000"
+   }
+  },
+  {
+   "name": "tx fee, block 33975",
+   "kind": "fee.tx_fee",
+   "evidence": "data",
+   "input": {
+    "tx_bytes": 342,
+    "computation_ru": 152600
+   },
+   "expected": {
+    "fee": "2988800000000000"
+   }
+  },
+  {
+   "name": "increase path (never on chain) price 1600000000000 used 9000",
+   "kind": "fee.next_base_fee",
+   "evidence": "model",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 9000,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "1619726562500"
+   }
+  },
+  {
+   "name": "increase path (never on chain) price 2000000000000000 used 15760",
+   "kind": "fee.next_base_fee",
+   "evidence": "model",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "2000000000000000",
+    "used": 15760,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "2230957031250000"
+   }
+  },
+  {
+   "name": "increase path (never on chain) price 5000000000000000000000000000 used 15760",
+   "kind": "fee.next_base_fee",
+   "evidence": "model",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "5000000000000000000000000000",
+    "used": 15760,
+    "elapsed": 1
+   },
+   "expected": {
+    "next_price": "5577392578125000000000000000"
+   }
+  },
+  {
+   "name": "used above maxPerBlock is an error",
+   "kind": "fee.next_base_fee",
+   "evidence": "model",
+   "input": {
+    "rule": 5,
+    "resource": 1,
+    "price": "1600000000000",
+    "used": 15761,
+    "elapsed": 1
+   },
+   "expected": {
+    "error": true
+   }
+  }
+ ]
+}

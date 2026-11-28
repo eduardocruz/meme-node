@@ -26,16 +26,25 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// `ChainTag = K(T("6529.ChainActivation.v1") || NETWORK_ID || block_root(height 0))[0..8]` [verified].
-pub fn chain_tag(network_id: &B32, height0_block_root: &B32) -> [u8; 8] {
-    let h = k(&[&t("6529.ChainActivation.v1"), network_id, height0_block_root]);
-    h[..8].try_into().unwrap()
+/// `K(T("6529.ChainActivation.v1") || NETWORK_ID || block_root(height 0))`, the chain activation id [verified].
+pub fn chain_activation_id(network_id: &B32, height0_block_root: &B32) -> B32 {
+    k(&[&t("6529.ChainActivation.v1"), network_id, height0_block_root])
 }
 
-/// TDH-layer network id `K(T("6529.Network.v1") || K("6529-validator-2") || GENESIS)` [verified];
-/// its first 4 bytes are the identify tag and the general topic tag.
+/// `ChainTag` = first 8 bytes of the activation id [verified].
+pub fn chain_tag(network_id: &B32, height0_block_root: &B32) -> [u8; 8] {
+    chain_activation_id(network_id, height0_block_root)[..8].try_into().unwrap()
+}
+
+/// TDH-layer network id `K(T("6529.Network.v1") || K(chain_id) || genesis)`; its first 4 bytes are the identify tag
+/// and the general topic tag.
+pub fn tdh_network_id_of(chain_id: &str, genesis: &B32) -> B32 {
+    k(&[&t("6529.Network.v1"), &k(&[chain_id.as_bytes()]), genesis])
+}
+
+/// The mainnet TDH network id (`chain_id` "6529-validator-2") [verified].
 pub fn tdh_network_id() -> B32 {
-    k(&[&t("6529.Network.v1"), &k(&[b"6529-validator-2"]), &GENESIS])
+    tdh_network_id_of("6529-validator-2", &GENESIS)
 }
 
 /// The five chain request/response protocols the follower can speak, with their ids.

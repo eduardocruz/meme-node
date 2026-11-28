@@ -15,7 +15,7 @@ fn bal_key(kind: u8, owner: &[u8]) -> Vec<u8> {
     k.extend(hex::decode(ASSET).unwrap());
     k
 }
-fn bucket_id(acct: &[u8], kid: &[u8]) -> Vec<u8> {
+pub fn bucket_id(acct: &[u8], kid: &[u8]) -> Vec<u8> {
     if kid == [0u8; 32] {
         acct.to_vec()
     } else {
