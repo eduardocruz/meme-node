@@ -180,13 +180,13 @@
       "line": "Verified 15%, decoded 55%. Open: Closed 2026-11-28 (fifth pass): chain-tx gossip verdict map (per list, `ShellPort::lists` 0x102b526ba: Accept 8, Ignore 9, Reject only for framing errors and bad peer-auth; no tx code Rejects), objects sub-kind names (`ObjectKind`) and the `CycleMem` typed layout, chain-keep wire bytes (request 1 keep / 2 unkeep, answer 1/2/3 = kept/full/refused, code 4 no answer),"
     },
     {
-      "name": "Sync, snapshot, seg/index files, 6529LOG1",
+      "name": "Sync, snapshot, seg/index files, 6529LOG1, configuration (CONFIG.md: CLI, config.toml keys, data dir)",
       "weight": 4,
-      "verified": 45,
-      "decoded": 73,
-      "pct": 62,
+      "verified": 55,
+      "decoded": 80,
+      "pct": 70,
       "state": "partial",
-      "line": "Verified 45%, decoded 73%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up has no writer on the chain-state route (the phase word is an `Option<CatchUp>` and every caller passes None, SYNC 11.2); per-ask retry; votes/grants fetch; LOG1 data check"
+      "line": "Verified 55%, decoded 80%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up writer found (SYNC 12: `ChainRun::info` rewrites stalled to catching_up while the refetch slot is Some; `ChainDays.catching_up = (state == 1)`; refetch ends at the release checkpoint); grants fetch Cfg read (SYNC 15), check_answer b"
     },
     {
       "name": "Duties: proposing, voting, block building, timing",
