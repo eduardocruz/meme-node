@@ -508,6 +508,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
+    tdh_clean(ov, day, applied, false);
     registry(ov, cx, day, day_roll);
     numbering(ov, cx);
     zero_units(ov, tdh);
@@ -559,6 +560,22 @@ fn tdh_items(b: &crate::body::Body, prior: &Rec, cx: &Ctx) -> Vec<(Vec<u8>, Opti
         k0a.extend(&kab);
         let (mut n22, mut n0a) = (cnt(&get!(&k22)), cnt(&get!(&k0a)));
         let (o22, o0a) = (n22, n0a);
+        if get!(&k0a).is_none() {
+            // first appearance of the round: (a, b) is appended to the clean-up list 0d0c (u32 n | n x (u32 a, u32 b))
+            let k0c = vec![0x0d, 0x0c];
+            let lst = get!(&k0c);
+            let (n, pairs) = match &lst {
+                Some(l) => (be32(&l[4..8]), l[8..].to_vec()),
+                None => (0, vec![]),
+            };
+            if !pairs.chunks(8).any(|c| c == &kab[..]) {
+                let mut v = vec![0x0d, 0x0c, 0, 1];
+                v.extend((n + 1).to_be_bytes());
+                v.extend(&pairs);
+                v.extend(&kab);
+                ov.insert(k0c, Some(v));
+            }
+        }
         for (i, key) in sorted.iter().enumerate() {
             if i / 8 >= bitmap.len() || bitmap[i / 8] >> (i % 8) & 1 == 0 {
                 continue;
