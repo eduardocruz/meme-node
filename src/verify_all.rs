@@ -80,7 +80,7 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("S5", "TDH attest BLS over the bitmap keys", "", ""),
     ("C1", "RANDAO mix fold vs stored mixes", "", ""),
     ("C2", "Committees: seed, shuffle, cut, seat order", "", ""),
-    ("C3", "Roster root of each day equals vote x", "python-only", "tools/roster_replay.py, roster_x.py; no Rust roster-root recompute"),
+    ("C3", "Roster root of each day equals vote x", "", ""),
     ("C4", "Roster derived by rule (22:00 fix, 0c17)", "", ""),
     ("C5", "Primary proposer draw (primary or rank-1 backup)", "", ""),
     ("C6", "Backup proposer (rank 1), roster-slot mode", "", ""),
@@ -525,6 +525,56 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             Ok(ents) => fee_and_rules(want, &ents, corpus, rows),
         }
     }
+    if want(&["C3"]) {
+        let r = (|| -> Result<(u64, u64, String)> {
+            let live = crate::state::load_records(&std::fs::read_to_string(state.join("state-live.txt"))?)?;
+            let stored: BTreeMap<u64, B32> = live.iter().filter(|(k, v)| k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.len() >= 36).map(|(k, v)| (be(&k[2..6]) as u64, v[4..36].try_into().unwrap())).collect();
+            // vote field x of every vote, by the UTC day of the vote's slot
+            let (mut ok, mut tot) = (0u64, 0u64);
+            let mut votes_by_day: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+            for b in corpus.iter().filter(|b| b.parsed.is_some()) {
+                for (sid, items) in &b.parsed.as_ref().unwrap().sections {
+                    if *sid != 3 {
+                        continue;
+                    }
+                    for it in items {
+                        let Ok(v) = crate::votes::parse_vote(it) else { continue };
+                        let d = 20770 + (v.slot + 1440) / 2880;
+                        if let Some(root) = stored.get(&d) {
+                            let e = votes_by_day.entry(d).or_default();
+                            e.0 += (v.x == *root) as u64;
+                            e.1 += 1;
+                        }
+                    }
+                }
+            }
+            for (a, n) in votes_by_day.values() {
+                ok += a;
+                tot += n;
+            }
+            // recompute the root from the entries of day 20784 (roster-current-20784.json): leaf, MerkleSum tree, W, X, F
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("roster-current-20784.json"))?)?;
+            let mut es: Vec<crate::roster_derive::Entry> = Vec::new();
+            for kj in rj["keys"].as_array().ok_or_else(|| anyhow!("no keys"))? {
+                let mut acct = [0u8; 32];
+                acct[12..].copy_from_slice(&unhex(kj["account"].as_str().unwrap_or(""))?);
+                es.push(crate::roster_derive::Entry { key_id: unhex32(kj["key_id"].as_str().unwrap_or(""))?, account: acct, weight: kj["weight"].as_str().unwrap_or("0").parse()?, first: kj["first"].as_bool().unwrap_or(false), active: kj["active"].as_bool().unwrap_or(false) });
+            }
+            es.sort_by_key(|e| e.key_id);
+            let (rec, root, counts) = crate::roster_derive::roster_record(20784, &es);
+            let mut kk = vec![0x0c, 0x17];
+            kk.extend(20784u32.to_be_bytes());
+            let st = live.get(&kk);
+            let rec_ok = st.is_some_and(|v| v.len() >= rec.len() - 1 && v[4..rec.len() - 1] == rec[4..rec.len() - 1]);
+            tot += 2;
+            ok += (st.is_some_and(|v| v[4..36] == root)) as u64 + rec_ok as u64;
+            Ok((ok, tot, format!("vote x == stored 0c17 rosterRoot for {} days ({} votes: {}); day 20784 root recomputed from its {} entries (n, accounts, W, X, F = {:?}) equals the stored 0c17 record: {rec_ok}; the other days (VERIFIER C3: 16 days) need the python genesis replay and stay python-only", votes_by_day.len(), votes_by_day.values().map(|x| x.1).sum::<u64>(), votes_by_day.iter().map(|(d, x)| format!("{d}:{}/{}", x.0, x.1)).collect::<Vec<_>>().join(" "), es.len(), counts)))
+        })();
+        match r {
+            Ok((p, n, note)) => rows.push(mk("C3", p, n, Some("the roster entries of days other than 20784 come from the python genesis replay (roster_replay.py, VERIFIER C3 16/16 days), not in Rust"), note)),
+            Err(e) => rows.push(err_row("C3", &e)),
+        }
+    }
     if want(&["B6"]) {
         let (mut ok, mut tot, mut txb, mut txs) = (0u64, 0u64, 0u64, 0u64);
         for b in &with_body {
@@ -677,7 +727,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     let chunks = body_chunks(&data);
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
-    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "T5", "T6"]);
+    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6"]);
     let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
     let mut corpus: Vec<Blk> = Vec::new();
     if need_concat {
@@ -689,7 +739,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 corpus = c;
             }
             Err(e) => {
-                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
