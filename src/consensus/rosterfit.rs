@@ -507,7 +507,7 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
             for (e, (a, b)) in by_epoch { eprintln!("day {d} epoch {e}: ok {a} fail {b}"); }
         }
     }
-    let res = check_all(&o, &votes, &f.rosters, threads);
+    let res = if std::env::var("FIT_SKIP_BLS").is_ok() { BTreeMap::new() } else { check_all(&o, &votes, &f.rosters, threads) };
     let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": f.rosters.get(d).map(|x| x.len())})).collect();
     let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
     let prop = {
@@ -862,6 +862,13 @@ pub struct PropDay {
     pub roster_slot_primary: u64,
     pub roster_slot_backup: u64,
     pub no_window_data: u64,
+    /// `proposer_valid` verdicts over every scored block (primary, backup, NOT_PROPOSER).
+    pub valid_primary: u64,
+    pub valid_backup: u64,
+    pub rejected: u64,
+    /// The same check with the wrong mix (epoch E-1): how many blocks it would still accept (chance level).
+    pub wrong_mix_tests: u64,
+    pub wrong_mix_accepted: u64,
     pub mode: &'static str,
 }
 
@@ -899,12 +906,24 @@ pub fn epoch_voters(em: &EpochMixes, votes: &[VoteRec], rosters: &BTreeMap<u64, 
     voters
 }
 
-pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
-    let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
-    let rs_base = {
-        let h = k(&[&t("6529.ChainRosterSlot.v1"), &NETWORK_ID]);
-        be(&h[..8]) as u64
+/// Account word of the two genesis keys the registry no longer knows ("gone" keys, PROPOSER 14.6). The chain's real
+/// word is unknown; the roster-slot order (account, key id) pins it to an interval [verified: day 20775 rule 3, 70 of 70
+/// roster-slot primaries with these two placed, 49 of 70 before]: fbc308d3 sorts between accounts 0x53be.. and 0x53cd..,
+/// b7e26f26 between 0xa530.. and 0xa5dc... A mid-interval address stands in for it.
+pub fn gone_account(k: &B32) -> Option<B32> {
+    let addr: [u8; 2] = match &k[..4] {
+        [0xfb, 0xc3, 0x08, 0xd3] => [0x53, 0xc5],
+        [0xb7, 0xe2, 0x6f, 0x26] => [0xa5, 0x80],
+        _ => return None,
     };
+    let mut a = [0u8; 32];
+    a[12..14].copy_from_slice(&addr);
+    Some(a)
+}
+
+pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
+    use super::proposer::{is_roster_slot, makers, proposer_valid, window_on, MakersIn};
+    let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
     for h in chain.iter().filter(|h| h.height >= 1) {
         let d = day_of_slot(h.slot);
         if only_day.is_some_and(|x| x != d) {
@@ -915,11 +934,11 @@ pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &B
         let w = weights.get(&d);
         let mut sorted = ids.clone();
         sorted.sort();
-        let windowed = h.rule >= 3;
-        let rs_slot = windowed && h.slot % 8 == 1 && e % 4 == 0;
+        let windowed = window_on(h.rule);
         let day = out.entry(d).or_default();
         day.mode = if windowed { "voter window E-7..E-4 (rule 3+)" } else { "full roster (rules 1-2)" };
-        let pool: Option<BTreeSet<B32>> = if windowed {
+        let rs_slot = is_roster_slot(h.rule, h.slot);
+        let pool: Option<BTreeSet<B32>> = if windowed && super::proposer::window_applies(e) {
             if e < 7 || !(e - 7..=e - 4).all(|x| voters.contains_key(&x)) {
                 day.no_window_data += 1;
                 continue;
@@ -929,60 +948,49 @@ pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &B
             None
         };
         let wt = |k: &B32| w.and_then(|m| m.get(k)).cloned().unwrap_or(1);
-        let cands: Vec<(B32, u64)> = sorted.iter().filter(|k| pool.as_ref().is_none_or(|p| p.contains(*k))).map(|k| (*k, wt(k))).collect();
-        let total: u64 = cands.iter().map(|c| c.1).sum();
-        if total == 0 {
-            continue;
-        }
-        let mix = em.draw_mix(e);
-        let primary = if rs_slot {
-            let mut seats: Vec<(B32, B32, u64)> = sorted
-                .iter()
-                .map(|k| {
-                    let mut acct = [0u8; 32];
-                    if let Some(a) = owners.get(&d).and_then(|m| m.get(k)) {
-                        acct[12..].copy_from_slice(a);
-                    } else {
-                        acct = *k;
-                    }
-                    (acct, *k, wt(k))
-                })
-                .collect();
-            seats.sort();
-            let tot: u64 = seats.iter().map(|x| x.2).sum();
-            let point = rs_base.wrapping_add((e >> 2).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let r = ((point as u128 * tot as u128) >> 64) as u64;
-            walk(&seats.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), r)
-        } else {
-            walk(&cands, super::proposer::hash_mod(&super::proposer::proposer_hash(&NETWORK_ID, h.slot, &mix), total))
+        let acct = |k: &B32| {
+            let mut a = [0u8; 32];
+            match owners.get(&d).and_then(|m| m.get(k)) {
+                Some(x) => {
+                    a[12..].copy_from_slice(x);
+                    a
+                }
+                None => gone_account(k).unwrap_or(*k),
+            }
         };
-        let hit = primary == Some(h.proposer);
+        let mix = em.draw_mix(e);
+        let mk = makers(&MakersIn { rule: h.rule, slot: h.slot, roster: &sorted, weight: &wt, account: &acct, pool: pool.as_ref(), mix });
+        let verdict = proposer_valid(&mk, &h.proposer);
+        let hit = mk.primary == Some(h.proposer);
+        let backup_hit = verdict == Ok(true);
+        match verdict {
+            Ok(false) => day.valid_primary += 1,
+            Ok(true) => day.valid_backup += 1,
+            Err(_) => day.rejected += 1,
+        }
+        // Power of the check: the same block judged with a wrong mix input (epoch E-1 instead of E-2) must mostly fail.
+        if e >= 2 {
+            let wrong = makers(&MakersIn { rule: h.rule, slot: h.slot, roster: &sorted, weight: &wt, account: &acct, pool: pool.as_ref(), mix: em.draw_mix(e - 1) });
+            day.wrong_mix_tests += 1;
+            day.wrong_mix_accepted += proposer_valid(&wrong, &h.proposer).is_ok() as u64;
+        }
         if let Ok(dd) = std::env::var("FIT_PROP_DEBUG") {
             if dd.parse::<u64>().ok() == Some(d) {
-                eprintln!("PROP {} {} {}", e, rs_slot as u8, hit as u8);
+                eprintln!("PROP {} {} {} slot {} {} {} {}", e, rs_slot as u8, hit as u8, h.slot, hex0x(&h.proposer), backup_hit as u8, verdict.is_err() as u8);
             }
         }
-        let backup_hit = || {
-            let rest: Vec<(B32, u64)> = cands.iter().filter(|c| Some(c.0) != primary).cloned().collect();
-            let tot: u64 = rest.iter().map(|c| c.1).sum();
-            if tot == 0 {
-                return false;
-            }
-            let hb = k(&[&t("6529.ChainBackupProposer.v1"), &NETWORK_ID, &u(h.slot), &mix]);
-            walk(&rest, super::proposer::hash_mod(&hb, tot)) == Some(h.proposer)
-        };
         if rs_slot {
             day.roster_slot_slots += 1;
             if hit {
                 day.roster_slot_primary += 1;
-            } else if backup_hit() {
+            } else if backup_hit {
                 day.roster_slot_backup += 1;
             }
         } else {
             day.blocks += 1;
             if hit {
                 day.primary_match += 1;
-            } else if windowed && backup_hit() {
+            } else if backup_hit {
                 day.backup_match += 1;
             }
         }
@@ -1104,3 +1112,5 @@ pub fn key_weights(day: u64, roster: &[B32], reg: &BTreeMap<B32, Reg>, grants: &
 
 /// 0c17 total weight W per day (state records, ROSTER-RULES.md section 4).
 pub const ORACLE_W: [(u64, u64); 6] = [(20779, 588_545_534), (20780, 601_049_933), (20781, 627_058_361), (20782, 631_006_544), (20783, 640_924_384), (20784, 641_952_491)];
+
+

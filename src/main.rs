@@ -117,6 +117,14 @@ enum Mode {
         #[arg(long)]
         no_search: bool,
     },
+    /// Votes::apply structural rules (window, repeats, checkpoints, committee layout) over every vote of a body export.
+    VotesApply {
+        /// Body export, JSON lines (the concatenated `bodies-all` chunks).
+        #[arg(long)]
+        bodies: PathBuf,
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// BLS-verify the proposal signature and RANDAO reveal of every block in the body exports.
     BlsSweep {
         #[arg(long, num_args = 1..)]
@@ -250,6 +258,15 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::settle::check(&dir)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
             Ok(ExitCode::SUCCESS)
+        }
+        Mode::VotesApply { bodies, report } => {
+            let r = meme_node::votes_check::run(&bodies)?;
+            let txt = serde_json::to_string_pretty(&r)?;
+            println!("{txt}");
+            if let Some(p) = report {
+                std::fs::write(p, txt)?;
+            }
+            Ok(if r["blocks_violating"] == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::BlsSweep { bodies, keys, rosters, threads, report } => {
             let r = meme_node::bls_sweep::run(&bodies, &keys, rosters.as_deref(), threads)?;
