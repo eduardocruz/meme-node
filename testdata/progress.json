@@ -114,7 +114,7 @@
       "decoded": 78,
       "pct": 49,
       "state": "open",
-      "line": "Verified 5%, decoded 78%. Open: only 0x901 on chain; 0xc01-0xc03 no schema; `Policy::check` per-code detail closed (single call site, detail always 0, OPS-HANDLERS-2xx-3xx 11.7)"
+      "line": "Verified 5%, decoded 78%. Open: only 0x901 on chain; 0xc01-0xc03 no schema; 0x301 `Op::check` closed 2026-11-28 (`check_grant`, 48 vectors); `Policy::check` per-code detail closed (single call site, detail always 0, OPS-HANDLERS-2xx-3xx 11.7)"
     },
     {
       "name": "Op handlers except transfer (0x1xx, 0x2xx-0x3xx, 0x701, 0x9xx)",
@@ -146,38 +146,38 @@
     {
       "name": "TDH v1.4 algorithm and commitments",
       "weight": 9,
-      "verified": 80,
-      "decoded": 90,
-      "pct": 86,
-      "state": "partial",
-      "line": "Verified 80%, decoded 90%. Open: cutoff timestamp t_N-1 vs ts(B); per-collection constants inline; Manifold contract mismatch"
+      "verified": 96,
+      "decoded": 99,
+      "pct": 98,
+      "state": "verified",
+      "line": "Verified 96%, decoded 99%. Open: cutoff T on a missed-slot day closed [BIN] 2026-11-28 (`T = ts(B)`, ETH-INGEST.md 13.1); per-collection constants inline; Manifold contract mismatch resolved (0x26bb..02be)"
     },
     {
       "name": "Ethereum ingestion, history_root, floors",
       "weight": 5,
-      "verified": 20,
-      "decoded": 55,
-      "pct": 41,
-      "state": "open",
-      "line": "Verified 20%, decoded 55%. Open: history_root never reproduced (no logs in repo); round-2 floors; peer-agreed bundle check"
+      "verified": 85,
+      "decoded": 96,
+      "pct": 92,
+      "state": "partial",
+      "line": "Verified 85%, decoded 96%. Open: history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; open: weak-subjectivity epoch limit, floors second round (storage proof), roles of 3 ScanConfig numbers"
     },
     {
       "name": "Daily item, attestation, chain-tdh-lists",
       "weight": 5,
-      "verified": 40,
-      "decoded": 55,
-      "pct": 49,
-      "state": "partial",
-      "line": "Verified 40%, decoded 55%. Open: lists entry layouts [UNKNOWN]; X1-X3, n, m of apply item; c = day_root"
+      "verified": 90,
+      "decoded": 94,
+      "pct": 92,
+      "state": "verified",
+      "line": "Verified 90%, decoded 94%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN]; open: lists entry parse (`try_fold` 0x103099fb0) and peer order not read, no captured tdh-lists body"
     },
     {
       "name": "Networking: transports, gossip, message ids, admission handshake",
       "weight": 5,
       "verified": 15,
-      "decoded": 52,
-      "pct": 37,
+      "decoded": 55,
+      "pct": 39,
       "state": "open",
-      "line": "Verified 15%, decoded 52%. Open: chain payload layouts of 7 topics; ChainTag; scoring numbers; chain-keep/home-block; HostConfig failure threshold value (Host+0x6600) and field names (address-book sizes read: new 22x8+16, tried 16x4, NETWORK 14.2)"
+      "line": "Verified 15%, decoded 55%. Open: Closed 2026-11-28 (fifth pass): chain-tx gossip verdict map (per list, `ShellPort::lists` 0x102b526ba: Accept 8, Ignore 9, Reject only for framing errors and bad peer-auth; no tx code Rejects), objects sub-kind names (`ObjectKind`) and the `CycleMem` typed layout, chain-keep wire bytes (request 1 keep / 2 unkeep, answer 1/2/3 = kept/full/refused, code 4 no answer),"
     },
     {
       "name": "Sync, snapshot, seg/index files, 6529LOG1",
@@ -192,10 +192,10 @@
       "name": "Duties: proposing, voting, block building, timing",
       "weight": 5,
       "verified": 5,
-      "decoded": 35,
-      "pct": 23,
+      "decoded": 38,
+      "pct": 25,
       "state": "open",
-      "line": "Verified 5%, decoded 35%. Open: block assembly policy; voter step function; slot offsets; mempool rules"
+      "line": "Verified 5%, decoded 38%. Open: block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = snapshot+0x1a0 still open); mempool select order/caps and backup rank (no rank 2) now [BIN] in DUTIES 2.8/2.7; slot offsets"
     }
   ]
 }
