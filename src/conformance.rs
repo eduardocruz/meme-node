@@ -7,7 +7,7 @@
 use crate::consensus::{committees, proposer, randao, Seat};
 use crate::follower::{blocks, frame, ids, status};
 use crate::hash::*;
-use crate::{body, header, opschema, predict_settle, settle, state, tx, verify_all};
+use crate::{body, header, opcheck, opschema, predict_settle, release, scan, settle, settle_price, state, tx, verify_all, votes};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -120,6 +120,10 @@ fn compare(got: &Value, expected: &Value) -> std::result::Result<(), String> {
             if x == &Value::Bool(true) && g.get("error") != Some(&Value::Bool(true)) {
                 return Err(format!("expected an error, got {got}"));
             }
+            // an error message in the vector must be reproduced exactly
+            if x.is_string() && g.get("error") != Some(x) {
+                return Err(format!("error: got {} expected {x}", g.get("error").map_or("<none>".to_string(), |v| v.to_string())));
+            }
             continue;
         }
         if g.get(k) != Some(x) {
@@ -186,10 +190,18 @@ fn k_op(i: &Value) -> Result<Value> {
     let d = opschema::decode_tx(&raw)?;
     let p = tx::parse_tx(&raw)?;
     let s = p.signatures.first().ok_or_else(|| anyhow!("no signature"))?;
+    // Rules subset of the spec's op vectors (tools/op_vectors.py VR): the native asset and the grantable ops
+    let native: B32 = hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e")?.try_into().map_err(|_| anyhow!("asset"))?;
+    let rules = opcheck::Rules { asset_id: native, grant_ops: vec![0x102, 0x103, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905], ..Default::default() };
+    let max_extra = if p.op_type == 0x10d || p.op_type == 0x10e { 1 } else { 0 };
+    let sig_list = opcheck::check_signature_list(&p.env, p.op_type, &p.signatures, max_extra).map(|(l, w)| if l == "empty" { w.to_string() } else { format!("('{l}', {w})") });
+    let op_check = opcheck::check_op(&p.env, p.op_type, &d.body, &rules).map(|(c, dt)| json!([format!("0x{c:x}"), format!("0x{dt:x}")]));
     Ok(obj(vec![
         ("tx_id", hex_str(&d.tx_id)),
         ("sender", Value::String(tx::recover_signer(&s.sig, &d.tx_id)?.trim_start_matches("0x").to_string())),
         ("bytes", json!(raw.len())),
+        ("sig_list", json!(sig_list)),
+        ("op_check", op_check.unwrap_or(Value::Null)),
     ]))
 }
 
@@ -382,6 +394,86 @@ fn k_block_msg(i: &Value) -> Result<Value> {
         ("payload_len", json!(p.len())),
     ]))
 }
+fn k_votes_page(i: &Value) -> Result<Value> {
+    let mut gs = vec![];
+    for g in field(i, "groups")?.as_array().ok_or_else(|| anyhow!("groups"))? {
+        gs.push((g[0].as_str().ok_or_else(|| anyhow!("group key"))?.to_string(), g[1].as_u64().ok_or_else(|| anyhow!("count"))?, g[2].as_u64().ok_or_else(|| anyhow!("len"))?));
+    }
+    let (taken, next) = votes::votes_page(&gs);
+    Ok(obj(vec![("taken", json!(taken)), ("more", json!(next.is_some())), ("next_after", json!(next))]))
+}
+fn k_price_slot(i: &Value) -> Result<Value> {
+    let v = settle_price::price_slot(st(i, "table")? == "B", u64f(i, "offset")?).ok_or_else(|| anyhow!("no price slot at that offset"))?;
+    Ok(obj(vec![("value", json!(v))]))
+}
+fn k_pay_out_entry(i: &Value) -> Result<Value> {
+    let v = settle_price::pay_out_entry(st(i, "table")? == "B", u64f(i, "mode")?).ok_or_else(|| anyhow!("bad delivery mode"))?;
+    Ok(obj(vec![("work", json!(v))]))
+}
+fn k_bindings_call(i: &Value) -> Result<Value> {
+    let rec = scan::BindingScan::decode(&hx(i, "record")?).ok_or_else(|| anyhow!("not a 010d record"))?;
+    let mut pairs = vec![];
+    for p in field(i, "day_pairs")?.as_array().ok_or_else(|| anyhow!("day_pairs"))? {
+        let r: B32 = hex::decode(p[0].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("root len"))?;
+        pairs.push((r, p[1].as_u64().ok_or_else(|| anyhow!("count"))? as u32));
+    }
+    let pairs: [(B32, u32); 4] = pairs.try_into().map_err(|_| anyhow!("want 4 day pairs"))?;
+    let numbers_next = i.get("numbers_next").map_or(Ok(1), |x| num_of(x).map(|v| v as u64))?;
+    let (ns, _spent, items) = scan::bs_call(rec, u64f(i, "applied")? as u32, u64f(i, "budget")?, |_| pairs, |_, _| 1, numbers_next);
+    Ok(obj(vec![("record", hex_str(&ns.encode())), ("items", json!(items))]))
+}
+fn k_scan_pace(i: &Value) -> Result<Value> {
+    let wallets = i.get("wallets").map_or(Ok(1), |x| num_of(x).map(|v| v as u64))?;
+    Ok(obj(vec![("n", json!(scan::scan_n(u64f(i, "remaining")?, u64f(i, "budget")?, wallets)))]))
+}
+
+fn k_release(kind: &str, i: &Value) -> Result<Value> {
+    use std::cmp::Ordering;
+    let sv = |k: &str| st(i, k).map(str::to_string);
+    let s_opt = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let flag = |k: &str| field(i, k)?.as_bool().ok_or_else(|| anyhow!("{k} is not a bool"));
+    Ok(match kind {
+        "release.digest" => obj(vec![("digest", hex_str(&release::digest(&hx(i, "feed_hex")?)))]),
+        "release.envelope" => match release::envelope_decode(&hx(i, "envelope_hex")?) {
+            Ok((f, s)) => obj(vec![("feed_hex", hex_str(f)), ("sig_hex", hex_str(s))]),
+            Err(e) => obj(vec![("error", json!(e))]),
+        },
+        "release.verify" => {
+            let trusted: Result<Vec<Vec<u8>>> = field(i, "trusted_pk")?.as_array().ok_or_else(|| anyhow!("trusted_pk"))?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?)).collect();
+            obj(vec![("result", json!(release::verify(&hx(i, "feed_hex")?, &hx(i, "sig_hex")?, &trusted?)))])
+        }
+        "release.address" => obj(vec![("address", json!(format!("0x{}", hex::encode(release::address_of_sec1(&hx(i, "pk")?)))))]),
+        "release.chain_floor" => obj(vec![("floor", json!(release::chain_floor(u64f(i, "day")?)))]),
+        "release.version_cmp" => match (release::parse_version(&sv("a")?), release::parse_version(&sv("b")?)) {
+            (Some(a), Some(b)) => obj(vec![("order", json!(match release::vcmp(&a, &b) { Ordering::Less => -1, Ordering::Equal => 0, Ordering::Greater => 1 }))]),
+            _ => obj(vec![("error", json!(true))]),
+        },
+        "release.channel" => obj(vec![("channel", json!(release::channel_of(&sv("version")?)))]),
+        "release.may_install" => obj(vec![("ok", json!(release::may_install(field(i, "feed")?, &sv("candidate")?)))]),
+        "release.may_go_back" => obj(vec![("ok", json!(release::may_go_back(field(i, "feed")?, &sv("target")?, &sv("current")?, u64f(i, "day")?, flag("floor_on")?)))]),
+        "release.assess" => release::assess(field(i, "feed")?, &sv("running")?, s_opt(i, "software_id").as_deref()),
+        "release.go_back_blocked" => obj(vec![("text", json!(release::go_back_blocked(u64f(i, "kind")?, &sv("target")?, &sv("current")?, flag("auto_on")?)))]),
+        "release.version_number" => obj(vec![("value", json!(release::version_number(&sv("s")?).map(|(a, b, c)| [a, b, c])))]),
+        "release.install_pick" => {
+            let files = field(i, "files")?.as_array().ok_or_else(|| anyhow!("files"))?;
+            obj(vec![("name", json!(release::install_pick(u64f(i, "kind")?, files).and_then(|f| s_opt(f, "name"))))])
+        }
+        "release.backup_duty" => obj(vec![("duty", json!(release::backup_duty(flag("list_present")?, u64f(i, "byte")?)))]),
+        "release.checkpoint_line" => match release::checkpoint_line(&sv("line")?) {
+            Ok(c) => obj(vec![
+                ("cycle", json!(c.cycle)),
+                ("cutoff_number", json!(c.cutoff_number)),
+                ("history_root", json!(c.history_root)),
+                ("history_count", json!(c.history_count)),
+                ("cycle_root", json!(c.cycle_root)),
+                ("roster_root", json!(c.roster_root)),
+            ]),
+            Err(_) => obj(vec![("error", json!(true))]),
+        },
+        other => bail!("unknown release kind {other}"),
+    })
+}
+
 fn k_tx_frame(i: &Value) -> Result<Value> {
     let txs: Result<Vec<Vec<u8>>> = field(i, "txs")?.as_array().ok_or_else(|| anyhow!("txs"))?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?)).collect();
     Ok(obj(vec![("payload", hex_str(&frame::encode_list(&txs?)))]))
@@ -392,33 +484,25 @@ fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "op.exec_model" => "no Rust op-handler execution model (only wire decode, txId and type strings exist); the vectors are model text compared with spec/data/op-vectors.json",
         "net.peer_id" => "no PeerId derivation in the default build (libp2p is behind the `live` feature and not called by any library function)",
-        "net.votes_page" => "no Inbound::votes_answer paging function (the follower never serves votes)",
-        "settle.price_slot" => "settle.rs has the table-A prices as loose constants (P_BASE, P_ACCT, ...), no SettleRules price table A/B lookup by offset",
-        "settle.pay_out_entry" => "no pay_out entry-charge function with table A/B and delivery mode (only the P_PAY constant)",
-        "scan.bindings_call" => "010d binding scan exists only inside state prediction (predict_sys::bind_scan, one fixed step per block), not as bs_call(record, applied, budget, lists)",
-        "scan.pace" => "roster scan pace (scan_step accounts per block from budget) is an input of predict_sys::scan_pass, not computed",
         "replay.cmd" => "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)",
-        k if k.starts_with("release.") => "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
         _ => return None,
     })
 }
 
-const PARTIAL: &[(&str, &str)] = &[("tx.op", "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)")];
+const PARTIAL: &[(&str, &str)] = &[];
+#[allow(dead_code)]
+const OLD_PARTIAL: &[(&str, &str)] = &[("tx.op", "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)")];
 
 fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
     if let Some(why) = not_implemented(kind) {
         return Outcome::NotImpl(why.to_string());
     }
-    let mut partial = None;
+    let partial: Option<String> = None;
     let got = match kind {
         "block.roots" => k_block_roots(i),
         "block.results_root" => k_results_root(i),
         "tx.transfer" => k_transfer(i),
         "tx.op" => {
-            if e.get("op_check").is_some_and(|x| !x.is_null()) || e.get("sig_list").is_some_and(|x| !x.is_null()) {
-                return Outcome::NotImpl("op validity check / signature-list admission (`op_check`, `sig_list`) has no Rust implementation".into());
-            }
-            partial = Some("sig_list and op_check (null in the vector) not checked".to_string());
             k_op(i)
         }
         "tx.eip712_type" => k_eip712(i),
@@ -445,6 +529,12 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "net.status" => k_status(i),
         "net.block_msg" => k_block_msg(i),
         "net.tx_frame" => k_tx_frame(i),
+        "net.votes_page" => k_votes_page(i),
+        "settle.price_slot" => k_price_slot(i),
+        "settle.pay_out_entry" => k_pay_out_entry(i),
+        "scan.bindings_call" => k_bindings_call(i),
+        "scan.pace" => k_scan_pace(i),
+        k if k.starts_with("release.") => k_release(k, i),
         other => return Outcome::NotImpl(format!("unknown kind {other}")),
     };
     let got = match got {
