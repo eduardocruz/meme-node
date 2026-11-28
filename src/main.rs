@@ -117,6 +117,19 @@ enum Mode {
         #[arg(long)]
         no_search: bool,
     },
+    /// BLS-verify the proposal signature and RANDAO reveal of every block in the body exports.
+    BlsSweep {
+        #[arg(long, num_args = 1..)]
+        bodies: Vec<PathBuf>,
+        #[arg(long, num_args = 1.., default_values = ["testdata/validator-pubkeys.txt"])]
+        keys: Vec<PathBuf>,
+        #[arg(long)]
+        rosters: Option<PathBuf>,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// Recompute the state_root of the exported block from the stored state (spec state-root-verify.md update 5).
     StateRoot {
         #[arg(long, default_value = "testdata/state-full")]
@@ -231,6 +244,12 @@ fn main() -> Result<ExitCode> {
         Mode::SettleCheck { dir } => {
             let r = meme_node::settle::check(&dir)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::BlsSweep { bodies, keys, rosters, threads, report } => {
+            let r = meme_node::bls_sweep::run(&bodies, &keys, rosters.as_deref(), threads)?;
+            println!("blocks {} genesis-skipped {} sig_ok {} randao_ok {} no_key {} sig_fail {} randao_fail {}", r.blocks, r.skipped_genesis, r.sig_ok, r.randao_ok, r.no_key, r.sig_fail.len(), r.randao_fail.len());
+            if let Some(p) = report { std::fs::write(p, serde_json::to_string_pretty(&r)?)?; }
             Ok(ExitCode::SUCCESS)
         }
         Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
