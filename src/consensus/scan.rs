@@ -35,6 +35,20 @@ pub fn load_canonical(path: &Path) -> Result<BTreeMap<u64, (u64, B32)>> {
 /// The canonical chain is the ancestors of the tip (highest height, latest slot), followed by parent links; this needs
 /// no fork oracle. Returns the chain in height order and the number of off-chain rows.
 pub fn load_parents(path: &Path) -> Result<(Vec<Light>, usize)> {
+    let g = load_graph(path)?;
+    let dropped = g.by_root.len() - g.chain.len();
+    Ok((g.chain, dropped))
+}
+
+/// Every header of the parents file (forks included) by block root, plus the canonical chain (tip back to genesis).
+pub struct Graph {
+    pub by_root: std::collections::HashMap<B32, (Light, B32)>,
+    pub chain: Vec<Light>,
+    /// Block roots of `chain`, by height.
+    pub chain_roots: Vec<B32>,
+}
+
+pub fn load_graph(path: &Path) -> Result<Graph> {
     let txt = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let mut by_root: std::collections::HashMap<B32, (Light, B32)> = std::collections::HashMap::new();
     for l in txt.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
@@ -49,19 +63,21 @@ pub fn load_parents(path: &Path) -> Result<(Vec<Light>, usize)> {
     }
     let tip = by_root.iter().max_by_key(|(_, (r, _))| (r.height, r.slot)).map(|(k, _)| *k).ok_or_else(|| anyhow::anyhow!("empty scan"))?;
     let mut chain = Vec::new();
+    let mut roots = Vec::new();
     let mut k = tip;
     while let Some((row, parent)) = by_root.get(&k) {
         chain.push(row.clone());
+        roots.push(k);
         k = *parent;
     }
     chain.reverse();
+    roots.reverse();
     for (i, r) in chain.iter().enumerate() {
         if r.height != i as u64 {
             bail!("canonical chain is not contiguous at index {i} (height {})", r.height);
         }
     }
-    let dropped = by_root.len() - chain.len();
-    Ok((chain, dropped))
+    Ok(Graph { by_root, chain, chain_roots: roots })
 }
 
 /// Pick the loader from the file's columns: the parents format has a 64-hex parent in column 5.
