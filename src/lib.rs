@@ -16,6 +16,8 @@ pub mod opschema;
 pub mod ops;
 pub mod header;
 pub mod report;
+pub mod predict_settle;
+pub mod predict_sys;
 pub mod roster_derive;
 pub mod settle;
 pub mod state;
