@@ -77,3 +77,63 @@ pub fn load_pubkeys(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     }
     Ok(m)
 }
+
+/// Blocks read straight from `.seg` files under a chain folder (read-only scan; same recognition rule as the spec's
+/// `dump_bodies.py`: network id preceded by `41010001`, plausible rule, a body length that fits). Fork siblings are all
+/// returned, deduplicated by block root; the optional range limits heights.
+pub struct SegDir {
+    pub dir: std::path::PathBuf,
+    pub range: Option<(u64, u64)>,
+}
+
+fn collect_segs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let p = e?.path();
+        if p.is_dir() {
+            collect_segs(&p, out)?;
+        } else if p.extension().is_some_and(|x| x == "seg") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+impl BlockSource for SegDir {
+    fn blocks(&self) -> Result<Vec<RawBlock>> {
+        let mut files = Vec::new();
+        collect_segs(&self.dir, &mut files)?;
+        files.sort();
+        let net = NETWORK_ID;
+        let u = |b: &[u8]| be(b) as u64;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for f in files {
+            let d = std::fs::read(&f).with_context(|| format!("reading {}", f.display()))?;
+            let mut i = 4;
+            while i + 318 <= d.len() {
+                let Some(off) = d[i..].iter().position(|b| *b == net[0]) else { break };
+                i += off;
+                if i + 318 > d.len() { break }
+                if d[i..i + 32] == net && d[i - 4..i] == [0x41, 0x01, 0x00, 0x01] {
+                    let (rule, slot, h) = (u(&d[i + 32..i + 36]) as u32, u(&d[i + 36..i + 44]), u(&d[i + 44..i + 52]));
+                    let in_range = self.range.is_none_or(|(a, b)| a <= h && h <= b);
+                    if (1..=50).contains(&rule) && in_range {
+                        let (n, bl) = (u(&d[i + 314..i + 318]) as usize, u(&d[i + 308..i + 312]) as usize);
+                        let end = i + 318 + 25 * n + 96;
+                        if end + 2 + bl <= d.len() {
+                            let header = d[i..end].to_vec();
+                            if let Ok(hdr) = crate::header::parse_header(&header) {
+                                if seen.insert(crate::header::block_root(&hdr)) {
+                                    out.push(RawBlock { height: h, slot, rule, header, body: d[end + 2..end + 2 + bl].to_vec() });
+                                }
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+        out.sort_by_key(|b| (b.height, b.slot));
+        Ok(out)
+    }
+}
