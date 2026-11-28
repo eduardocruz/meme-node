@@ -8,6 +8,7 @@ pub mod beside;
 pub mod bls;
 pub mod bls_sweep;
 pub mod body;
+pub mod conformance;
 pub mod consensus;
 pub mod dashboard;
 pub mod data;

@@ -1,0 +1,37 @@
+{
+ "area": "body-rules",
+ "doc": "STATE-TRANSITION.md 2, DUTIES.md 2.6",
+ "regenerate": "hand-written (static replay vectors)",
+ "source_tools": [
+  "tools/section4_apply_check.py"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data"
+ },
+ "vectors": [
+  {
+   "name": "check_body 0x15: no archived block has section 4 together with a kind-1 TdhDailyApply (rule >= 5); 5 blocks have section 4 with kind-2 attests only",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/section4_apply_check.py"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "PASS",
+     "kind1 blocks                             16",
+     "26531(kind1=0,kind2=1)"
+    ],
+    "stdout_absent": [
+     "FAIL"
+    ],
+    "rc": 0
+   }
+  }
+ ],
+ "count": 1
+}

@@ -1,0 +1,156 @@
+{
+ "area": "state-root",
+ "doc": "STATE-TRANSITION.md, state-root-verify.md, BESIDE.md",
+ "regenerate": "python3 conformance/gen_vectors.py",
+ "source_tools": [
+  "tools/state_tree.py",
+  "tools/state_root_37846.py",
+  "tools/state_root_verify.py"
+ ],
+ "evidence_legend": {
+  "data": "expected value read from archived chain data / node API / captured packets, independent of the reference code",
+  "golden": "expected value is the reference code output, pinned; the code path is verified by the replay named in `doc`",
+  "model": "expected value is spec-derived [BIN]; never observed on chain"
+ },
+ "count": 7,
+ "vectors": [
+  {
+   "name": "state tree roots over data/state-full/state-live.txt (height 37846 store)",
+   "kind": "state.tree_roots",
+   "evidence": "golden",
+   "input": {
+    "records_file": "data/state-full/state-live.txt"
+   },
+   "expected": {
+    "app_root": "0376766ea577734a71481b8d817d8340f4d1ac17573abc7ccc4b58246989d6ee",
+    "reg_root": "b49f2554ad7f3b5a4d6cb2f4dfdff3a544539b20b17866a6a67fddb71bb9645b",
+    "n_app": 4649,
+    "n_reg": 4431
+   }
+  },
+  {
+   "name": "state root of height 37846 (header f8) reproduced by tools/state_root_37846.py",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/state_root_37846.py",
+     "data/state-full"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "MATCH"
+    ],
+    "rc": 0
+   }
+  },
+  {
+   "name": "app tree with 0 synthetic records",
+   "kind": "state.tree_root",
+   "evidence": "golden",
+   "input": {
+    "tag": "6529.AppStateRoot.v1",
+    "records": {}
+   },
+   "expected": {
+    "root": "4dfb239d769132991e794e3589fcdb615206ae4f4f0be210b6233e15edd6b58c"
+   }
+  },
+  {
+   "name": "app tree with 1 synthetic records",
+   "kind": "state.tree_root",
+   "evidence": "golden",
+   "input": {
+    "tag": "6529.AppStateRoot.v1",
+    "records": {
+     "0901488cce0f538741dc3f7acac49fbc9705d9d0733e93c913b284e6aaeea31d": "09018e438fdabbf553865b2b1eec159b948236ea648cba55f33cc8f20dfd097373"
+    }
+   },
+   "expected": {
+    "root": "6f0af45bacdf77ec062eebd2fe6af083a0a03bc82c1c9794d87d2979ff301107"
+   }
+  },
+  {
+   "name": "app tree with 2 synthetic records",
+   "kind": "state.tree_root",
+   "evidence": "golden",
+   "input": {
+    "tag": "6529.AppStateRoot.v1",
+    "records": {
+     "0901ef9b7d3273e7f9cc4e071b517397c4e73c0c5f0a2c1865e4010741f31d26": "0901e816c1b948",
+     "0901f5e63415e58d140686c39a2a4a40844708924be0884b2bf1532650dfddcd": "0901c3553bd21770d4ea33e448bb8ac52e11cc406d72dbd7154ee932cbe6dbbb"
+    }
+   },
+   "expected": {
+    "root": "6d4e5cdce4c1c8c5c0c4ffc56b83d972ebfc1cad85c4b656526e2b5645edb6b3"
+   }
+  },
+  {
+   "name": "app tree with 5 synthetic records",
+   "kind": "state.tree_root",
+   "evidence": "golden",
+   "input": {
+    "tag": "6529.AppStateRoot.v1",
+    "records": {
+     "09015b444448aaf35829c3dd632bfdd9df76129a806fad889b6295ca1581142c": "0901414c16b74ebdd3b433044d66b5f882e8dedd41af9e66",
+     "09019d39534c4d919ae00292fe88c6cd37996f21d466b4364cdf55bca5356e1b": "090150c9d4bd9f2667f97e374559cbab75cac634ae39f8f4",
+     "09015b076817dd500ba2622ff6bd3ff2ac0e0fbeff81a32d75d16ca0c1b1f3e6": "09012c34e0d6db2ef60df4a3b65526cc41f8e1",
+     "090178ac3425bf948fc386fa4182a6c41d5ee761af3cd14a251ee1952ca88f65": "0901effebc93586e9d72ab70c8ee1c6b6a55c85cb57720",
+     "09019d37761f86126ca7d1983abd484b44482716c70d8c41e45d1c9b8184c801": "0901ea21"
+    }
+   },
+   "expected": {
+    "root": "8a12d4907c8e766c4cb91d47ec224693b2e8b2a2f281e3e202803a93058ce2ab"
+   }
+  },
+  {
+   "name": "app tree with 33 synthetic records",
+   "kind": "state.tree_root",
+   "evidence": "golden",
+   "input": {
+    "tag": "6529.AppStateRoot.v1",
+    "records": {
+     "090113fe41086991d4e38682d1bdb4492e9e4b25786c4c4b71c8bd6b3b2a403f": "0901b5b9d4400df0f52cf416e2bcd3d51a5a2a6e8974361e031b43823025db3d13c6a7fbd75b849b",
+     "090154734db9bbce1667f85c2bc2d7a60b5c04aef5f61a137912a6b791007ad3": "0901ecf04a115537d662a03af87347f04afb757e9e01",
+     "090181d6711ae496dc6b3d8b28fb6607b99b19703f2f2214e482d1637ba8003d": "090103936bf6b87911c2e96cf79f5dda3bfcb41597c4d81ab5",
+     "0901cf25e5a4603bb979cc041a1205490e45410220bc7d6a0404739166f45664": "090192e25307325f2675eb1cbdd8e8e7ba3d3c71b20593351736d380359cdfd36e402ff21e",
+     "0901eab19aab00a3ddba38eed3d23a50510169cbf997b9b7ef74123ca253f294": "0901e9ea8726d10924927643569d51783d6a2168033d32d2b0b5bd84a831",
+     "09011dabe30f79bf269a79905328c25fa41640dd5b8a0d6b4ce6cdc3e1580dca": "0901d13dd40ad45fc7b62b657d7e31301653909ef02ceed87a560233a85d910cb260",
+     "090152d5403cd79625718d20e49cb91d25306db6488327fd5b61b8ad3996ce05": "0901acf71bc28ef27997802650658bc7be970cc191261fd60015b758d92c3b266cfbdd5c01cd46fb",
+     "0901ada74bb84954cca4e496c268e303c35321c29f0f39e0452822ff0bc2c1b9": "09011ce4fbc871dc710f",
+     "09012bbdc75079ab78e0583e6de04c3b08bd078f1c04333e06351ef320178553": "0901df51517db968ed05d3262279ceb7588cf5640cd2bbdae37a549cb90f2d99539c",
+     "09012bd4dca1a12ee9e6b0122f041f561343188990ad908117769b7b6a2e559a": "0901d98af995d2af1519cbf6211625101a6a",
+     "09018c23dcab872141eef4ef354dfdad220f5d4b43cd5b0bb54b1691c2a00b83": "0901919731dbf56a310cbd5f",
+     "0901360dafe1870599627879523f368a8a14b102d66a7d6232a406c46afa4a54": "09014bce469f6413b3293b50afefe0dcfa2fb526b94614ca15ab12",
+     "09016faee6909877bd157b98db99bf56d9d56fd4188fe94010b68e2f7d11bc21": "090102c90d3d",
+     "090161ea0033afec9766dbb505dd53da9fb3154b529a56e922fee271d7b33dee": "0901f48b10ea1debbc4a3f86d246fe3366776247b0d88734cb102371f5bd02702a165d",
+     "090127f50640a6a419c4984131b3b34c3c1e03dbd4579953c2d48dc1f1bc6a5d": "09013b22a794c5dee66cea60f83a6578b6c054e545094763e6d5",
+     "0901a7351c5369cfa32126b796113d5c878704f56d0392ba2fa43d5ce5cbd80f": "0901cd734df2da5381d5dfbf8322b577e27378f20e5339b5ece9fee5",
+     "0901e1ac476675f6e84dd4e561a364835c892590671d912c09d48e1e82f58975": "0901e3cf8e2d18",
+     "09014600be8811b28932502dc35ea00a85d7496a4cb86d8013e693c0d083f69f": "0901f6864ffc35deb119c187061d6548cadfef61eb032561d2",
+     "09019a33c07c37ac27026fca5e29551712c9a03bd6c6a610fe789dcb5d8ccdb7": "0901947e6b0fd154270e0369f107c93f2c24fc9248",
+     "09011c69fec1c510242755e314ad1557efb2e6f27d83dd8988a6640504f17ab5": "09016e04e3d640fc26a520f8b7be2c5a74ac3f5c95016bbc8d97476a173025ff00bee44ae688",
+     "0901ced1442f7df377ab87ecc5f44ff6bdc21d2984ad17bf1cca099bea6e97b9": "0901044d0a07f4d7ce",
+     "090105206235dc317d9c43e9f2c59c04944567498e7340d6605205c7c2194e0b": "090169ce8e2913320ce4f081bef9d7707e751942adfa31",
+     "09012a4bab88ce55bb1bf8cc7e40bb1bcce91dfac87102616a315fd10609dad8": "0901c71cf5dd709acf6682ce91473896",
+     "09017d805b1aa84c784b00d829636ff2d451055427e2bebcb9766ef99ded1432": "0901c072dc8f3fa97903099b44fdee7f0c67c439637eaa2ee500b9e1eebaf02d",
+     "0901a6003ff692356d3d3ffcef525932d3ec8ea42d3c934373381ccb3a471e00": "09016ae50a59530adfbd4cbee2c8fd5235",
+     "0901eca89d109a0f5764f82b4718ca2370df318e2557ed7f40ce632d6114c5e5": "0901425e975c6935b51da9955a6210e87fb9f6f4afc24e504a1aa383e5ed2e70c8645b6b084501",
+     "0901ebfa58d5ea9a8c0ba6edaf7291ba4e2700e39e370c943af78e90d81d4ace": "09012629cb1a1dc4f82397ea81b4b7d82cd36281d7",
+     "090175bdab48ffed937452981fce551b0b513e993bf2ee6f6f8d3611e3d2d5b2": "0901b898b4a91c0d5bb938a0f230c7bd16c9d3c063263f14c93bf355d50487b2eb6094f8c6",
+     "090108bba2fa836bbd9f382103450f7e61c215c7da00fb642d7bb5398884a079": "0901e3c2ed91bff8ecdf846f4f392ecd96c8a15fd980f54026851719e02c3cf27e69201dd33bb1a2",
+     "090151ca42949e9b7fd27c61c9fcc94c328d9780417bb7f07342ccaa9ce06a15": "0901017f265a6826",
+     "0901315d27d580ef996ad8f562024110ee10427ee2d8d18612ae72d89b5b52b4": "0901e6c2eb4324efe96777b7dc8a40beb2",
+     "09013c3d3839e0d128fab11ae71e4dac8606a90d849b9fbf57b3079222a094fa": "090166a39d7e8efd5d9bfa1851b23a35737422870b7eb58b3bd9f46be511",
+     "09011fd74e47031c4e5b91dd8c2d547bb66f056f411814ee555de24aa7a5ae42": "09010ee6eb41894593b2e77f5b63a55fe3cc77f1de6e6a190233b4fa"
+    }
+   },
+   "expected": {
+    "root": "2d86b6062ca6dab897eac7bf227bdd2d861b56e819640607041fa3b0edc0cbf5"
+   }
+  }
+ ]
+}
