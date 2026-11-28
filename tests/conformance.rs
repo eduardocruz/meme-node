@@ -54,3 +54,24 @@ fn proposer_model_reproduces_rules_1_and_2() {
     let s = model::summarize(&model::predict(&chain, &anchor, &rosters));
     assert_eq!((s.matched, s.scored), (9541, 9541));
 }
+
+#[test]
+fn seg_scan_recovers_sample_blocks() {
+    use meme_node::data::{BlockSource, DumpFile, SegDir};
+    let blocks = DumpFile("testdata/blocks-dump.txt".into()).blocks().unwrap();
+    let dir = std::env::temp_dir().join(format!("meme-seg-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let mut f = vec![0u8; 4];
+    for b in &blocks {
+        f.extend([0x41, 0x01, 0x00, 0x01]);
+        f.extend(&b.header);
+        f.extend([0x41, 0x02]);
+        f.extend(&b.body);
+        f.extend([0, 1, 2]);
+    }
+    std::fs::write(dir.join("sub/0.seg"), f).unwrap();
+    let got = SegDir { dir: dir.clone(), range: None }.blocks().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(got.len(), blocks.len());
+    assert!(got.iter().zip(&blocks).all(|(a, b)| a.header == b.header && a.body == b.body));
+}

@@ -6,6 +6,7 @@
 
 pub mod committee;
 pub mod committees;
+pub mod ffg;
 pub mod finality;
 pub mod model;
 pub mod probe;
