@@ -165,6 +165,27 @@ enum Mode {
         #[arg(long, default_value = "testdata/state-full")]
         dir: PathBuf,
     },
+    /// Disk-backed state store (docs/MEMORY.md): replay the fixture into an in-memory and an on-disk store and compare the
+    /// roots after every commit, or run only the disk store, or fill it with synthetic records; prints peak RSS.
+    StateStore {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+        /// Directory of the on-disk store (created; must be empty or new).
+        #[arg(long)]
+        store: PathBuf,
+        /// Only the disk store (no in-memory twin, no per-commit comparison); roots at the end.
+        #[arg(long)]
+        disk_only: bool,
+        /// Instead of the fixture: fill the store with N synthetic ~100-byte records.
+        #[arg(long)]
+        synthetic: Option<u64>,
+        /// Memtable bytes before a checkpoint.
+        #[arg(long, default_value_t = 32 << 20)]
+        mem_limit: usize,
+        /// LRU cache bytes.
+        #[arg(long, default_value_t = 16 << 20)]
+        cache: usize,
+    },
     /// Predict each block's state ops from its body and compare with the real commits.
     StatePredict {
         #[arg(long, default_value = "testdata/state-full")]
@@ -332,6 +353,25 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::roster_derive::fix_report(&dir, &rosters)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
             ok &= r["fix_commits"] == 1 && r["fix_ops_predicted"] == r["fix_ops_matched"] && r["fix_family_ops_not_predicted"] == 0 && r["other_commits_with_fix_family_writes"] == 0;
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StateStore { dir, store, disk_only, synthetic, mem_limit, cache } => {
+            use meme_node::diskstate as ds;
+            let cfg = ds::DiskCfg { mem_limit, cache_bytes: cache, max_segs: 4, fsync: false };
+            let ok = if let Some(n) = synthetic {
+                let r = ds::synthetic(&store, n, cfg)?;
+                println!("{r:?}");
+                true
+            } else if disk_only {
+                let (n, (a, g)) = ds::replay_disk_only(&dir, &store, cfg, 0)?;
+                println!("disk only: {n} commits; app root 0x{} ({} leaves), registration root 0x{} ({} leaves)", hex::encode(a.0), a.1, hex::encode(g.0), g.1);
+                true
+            } else {
+                let r = ds::compare_replay(&dir, &store, cfg)?;
+                println!("{r:?}");
+                r.root_matches == r.commits && r.final_records_equal
+            };
+            println!("peak RSS {} kB", ds::peak_rss_kb().unwrap_or(0));
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::StateReplay { dir } => {
