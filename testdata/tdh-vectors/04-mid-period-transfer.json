@@ -1,0 +1,84 @@
+{
+ "description": "Last-in-first-out removal on a mid-period sale.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789948799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 60,
+    "base": 60,
+    "boost_c": 105,
+    "final": 63
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 10,
+    "base": 10,
+    "boost_c": 100,
+    "final": 10
+   }
+  }
+ },
+ "legacy_expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 60
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 10
+   }
+  }
+ },
+ "derivation": "A's stack [T-30d, T-30d, T-20d]; the sale removes the last entry (T-20d). A keeps 2 x 30 days. B gets a fresh T-10d acquisition. Rate 1.00 (H = E = 3). A: full set x2 -> 1.05, 60*1.05 = 63. B: one set -> 1.00.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

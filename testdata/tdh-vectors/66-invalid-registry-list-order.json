@@ -1,0 +1,33 @@
+{
+ "description": "No result: a registry whose consolidation_collections is not strictly ascending, though it lists tdh-v1.0's two values (S10).",
+ "params": {
+  "season_starts": [
+   1
+  ],
+  "consolidation_collections": [
+   "0x8888888888888888888888888888888888888888",
+   "0x33fd426905f149f8376e227d0c9d3340aad17af1"
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "consolidation_collections is not strictly ascending (S10)",
+ "derivation": "S10 requires every list field of the registry to be strictly ascending. The list holds tdh-v1.0's two values, the all-collections address 0x8888...8888 and The Memes 0x33fd...7af1, but in descending order, so the registry is invalid and a cycle under it has no result, whatever its transfers (difftest finding F5).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

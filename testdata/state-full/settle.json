@@ -1,0 +1,58 @@
+{
+  "blocks": 13,
+  "keys": 318,
+  "checks": {
+    "0901 kind-2 balance = pre + sum(w1 + w2)": {
+      "total": 283,
+      "ok": 283
+    },
+    "0901 kind-3 balance = pre + sum(X - w1)": {
+      "total": 317,
+      "ok": 315
+    },
+    "0902 issued += sum X": {
+      "total": 13,
+      "ok": 13
+    },
+    "0910 proposal N": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 proposal R": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote D (W)": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote N": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote R": {
+      "total": 1,
+      "ok": 1
+    },
+    "0916 w0 = X": {
+      "total": 318,
+      "ok": 318
+    },
+    "0916 w1 = release": {
+      "total": 315,
+      "ok": 315
+    },
+    "0920 bytes": {
+      "total": 315,
+      "ok": 315
+    },
+    "walk last settled account = model": {
+      "total": 12,
+      "ok": 8
+    },
+    "walk rollover": {
+      "total": 1,
+      "ok": 1
+    }
+  }
+}

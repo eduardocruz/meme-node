@@ -1,0 +1,41 @@
+{
+ "description": "Cutoff edge cases: no result before the block after the boundary is final, and none from headers whose timestamps do not increase.",
+ "cutoff": {
+  "date": "20261011",
+  "headers": {
+   "100": 1791676787,
+   "101": 1791676799,
+   "102": 1791676811
+  },
+  "finalized": 102,
+  "expected": {
+   "block": 101,
+   "timestamp": 1791676799
+  }
+ },
+ "cutoff_invalid": [
+  {
+   "date": "20261011",
+   "headers": {
+    "100": 1791676787,
+    "101": 1791676799,
+    "102": 1791676811
+   },
+   "finalized": 101,
+   "reason": "block b + 1 = 102 is not finalized"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "100": 1791676787,
+    "101": 1791676811,
+    "102": 1791676799,
+    "103": 1791676823
+   },
+   "finalized": 103,
+   "reason": "timestamps do not increase (101 > 102)"
+  }
+ ],
+ "days": [],
+ "derivation": "Valid case: B = 101 (23:59:59), finalized through 102. Case 0: the finalized head is 101, stamped before the boundary, so a reorg could still insert a later pre-boundary block: no result yet. Case 1: two blocks straddle the boundary because timestamps fall from 101 to 102, which no valid chain allows: no result."
+}

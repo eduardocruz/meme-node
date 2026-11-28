@@ -1,0 +1,73 @@
+{
+ "description": "No vector: an unknown top-level key, transfer.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "transfers": [
+  {
+   "block": 26000000,
+   "tx_index": 1,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1789689599,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000007a11",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 5
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 26100000,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792015200,
+   "use_case": 999
+  },
+  {
+   "block": 26100001,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792015212,
+   "use_case": 999
+  }
+ ],
+ "claim_max": {
+  "1": 5
+ },
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 5,
+    "raw": 150,
+    "base": 150,
+    "boost_c": 112,
+    "final": 168
+   }
+  },
+  "totals": {
+   "final": 168,
+   "base": 150,
+   "raw": 150,
+   "final_excluding_sinks": 168
+  }
+ },
+ "derivation": "Meme 1: 5 copies minted to A1 30 days before T, A1 and B2 consolidated; the values are the reference's.",
+ "transfer": []
+}

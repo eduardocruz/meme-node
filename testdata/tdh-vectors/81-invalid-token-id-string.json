@@ -1,0 +1,29 @@
+{
+ "description": "No result: a transfer whose token id is the decimal string \"1\", not a JSON integer (S3.2, README, \"Types\").",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": "1",
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "token id \"1\" is a string, not a uint256 (S3.2)",
+ "derivation": "A token id is a uint256, written as a JSON integer like every other integer of the format; a string is no integer, whatever it spells, in every implementation. Read as the number it spells, it gives A = 0x...a1 its copy of Meme 1 and a result (review of round 4: one reference read strings, the other did not).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

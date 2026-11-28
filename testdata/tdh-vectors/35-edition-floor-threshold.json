@@ -1,0 +1,124 @@
+{
+ "description": "Edition floor threshold: a floor min(totalMax, 310) applies only while minted + adj < 300 (edition_floor_threshold). From 300 copies on no top-up is made, and the minted count is the edition.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "claim_max": {
+  "1": 333,
+  "2": 333,
+  "3": 333,
+  "4": 329
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f1",
+   "amount": 299
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f2",
+   "amount": 300
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f3",
+   "amount": 303
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f4",
+   "amount": 309
+  }
+ ],
+ "expected": {
+  "H": 310,
+  "edition": {
+   "1": 310,
+   "2": 300,
+   "3": 303,
+   "4": 309
+  },
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 103,
+   "memes#3": 102,
+   "memes#4": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000f1": {
+    "balance": 299,
+    "raw": 598,
+    "base": 598,
+    "boost_c": 100,
+    "final": 598
+   },
+   "0x00000000000000000000000000000000000000f2": {
+    "balance": 300,
+    "raw": 600,
+    "base": 618,
+    "boost_c": 100,
+    "final": 618
+   },
+   "0x00000000000000000000000000000000000000f3": {
+    "balance": 303,
+    "raw": 606,
+    "base": 618,
+    "boost_c": 100,
+    "final": 618
+   },
+   "0x00000000000000000000000000000000000000f4": {
+    "balance": 309,
+    "raw": 618,
+    "base": 618,
+    "boost_c": 100,
+    "final": 618
+   }
+  },
+  "totals": {
+   "final": 2452,
+   "base": 2452,
+   "raw": 2422,
+   "final_excluding_sinks": 2452
+  }
+ },
+ "derivation": "#1: 299 minted, below 300, so the floor min(333, 310) = 310 applies: E = 310 = H. #2: 300 minted, not below 300: no floor, E = 300 although totalMax is 333. #3: 303 minted, no floor: E = 303. #4: 309 minted, no floor: E = 309 although min(329, 310) = 310. #3 and #4 are Memes 311, 206 and 215 at the 2026-10-11 cutoff. Without the threshold all four editions would be 310, every rate 1.00 and the bases 598, 600, 606 and 618. Rates 310/E: 1.00, 1.0333 -> 1.03, 1.0231 -> 1.02, 1.0032 -> 1.00. Each wallet holds one card's copies, all 2 days old, so no record holds a full set and every boost is 1.00. Bases (100*598+50)//100 = 598, (103*600+50)//100 = 618, (102*606+50)//100 = 618, (100*618+50)//100 = 618; finals equal bases; total 2452.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

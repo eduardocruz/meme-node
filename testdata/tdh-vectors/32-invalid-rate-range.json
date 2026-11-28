@@ -1,0 +1,55 @@
+{
+ "description": "A RATE input of 2^53 or more is outside tdh-v1.0.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 9007199254740992
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 9007199254740992
+  }
+ ],
+ "expected_invalid": "H >= 2^53 (S8.7)",
+ "derivation": "One transaction mints 2^53 copies of Meme 2 to B and B burns them to ZERO. S5 reads the transfers before netting and counts the mint, so E[2] = H = 2^53, while S7.1's netting leaves no copy anywhere. Hardware binary64 cannot hold H exactly; the cycle has no result. (Until 2026-10-15 this vector used a transfer from ZERO to ZERO, which is no longer a mint, S3.4.)",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

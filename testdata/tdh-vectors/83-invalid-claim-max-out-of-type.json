@@ -1,0 +1,32 @@
+{
+ "description": "No result: claim_max of 2^32 + 310 for Meme 1, outside totalMax's uint32 (S5.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 100
+  }
+ ],
+ "claim_max": {
+  "1": 4294967606
+ },
+ "expected_invalid": "claim_max 2^32 + 310 is not a uint32 (S5.2)",
+ "derivation": "claim_max gives totalMax at B, a uint32 in Manifold's Claim struct (S5.2, P53 S11.3). 4,294,967,606 = 2^32 + 310 is outside it, so the input is malformed. Meme 1 has 100 copies minted, below the threshold of 300, so its floor reads totalMax: a reader that holds the value wider gives floor min(2^32 + 310, 310) = 310, and one that cuts it to 32 bits reads 310. Both give E[1] = 310 and a result (review of round 4).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

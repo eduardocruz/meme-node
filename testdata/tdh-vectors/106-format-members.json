@@ -1,0 +1,101 @@
+{
+ "description": "E13's other side: the members the format names, optional ones included, are read, and a raw log's other eth_getLogs members are not (the vector format; P26 S3.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "transfers": [
+  {
+   "block": 26000000,
+   "tx_index": 1,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1789689599,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000007a11",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 5
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 26100000,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792015200,
+   "use_case": 999
+  },
+  {
+   "block": 26100001,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792015212,
+   "use_case": 999
+  }
+ ],
+ "claim_max": {
+  "1": 5
+ },
+ "raw_logs": [
+  {
+   "address": "0x33fd426905f149f8376e227d0c9d3340aad17af1",
+   "topics": [
+    "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000000000000000000000000000c3"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000002",
+   "blockNumber": "0x18fb171",
+   "transactionIndex": "0x3",
+   "logIndex": "0x7",
+   "transactionHash": "0x0000000000000000000000000000000000000000000000000000000092fb1713",
+   "blockHash": "0x00000000000000000000000000000000000000000000000000000000b29bb171",
+   "blockTimestamp": "0x6ad01c3b",
+   "removed": false
+  }
+ ],
+ "timestamps": {
+  "26194289": 1792023611
+ },
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 3,
+    "raw": 90,
+    "base": 90,
+    "boost_c": 108,
+    "final": 97
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 2,
+    "raw": 4,
+    "base": 4,
+    "boost_c": 105,
+    "final": 4
+   }
+  },
+  "totals": {
+   "final": 101,
+   "base": 94,
+   "raw": 94,
+   "final_excluding_sinks": 101
+  }
+ },
+ "derivation": "Meme 1: 5 copies minted to A1 30 days before T (a decoded transfer with its eleven members). A1 and B2 register both ways before activation, each event with use_case and timestamp, the two optional members of a consolidation event. A raw TransferSingle sends 2 copies from A1 to C3 at block 26,194,289; its eth_getLogs entry also carries blockHash, blockTimestamp and removed false, members the format does not read (removed, when present, is a JSON boolean; S3.1). Identity A1-B2 holds 3 copies and C3 2; the values are the reference's."
+}

@@ -1,0 +1,55 @@
+{
+ "description": "No result: within a block, a log with a larger logIndex has a smaller txIndex (S3.1).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8480",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 1,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8481",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "txIndex decreases as logIndex increases within a block (S3.1)",
+ "derivation": "Block 2000 has logIndex 0 in transaction 1 and logIndex 1 in transaction 0. logIndex counts a block's logs in transaction order, so no chain has this: the canonical order (block, txIndex, logIndex) of S3.3 would differ from the on-chain order (block, logIndex). The input has no result; every other rule would accept it.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

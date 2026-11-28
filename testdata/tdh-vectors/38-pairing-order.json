@@ -1,0 +1,221 @@
+{
+ "description": "Pinned pairing order: two sources and two destinations in one transaction, logged in an order that differs from address order, with age carry making the pairs visible.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1765756799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1774396799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1778716799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 4
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 2
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 3
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000001e8494",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000ee",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 4
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  },
+  {
+   "block": 1200,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes"
+  },
+  {
+   "block": 1201,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 6,
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 4,
+    "raw": 520,
+    "base": 520,
+    "boost_c": 110,
+    "final": 572,
+    "tokens": {
+     "memes#1": {
+      "balance": 4,
+      "raw": 520,
+      "base": 520,
+      "final": 572
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000c3-0x00000000000000000000000000000000000000d4": {
+    "balance": 2,
+    "raw": 300,
+    "base": 300,
+    "boost_c": 105,
+    "final": 315,
+    "tokens": {
+     "memes#1": {
+      "balance": 2,
+      "raw": 300,
+      "base": 300,
+      "final": 315
+     }
+    }
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 150,
+    "base": 150,
+    "boost_c": 100,
+    "final": 150
+   },
+   "0x00000000000000000000000000000000000000d4": {
+    "balance": 1,
+    "raw": 150,
+    "base": 150,
+    "boost_c": 100,
+    "final": 150
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 4,
+    "raw": 520,
+    "base": 520,
+    "boost_c": 110,
+    "final": 572
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000ee"
+  ],
+  "totals": {
+   "final": 887,
+   "base": 820,
+   "raw": 820,
+   "final_excluding_sinks": 887
+  }
+ },
+ "derivation": "One transaction (T-10d): S1 -> W 2, S2 -> W 3, W -> D1 1, W -> D2 4, where S1 = 0x..a1, S2 = 0x..c3, D1 = 0x..d4, D2 = 0x..b2 and W = 0x..ee. Net: S1 -2, S2 -3, W 0, D1 +1, D2 +4. Sources in ascending address order: S1 (2), S2 (3); destinations in ascending address order: D2 (4), D1 (1). Pairing: (S1, D2, 2), (S2, D2, 2), (S2, D1, 1). Identities {S1, D2} and {S2, D1}. S1's stack is [T-300d, T-200d]: the first pair moves both copies to D2, in S1's identity, which keeps their timestamps. S2 holds four T-150d copies: the second pair gives D2 two fresh T-10d copies, and the third moves one T-150d copy to D1, in S2's identity, which keeps it. {S1, D2}: D2 holds [T-300d, T-200d, T-10d x2], raw 520. {S2, D1}: S2 keeps one T-150d copy and D1 holds one, raw 300. E = 6, rate 1.00. Boosts: sets = 4 -> 1 + ADD(4) = 1.103959 -> 1.10, 520 x 1.10 = 572; sets = 2 -> 1.05, 300 x 1.05 = 315. Pairing in order of first appearance, the rule before address order, gave (S1, D1, 1), (S1, D2, 1), (S2, D2, 3) and raw 330 and 160; without netting D2 would hold only fresh copies (raw 40) and D1 10.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,299 @@
+{
+ "description": "Ages and counts: the eligibility boundary, Gradient and NextGen counts and ages, NextGen collections, a uint256 token id, transfers from DEAD, the FirstGM burn to DEAD, the FirstGM floor and sets >= 33.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 8,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000088",
+   "amount": 2600
+  },
+  {
+   "block": 1001,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4632",
+   "contract": "memes",
+   "token": 8,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000051",
+   "amount": 40
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788652799,
+   "tx": "0xa6c27335d3c4f87064a938e987e36525885cc3d136ebb726f4c5d374c0d2d854",
+   "contract": "memes",
+   "token": 8,
+   "from": "0x0000000000000000000000000000000000000088",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 2500
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1788652799,
+   "tx": "0xa6c27335d3c4f87064a938e987e36525885cc3d136ebb726f4c5d374c0d2d854",
+   "contract": "memes",
+   "token": 8,
+   "from": "0x0000000000000000000000000000000000000088",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 50
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "gradients",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "nextgen",
+   "token": 10000000001,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51ea",
+   "contract": "nextgen",
+   "token": 20000000000,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51f4",
+   "contract": "nextgen",
+   "token": 20000000001,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 3,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51fe",
+   "contract": "nextgen",
+   "token": 20000000002,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 4,
+   "log_index": 4,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5208",
+   "contract": "nextgen",
+   "token": 1180591620717411303424,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1005,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791417599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f55c8",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 1006,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791590399,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f59b0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000051",
+   "amount": 40
+  },
+  {
+   "block": 1007,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791590400,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f5d98",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000077",
+   "amount": 1
+  },
+  {
+   "block": 1008,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f6180",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 2
+  },
+  {
+   "block": 1008,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f618a",
+   "contract": "gradients",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1008,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f6194",
+   "contract": "nextgen",
+   "token": 10000000000,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  }
+ ],
+ "claim_max": {
+  "8": 60
+ },
+ "expected": {
+  "H": 60,
+  "edition": {
+   "1": 40,
+   "2": null,
+   "8": 60
+  },
+  "rates": {
+   "memes#1": 150,
+   "memes#2": null,
+   "memes#8": 100,
+   "gradients#1": 3000,
+   "gradients#2": null,
+   "nextgen#10000000000": 3000,
+   "nextgen#10000000001": 3000,
+   "nextgen#20000000000": 2000,
+   "nextgen#1180591620717411303424": 6000
+  },
+  "identities": {
+   "0x0000000000000000000000000000000000000051": {
+    "balance": 80,
+    "raw": 1640,
+    "base": 1660,
+    "boost_c": 114,
+    "final": 1892
+   },
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 30,
+    "base": 900,
+    "boost_c": 102,
+    "final": 918
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 6,
+    "raw": 50,
+    "base": 1500,
+    "boost_c": 100,
+    "final": 1500
+   },
+   "0x00000000000000000000000000000000000000d4": {
+    "balance": 2,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   },
+   "0x0000000000000000000000000000000000000088": {
+    "balance": 50,
+    "raw": 2000,
+    "base": 2000,
+    "boost_c": 100,
+    "final": 2000
+   },
+   "0x000000000000000000000000000000000000dead": {
+    "balance": 50,
+    "raw": 1750,
+    "base": 1750,
+    "boost_c": 100,
+    "final": 1750
+   }
+  },
+  "absent": [
+   "0x0000000000000000000000000000000000000000",
+   "0x0000000000000000000000000000000000000077"
+  ],
+  "totals": {
+   "final": 8060,
+   "base": 7810,
+   "raw": 5470,
+   "final_excluding_sinks": 6310
+  }
+ },
+ "derivation": "Meme 1's first mint is at exactly T - 86,400: eligible. Meme 2's is at T - 86,399: not eligible, and the earlier DEAD -> D transfer of Meme 2 (T-3d) is not a mint, so it does not start the clock. FirstGM (#8): minted 2,640, adjusted -2,588 to 52, floor min(60, 310) = 60 -> E = 60 = H. Meme 1: E = 40 (the DEAD -> D transfer of 2 copies is not a mint) -> rate 1.50. In the FirstGM burn transaction, the 2,500 copies sent to ZERO are not credited, the 50 sent to DEAD are; W8 keeps 50. Gradients: #1 (T-30d) and #2 (T-0.5d) give G = 2 and rate 60/2 = 30.00, but #2 is not eligible, so A's g = 1 -> 1.02. NextGen: collection 1 has 2 tokens (rate 30.00), collection 2 has 3 (20.00), and token 2^70 is alone in collection 118,059,162,071 (60.00); token 10^10, minted at T-0.5d, is eligible with raw 0. Sx holds 40 copies of each eligible Meme: sets = 40, ADD(40) = 144,051 -> 1.14. D's copies from DEAD are fresh (T-0.5d, raw 0).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

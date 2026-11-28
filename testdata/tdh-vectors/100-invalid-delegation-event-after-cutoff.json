@@ -1,0 +1,42 @@
+{
+ "description": "No result: a decoded delegation event in a block <= B stamped after T. As for a transfer, a block <= B is stamped at or before T on a valid chain; the rule holds for every delegation event, kept or not (P26 S4.2, S6.1).",
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 26215700,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792281600,
+   "use_case": 1
+  }
+ ],
+ "expected_invalid": "a delegation event in a block <= B stamped after T (P26 S4.2)",
+ "derivation": "A1-B2 is a valid pair. The second event, in block 26,215,700 <= B = 26,215,721, is stamped T + 1 = 1,792,281,600; its use case is 1, so S6.1 would not keep it, but its timestamp contradicts the header order, so the input has no result."
+}
