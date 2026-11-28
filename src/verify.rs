@@ -149,6 +149,20 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
         }
     }
 
+    // Genesis files: hashes in genesis.hashes, and the files root stored in anchor.bin (offset 74).
+    {
+        let hashes = include_str!("../testdata/genesis/genesis.hashes");
+        let want = |name: &str| hashes.lines().find_map(|l| l.strip_prefix(name)).map(|v| v.trim().to_lowercase());
+        let files: [(&str, &[u8]); 3] = [("roster", include_bytes!("../testdata/genesis/roster")), ("schedule", include_bytes!("../testdata/genesis/genesis.json")), ("leftOut", include_bytes!("../testdata/genesis/release-schedule"))];
+        for (name, bytes) in files {
+            r.add("genesis.file_hash", name, want(name) == Some(hex0x(&k(&[bytes]))), "");
+        }
+        let anchor = unhex(include_str!("../testdata/consensus/anchor.hex").trim())?;
+        let root = crate::consensus::model::genesis_files_root(&anchor);
+        r.add("genesis.anchor_root", "genesisFilesRoot in anchor.bin == genesis.hashes", root.map(|x| hex0x(&x)) == want("genesisFilesRoot"), "");
+        r.add("genesis.network_id", "networkId in genesis.hashes", want("networkId") == Some(hex0x(&NETWORK_ID)), "");
+    }
+
     // Validator keys: key_id == K(T("6529.KeyId.v1") || U(4) || K(pk48)).
     r.add("key.id", format!("all {} key ids", pubkeys.len()), !pubkeys.is_empty() && pubkeys.iter().all(|(id, pk)| hex0x(&key_id(pk)) == *id), "");
 
