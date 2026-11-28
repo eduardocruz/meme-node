@@ -4,12 +4,12 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 81,
-      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days."
+      "pct": 74,
+      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 86%."
     },
     {
       "name": "Full validator",
-      "pct": 71,
+      "pct": 62,
       "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
     },
     {
