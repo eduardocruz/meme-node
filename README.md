@@ -2,7 +2,7 @@
 
 An independent validator for the 6529 network, built from scratch. It is an alternative to the official 6529 Validator, whose source isn't public.
 
-**Status:** verify mode works (387/387 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
+**Status:** verify mode works (432/432 checks on the 26 sample mainnet blocks). A TDH v1.4 module passes all 124 embedded vectors. Proposer selection is reproduced for blocks 1 to 9541. Full mode is not started.
 
 ## Run it
 
@@ -79,4 +79,4 @@ Static data only. This program never runs the official binaries and never reads 
 
 - `verify --blocks bodies-34700-37774.txt --rosters DIR --bls` runs over the real body exports of the spec repo's `data/chain-exports` branch: all 3080 blocks (and the 502 of `bodies-9400-9900.txt`, fork siblings included) pass header, body root, results root, vote format, proposal signature and RANDAO reveal. `--rosters` adds the pubkeys of earlier days' keys. Without an API dump the tx checks are structural only (`tx.decode`, `tx.sender`).
 - `verify --seg CHAIN_DIR [--heights A:B]` reads blocks straight from the `.seg` files (read-only scan, same rule as the spec's `dump_bodies.py`), so it can run against a whole chain folder.
-- `consensus --scan ... --anchor ... --rosters ... --ffg-bodies BODIES...` prints, per target epoch, the weight of distinct committee members whose included votes name the canonical checkpoint (last block with slot <= 8E). The target roots all match the canonical chain, but the per-day roster is not known (see MISSING), so the ratios are approximate. The finality state machine (`finality.rs`) is not yet checked against the 0c1a record.
+- `consensus --scan ... --anchor ... --rosters ... --ffg-bodies BODIES...` prints, per target epoch, the weight of distinct committee members whose included votes name the canonical checkpoint (last block with slot <= 8E). The target roots all match the canonical chain, but the per-day roster is not known (see MISSING), so the ratios are approximate. The finality step (`ffg::step`: prev_pass = 3A > 2X, cur_pass = 3B > 2X, bits, the four FFG rules) replays 46 of 46 stored 0c1a steps (epochs 5164 to 5210) from tallies computed on the bodies with the live roster (X = active-key weight 627,687,601); the replay is a `finality.step` check in verify, and `consensus --ffg-bodies ... --finality-records FILE` recomputes it from the bodies.
