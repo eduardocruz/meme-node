@@ -599,10 +599,29 @@ fn k_tx_frame(i: &Value) -> Result<Value> {
     Ok(obj(vec![("payload", hex_str(&frame::encode_list(&txs?)))]))
 }
 
+/// `replay.cmd`: the vector names a spec Python tool and requires its exit code and substrings of its stdout. The tool is ported to Rust
+/// (`replay::run`); the same three checks as the spec runner (`run_replay`) are applied to the text the port prints.
+fn k_replay(c: &Ctx, i: &Value, e: &Value) -> Outcome {
+    let cmd: Vec<String> = i["cmd"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let out = match crate::replay::run(&cmd, &c.testdata) {
+        Ok(Some(o)) => o,
+        Ok(None) => return Outcome::NotImpl(format!("no Rust port of `{}`", cmd.join(" "))),
+        Err(err) => return Outcome::Fail(format!("error: {err:#}")),
+    };
+    let strs = |k: &str| -> Vec<&str> { e[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default() };
+    let rc = e["rc"].as_i64().unwrap_or(0);
+    let missing: Vec<&str> = strs("stdout_contains").into_iter().filter(|s| !out.stdout.contains(*s)).collect();
+    let present: Vec<&str> = strs("stdout_absent").into_iter().filter(|s| out.stdout.contains(*s)).collect();
+    if out.rc as i64 == rc && missing.is_empty() && present.is_empty() {
+        return Outcome::Pass;
+    }
+    let tail: String = out.stdout.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    Outcome::Fail(format!("rc {} (want {rc}), missing {missing:?}, unexpected {present:?}; stdout tail: {tail}", out.rc))
+}
+
 /// kind -> reason there is no Rust function to call.
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "replay.cmd" => "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)",
         _ => return None,
     })
 }
@@ -626,6 +645,7 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "tx.eip712_type" => k_eip712(i),
         "op.exec_model" => return k_exec_model(i, e),
         "net.peer_id" => k_peer_id(i),
+        "replay.cmd" => return k_replay(c, i, e),
         "randao.anchor" => k_anchor(i),
         "randao.fold" => k_fold(i),
         "proposer.roster" => k_roster(c, i),
