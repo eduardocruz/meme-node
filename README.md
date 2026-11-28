@@ -17,6 +17,18 @@ There is no CI workflow on purpose (GitHub Actions isn't paid for here). Run `ca
 
 Exit code is 0 only if every check passes. Inputs default to `testdata/` (public chain data copied from the spec repo's `spec/data/`); pass `--blocks`, `--api`, `--pubkeys` to point at other data in the same formats.
 
+## Whole-archive table (`meme-node verify-all`)
+
+```sh
+cargo run --release -- verify-all --data /path/to/6529-validator-binary/spec/data --sf /path/to/state-fixtures --report report.json
+cargo run --release -- verify-all --data ... --only B1,B2,C10      # a subset
+MEME_DATA=/path/to/spec/data cargo test --release --test verify_all  # block checks as a test
+```
+
+Runs, in Rust, every check of the spec's `VERIFIER.md` (38 ids, B1 to T6) that has code here, over `bodies-all` (all 39,347 stored blocks, forks included), and prints one row per id: passed/total and a status (PASS, PARTIAL = short of total with the gap documented in VERIFIER.md or the check's own note, FAIL, ERROR). Checks with no Rust code are listed as `python-only` (R2, R5, T4, T5, T6, C3), `decoded-only` (B9, B10, R7) or `missing` (R6), so the gaps stay visible. The JSON report keeps every row's full note and timing. About 4 minutes on 4 cores. Exit code 0 only when nothing FAILs or ERRORs.
+
+New block-level code lives in `src/verify_all.rs`: B1 to B8 over the whole archive (headers, body roots, section 1, rule at slot and canonical parent links, section limits from the schedule file, results root with the per-tx RU search, tx rules, section 4 grant signatures, per-key PoP and rejoin BLS). The rest reuses the existing modules (`bls_sweep`, `consensus::rosterfit` for S4/C2/C5-C7, `consensus::report` for C8/C9, `votes_check`, `state`, `state_predict`, `settle`, `roster_derive`, `tdh::vectors`). State files not found under `--sf` fall back to `<data>/state-full`, then `testdata/state-full`.
+
 ## Dashboard
 
 ```sh
