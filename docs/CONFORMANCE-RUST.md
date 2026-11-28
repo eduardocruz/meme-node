@@ -16,8 +16,8 @@ function is reported as not implemented with the reason and is never counted as 
 
 ## Result
 
-883 vectors in 13 files (the spec README says "about 908"; the files present contain 883): **828 pass, 0 fail, 55 not implemented**.
-No partial passes: `tx.op` now compares `sig_list` and `op_check` too.
+883 vectors in 13 files (the spec README says "about 908"; the files present contain 883): **877 pass (25 of them partial), 0 fail, 6 not implemented** (only `replay.cmd` remains).
+The 25 partial passes are all `op.exec_model` (see below); every other pass compares every key of `expected`.
 
 | file | area | vectors | pass | fail | not implemented |
 |---|---|---:|---:|---:|---:|
@@ -25,8 +25,8 @@ No partial passes: `tx.op` now compares `sig_list` and `op_check` too.
 | body-rules.json | body-rules | 1 | 0 | 0 | 1 |
 | committees.json | committees | 25 | 25 | 0 | 0 |
 | fee_market.json | fee-market | 231 | 231 | 0 | 0 |
-| network.json | network | 32 | 31 | 0 | 1 |
-| ops.json | ops | 48 | 0 | 0 | 48 |
+| network.json | network | 32 | 32 | 0 | 0 |
+| ops.json | ops | 48 | 48 | 0 | 0 |
 | proposer.json | proposer | 106 | 105 | 0 | 1 |
 | randao.json | randao | 143 | 142 | 0 | 1 |
 | release.json | release | 104 | 104 | 0 | 0 |
@@ -58,11 +58,14 @@ Vectors that look wrong versus the spec text: none seen.
 
 | kind (count) | why |
 |---|---|
-| `op.exec_model` (48) | no op-handler execution model in Rust (only wire decode, txId, EIP-712 type strings, `opcheck`); the vectors are model text. Another worker owns the op handlers |
-| `net.peer_id` (1) | no PeerId derivation in the default build (libp2p is behind the `live` feature) |
 | `replay.cmd` (6, one per file in body-rules, proposer, randao, scan, settlement, state) | run spec Python tools and grep output; the Rust counterparts are the `verify-all`, `state-replay`, `settle-check` modes, not vector-addressable |
 
-## Implemented in this round (was not implemented)
+## Implemented in the latest round
+
+- `op.exec_model` (48) through `src/exec` (`check_op`, `base_op_work`, `apply`; same dispatch as `tests/ops_exec.rs`). Per vector: decode the tx, recover the signer, run `Op::check` and compare code and detail when the vector expects a check reject (23 full passes), compare the base-work table where the vector gives `work`, and where the vector expects `Ok` run the handler on an empty store and require status Ok plus the model's write tags. 23 vectors pass in full. The other 25 are reported as **partial**: their verdict (state codes `0x2xxx` such as ADDRESS_BOUND / HANDLE_TAKEN / DELEGATION_ABSENT, `see OPS-HANDLERS...` notes, the two policy/shared-create shape notes, or an `Ok` that needs existing records) depends on a pre-state the vector describes only in words. For those, `Op::check` acceptance and base work are compared, the handler outcome is not; `tests/ops_exec.rs` covers them with hand-built stores.
+- `net.peer_id` (1): `conformance::ed25519_peer_id` builds the identity-multihash PeerId directly (protobuf `PublicKey{Ed25519, key}` = `08 01 12 20 <32 bytes>`, identity multihash `00 24`, base58btc) with no libp2p, so the default build stays socket-free.
+
+## Implemented in an earlier round
 
 - `release.*` (104 vectors, 15 kinds) in `src/release.rs`, from RELEASES.md and `tools/release_list.py`. The ECDSA check uses `k256` (`normalize_s`, then prehash verify). Error wording of the envelope and the signature file is compared exactly.
 - `scan.bindings_call` (11) and `scan.pace` (10) in `src/scan.rs`: the budgeted 010d `bs_call` loop and the roster `scan_n`. `predict_sys::bind_scan` / `scan_pass` still take the per-block pace as an input (the real puts); they were not rewired to these functions.

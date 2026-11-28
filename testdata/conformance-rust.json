@@ -2,10 +2,10 @@
   "vectors_dir": "testdata/conformance-vectors",
   "totals": {
     "total": 883,
-    "pass": 828,
-    "partial": 0,
+    "pass": 877,
+    "partial": 25,
     "fail": 0,
-    "not_implemented": 55
+    "not_implemented": 6
   },
   "files": [
     {
@@ -118,10 +118,10 @@
       "area": "network",
       "counts": {
         "total": 32,
-        "pass": 31,
+        "pass": 32,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "net.block_msg": {
@@ -140,10 +140,10 @@
         },
         "net.peer_id": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         },
         "net.status": {
           "total": 11,
@@ -188,18 +188,18 @@
       "area": "ops",
       "counts": {
         "total": 48,
-        "pass": 0,
-        "partial": 0,
+        "pass": 48,
+        "partial": 25,
         "fail": 0,
-        "not_implemented": 48
+        "not_implemented": 0
       },
       "by_kind": {
         "op.exec_model": {
           "total": 48,
-          "pass": 0,
-          "partial": 0,
+          "pass": 48,
+          "partial": 25,
           "fail": 0,
-          "not_implemented": 48
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -584,9 +584,9 @@
     }
   ],
   "not_implemented_kinds": {
-    "net.peer_id": "no PeerId derivation in the default build (libp2p is behind the `live` feature and not called by any library function)",
-    "op.exec_model": "no Rust op-handler execution model (only wire decode, txId and type strings exist); the vectors are model text compared with spec/data/op-vectors.json",
     "replay.cmd": "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)"
   },
-  "partial_kinds": {}
+  "partial_kinds": {
+    "op.exec_model": "Op::check (code and detail) and base work are compared on every vector, and the handler is run on an empty store where the vector expects Ok; verdicts that need a pre-state the vector only describes in text (state codes 0x2xxx, \"see ...\" notes, non-empty-store Ok) are not compared (tests/ops_exec.rs covers them with hand-built stores)"
+  }
 }
