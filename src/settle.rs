@@ -137,16 +137,72 @@ pub fn encode_entries(e: &[Entry]) -> Vec<u8> {
     v
 }
 
-/// Table-A step prices of `chunks` (SETTLEMENT.md section 14): base once per block, 14,800 per account, 22,700 + 29,600 for a
-/// key bucket with a day unit, 29,600 without, key 0 = 52,300 (56,000 when its 0916 record is written).
-pub const P_BASE: u32 = 18_500;
-pub const P_ACCT: u32 = 14_800;
-pub const P_KEY_UNIT: u32 = 52_300;
-pub const P_KEY_NOUNIT: u32 = 29_600;
-pub const P_K0_PLAIN: u32 = 52_300;
-pub const P_K0_RECORD: u32 = 56_000;
-/// Work limit of one block's settlement walk. FITTED: the 13 stops fix it in (2,715,101, 2,722,500]; the binary says 2,000,000 minus sweep work.
-pub const WORK_LIMIT: u32 = 2_720_000;
+/// Work meter of the settlement walk, derived (SETTLEMENT.md section 17; table A = SettleRules+0xe0). Nothing is fitted.
+/// Per-block limit L = systemWorkBps (1000) x RU max per block (20,000,000) / 10,000 - `lapse::sweep` work (0: the sweep marker 0c22 is absent
+/// in the pre-state of every block of the walk, so the sweep charges nothing; see `walk_limit`).
+pub const SYSTEM_WORK_BPS: u64 = 1000;
+pub const RU_MAX_PER_BLOCK: u64 = 20_000_000;
+pub const P_BASE: u32 = 18_500; // +0xe8, once per block (+ 3,700 x (walk_last - day), 0 for the one-day walk)
+pub const P_ACCT: u32 = 14_800; // +0xf0, first step of every account (also the resumed one)
+pub const P_UNIT_DAY: u32 = 22_700; // +0xf8, key_unit says a unit day is in range (settle_bucket runs) / key-0 dispatch eax 2
+pub const P_CLASS0: u32 = 29_600; // +0x100 key_unit class 0
+pub const P_CLASS1: u32 = 33_300; // +0x108 key_unit class 1
+pub const P_NOOP: u32 = 7_400; // +0x118 key 0 with no key buckets
+pub const P_RANGE: u32 = 5_700; // +0x178 run_days of the single flagged range
+pub const P_PAY: u32 = 3_700 + 11_100; // +0x148 + +0x168 pay_out, when release + kind-4 balance != 0
+pub const P_FOLD: u32 = 2 * 5_700; // fold_bucket path of a no-unit key, vest flag set
+
+/// L for a block whose pre-state is `rec`: system budget minus the work the sweep spent before the settlement (0 without the `0c22` marker).
+pub fn walk_limit(rec: &BTreeMap<Vec<u8>, Vec<u8>>) -> u32 {
+    let total = (SYSTEM_WORK_BPS * RU_MAX_PER_BLOCK / 10_000) as u32;
+    // lapse::sweep returns before charging while the 0c22 marker is absent (true for every block of the data); sweep work with a marker is not modelled
+    total
+}
+
+/// key_unit 0x103364a70 with the imports state byte 0: (class, unit day in range). `hdr` = (b newest unit day, c last settled day) of the 0916 record.
+fn key_unit(hdr: Option<(u32, u32)>, day: u32) -> (u8, bool) {
+    let esi = match hdr { Some((_, c)) if c != 0 => c + 1, _ => day };
+    let edx = hdr.map(|h| h.0).unwrap_or(0);
+    let edi = (edx + 1).max(esi);
+    let (cls, ecx) = if edi <= day && esi > edx { (0, edi - 1) } else { (2, day) };
+    (cls, esi <= ecx)
+}
+
+/// Work of one step (without the per-account `P_ACCT`) of account `a`, bucket `kid` (zero = key 0) on `day`, from the pre-state `rec`.
+/// `nstate` = 0914 key count (1 = no key buckets).
+pub fn step_cost(rec: &BTreeMap<Vec<u8>, Vec<u8>>, a: &[u8], kid: &[u8], day: u32, nstate: u32) -> u32 {
+    let be32 = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
+    let mut k16 = vec![0x09, 0x16];
+    k16.extend(a);
+    k16.extend(kid);
+    let hdr = rec.get(&k16).map(|r| (be32(r, 8), be32(r, 12)));
+    // settle_bucket pays the release (vest_range of the pre-state 0920 up to the day) + the kind-4 balance of the bucket owner; pay_out is charged only when non-zero
+    let pay = || -> bool {
+        let frm = rec.get(&k16).map(|r| be32(r, 12) as u64 + 1).unwrap_or(day as u64);
+        let mut k20 = vec![0x09, 0x20];
+        k20.extend(a);
+        k20.extend(kid);
+        let rel = rec.get(&k20).and_then(|v| parse_entries(v)).map(|e| vest_range(&e, frm, day as u64).0).unwrap_or(0);
+        let owner: Vec<u8> = if kid == [0u8; 32] { a.to_vec() } else { crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), a, kid]).to_vec() };
+        let mut k4 = vec![0x09, 0x01, 4];
+        k4.extend(owner);
+        k4.extend(hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e").unwrap());
+        let bal = rec.get(&k4).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);
+        rel + bal != 0
+    };
+    let bucket = || P_RANGE + if pay() { P_PAY } else { 0 };
+    if kid == [0u8; 32] {
+        return if nstate == 1 { P_NOOP } else { P_UNIT_DAY + bucket() };
+    }
+    let (cls, dword) = key_unit(hdr, day);
+    let mut c = if dword { P_UNIT_DAY } else { 0 } + match cls { 0 => P_CLASS0, 1 => P_CLASS1, _ => 0 };
+    if dword {
+        c += bucket();
+    } else if cls != 2 {
+        c += P_FOLD;
+    }
+    c
+}
 
 /// Where the settlement walk of one block stops: `Some((idx, flag))` is the 0910 cursor written (flag 1 = the account at idx has
 /// its key buckets settled and only the key-0 step is pending, flag 0 = the walk stopped after the key-0 step, idx already advanced),
@@ -162,7 +218,7 @@ pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u
     };
     let gone: Vec<u32> = ops.iter().filter(|(k, v)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x14 && v.is_none()).filter_map(|(k, _)| rec.get(k).map(|v| be32(&v[4..8]))).collect();
     // steps of an account: key buckets (highest 0917 index first) then key 0; (is_key, flag)
-    let steps = |i: u32, resumed: bool| -> Vec<(bool, bool)> {
+    let steps = |i: u32, resumed: bool| -> Vec<(bool, u32)> {
         let Some(a) = acct_at(i) else { return vec![] };
         let mut st = vec![];
         let mut k14 = vec![0x09, 0x14];
@@ -172,18 +228,10 @@ pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u
             let mut k17 = vec![0x09, 0x17];
             k17.extend(a);
             k17.extend(nn.to_be_bytes());
-            let unit = rec.get(&k17).map(|e| {
-                let mut u = vec![0x09, 0x12];
-                u.extend((day as u32).to_be_bytes());
-                u.extend(&e[4..36]);
-                rec.contains_key(&u)
-            }).unwrap_or(false);
-            st.push((true, unit));
+            let kid: B32 = rec.get(&k17).map(|e| e[4..36].try_into().unwrap()).unwrap_or([0u8; 32]);
+            st.push((true, step_cost(rec, &a, &kid, day as u32, nkeys)));
         }
-        let mut k16 = vec![0x09, 0x16];
-        k16.extend(a);
-        k16.extend([0u8; 32]);
-        st.push((false, ops.iter().any(|(k, v)| k == &k16 && v.is_some())));
+        st.push((false, step_cost(rec, &a, &[0u8; 32], day as u32, nkeys)));
         if resumed {
             st = st.split_off(st.len() - 1);
         }
@@ -199,22 +247,18 @@ pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u
         i += 1;
     }
     let (mut work, mut n) = (P_BASE, 0u32);
+    let limit = walk_limit(rec);
     let mut last: Option<(u32, bool)> = None;
     for (idx, rep) in order {
         let st = steps(idx, idx == start.0 && start.1 == 1 && !rep);
         let single = st.len() == 1;
-        for (j, (is_key, flag)) in st.iter().enumerate() {
-            if n > 0 && work >= WORK_LIMIT {
+        for (j, (is_key, cost)) in st.iter().enumerate() {
+            if n > 0 && work >= limit {
                 let (li, lk) = last.unwrap();
                 return Some(if lk { (li, 1) } else { (li + 1, 0) });
             }
             work += if j == 0 || single { P_ACCT } else { 0 };
-            work += match (is_key, flag) {
-                (true, true) => P_KEY_UNIT,
-                (true, false) => P_KEY_NOUNIT,
-                (false, true) => P_K0_RECORD,
-                (false, false) => P_K0_PLAIN,
-            };
+            work += cost;
             n += 1;
             last = Some((idx, *is_key));
         }
