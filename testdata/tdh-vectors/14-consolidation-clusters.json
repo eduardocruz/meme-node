@@ -1,0 +1,321 @@
+{
+ "description": "Consolidation pair state machine and greedy newest-first cliques of at most three.",
+ "consolidation_events": [
+  {
+   "block": 10,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 11,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  },
+  {
+   "block": 20,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes"
+  },
+  {
+   "block": 20,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 21,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes"
+  },
+  {
+   "block": 22,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  },
+  {
+   "block": 30,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000e5",
+   "collection": "all"
+  },
+  {
+   "block": 30,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000e5",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes"
+  },
+  {
+   "block": 31,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000e5",
+   "to": "0x00000000000000000000000000000000000000f6",
+   "collection": "memes"
+  },
+  {
+   "block": 31,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000f6",
+   "to": "0x00000000000000000000000000000000000000e5",
+   "collection": "memes"
+  },
+  {
+   "block": 40,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000092",
+   "collection": "memes"
+  },
+  {
+   "block": 40,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000091",
+   "collection": "memes"
+  },
+  {
+   "block": 41,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000093",
+   "collection": "memes"
+  },
+  {
+   "block": 41,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000091",
+   "collection": "memes"
+  },
+  {
+   "block": 42,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000093",
+   "collection": "memes"
+  },
+  {
+   "block": 42,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000092",
+   "collection": "memes"
+  },
+  {
+   "block": 43,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000091",
+   "to": "0x0000000000000000000000000000000000000094",
+   "collection": "memes"
+  },
+  {
+   "block": 43,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000094",
+   "to": "0x0000000000000000000000000000000000000091",
+   "collection": "memes"
+  },
+  {
+   "block": 44,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000092",
+   "to": "0x0000000000000000000000000000000000000094",
+   "collection": "memes"
+  },
+  {
+   "block": 44,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000094",
+   "to": "0x0000000000000000000000000000000000000092",
+   "collection": "memes"
+  },
+  {
+   "block": 45,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000093",
+   "to": "0x0000000000000000000000000000000000000094",
+   "collection": "memes"
+  },
+  {
+   "block": 45,
+   "tx_index": 0,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000094",
+   "to": "0x0000000000000000000000000000000000000093",
+   "collection": "memes"
+  },
+  {
+   "block": 50,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000081",
+   "to": "0x0000000000000000000000000000000000000082",
+   "collection": "memes"
+  },
+  {
+   "block": 51,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000082",
+   "to": "0x0000000000000000000000000000000000000081",
+   "collection": "all"
+  },
+  {
+   "block": 52,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REVOKE",
+   "from": "0x0000000000000000000000000000000000000081",
+   "to": "0x0000000000000000000000000000000000000082",
+   "collection": "all"
+  },
+  {
+   "block": 60,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000083",
+   "to": "0x0000000000000000000000000000000000000084",
+   "collection": "memes"
+  },
+  {
+   "block": 61,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000084",
+   "to": "0x0000000000000000000000000000000000000083",
+   "collection": "memes"
+  },
+  {
+   "block": 62,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000083",
+   "to": "0x0000000000000000000000000000000000000084",
+   "collection": "all"
+  },
+  {
+   "block": 63,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REVOKE",
+   "from": "0x0000000000000000000000000000000000000083",
+   "to": "0x0000000000000000000000000000000000000084",
+   "collection": "all"
+  },
+  {
+   "block": 70,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a7",
+   "to": "0x0000000000000000000000000000000000000071",
+   "collection": "0x1212121212121212121212121212121212121212"
+  },
+  {
+   "block": 71,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000071",
+   "to": "0x00000000000000000000000000000000000000a7",
+   "collection": "0x1212121212121212121212121212121212121212"
+  }
+ ],
+ "expected": {
+  "clusters": [
+   [
+    "0x00000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000b2",
+    "0x00000000000000000000000000000000000000c3"
+   ],
+   [
+    "0x00000000000000000000000000000000000000e5",
+    "0x00000000000000000000000000000000000000f6"
+   ],
+   [
+    "0x00000000000000000000000000000000000000d4"
+   ],
+   [
+    "0x0000000000000000000000000000000000000092",
+    "0x0000000000000000000000000000000000000093",
+    "0x0000000000000000000000000000000000000094"
+   ],
+   [
+    "0x0000000000000000000000000000000000000091"
+   ]
+  ],
+  "unclustered": [
+   "0x0000000000000000000000000000000000000081",
+   "0x0000000000000000000000000000000000000082",
+   "0x0000000000000000000000000000000000000083",
+   "0x0000000000000000000000000000000000000084",
+   "0x00000000000000000000000000000000000000a7",
+   "0x0000000000000000000000000000000000000071"
+  ]
+ },
+ "derivation": "A-B-C: all three pairs confirmed, newest pair A-C (22) seeds, B joins (B-A and B-C exist) -> clique of 3. D-E (30) and E-F (31) form a chain, not a clique: E-F seeds, D lacks a pair with F -> D alone. H1..H4: all six pairs confirmed; H3-H4 (45) seeds, then the next queued pair touching it that is a clique is H2-H4 (44) -> {H2, H3, H4}; H1 is left a singleton (max 3). K/L: confirmed at 51 (collections Memes and 'all' mix), then K revokes -> unconfirmed. M/N: confirmed at 61; M's redundant 'all' registration (62) is a no-op, but revoking it (63) unconfirms the pair although M's Memes registration still stands on-chain (legacy quirk kept in v1). G/71: other collection -> ignored.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

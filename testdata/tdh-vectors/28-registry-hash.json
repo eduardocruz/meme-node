@@ -1,0 +1,59 @@
+{
+ "description": "Registry hash: registryHash = H(\"6529.TdhRegistry.v1\", the S10 record fields), with P28's H = keccak256(abi.encode(TAG, fields)).",
+ "registry_hashes": [
+  {
+   "params": {},
+   "hash": "0x3cfa0e6eae7b8769516597e117ecd55580ecb6b75194139f053d3e0ec09d9f36"
+  },
+  {
+   "params": {
+    "season_starts": [
+     1,
+     48,
+     87,
+     119,
+     152,
+     181,
+     213,
+     246,
+     279,
+     311,
+     343,
+     375,
+     407,
+     439,
+     477,
+     516,
+     556,
+     600
+    ]
+   },
+   "hash": "0xd213db7031ded522b87fd5dc74044da1e720b81c108836add2303dd5cdf07036"
+  },
+  {
+   "params": {
+    "genesis_ids": [
+     1,
+     2
+    ],
+    "nakamoto_ids": [
+     3
+    ],
+    "consolidation_collections": [
+     "0x00000000000000000000000000000000000000c0",
+     "0x33fd426905f149f8376e227d0c9d3340aad17af1"
+    ]
+   },
+   "hash": "0xd82158a12c360df72ca07e690a6ccab42b84ab438de3a61a684c3d1ecd7fe3e2"
+  },
+  {
+   "params": {
+    "consolidation_max_wallets": 5,
+    "consolidation_ungated_max_wallets": 2,
+    "consolidation_gate_activation_s": 18446744073709551615
+   },
+   "hash": "0x9e538772783c4f4d6bf3defefb22a09b2511cd0a2a21024e90a46aa8a4011f94"
+  }
+ ],
+ "derivation": "Case 0 is the tdh-v1.4 registry of S10. Case 1 adds a season starting at Meme 600; only the season_starts array changes, so the hash changes. Case 2 gives other values to the three list fields an implementation once could not read: genesis_ids [1, 2], nakamoto_ids [3] and consolidation_collections [0x...c0, The Memes] (S10: every field is read from the registry). Case 3 gives other values to the three consolidation limits of D136: consolidation_max_wallets 5, consolidation_ungated_max_wallets 2 and consolidation_gate_activation_s 2^64 - 1, the largest uint64. With tdhRuleId = H(\"6529.TdhRule.v1\", keccak256(\"tdh-v1.4\"), registryHash) (P28 S4.5), case 0 gives tdhRuleId 0x772d61ed465c80ed3a801927d81183895e4d1f37b069bb9ceaef959a7418ab3f."
+}

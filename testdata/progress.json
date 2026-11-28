@@ -1,0 +1,126 @@
+{
+  "updated": "2026-11-28",
+  "note": "Judgment-weighted estimates, reconciled with spec/progress.json (verified + 0.6 x (decoded - verified)). Edit this file (or let a thread edit it) and refresh the page; the dashboard reads it on every load. Keep spec/MISSING.md's progress table in step.",
+  "goals": [
+    {
+      "name": "Read-only verifier",
+      "pct": 85,
+      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days."
+    },
+    {
+      "name": "Full validator",
+      "pct": 62,
+      "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
+    },
+    {
+      "name": "Light client",
+      "pct": 15,
+      "line": "Not started on purpose (out of scope until the full spec is done); the state-root and header formats it would use are verified.",
+      "optional": true
+    },
+    {
+      "name": "Transfer gateway readiness",
+      "pct": 10,
+      "line": "Not started on purpose; only balance transfers are verified, the gateway-side operations are not.",
+      "optional": true
+    }
+  ],
+  "areas": [
+    {
+      "name": "Blocks and transaction formats",
+      "pct": 95,
+      "state": "verified",
+      "line": "All 37,914 bodies decode and re-hash; EIP-712 txIds match."
+    },
+    {
+      "name": "TDH computation and commit",
+      "pct": 97,
+      "state": "verified",
+      "line": "Reproduced from raw Ethereum logs for 21 days (20764-20784), all 8 checks per day; wallet, token, cycle and history roots match; 124 embedded vectors pass. Open: cutoff T on a missed-slot day."
+    },
+    {
+      "name": "Ethereum ingestion",
+      "pct": 81,
+      "state": "partial",
+      "line": "Log fetch, leaf order and history_root reproduced from a public RPC; a node's own ingestion path (reorg handling, provider failure) is not yet specified."
+    },
+    {
+      "name": "TDH attestation",
+      "pct": 89,
+      "state": "partial",
+      "line": "286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists layouts, framing and serving limits specified. Open: inactive-key weight, 0d06/0d08 layouts."
+    },
+    {
+      "name": "Committees and RANDAO",
+      "pct": 97,
+      "state": "verified",
+      "line": "Committee cuts and the mix fold match on all days; about 100 votes on 20770-71 sit on fork mixes."
+    },
+    {
+      "name": "Proposer selection",
+      "pct": 95,
+      "state": "partial",
+      "line": "Rules 1-2 exact; 90-99% per day from rule 3; day 20778 has two windows left."
+    },
+    {
+      "name": "Finality",
+      "pct": 92,
+      "state": "verified",
+      "line": "LMD-GHOST and finality replay match stored records."
+    },
+    {
+      "name": "Validator roster",
+      "pct": 92,
+      "state": "partial",
+      "line": "Rosters of 15 days recovered and BLS-verified; auth digests (key proof of possession, rejoin, EIP-712 grant) verified; the 19.99% weight cap is read from the binary but not binding in real data; roster(D+1) re-derived from 0c13/0c15 state for day 20785 (310 keys, W exact); lease-end and lapse flags not yet ported."
+    },
+    {
+      "name": "State root",
+      "pct": 100,
+      "state": "verified",
+      "line": "Recomputed exactly for 410 of 410 blocks with a stored header; 414 more recomputed without a header to compare."
+    },
+    {
+      "name": "State execution and other ops",
+      "pct": 68,
+      "state": "partial",
+      "line": "Per-block ops predicted exactly: randao, checkpoints, fee shares, participation, vote credits, finality weights and the full epoch-change FFG step (flags, justified/finalized checkpoints; 53 of 53), 826 commits; settlement walk stop 8 of 12. Transfers verified only through the RU meter; daily-apply and payout families not predicted."
+    },
+    {
+      "name": "Networking",
+      "pct": 53,
+      "state": "partial",
+      "line": "Specified from the binary: gossipsub message id, validation, mesh and size limits, scoring and app-score, ban and connection limits, the topic list including the seven legacy topics, wire framing of every request-response protocol, chain-status and chain-votes layouts (checked on captures), sync answers and registry tags, the block gossip decision procedure. Open: tx code to verdict mapping, chain-keep and home-block payloads, objects sub-kinds, PeerKeyStatement digest, RequestLimiter budgets; the message id is confirmed in code only; nothing tested against live peers."
+    },
+    {
+      "name": "Sync",
+      "pct": 50,
+      "state": "partial",
+      "line": "Request and answer layouts specified (NETWORK-SYNC, NETWORK-SYNC-ANSWERS); not exercised against a live chain."
+    },
+    {
+      "name": "Validator duties (propose, vote, attest)",
+      "pct": 58,
+      "state": "partial",
+      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, voter step machine (wake at slot start + 17 s, one signature per key, seat grouping, 466-byte padded gossip), vote format and inclusion window, signer guards, TDH attestation end to end. Open: vote step inputs H/F/W, proposer_valid payload, backup proposer ranks (proposer thread), tx order across principals. Signing guards and BLS vote signing are implemented in src/duties.rs with unit tests; proposer block build and gossip are not."
+    },
+    {
+      "name": "Settlement machinery",
+      "pct": 80,
+      "state": "partial",
+      "line": "Payout and settlement rules specified (SETTLEMENT.md, settlement.py); not yet ported to meme-node Balance puts 0901: kind-2 283/283, kind-3 315/317."
+    },
+    {
+      "name": "Settlement per-key amounts",
+      "pct": 97,
+      "state": "verified",
+      "line": "Issuance, split, per-key award, vesting and totals reproduce all 13 settlement blocks of day 20784 in meme-node (ported from settlement.py); w2 (fee-pool share) is open."
+    },
+    {
+      "name": "Genesis state root",
+      "pct": 65,
+      "state": "partial",
+      "line": "Height-0 state root: the genesis build is partly decoded (60-70%), trees not yet reproduced."
+    }
+  ]
+}

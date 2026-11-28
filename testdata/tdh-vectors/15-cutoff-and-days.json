@@ -1,0 +1,53 @@
+{
+ "description": "Cutoff = last finalized block with timestamp < 00:00 UTC; whole days use that block's timestamp T.",
+ "cutoff": {
+  "date": "20261011",
+  "headers": {
+   "100": 1791676763,
+   "101": 1791676775,
+   "102": 1791676787,
+   "103": 1791676811,
+   "104": 1791676823,
+   "105": 1791676835
+  },
+  "finalized": 105,
+  "expected": {
+   "block": 102,
+   "timestamp": 1791676787
+  }
+ },
+ "days": [
+  {
+   "T": 1791676787,
+   "acquired": 1791590387,
+   "expected": 1
+  },
+  {
+   "T": 1791676787,
+   "acquired": 1791590388,
+   "expected": 0,
+   "note": "acquired 23:59:48 the previous day: 86,399 s"
+  },
+  {
+   "T": 1791676799,
+   "acquired": 1791504000,
+   "expected": 1,
+   "note": "acquired at 00:00:00 two days earlier"
+  },
+  {
+   "T": 1791676799,
+   "acquired": 1791590399,
+   "expected": 1
+  },
+  {
+   "T": 1791676799,
+   "acquired": 1791590400,
+   "expected": 0
+  }
+ ],
+ "derivation": "Slot 23:59:59 was missed in this example, so B is block 102 at 23:59:47 and T = 23:59:47. Days = floor((T - a)/86400).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

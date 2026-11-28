@@ -1,0 +1,425 @@
+{
+ "description": "D136: the gate asks for some member m of the group with the new wallet, the new wallet or an older member, whose links with all the others were registered both ways at or after activation (P26 S6.3).",
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1791501212
+  },
+  {
+   "block": 102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1791501224
+  },
+  {
+   "block": 103,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1791501236
+  },
+  {
+   "block": 104,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1791501248
+  },
+  {
+   "block": 105,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1791501260
+  },
+  {
+   "block": 106,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1791501272
+  },
+  {
+   "block": 301,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 302,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 303,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792022436
+  },
+  {
+   "block": 304,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022448
+  },
+  {
+   "block": 305,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "memes",
+   "timestamp": 1792022460
+  },
+  {
+   "block": 306,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792022472
+  },
+  {
+   "block": 401,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792023600
+  },
+  {
+   "block": 402,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792023612
+  },
+  {
+   "block": 403,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "memes",
+   "timestamp": 1792023624
+  },
+  {
+   "block": 501,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791506012
+  },
+  {
+   "block": 502,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791506024
+  },
+  {
+   "block": 503,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791506036
+  },
+  {
+   "block": 504,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1791506048
+  },
+  {
+   "block": 505,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1791506060
+  },
+  {
+   "block": 506,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1791506072
+  },
+  {
+   "block": 701,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000022",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 702,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000022",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 703,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000033",
+   "collection": "memes",
+   "timestamp": 1792022436
+  },
+  {
+   "block": 704,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000033",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1792022448
+  },
+  {
+   "block": 705,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000011",
+   "to": "0x0000000000000000000000000000000000000044",
+   "collection": "memes",
+   "timestamp": 1792022460
+  },
+  {
+   "block": 706,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000044",
+   "to": "0x0000000000000000000000000000000000000011",
+   "collection": "memes",
+   "timestamp": 1792022472
+  },
+  {
+   "block": 801,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000051",
+   "to": "0x0000000000000000000000000000000000000054",
+   "collection": "memes",
+   "timestamp": 1791509612
+  },
+  {
+   "block": 802,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000054",
+   "to": "0x0000000000000000000000000000000000000051",
+   "collection": "memes",
+   "timestamp": 1791509624
+  },
+  {
+   "block": 803,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000052",
+   "to": "0x0000000000000000000000000000000000000053",
+   "collection": "memes",
+   "timestamp": 1791509636
+  },
+  {
+   "block": 804,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000053",
+   "to": "0x0000000000000000000000000000000000000052",
+   "collection": "memes",
+   "timestamp": 1791509648
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000051",
+   "to": "0x0000000000000000000000000000000000000052",
+   "collection": "memes",
+   "timestamp": 1792033212
+  },
+  {
+   "block": 902,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000052",
+   "to": "0x0000000000000000000000000000000000000051",
+   "collection": "memes",
+   "timestamp": 1792033224
+  },
+  {
+   "block": 903,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000053",
+   "to": "0x0000000000000000000000000000000000000054",
+   "collection": "memes",
+   "timestamp": 1792033236
+  },
+  {
+   "block": 904,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000054",
+   "to": "0x0000000000000000000000000000000000000053",
+   "collection": "memes",
+   "timestamp": 1792033248
+  },
+  {
+   "block": 905,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000051",
+   "to": "0x0000000000000000000000000000000000000053",
+   "collection": "memes",
+   "timestamp": 1792033260
+  },
+  {
+   "block": 906,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000053",
+   "to": "0x0000000000000000000000000000000000000051",
+   "collection": "memes",
+   "timestamp": 1792033272
+  },
+  {
+   "block": 907,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000052",
+   "to": "0x0000000000000000000000000000000000000054",
+   "collection": "memes",
+   "timestamp": 1792033284
+  },
+  {
+   "block": 908,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000054",
+   "to": "0x0000000000000000000000000000000000000052",
+   "collection": "memes",
+   "timestamp": 1792033296
+  }
+ ],
+ "expected": {
+  "clusters": [
+   [
+    "0x0000000000000000000000000000000000000051"
+   ],
+   [
+    "0x0000000000000000000000000000000000000052",
+    "0x0000000000000000000000000000000000000053",
+    "0x0000000000000000000000000000000000000054"
+   ],
+   [
+    "0x0000000000000000000000000000000000000011",
+    "0x0000000000000000000000000000000000000022",
+    "0x0000000000000000000000000000000000000033",
+    "0x0000000000000000000000000000000000000044"
+   ],
+   [
+    "0x00000000000000000000000000000000000000a1",
+    "0x00000000000000000000000000000000000000b2",
+    "0x00000000000000000000000000000000000000c3",
+    "0x00000000000000000000000000000000000000d4"
+   ]
+  ],
+  "unclustered": []
+ },
+ "derivation": "Group 1, m is the wallet that joins fourth: B2, C3 and D4 linked before activation (101-106); A1 links with all three after it (301-306); then C3, D4 and D4 register B2-C3, B2-D4 and C3-D4 again as their second registrants (401-403), so those rows take the newest blocks but keep one old direction each. C3-D4 (403) seeds, B2-D4 (402) adds B2, and A1 joins fourth: its three links are fresh, so A1 is m -> {A1, B2, C3, D4}. Group 2, m is an older member: 22, 33 and 44 linked before activation (501-506), 11 linked with all three after it (701-706). 11-44 (706) seeds, 11-33 (704) adds 33 (ungated), and the fourth is 22, through 11-22 (702): 22's links with 33 and 44 are old, but 11's three links are fresh, so 11, already a member, is m -> {11, 22, 33, 44}. Group 3, no m: 51-52, 53-54, 51-53 and 52-54 fresh, 51-54 and 52-53 old, so every wallet has one old link. 52-54 (908) seeds, 51-53 (906) shares no wallet, 53-54 (904) adds 53 (52-53 exists), and 51, the fourth, is refused -> {52, 53, 54} and {51}. Four fresh links of six are not enough: m's three must all be fresh."
+}

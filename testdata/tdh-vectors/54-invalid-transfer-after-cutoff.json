@@ -1,0 +1,42 @@
+{
+ "description": "No result: a transfer in a block <= B stamped after T (S4.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 26165480,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791676811,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000617958a40",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "a transfer in a block <= B stamped after T (S4.2)",
+ "derivation": "Block B - 1 is stamped T + 12, after T = ts(B). Header timestamps strictly increase along a valid chain (S4.2), so the input has no result. Meme 2, minted there, is not eligible (first mint after T - 86,400), so no value would read the copy's age: the rule rejects the input whether or not such a copy is held (difftest edge class E5).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

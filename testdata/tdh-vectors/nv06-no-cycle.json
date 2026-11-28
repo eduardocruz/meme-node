@@ -1,0 +1,52 @@
+{
+ "description": "No vector: no cycle.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 26000000,
+   "tx_index": 1,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1789689599,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000007a11",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 5
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 26100000,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes",
+   "timestamp": 1792015200,
+   "use_case": 999
+  },
+  {
+   "block": 26100001,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes",
+   "timestamp": 1792015212,
+   "use_case": 999
+  }
+ ],
+ "claim_max": {
+  "1": 5
+ },
+ "derivation": "Meme 1: 5 copies minted to A1 30 days before T, A1 and B2 consolidated; the values are the reference's.",
+ "expected_invalid": "no vector: no cycle"
+}
