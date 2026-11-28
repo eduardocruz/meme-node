@@ -25,3 +25,4 @@ pub mod verify;
 pub mod tdh;
 pub mod tdh_commit;
 pub mod votes;
+pub mod votes_check;
