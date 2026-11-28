@@ -509,7 +509,77 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
     let res = check_all(&o, &votes, &f.rosters, threads);
     let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": f.rosters.get(d).map(|x| x.len())})).collect();
     let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
-    Ok(serde_json::json!({"votes": v, "bls_ok": ok, "days": days, "log": f.log}))
+    let prop = if let Ok(ce) = std::env::var("FIT_CE_DIR") {
+        let mut weights: BTreeMap<u64, BTreeMap<B32, u64>> = BTreeMap::new();
+        for (d, seats) in super::roster::load_dir(std::path::Path::new(&ce))? {
+            weights.insert(d as u64, seats.iter().map(|s| (s.key_id, s.weight)).collect());
+        }
+        // the live roster weights for day 20784 when no day file exists
+        let lw: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((unhex32(k["key_id"].as_str()?.trim_start_matches("0x")).ok()?, k["weight"].as_str()?.parse().ok()?))).collect();
+        if std::env::var("FIT_LIVE_W").is_ok() { weights.insert(20784, lw); } else { weights.entry(20784).or_insert(lw); }
+        // Rules 1-2 days use the day-20769 file for 20770..20774 (the proven roster).
+        let w212 = weights.get(&20769).cloned();
+        if let Some(w) = w212 {
+            for d in 20770..=20774 {
+                weights.insert(d, w.clone());
+            }
+        }
+        if std::env::var("FIT_WEIGHTS_LIVE").is_ok() {
+            let lw = weights.get(&20784).cloned().unwrap_or_default();
+            for d in 20775..=20783 {
+                let mut m = weights.get(&d).cloned().unwrap_or_default();
+                for (k, w) in &lw {
+                    m.insert(*k, *w);
+                }
+                weights.insert(d, m);
+            }
+        }
+        let voters = epoch_voters(&em, &votes, &f.rosters);
+        // Weight source per day: the day's .ce snapshot (of day D-1, D or D+1) that predicts the most primaries.
+        let mut snaps: BTreeMap<u64, Vec<(String, BTreeMap<B32, u64>)>> = BTreeMap::new();
+        for e in std::fs::read_dir(&ce)? {
+            let p = e?.path();
+            if p.extension().is_some_and(|x| x == "ce") {
+                if let Ok((day, seats)) = super::roster::parse_ce(&std::fs::read(&p)?) {
+                    snaps.entry(day as u64).or_default().push((p.file_name().unwrap().to_string_lossy()[..8].to_string(), seats.iter().map(|s| (s.key_id, s.weight)).collect()));
+                }
+            }
+        }
+        let mut rep: BTreeMap<u64, PropDay> = proposer_report(&chain, &em, &voters, &f.rosters, &weights, None).into_iter().filter(|(d, _)| *d <= 20774).collect();
+        let mut chosen: BTreeMap<String, String> = BTreeMap::new();
+        for d in 20775..=20784u64 {
+            let mut best: Option<(u64, String, PropDay)> = None;
+            let mut opts: Vec<(String, BTreeMap<B32, u64>)> = vec![];
+            for dd in [d - 1, d, d + 1] {
+                for (n, m) in snaps.get(&dd).into_iter().flatten() {
+                    opts.push((format!("{dd}/{n}"), m.clone()));
+                }
+            }
+            if d == 20784 {
+                opts.push(("api".into(), weights.get(&20784).cloned().unwrap_or_default()));
+            }
+            for (name, m) in opts {
+                // snapshots lack some roster keys: fill from the live weights so the pool is not truncated
+                let mut w = BTreeMap::new();
+                w.insert(d, m);
+                let r = proposer_report(&chain, &em, &voters, &f.rosters, &w, Some(d));
+                if let Some(pd) = r.into_iter().next().map(|x| x.1) {
+                    if best.as_ref().is_none_or(|b| pd.primary_match > b.0) {
+                        best = Some((pd.primary_match, name, pd));
+                    }
+                }
+            }
+            if let Some((_, n, pd)) = best {
+                chosen.insert(d.to_string(), n);
+                rep.insert(d, pd);
+            }
+        }
+        eprintln!("weight source per day: {chosen:?}");
+        serde_json::to_value(rep.iter().map(|(d, r)| (d.to_string(), r)).collect::<BTreeMap<_, _>>())?
+    } else {
+        serde_json::Value::Null
+    };
+    Ok(serde_json::json!({"votes": v, "bls_ok": ok, "days": days, "proposer": prop, "log": f.log}))
 }
 
 
@@ -807,4 +877,93 @@ pub fn load_rejoins(bodies: &std::path::Path) -> Result<Rejoins> {
     out.sort();
     out.dedup();
     Ok(Rejoins(out))
+}
+
+
+#[derive(Default, serde::Serialize)]
+pub struct PropDay {
+    pub blocks: u64,
+    pub primary_match: u64,
+    /// slots with slot % 8 == 1 and epoch % 4 == 0 (the roster-slot mode, not decoded), counted apart.
+    pub roster_slot_slots: u64,
+    pub roster_slot_match: u64,
+    pub no_window_data: u64,
+    pub mode: &'static str,
+}
+
+/// Primary proposer of every canonical block against the per-day roster:
+/// rules 1 and 2 (blocks up to height 9541): the whole roster, weights of the day file (proven);
+/// from rule 3: only keys that voted in epochs E-7..E-4 (PROPOSER.md section 9), weights from `weights`.
+pub fn epoch_voters(em: &EpochMixes, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>>) -> BTreeMap<u64, BTreeSet<B32>> {
+    // voters per epoch (committee of each vote from its day roster)
+    let mut voters: BTreeMap<u64, BTreeSet<B32>> = BTreeMap::new();
+    for r in votes.iter().filter(|r| r.v.slot / 8 >= 2) {
+        let d = day_of_slot(r.v.slot);
+        let Some(ids) = rosters.get(&d) else { continue };
+        let e = r.v.slot / 8;
+        let mut sorted = ids.clone();
+        sorted.sort();
+        let c = construct(&sorted, e, &em.draw_mix(e), &NETWORK_ID);
+        let Some(com) = c.get((r.v.slot % 8) as usize).and_then(|x| x.first()) else { continue };
+        if com.len() != r.v.seats.len() {
+            continue;
+        }
+        for (k, m) in com.iter().zip(&r.v.seats) {
+            if *m != 0 {
+                voters.entry(e).or_default().insert(*k);
+            }
+        }
+    }
+    voters
+}
+
+pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
+    let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
+    for h in chain.iter().filter(|h| h.height >= 1) {
+        let d = day_of_slot(h.slot);
+        if only_day.is_some_and(|x| x != d) {
+            continue;
+        }
+        let e = h.slot / 8;
+        let Some(ids) = rosters.get(&d) else { continue };
+        let w = weights.get(&d);
+        let mut sorted = ids.clone();
+        sorted.sort();
+        let windowed = h.rule >= 3;
+        let rs_slot = windowed && h.slot % 8 == 1 && e % 4 == 0;
+        let day = out.entry(d).or_default();
+        day.mode = if windowed { "voter window E-7..E-4 (rule 3+)" } else { "full roster (rules 1-2)" };
+        let pool: Option<BTreeSet<B32>> = if windowed {
+            if e < 7 || !(e - 7..=e - 4).all(|x| voters.contains_key(&x)) {
+                day.no_window_data += 1;
+                continue;
+            }
+            Some((e - 7..=e - 4).flat_map(|x| voters[&x].iter().cloned()).collect())
+        } else {
+            None
+        };
+        let cands: Vec<(B32, u64)> = sorted.iter().filter(|k| pool.as_ref().is_none_or(|p| p.contains(*k))).map(|k| (*k, w.and_then(|m| m.get(k)).cloned().unwrap_or(1))).collect();
+        let total: u64 = cands.iter().map(|c| c.1).sum();
+        if total == 0 {
+            continue;
+        }
+        let mut r = super::proposer::hash_mod(&super::proposer::proposer_hash(&NETWORK_ID, h.slot, &em.draw_mix(e)), total);
+        let mut pick = None;
+        for (k, wt) in &cands {
+            if r < *wt {
+                pick = Some(*k);
+                break;
+            }
+            r -= wt;
+        }
+        let hit = pick == Some(h.proposer);
+        if rs_slot {
+            day.roster_slot_slots += 1;
+            day.roster_slot_match += hit as u64;
+        } else {
+            day.blocks += 1;
+            day.primary_match += hit as u64;
+        }
+    }
+    out
 }

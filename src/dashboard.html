@@ -57,6 +57,11 @@ function render(){
   else{
     h+=`<p class="sub">Fallback probe on ${esc(c.source)}: ${c.headers} headers, roster of ${c.roster}. Start with --scan, --anchor and --rosters to score the real model.</p>
     <div class="scroll"><table><tr><th>Hypothesis</th><th>Matches</th><th></th></tr>`+c.hypotheses.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.matches} / ${x.total}</td><td><div class="bar"><i style="width:${x.total?100*x.matches/x.total:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
+  const F=D.fullchain;
+  if(F&&F.days){h+='<h2>Full chain (37,914 bodies, days 20770 to 20784)</h2>';
+    h+=`<div class="cards"><div class="card"><b class="${F.bls_ok>=0.99*F.votes?'pass':'fail'}">${F.bls_ok} / ${F.votes}</b><span>vote aggregates verify against their UTC day's roster</span></div></div>
+    <p class="sub">Rosters per day come from the section-4 auth grants plus the BLS oracle. Proposer: rules 1 and 2 use the whole roster (exact); from rule 3 the voter window E-7..E-4 is used and per-key weights are the limit (exact only where the day's weights are known, day 20784).</p>
+    <div class="scroll"><table><tr><th>Day</th><th>Roster</th><th>Votes BLS ok</th><th>Proposer primary match</th><th></th></tr>`+F.days.map(x=>{const p=(F.proposer||{})[x.day];const pm=p?`${p.primary_match} / ${p.blocks}`:'';return `<tr><td>${x.day}</td><td>${x.roster_n??'-'}</td><td class="${x.bls_ok>=0.98*x.votes?'pass':'fail'}">${x.bls_ok} / ${x.votes}</td><td class="${p&&p.primary_match>=0.95*p.blocks?'pass':'fail'}">${pm}</td><td><div class="bar"><i style="width:${p&&p.blocks?100*p.primary_match/p.blocks:0}%"></i></div></td></tr>`}).join('')+'</table></div>'}
   document.getElementById('app').innerHTML=h;byB=byBlock;if(sel)pick(sel)
 }
 let byB={};
