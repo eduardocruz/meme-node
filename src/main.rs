@@ -190,6 +190,23 @@ enum Mode {
         #[arg(long, default_value_t = 6529)]
         port: u16,
     },
+    /// Run every VERIFIER.md check that has Rust code over the archived chain data and print one table.
+    VerifyAll {
+        /// The spec repo's `spec/data` directory (headers, bodies-all/*.gz, rosters, canonical chain, anchor, ...).
+        #[arg(long)]
+        data: PathBuf,
+        /// State fixtures (snapshot, commit log, beside); missing files fall back to <data>/state-full, then testdata/state-full.
+        #[arg(long)]
+        sf: Option<PathBuf>,
+        /// JSON report file.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Only these check ids, comma separated (e.g. B1,B2,C10).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+    },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     Full,
 }
@@ -337,6 +354,11 @@ fn main() -> Result<ExitCode> {
             let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, oracle: None, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
             Ok(ExitCode::SUCCESS)
+        }
+        Mode::VerifyAll { data, sf, report, only, threads } => {
+            let r = meme_node::verify_all::run(&meme_node::verify_all::Opts { data, sf, only, threads, report })?;
+            r.print();
+            Ok(if r.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Full => {
             eprintln!("this mode is not implemented yet; see README roadmap");
