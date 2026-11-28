@@ -180,3 +180,20 @@ mod apply_tests {
         assert_eq!(apply_check(&[v], 4901 * 8, &rn), Ok(()));
     }
 }
+
+/// `Inbound::votes_answer` (0x102a0cac0) paging: whole groups only; stop at the first group that would push the vote count over
+/// 0x1000 or the byte total (0x40 + sum(4 + len)) over 0x400000. `groups` = (key, number of votes, length of each vote).
+/// Returns the taken keys and the key of the first group left out (`next_after`), if any.
+pub fn votes_page<K: Clone>(groups: &[(K, u64, u64)]) -> (Vec<K>, Option<K>) {
+    let (mut n, mut size, mut out) = (0u64, 0x40u64, vec![]);
+    for (key, cnt, ln) in groups {
+        let add = cnt * (4 + ln);
+        if n + cnt > 0x1000 || size + add > 0x400000 {
+            return (out, Some(key.clone()));
+        }
+        n += cnt;
+        size += add;
+        out.push(key.clone());
+    }
+    (out, None)
+}
