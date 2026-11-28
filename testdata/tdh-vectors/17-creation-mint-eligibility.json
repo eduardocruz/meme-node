@@ -1,0 +1,77 @@
+{
+ "description": "A zero-amount mint (Manifold token creation) starts the eligibility clock, as the live mint date does.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 3
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000e2",
+   "amount": 0
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791633599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 3
+  }
+ ],
+ "expected": {
+  "H": 3,
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 30,
+    "base": 30,
+    "boost_c": 100,
+    "final": 30
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 3,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   }
+  }
+ },
+ "derivation": "Meme #2 was created by a zero-amount mint at T-2d and first sold at T-0.5d. Its first mint (any amount) is older than one day, so it is eligible (live nfts.ts getMintDate has no amount filter). A then lacks #2: no full set, boost 1.00. If only positive mints counted, #2 would not be eligible yet and A would hold a full set x3 (1.08).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

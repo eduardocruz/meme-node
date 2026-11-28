@@ -1,0 +1,161 @@
+{
+ "description": "Transfers in different transactions are not netted: one block with two transactions, and one txIndex in two blocks, all with the same placeholder hash.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1788220799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 1,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 2000,
+   "tx_index": 2,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791244799,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 3000,
+   "tx_index": 4,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791417599,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 3001,
+   "tx_index": 4,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791417611,
+   "tx": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "H": 4,
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 5,
+    "base": 5,
+    "boost_c": 100,
+    "final": 5
+   },
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 40,
+    "base": 40,
+    "boost_c": 100,
+    "final": 40
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 2,
+    "base": 2,
+    "boost_c": 100,
+    "final": 2
+   },
+   "0x00000000000000000000000000000000000000d4": {
+    "balance": 1,
+    "raw": 40,
+    "base": 40,
+    "boost_c": 100,
+    "final": 40
+   }
+  },
+  "totals": {
+   "final": 87,
+   "base": 87,
+   "raw": 87,
+   "final_excluding_sinks": 87
+  }
+ },
+ "derivation": "A transaction is the set of transfers with one (block, txIndex); the hash is not the key. Block 2000: A -> C in txIndex 1 and C -> A in txIndex 2 (T-5d) are two transactions, replayed in canonical order: A's T-40d copy goes to C, and C's last copy, the fresh one, comes back. A raw 5, C raw 40. Blocks 3000 and 3001, both txIndex 4: B -> D (T-3d), then D -> B (T-3d + 12 s), also two transactions: B raw 2 (the copy is 2 days and 86,388 seconds old), D raw 40. Every transfer carries the same placeholder hash; netting by hash would leave A and B with their T-40d copies (raw 40 each). E = 4, rate 1.00, boost 1.00.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

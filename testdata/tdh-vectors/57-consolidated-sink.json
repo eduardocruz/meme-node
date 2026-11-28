@@ -1,0 +1,106 @@
+{
+ "description": "A sink is never consolidated (S6.1): delegation events naming a sink are not kept, so the totals without sinks omit every copy burned to it.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 2
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x000000000000000000000000000000000000dead",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x000000000000000000000000000000000000dead",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100,
+    "rate_e4": 10000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 100,
+      "final": 100
+     }
+    }
+   },
+   "0x000000000000000000000000000000000000dead": {
+    "balance": 1,
+    "raw": 50,
+    "base": 50,
+    "boost_c": 100,
+    "final": 50,
+    "rate_e4": 10000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 50,
+      "base": 50,
+      "final": 50
+     }
+    }
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000a1-0x000000000000000000000000000000000000dead"
+  ],
+  "totals": {
+   "final": 150,
+   "base": 150,
+   "raw": 150,
+   "final_excluding_sinks": 100
+  }
+ },
+ "derivation": "A holds two copies of Meme 1 for 100 days and burns one to DEAD 50 days before T. Registrations A -> DEAD and DEAD -> A would confirm a pair, but S6.1 keeps no event that names a sink, so A and DEAD stay single identities. E = 2 (burns do not reduce editions), H = 2, rate 1.00. A: raw 100, final 100. DEAD: one copy credited 50 days before T, raw 50, final 50. Totals: final 150, without sinks 100. Consolidating A with DEAD would make one identity A-DEAD with final 150 that the totals without sinks would keep, burned copy included.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

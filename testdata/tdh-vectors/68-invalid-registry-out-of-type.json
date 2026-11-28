@@ -1,0 +1,30 @@
+{
+ "description": "No result: a registry whose season_starts holds 2^256 + 2, outside the list's uint256 entries (S10).",
+ "params": {
+  "season_starts": [
+   1,
+   115792089237316195423570985008687907853269984665640564039457584007913129639938
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "registry season_starts entry 2^256 + 2 is not a uint256 (S10)",
+ "derivation": "S10's record makes season_starts a uint256[]. Its second entry, 2^256 + 2, is outside uint256, so the value is no registry value: the registry is malformed, it has no hash, and a cycle under it has no result. A reader that took the number as an unbounded integer would see a list that starts at 1 and ascends, and give A = 0x...a1 a record for its copy of Meme 1; one that cut it to 256 bits would read [1, 2], which is valid too. Neither is allowed (difftest probe E10).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,102 @@
+{
+ "description": "Cluster {W, X}: X buys its first copy and sends it to W in the same block. TDH-v1 follows log order; the legacy comparator sorts X's debit first and would throw.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c2",
+   "to": "0x00000000000000000000000000000000000000c1",
+   "collection": "memes"
+  },
+  {
+   "block": 901,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c1",
+   "to": "0x00000000000000000000000000000000000000c2",
+   "collection": "memes"
+  }
+ ],
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1789084799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 3000,
+   "tx_index": 1,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791158399,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000002dc6ca",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000c1",
+   "amount": 1
+  },
+  {
+   "block": 3000,
+   "tx_index": 2,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1791158399,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000002dc6d4",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c1",
+   "to": "0x00000000000000000000000000000000000000c2",
+   "amount": 1
+  }
+ ],
+ "expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000c2": {
+    "balance": 1,
+    "raw": 6,
+    "base": 6
+   },
+   "0x00000000000000000000000000000000000000c1": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0
+   }
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000c1-0x00000000000000000000000000000000000000c2": {
+    "balance": 1,
+    "raw": 6,
+    "base": 6,
+    "boost_c": 100,
+    "final": 6
+   }
+  }
+ },
+ "legacy_expected": {
+  "crash": [
+   "0x00000000000000000000000000000000000000c2"
+  ]
+ },
+ "derivation": "Log order: Y->X credits X at T-6d, X->W moves that timestamp to W (same cluster). W: 6 days. Legacy, computing W: rows sharing a timestamp are ordered with rows from another cluster wallet first (tdh.ts:739-757), so X->W is replayed before Y->X and splice() runs on X's undefined array: TypeError, which rejects the Promise.all in updateTDH and aborts the whole daily run.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

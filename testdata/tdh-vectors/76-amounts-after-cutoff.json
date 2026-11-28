@@ -1,0 +1,118 @@
+{
+ "description": "Decoded transfers after B with amounts of 2^64, 2^200 and 2^256 - 1: in their uint256 type, not inputs, no effect (S3.1, S3.2).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 26165482,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791676811,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000018f40ea",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000c1",
+   "amount": 1606938044258990275541962092341162602522202993782792835301376
+  },
+  {
+   "block": 26165483,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791676823,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000018f40eb",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000c1",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 18446744073709551616
+  },
+  {
+   "block": 26165484,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791676835,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000018f40ec",
+   "contract": "nextgen",
+   "token": 10000000001,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c1",
+   "amount": 115792089237316195423570985008687907853269984665640564039457584007913129639935
+  }
+ ],
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ },
+ "expected": {
+  "H": 1,
+  "edition": {
+   "1": 1
+  },
+  "rates": {
+   "memes#1": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100,
+    "rate_e4": 10000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 100,
+      "final": 100
+     }
+    }
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100,
+    "rate_e4": 10000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 100,
+      "final": 100
+     }
+    }
+   }
+  },
+  "totals": {
+   "final": 100,
+   "base": 100,
+   "raw": 100,
+   "final_excluding_sinks": 100
+  }
+ },
+ "derivation": "A transfer's amount is a uint256, as the events carry it (S3.2). Only transfers in blocks <= B are inputs (S3.1), and only there does an amount of 2^64 or more make the input invalid. The three transfers after B, of 2^200 copies of Meme 1 from A = 0x...a1 to C = 0x...c1, 2^64 back, and 2^256 - 1 of NextGen token 10000000001 minted to C, are read at their type and change nothing. The cycle is A's mint of one copy of Meme 1, 100 days before T: H = 1, E[1] = 1, rate 1.00, raw 100, base 100, beta 1.00 (one set, no boostable season), final 100. A reader that holds amounts in 128 bits refuses the input, and one that applies S3.2's 2^64 limit after B does too; neither passes (difftest finding F8)."
+}

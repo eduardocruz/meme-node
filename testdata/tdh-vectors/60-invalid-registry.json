@@ -1,0 +1,30 @@
+{
+ "description": "No result: a registry whose season_starts does not start at 1 (S5.4, S10).",
+ "params": {
+  "season_starts": [
+   2,
+   5
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "season_starts must start at 1 (S5.4, S10)",
+ "derivation": "S5.4 requires season_starts to start at 1 and strictly increase, and S10 lists that among a registry's constraints. With [2, 5], Meme 1 would be in no season; the registry is invalid, so a cycle under it has no result, whatever its transfers.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

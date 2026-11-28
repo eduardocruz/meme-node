@@ -1,0 +1,120 @@
+{
+ "description": "A transfer from ZERO to ZERO is not a mint (S3.4): it counts in no edition and makes no token eligible.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783900799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 7
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1784764799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 5
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1785628799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 4
+  }
+ ],
+ "expected": {
+  "H": 4,
+  "edition": {
+   "1": 1,
+   "2": null,
+   "3": 4
+  },
+  "rates": {
+   "memes#1": 400,
+   "memes#2": null,
+   "memes#3": 100
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 1,
+    "raw": 100,
+    "base": 400,
+    "boost_c": 100,
+    "final": 400,
+    "rate_e4": 40000,
+    "tokens": {
+     "memes#1": {
+      "balance": 1,
+      "raw": 100,
+      "base": 400,
+      "final": 400
+     }
+    }
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 4,
+    "raw": 280,
+    "base": 280,
+    "boost_c": 100,
+    "final": 280,
+    "rate_e4": 40000,
+    "tokens": {
+     "memes#3": {
+      "balance": 4,
+      "raw": 280,
+      "base": 280,
+      "final": 280
+     }
+    }
+   }
+  },
+  "totals": {
+   "final": 680,
+   "base": 680,
+   "raw": 380,
+   "final_excluding_sinks": 680
+  }
+ },
+ "derivation": "Meme 1: one copy minted to A 100 days before T; a transfer of 7 from ZERO to ZERO in block 1002 moves nothing and is not a mint, so minted[1] = 1 and E[1] = 1. Meme 2 has only a transfer of 5 from ZERO to ZERO: no mint, so no firstMint and it is not eligible. Meme 3: 4 copies minted to B 70 days before T, E[3] = 4. H = 4, so Meme 1's rate is 4.00 and Meme 3's 1.00. A: raw 100, base (400 x 100 + 50) div 100 = 400; it lacks Meme 3, so no set, beta 1.00, final 400. B: raw 4 x 70 = 280, base 280, final 280. Total 680. Counting ZERO -> ZERO as a mint would give E[1] = 8, make Meme 2 eligible with E[2] = 5, H = 8, rates 1.00 and 2.00, and finals 100 and 560.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

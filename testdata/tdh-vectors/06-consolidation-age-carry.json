@@ -1,0 +1,130 @@
+{
+ "description": "Intra-cluster transfer keeps the original acquisition time, including a transfer made before the consolidation existed.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1774396799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1784764799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1004,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1787356799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f51e0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 380,
+    "base": 380,
+    "boost_c": 108,
+    "final": 410
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 0,
+    "raw": 0,
+    "base": 0,
+    "boost_c": 100,
+    "final": 0
+   }
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1-0x00000000000000000000000000000000000000b2": {
+    "balance": 3,
+    "raw": 380,
+    "base": 380,
+    "boost_c": 108,
+    "final": 410
+   }
+  }
+ },
+ "legacy_expected": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 380
+   }
+  }
+ },
+ "effective_time_variant": {
+  "wallets": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 3,
+    "raw": 230
+   }
+  }
+ },
+ "derivation": "The consolidation is confirmed at block 1101, after the B->A transfer (block 1004). TDH-v1 (like legacy) applies the cluster at B to all history, so A's stack is [T-100d, T-80d, T-200d]: raw 380. Under the effective-time option (DEV-10 alternative) the transfer predates the consolidation and A's copy would be fresh at T-50d: raw 230. Rate 1.00 (E = 3). Identity holds the only eligible Meme, 3 sets -> 1 + additional(3) = 1.082645 -> 1.08; 380*1.08 = 410.4 -> 410.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

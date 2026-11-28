@@ -1,0 +1,18 @@
+{
+ "description": "No vector (E14): U+D800 written in UTF-8's form as if it were a character, the bytes ED A0 80, which are not UTF-8: í €.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [],
+ "consolidation_events": [
+  {
+   "block": 900,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  }

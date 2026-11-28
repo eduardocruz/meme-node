@@ -1,0 +1,55 @@
+{
+ "description": "A copy of a Meme whose effective edition is 0 makes the input invalid.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1790812799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791417599,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 0
+  },
+  {
+   "block": 1003,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1791503999,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4df8",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x000000000000000000000000000000000000dead",
+   "to": "0x0000000000000000000000000000000000000099",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "a holder of a Meme with E = 0 (S5.2)",
+ "derivation": "Meme 2 was created by a zero-amount mint at T-3d (eligible, E = 0, no rate). DEAD, a credit-only sink, sends X a copy, which is not a mint, so X holds a copy without a rate.",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

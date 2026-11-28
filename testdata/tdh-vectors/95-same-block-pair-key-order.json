@@ -1,0 +1,156 @@
+{
+ "description": "D136: links confirmed in the same block are taken in ascending order of their pair key, the two lowercase addresses sorted and joined with '-', as 6529.io takes them; not by their order in the block (P26 S6.3).",
+ "cycle": {
+  "block": 26215721,
+  "timestamp": 1792281599
+ },
+ "consolidation_events": [
+  {
+   "block": 1000,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000a01",
+   "to": "0x0000000000000000000000000000000000000a02",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 1000,
+   "tx_index": 1,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000a02",
+   "to": "0x0000000000000000000000000000000000000a03",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000a02",
+   "to": "0x0000000000000000000000000000000000000a01",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1001,
+   "tx_index": 5,
+   "log_index": 7,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000a03",
+   "to": "0x0000000000000000000000000000000000000a02",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000b00",
+   "to": "0x0000000000000000000000000000000000000b9f",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 1100,
+   "tx_index": 1,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000b00",
+   "to": "0x0000000000000000000000000000000000000ba0",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 2,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000b9f",
+   "to": "0x0000000000000000000000000000000000000b00",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1101,
+   "tx_index": 3,
+   "log_index": 9,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000ba0",
+   "to": "0x0000000000000000000000000000000000000b00",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1200,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000c01",
+   "to": "0x0000000000000000000000000000000000000c02",
+   "collection": "memes",
+   "timestamp": 1792022412
+  },
+  {
+   "block": 1201,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000c02",
+   "to": "0x0000000000000000000000000000000000000c01",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1201,
+   "tx_index": 1,
+   "log_index": 1,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000c00",
+   "to": "0x0000000000000000000000000000000000000c02",
+   "collection": "memes",
+   "timestamp": 1792022424
+  },
+  {
+   "block": 1202,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x0000000000000000000000000000000000000c02",
+   "to": "0x0000000000000000000000000000000000000c00",
+   "collection": "memes",
+   "timestamp": 1792022436
+  }
+ ],
+ "expected": {
+  "clusters": [
+   [
+    "0x0000000000000000000000000000000000000a03"
+   ],
+   [
+    "0x0000000000000000000000000000000000000ba0"
+   ],
+   [
+    "0x0000000000000000000000000000000000000c01"
+   ],
+   [
+    "0x0000000000000000000000000000000000000a01",
+    "0x0000000000000000000000000000000000000a02"
+   ],
+   [
+    "0x0000000000000000000000000000000000000b00",
+    "0x0000000000000000000000000000000000000b9f"
+   ],
+   [
+    "0x0000000000000000000000000000000000000c00",
+    "0x0000000000000000000000000000000000000c02"
+   ]
+  ],
+  "unclustered": []
+ },
+ "derivation": "Group 1: X = 0x...0a01, Y = 0x...0a02, Z = 0x...0a03; X-Y and Y-Z are both confirmed in block 1001, X-Y at log 0 and Y-Z at log 7, and X-Z is not linked. Key X-Y < key Y-Z, so X-Y seeds -> {X, Y} and {Z}; newest log first would give {Y, Z} and {X}. Group 2: P = 0x...0b00, Q = 0x...0b9f, R = 0x...0ba0; P-Q and P-R confirmed in block 1101, P-Q at log 2, P-R at log 9; the keys share P and differ at Q's '9' and R's 'a', and '9' sorts before 'a' -> {P, Q} and {R}. Group 3: the block decides first: 0c01-0c02 confirmed in block 1201 and 0c00-0c02 in 1202; the second has the smaller key but the newer block, so it seeds -> {0c00, 0c02} and {0c01}."
+}

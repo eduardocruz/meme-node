@@ -1,0 +1,32 @@
+{
+ "description": "No result: a timestamps entry of 2^64 + 1,783,036,799 and no raw_logs: a header timestamp outside uint64, read by no log (S3.2, P28 S2.3).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "timestamps": {
+  "1001": 18446744075492588415
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000003e9",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "expected_invalid": "a header timestamp 2^64 + 1,783,036,799 is not a uint64 (S3.2)",
+ "derivation": "timestamps maps block numbers to header timestamps, P28's uint64, and a value outside its type makes the input malformed wherever it is (README, \"Types\"). Here it comes and no raw_logs, so no log reads it; the input is malformed all the same. A reader that checks timestamps only when there are raw logs to decode gives A = 0x...a1 its decoded copy of Meme 1 and a result; so does one that cuts the value to 64 bits, which reads 1,783,036,799, the transfer's own timestamp (difftest finding E12).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}
