@@ -474,6 +474,126 @@ fn k_release(kind: &str, i: &Value) -> Result<Value> {
     })
 }
 
+/// Signer of a tx: ecrecover of the first 65-byte signature over the txId.
+fn recover_signer(s: &tx::SignedTx, id: &B32) -> Result<[u8; 20]> {
+    use k256::ecdsa::{RecoveryId, Signature as Sig, VerifyingKey};
+    let g = s.signatures.iter().find(|x| x.sig.len() == 65).ok_or_else(|| anyhow!("no 65-byte signature"))?;
+    let v = if g.sig[64] >= 27 { g.sig[64] - 27 } else { g.sig[64] };
+    let vk = VerifyingKey::recover_from_prehash(id, &Sig::from_slice(&g.sig[..64])?, RecoveryId::from_byte(v).ok_or_else(|| anyhow!("recovery id"))?)?;
+    let h = k(&[&vk.to_sec1_point(false).as_bytes()[1..]]);
+    Ok(h[12..].try_into().unwrap())
+}
+
+/// `reject <code> ... [detail <d>]` -> (code, detail). Anything else (Ok, state-level codes 0x2xxx, "see ...") is None.
+fn exec_expect_reject(s: &str) -> Option<(u16, Option<u32>)> {
+    let mut it = s.split_whitespace();
+    if it.next()? != "reject" {
+        return None;
+    }
+    let toks: Vec<&str> = it.collect();
+    let code = toks.iter().find(|t| t.starts_with("0x1") && t.len() <= 6).and_then(|t| u16::from_str_radix(&t[2..], 16).ok())?;
+    let d = toks.iter().position(|t| *t == "detail").and_then(|i| toks.get(i + 1)).and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok());
+    Some((code, d))
+}
+
+/// op.exec_model: decode the tx, run `Op::check` and the base-work table against the vector, and where the vector expects `Ok`
+/// run the handler on an empty store. Verdicts that need a pre-state the vector only describes in words (0x2xxx state codes,
+/// "see ..." notes, handler results other than a check reject) are `Partial`: the check and work were compared, the handler
+/// outcome was not (the hand-built stores of tests/ops_exec.rs cover those).
+fn k_exec_model(i: &Value, e: &Value) -> Outcome {
+    use crate::exec::check::check_op;
+    use crate::exec::run::{apply, hdr_of};
+    use crate::exec::{base_op_work, Body, Ctx, Rules, Status};
+    let run = || -> Result<Outcome> {
+        let raw = hx(i, "tx")?;
+        let d = opschema::decode_tx(&raw)?;
+        let s = tx::parse_tx(&raw)?;
+        let signer = recover_signer(&s, &d.tx_id)?;
+        let ex = e.get("exec").ok_or_else(|| anyhow!("no exec"))?;
+        let result = ex["result"].as_str().ok_or_else(|| anyhow!("no result"))?;
+        let name = i["vector"].as_str().unwrap_or("");
+        let mut rules = Rules::op_vector_model();
+        rules.version = s.env.rule_version;
+        let hdr = hdr_of(&s.env);
+        let chk = check_op(&hdr, d.op_type, &Body(&d.body), &rules);
+        if let Some(w) = ex["work"].as_u64() {
+            if base_op_work(d.op_type, s.env.rule_version) != Some(w) {
+                return Ok(Outcome::Fail(format!("base work {:?} != {w}", base_op_work(d.op_type, s.env.rule_version))));
+            }
+        }
+        if !result.contains("->") {
+            if let Some((code, det)) = exec_expect_reject(result) {
+                return Ok(match chk {
+                    Err((c, dt)) if c == code && det.map_or(true, |x| x == dt) => Outcome::Pass,
+                    other => Outcome::Fail(format!("expected reject {code:#x} {det:?}, Op::check gave {other:?}")),
+                });
+            }
+        }
+        // not a check-level reject: Op::check must accept (the two shape vectors are model-gap notes)
+        let shape_note = result.contains("->") || name.starts_with("policy-set shape") || name.starts_with("shared-create shape");
+        if !shape_note {
+            if let Err(x) = chk {
+                return Ok(Outcome::Fail(format!("unexpected Op::check reject {x:?}")));
+            }
+        }
+        if result == "Ok" || result.starts_with("Ok ") || result.starts_with("Ok(") {
+            let mut c = Ctx::new(rules);
+            c.principal = s.env.principal;
+            c.actor = signer;
+            c.key_id = s.env.key_id;
+            c.auth_ref = s.env.auth_ref;
+            c.actor_tag = if s.env.principal == [0; 32] { 0 } else { 1 };
+            c.now_ms = 1_000_000;
+            let (o, _) = apply(&Default::default(), c, &hdr, d.op_type, &d.body);
+            if o.status == Status::Ok {
+                let got: std::collections::BTreeSet<String> = o.writes.iter().map(|w| format!("{:04x}", w.tag)).collect();
+                for w in ex["writes"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                    let t = &w[..w.len().min(4)];
+                    if t.chars().all(|c| c.is_ascii_hexdigit()) && t.len() == 4 && !got.contains(t) {
+                        return Ok(Outcome::Fail(format!("model write {t} missing in {got:?}")));
+                    }
+                }
+                return Ok(Outcome::Pass);
+            }
+        }
+        Ok(Outcome::Partial("handler outcome needs a pre-state the vector only describes in text; Op::check and base work compared".into()))
+    };
+    run().unwrap_or_else(|e| Outcome::Fail(format!("error: {e:#}")))
+}
+
+const B58: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+fn base58(b: &[u8]) -> String {
+    let zeros = b.iter().take_while(|x| **x == 0).count();
+    let mut digits: Vec<u8> = vec![];
+    for &x in b {
+        let mut carry = x as u32;
+        for d in digits.iter_mut() {
+            carry += (*d as u32) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut s: String = std::iter::repeat('1').take(zeros).collect();
+    s.extend(digits.iter().rev().map(|d| B58[*d as usize] as char));
+    s
+}
+
+/// libp2p PeerId of an Ed25519 key: the 36-byte protobuf PublicKey {KeyType=Ed25519(1), Data} is at most 42 bytes, so the
+/// multihash is the identity one (0x00, len 0x24) and the id is its base58btc text.
+pub fn ed25519_peer_id(pk: &[u8; 32]) -> String {
+    let mut mh = vec![0x00, 0x24, 0x08, 0x01, 0x12, 0x20];
+    mh.extend_from_slice(pk);
+    base58(&mh)
+}
+fn k_peer_id(i: &Value) -> Result<Value> {
+    let pk: [u8; 32] = hx(i, "ed25519_pub")?.try_into().map_err(|_| anyhow!("ed25519 key must be 32 bytes"))?;
+    Ok(obj(vec![("peer_id", json!(ed25519_peer_id(&pk)))]))
+}
+
 fn k_tx_frame(i: &Value) -> Result<Value> {
     let txs: Result<Vec<Vec<u8>>> = field(i, "txs")?.as_array().ok_or_else(|| anyhow!("txs"))?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?)).collect();
     Ok(obj(vec![("payload", hex_str(&frame::encode_list(&txs?)))]))
@@ -482,14 +602,12 @@ fn k_tx_frame(i: &Value) -> Result<Value> {
 /// kind -> reason there is no Rust function to call.
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "op.exec_model" => "no Rust op-handler execution model (only wire decode, txId and type strings exist); the vectors are model text compared with spec/data/op-vectors.json",
-        "net.peer_id" => "no PeerId derivation in the default build (libp2p is behind the `live` feature and not called by any library function)",
         "replay.cmd" => "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)",
         _ => return None,
     })
 }
 
-const PARTIAL: &[(&str, &str)] = &[];
+const PARTIAL: &[(&str, &str)] = &[("op.exec_model", "Op::check (code and detail) and base work are compared on every vector, and the handler is run on an empty store where the vector expects Ok; verdicts that need a pre-state the vector only describes in text (state codes 0x2xxx, \"see ...\" notes, non-empty-store Ok) are not compared (tests/ops_exec.rs covers them with hand-built stores)")];
 #[allow(dead_code)]
 const OLD_PARTIAL: &[(&str, &str)] = &[("tx.op", "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)")];
 
@@ -506,6 +624,8 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
             k_op(i)
         }
         "tx.eip712_type" => k_eip712(i),
+        "op.exec_model" => return k_exec_model(i, e),
+        "net.peer_id" => k_peer_id(i),
         "randao.anchor" => k_anchor(i),
         "randao.fold" => k_fold(i),
         "proposer.roster" => k_roster(c, i),
