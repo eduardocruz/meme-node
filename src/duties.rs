@@ -92,3 +92,43 @@ mod tests {
         assert_eq!(proposal_guard(Some(&r), 11, b).unwrap().slot, 11);
     }
 }
+
+/// Outcome of the per-slot voter step (DUTIES.md 3.5).
+#[derive(Debug, PartialEq, Eq)]
+pub enum VoterStep { Nothing, VoteNow, WaitUntil(u64) }
+
+/// `voter::step` as a pure function. `deadline` = slot start + voteDeadlineMs (17000 at rule 5).
+pub fn voter_step(has_seats: bool, now_ms: u64, deadline_ms: u64, block_known_on_chain: bool) -> VoterStep {
+    if !has_seats { return VoterStep::Nothing; }
+    if block_known_on_chain || now_ms >= deadline_ms { VoterStep::VoteNow } else { VoterStep::WaitUntil(deadline_ms) }
+}
+
+/// Slots a voter votes for when it runs at `cur`: every slot from max(first slot of the lower-bound epoch, cur - 63) to cur
+/// that it has not voted yet (DUTIES.md 3.1; the lower bound is [INF]).
+pub fn catchup_slots(cur: u64, lower_epoch_first_slot: u64, last_voted: Option<u64>) -> std::ops::RangeInclusive<u64> {
+    let from = lower_epoch_first_slot.max(cur.saturating_sub(63)).max(last_voted.map(|l| l + 1).unwrap_or(0));
+    from..=cur
+}
+
+/// Target of a vote: the block of the head's branch at or before the first slot of the vote slot's epoch.
+/// `branch` is the head's ancestors as (slot, root), any order.
+pub fn target_root(branch: &[(u64, [u8; 32])], slot: u64) -> Option<(u64, [u8; 32])> {
+    let first = (slot / 8) * 8;
+    branch.iter().filter(|(s, _)| *s <= first).max_by_key(|(s, _)| *s).map(|(_, r)| (slot / 8, *r))
+}
+
+#[cfg(test)]
+mod voter_tests {
+    use super::*;
+    #[test]
+    fn step_and_target() {
+        assert_eq!(voter_step(false, 0, 17000, false), VoterStep::Nothing);
+        assert_eq!(voter_step(true, 100, 17000, false), VoterStep::WaitUntil(17000));
+        assert_eq!(voter_step(true, 100, 17000, true), VoterStep::VoteNow);
+        assert_eq!(voter_step(true, 17000, 17000, false), VoterStep::VoteNow);
+        assert_eq!(catchup_slots(100, 64, Some(99)), 100..=100);
+        let b = [(8u64, [1u8; 32]), (14, [2; 32]), (17, [3; 32])];
+        assert_eq!(target_root(&b, 18), Some((2, [2; 32])));
+        assert_eq!(target_root(&b, 16), Some((2, [2; 32])));
+    }
+}
