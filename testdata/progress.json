@@ -29,20 +29,20 @@
     {
       "name": "Block header, body roots, signatures, BalanceTransfer, txId, results root",
       "weight": 8,
-      "verified": 90,
-      "decoded": 93,
-      "pct": 92,
+      "verified": 93,
+      "decoded": 95,
+      "pct": 94,
       "state": "verified",
-      "line": "Verified 90%, decoded 93%. Open: section 1 and 4 field names (rule 1-4 body/results formula closed: same as rule 5, 37,914/37,914 blocks, `tools/history_check.py`)"
+      "line": "Verified 93%, decoded 95%. Open: section 1 and 4 field names (rule 1-4 body/results formula closed: same as rule 5, 37,914/37,914 blocks, `tools/history_check.py`)"
     },
     {
       "name": "Vote committees, RANDAO mix, vote x",
       "weight": 6,
-      "verified": 95,
+      "verified": 96,
       "decoded": 98,
       "pct": 97,
       "state": "verified",
-      "line": "Verified 95%, decoded 98%. Open: none for days 20770..20785: rosterRoot of all 16 days replayed from genesis = vote x (`tools/roster_replay.py`)"
+      "line": "Verified 96%, decoded 98%. Open: none for days 20770..20785: rosterRoot of all 16 days replayed from genesis = vote x (`tools/roster_replay.py`)"
     },
     {
       "name": "Proposer and backup proposers",
@@ -128,11 +128,11 @@
     {
       "name": "Roster membership, lapse, lease, rejoin, admission",
       "weight": 5,
-      "verified": 80,
-      "decoded": 85,
-      "pct": 83,
+      "verified": 78,
+      "decoded": 82,
+      "pct": 80,
       "state": "partial",
-      "line": "Verified 80%, decoded 85%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); open: lease length 7 d is [BIN] but its provenance in rules per version, fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
+      "line": "Verified 78%, decoded 82%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); open: lease length 7 d is [BIN] but its provenance in rules per version, fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
     },
     {
       "name": "Votes::apply checks and section 5 faults",
@@ -155,47 +155,47 @@
     {
       "name": "Ethereum ingestion, history_root, floors",
       "weight": 5,
-      "verified": 88,
+      "verified": 89,
       "decoded": 99,
       "pct": 95,
       "state": "partial",
-      "line": "Verified 88%, decoded 99%. Open: history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; closed 2026-11-28 (last pass): weak-subjectivity limit 3532 epochs, floors rounds 1 (slot 8) and 2 (slot 7) with the Claim word"
+      "line": "Verified 89%, decoded 99%. Open: horizon behaviour and pin-table literal read 2026-11-28; history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; closed 2026-11-28 (last pass): weak-subjectivity limit 3532 epochs, fl"
     },
     {
       "name": "Daily item, attestation, chain-tdh-lists",
       "weight": 5,
       "verified": 90,
-      "decoded": 96,
-      "pct": 94,
+      "decoded": 98,
+      "pct": 95,
       "state": "verified",
-      "line": "Verified 90%, decoded 96%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN], entry parse and round-robin peer order read 2026-11-28 (TDH-LISTS.md 4); open: `lists_fit` / `Proposer::lists_of` filter, no captured tdh-lists body"
+      "line": "Verified 90%, decoded 98%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN], entry parse and round-robin peer order read 2026-11-28 (TDH-LISTS.md 4); `lists_fit` / `Proposer::lists_of` read (TDH-LISTS.md 4); open: field names of the ten values compared in `lists_of`, no captured tdh-lists body"
     },
     {
       "name": "Networking: transports, gossip, message ids, admission handshake",
       "weight": 5,
-      "verified": 15,
-      "decoded": 55,
-      "pct": 39,
+      "verified": 25,
+      "decoded": 85,
+      "pct": 61,
       "state": "open",
-      "line": "Verified 15%, decoded 55%. Open: Closed 2026-11-28 (fifth pass): chain-tx gossip verdict map (per list, `ShellPort::lists` 0x102b526ba: Accept 8, Ignore 9, Reject only for framing errors and bad peer-auth; no tx code Rejects), objects sub-kind names (`ObjectKind`) and the `CycleMem` typed layout, chain-keep wire bytes (request 1 keep / 2 unkeep, answer 1/2/3 = kept/full/refused, code 4 no answer),"
+      "line": "Verified 25%, decoded 85%. Open: Closed 2026-11-28 (fifth pass): chain-tx gossip verdict map (per list, `ShellPort::lists` 0x102b526ba: Accept 8, Ignore 9, Reject only for framing errors and bad peer-auth; no tx code Rejects), objects sub-kind names (`ObjectKind`) and the `CycleMem` typed layout, chain-keep wire bytes (request 1 keep / 2 unkeep, answer 1/2/3 = kept/full/refused, code 4 no answer),"
     },
     {
       "name": "Sync, snapshot, seg/index files, 6529LOG1, configuration (CONFIG.md: CLI, config.toml keys, data dir)",
       "weight": 4,
       "verified": 55,
-      "decoded": 80,
-      "pct": 70,
+      "decoded": 83,
+      "pct": 72,
       "state": "partial",
-      "line": "Verified 55%, decoded 80%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up writer found (SYNC 12: `ChainRun::info` rewrites stalled to catching_up while the refetch slot is Some; `ChainDays.catching_up = (state == 1)`; refetch ends at the release checkpoint); grants fetch Cfg read (SYNC 15), check_answer b"
+      "line": "Verified 55%, decoded 83%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up writer found (SYNC 12: `ChainRun::info` rewrites stalled to catching_up while the refetch slot is Some; `ChainDays.catching_up = (state == 1)`; refetch ends at the release checkpoint); grants fetch Cfg read (SYNC 15); `check_answer`"
     },
     {
       "name": "Duties: proposing, voting, block building, timing",
       "weight": 5,
-      "verified": 5,
-      "decoded": 38,
-      "pct": 25,
-      "state": "open",
-      "line": "Verified 5%, decoded 38%. Open: block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = snapshot+0x1a0 still open); mempool select order/caps and backup rank (no rank 2) now [BIN] in DUTIES 2.8/2.7; slot offsets"
+      "verified": 40,
+      "decoded": 84,
+      "pct": 66,
+      "state": "partial",
+      "line": "Verified 40%, decoded 84%. Open: closed 2026-11-28: the `check_body` 0x15 conflict (the tested vector is the kind-1 `TdhDailyApply` vector, not attests; section 4 and a daily apply cannot share a block at rule >= 5, attests may; 0 violations in 39,347 bodies, `tools/section4_apply_check.py`); block assembly policy; voter step function (H = boost root, F = backup flag [BIN]; W = snapshot+0x1a0 stil"
     }
   ]
 }
