@@ -89,7 +89,7 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("C9", "Fork choice (LMD-GHOST)", "", ""),
     ("C10", "Votes::apply validity", "", ""),
     ("R1", "State root formula (stored state vs header)", "", ""),
-    ("R2", "Beside accumulators from bodies alone", "python-only", "tools/beside_check.py; Rust state-replay reads the exported Beside, it does not rebuild it"),
+    ("R2", "Beside accumulators from bodies alone", "", ""),
     ("R3", "Root after each block from the real commits", "", ""),
     ("R4", "Per-block write set predicted from pre-state", "", ""),
     ("R5", "Forward prediction past the last commit", "python-only", "tools/forward_tail.py"),
@@ -287,6 +287,23 @@ fn solve(ids: &[B32], nonces: &[u64], total: u64, p1: u128, p2: u128, target: &B
     rec(0, total as i128, &mut acc, &cand, &sufmin, &sufmax, ids, p1, p2, target).then_some(acc)
 }
 
+/// Canonical chain: ancestors of the tip (highest height, latest slot) by parent links, as corpus indices, genesis first.
+fn canonical_chain(corpus: &[Blk]) -> Vec<usize> {
+    let by_root: HashMap<B32, usize> = corpus.iter().enumerate().filter_map(|(i, b)| b.broot.map(|r| (r, i))).collect();
+    let tip = corpus.iter().enumerate().filter(|(_, b)| b.hdr.is_some()).max_by_key(|(_, b)| (b.height, b.slot)).map(|x| x.0);
+    let mut chain: Vec<usize> = Vec::new();
+    let mut cur = tip;
+    while let Some(i) = cur {
+        chain.push(i);
+        cur = corpus[i].hdr.as_ref().and_then(|h| by_root.get(&h.parent).copied());
+        if chain.len() > corpus.len() {
+            break;
+        }
+    }
+    chain.reverse();
+    chain
+}
+
 fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpus: &[Blk], rows: &mut Vec<Row>) {
     let n_all = corpus.len() as u64;
     let with_body: Vec<&Blk> = corpus.iter().filter(|b| b.parsed.is_some()).collect();
@@ -334,19 +351,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             Ok(ents) => {
                 let acts: Vec<u64> = ents.iter().map(|e| e.a).collect();
                 let rule_ok = corpus.iter().filter(|b| b.hdr.as_ref().is_some_and(|h| h.rule as usize == acts.iter().filter(|a| **a <= h.slot).count())).count() as u64;
-                // canonical chain: ancestors of the tip (highest height, latest slot) by parent links
-                let by_root: HashMap<B32, usize> = corpus.iter().enumerate().filter_map(|(i, b)| b.broot.map(|r| (r, i))).collect();
-                let tip = corpus.iter().enumerate().filter(|(_, b)| b.hdr.is_some()).max_by_key(|(_, b)| (b.height, b.slot)).map(|x| x.0);
-                let mut chain: Vec<usize> = Vec::new();
-                let mut cur = tip;
-                while let Some(i) = cur {
-                    chain.push(i);
-                    cur = corpus[i].hdr.as_ref().and_then(|h| by_root.get(&h.parent).copied());
-                    if chain.len() > corpus.len() {
-                        break;
-                    }
-                }
-                chain.reverse();
+                let chain = canonical_chain(corpus);
                 let links_total = chain.len().saturating_sub(1) as u64;
                 let links_ok = chain.windows(2).filter(|w| corpus[w[1]].height == corpus[w[0]].height + 1 && corpus[w[1]].slot > corpus[w[0]].slot).count() as u64;
                 // the stored canonical list (canonical-chain.txt) must agree with the derived chain
@@ -397,6 +402,19 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
                 }
                 rows.push(mk("B5", ok, tot, None, format!("section items <= max_items and bytes <= max_bytes of schedule entry 1 (params 0x211-0x21c, {} sections)", lim.len())));
             }
+        }
+    }
+    if want(&["R2"]) {
+        let chain: Vec<(u64, B32, &Body)> = canonical_chain(corpus).into_iter().filter(|i| corpus[*i].height >= 1).filter_map(|i| Some((corpus[i].height, corpus[i].broot?, corpus[i].parsed.as_ref()?))).collect();
+        match crate::beside::check(&chain, &state.join("beside-by-block.jsonl.gz")) {
+            Err(e) => rows.push(err_row("R2", &e)),
+            Ok(r) => rows.push(mk(
+                "R2",
+                r.all_match,
+                r.exported,
+                None,
+                format!("{} blocks from empty genesis: {} TxHistory pushes, {} TdhCycleAcc pushes; exported Besides equal: TxHistory {}, TdhCycleAcc {}, b32 {} (first diff {:?})", r.blocks, r.tx_pushes, r.cycle_pushes, r.tx_match, r.tdh_match, r.b32_match, r.first_diff),
+            )),
         }
     }
     if want(&["B6"]) {
@@ -551,7 +569,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     let chunks = body_chunks(&data);
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
-    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"]);
+    let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2"]);
     let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
     let mut corpus: Vec<Blk> = Vec::new();
     if need_concat {
@@ -563,7 +581,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 corpus = c;
             }
             Err(e) => {
-                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
