@@ -1,15 +1,15 @@
 {
   "updated": "2026-11-28",
-  "note": "Judgment-weighted estimates, reconciled with spec/progress.json (verified + 0.6 x (decoded - verified)). Edit this file (or let a thread edit it) and refresh the page; the dashboard reads it on every load. Keep spec/MISSING.md's progress table in step.",
+  "note": "Scored from the spec Status table in spec/MISSING.md: row = verified + 0.6 x (decoded - verified), weighted by area weight. Regenerate with tools/progress_from_spec.py.",
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 85,
+      "pct": 81,
       "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days."
     },
     {
       "name": "Full validator",
-      "pct": 62,
+      "pct": 71,
       "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
     },
     {
@@ -27,100 +27,175 @@
   ],
   "areas": [
     {
-      "name": "Blocks and transaction formats",
-      "pct": 95,
+      "name": "Block header, body roots, signatures, BalanceTransfer, txId, results root",
+      "weight": 8,
+      "verified": 90,
+      "decoded": 93,
+      "pct": 92,
       "state": "verified",
-      "line": "All 37,914 bodies decode and re-hash; EIP-712 txIds match."
+      "line": "Verified 90%, decoded 93%. Open: section 1 and 4 field names (rule 1-4 body/results formula closed: same as rule 5, 37,914/37,914 blocks, `tools/history_check.py`)"
     },
     {
-      "name": "TDH computation and commit",
+      "name": "Vote committees, RANDAO mix, vote x",
+      "weight": 6,
+      "verified": 95,
+      "decoded": 98,
       "pct": 97,
       "state": "verified",
-      "line": "Reproduced from raw Ethereum logs for 21 days (20764-20784), all 8 checks per day; wallet, token, cycle and history roots match; 124 embedded vectors pass. Open: cutoff T on a missed-slot day."
+      "line": "Verified 95%, decoded 98%. Open: none for days 20770..20785: rosterRoot of all 16 days replayed from genesis = vote x (`tools/roster_replay.py`)"
     },
     {
-      "name": "Ethereum ingestion",
-      "pct": 81,
-      "state": "partial",
-      "line": "Log fetch, leaf order and history_root reproduced from a public RPC; a node's own ingestion path (reorg handling, provider failure) is not yet specified."
+      "name": "Proposer and backup proposers",
+      "weight": 6,
+      "verified": 95,
+      "decoded": 96,
+      "pct": 96,
+      "state": "verified",
+      "line": "Verified 95%, decoded 96%. Open: Primary draw reproduced on days 20775-20784 (94-99%; every miss is a roster-slot slot or a backup, both explained); no rank 2+ exists (one account-excluded backup); closed in PROPOSER 15.5-15.8: validity is primary-or-backup (NOT_PROPOSER 0x2c0b) with no time input; 0x105 registered only from rule 4 (rules 1-3 no backup, rule 3 days 5317/5317 primary [verified]); `"
     },
     {
-      "name": "TDH attestation",
+      "name": "Finality (FFG) and fork choice",
+      "weight": 6,
+      "verified": 88,
+      "decoded": 90,
       "pct": 89,
       "state": "partial",
-      "line": "286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists layouts, framing and serving limits specified. Open: inactive-key weight, 0d06/0d08 layouts."
+      "line": "Verified 88%, decoded 90%. Open: Epoch step reproduced 53/53, forks 43/43; head function and boost read [BIN]; open: boost and long reorgs untested on data (no data), Y-Z>2X case, emitters of mark events 3/4/5 (FINALITY 14: marks come from block-included fault evidence, tag 0, and local network evidence, tag 2)"
     },
     {
-      "name": "Committees and RANDAO",
-      "pct": 97,
-      "state": "verified",
-      "line": "Committee cuts and the mix fold match on all days; about 100 votes on 20770-71 sit on fork mixes."
-    },
-    {
-      "name": "Proposer selection",
+      "name": "State tree, state root, Beside, per-block transition (transfers, day roll, votes)",
+      "weight": 10,
+      "verified": 95,
+      "decoded": 95,
       "pct": 95,
-      "state": "partial",
-      "line": "Rules 1-2 exact; 90-99% per day from rule 3; day 20778 has two windows left."
-    },
-    {
-      "name": "Finality",
-      "pct": 92,
       "state": "verified",
-      "line": "LMD-GHOST and finality replay match stored records."
+      "line": "Verified 95%, decoded 95%. Open: 0c13 trailing byte; scan-pass pace; 010d phase bounds; write order inside end_of_block"
     },
     {
-      "name": "Validator roster",
-      "pct": 92,
+      "name": "Settlement and payout at the TDH cycle",
+      "weight": 4,
+      "verified": 85,
+      "decoded": 92,
+      "pct": 89,
       "state": "partial",
-      "line": "Rosters of 15 days recovered and BLS-verified; auth digests (key proof of possession, rejoin, EIP-712 grant) verified; the 19.99% weight cap is read from the binary but not binding in real data; roster(D+1) re-derived from 0c13/0c15 state for day 20785 (310 keys, W exact); lease-end and lapse flags not yet ported."
+      "line": "Verified 85%, decoded 92%. Open: per-block work limit L: binary gives <= 2,000,000 but the exactly read step charges alone reach ~2.2M at the observed stops, so L stays fitted (2.72M proxy); charges inside settle_bucket/run_days/pay_out undecoded; off-roster walk not exercised in the data. Closed: 0910 u16@36 = maxPayoutCredits (Rules+0x404), records 3/4 = FORFEIT_POOL split (zero on day 20784)"
     },
     {
-      "name": "State root",
-      "pct": 100,
-      "state": "verified",
-      "line": "Recomputed exactly for 410 of 410 blocks with a stored header; 414 more recomputed without a header to compare."
+      "name": "Genesis state (height 0)",
+      "weight": 4,
+      "verified": 25,
+      "decoded": 60,
+      "pct": 46,
+      "state": "open",
+      "line": "Verified 25%, decoded 60%. Open: height-0 state_root 994ba7bd... not reproduced (0904 set, asset-record middle bytes, 0001/0c16 values)"
     },
     {
-      "name": "State execution and other ops",
-      "pct": 68,
+      "name": "Fee market",
+      "weight": 3,
+      "verified": 70,
+      "decoded": 90,
+      "pct": 82,
       "state": "partial",
-      "line": "Per-block ops predicted exactly: randao, checkpoints, fee shares, participation, vote credits, finality weights and the full epoch-change FFG step (flags, justified/finalized checkpoints; 53 of 53), 826 commits; settlement walk stop 8 of 12. Transfers verified only through the RU meter; daily-apply and payout families not predicted."
+      "line": "Verified 70%, decoded 90%. Open: increase path and the effect of elapsed > 1 are [BIN] only (elapsed = slot - parent_slot now read from code; gaps of 2+ slots occur in 8% of blocks but 0 of 76,560 transitions discriminate, `tools/fee_elapsed_check.py`); fee-pool distribution"
     },
     {
-      "name": "Networking",
-      "pct": 53,
+      "name": "Rule params and rule versions v1-v6",
+      "weight": 4,
+      "verified": 60,
+      "decoded": 92,
+      "pct": 79,
       "state": "partial",
-      "line": "Specified from the binary: gossipsub message id, validation, mesh and size limits, scoring and app-score, ban and connection limits, the topic list including the seven legacy topics, wire framing of every request-response protocol, chain-status and chain-votes layouts (checked on captures), sync answers and registry tags, the block gossip decision procedure. Open: tx code to verdict mapping, chain-keep and home-block payloads, objects sub-kinds, PeerKeyStatement digest, RequestLimiter budgets; the message id is confirmed in code only; nothing tested against live peers."
+      "line": "Verified 60%, decoded 92%. Open: per-version registered-key sets (`keys_in_force`); `Rules+0x208`; rule 6 not scheduled (upgrade mechanism); values are [BIN] reads cross-checked against the genesis file (63 of 64 table params equal) and against 37,914 blocks, not independently re-observed"
     },
     {
-      "name": "Sync",
-      "pct": 50,
+      "name": "Op wire, EIP-712, Op::check, signature ladder (all ops)",
+      "weight": 5,
+      "verified": 5,
+      "decoded": 75,
+      "pct": 47,
+      "state": "open",
+      "line": "Verified 5%, decoded 75%. Open: only 0x901 on chain; 0xc01-0xc03 no schema; `Policy::check` per-code detail closed (single call site, detail always 0, OPS-HANDLERS-2xx-3xx 11.7)"
+    },
+    {
+      "name": "Op handlers except transfer (0x1xx, 0x2xx-0x3xx, 0x701, 0x9xx)",
+      "weight": 8,
+      "verified": 0,
+      "decoded": 73,
+      "pct": 44,
+      "state": "open",
+      "line": "Verified 0%, decoded 73%. Open: no non-transfer op on chain, nothing data-verified. Closed 2026-11-28 (fifth pass): `keep_due` decision core (1xx 9f), `binding_moved` per-item body, `move_incident` merge rule, legacy-create selector (`native_membership` = rule registers param 0x061c), proposal status values 1/2/4, `WeightSum` = {weight u128, count u32} + `tdh_add` rule, cap M = identity_final, `pa"
+    },
+    {
+      "name": "Roster membership, lapse, lease, rejoin, admission",
+      "weight": 5,
+      "verified": 80,
+      "decoded": 85,
+      "pct": 83,
       "state": "partial",
-      "line": "Request and answer layouts specified (NETWORK-SYNC, NETWORK-SYNC-ANSWERS); not exercised against a live chain."
+      "line": "Verified 80%, decoded 85%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); open: lease length 7 d is [BIN] but its provenance in rules per version, fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
     },
     {
-      "name": "Validator duties (propose, vote, attest)",
-      "pct": 58,
+      "name": "Votes::apply checks and section 5 faults",
+      "weight": 2,
+      "verified": 40,
+      "decoded": 60,
+      "pct": 52,
       "state": "partial",
-      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, voter step machine (wake at slot start + 17 s, one signature per key, seat grouping, 466-byte padded gossip), vote format and inclusion window, signer guards, TDH attestation end to end. Open: vote step inputs H/F/W, proposer_valid payload, backup proposer ranks (proposer thread), tx order across principals. Signing guards and BLS vote signing are implemented in src/duties.rs with unit tests; proposer block build and gossip are not."
+      "line": "Verified 40%, decoded 60%. Open: fault/slashing layout [BIN] only; duplicate and repeat votes never exercised"
     },
     {
-      "name": "Settlement machinery",
-      "pct": 80,
+      "name": "TDH v1.4 algorithm and commitments",
+      "weight": 9,
+      "verified": 80,
+      "decoded": 90,
+      "pct": 86,
       "state": "partial",
-      "line": "Payout and settlement rules specified (SETTLEMENT.md, settlement.py); not yet ported to meme-node Balance puts 0901: kind-2 283/283, kind-3 315/317."
+      "line": "Verified 80%, decoded 90%. Open: cutoff timestamp t_N-1 vs ts(B); per-collection constants inline; Manifold contract mismatch"
     },
     {
-      "name": "Settlement per-key amounts",
-      "pct": 97,
-      "state": "verified",
-      "line": "Issuance, split, per-key award, vesting and totals reproduce all 13 settlement blocks of day 20784 in meme-node (ported from settlement.py); w2 (fee-pool share) is open."
+      "name": "Ethereum ingestion, history_root, floors",
+      "weight": 5,
+      "verified": 20,
+      "decoded": 55,
+      "pct": 41,
+      "state": "open",
+      "line": "Verified 20%, decoded 55%. Open: history_root never reproduced (no logs in repo); round-2 floors; peer-agreed bundle check"
     },
     {
-      "name": "Genesis state root",
-      "pct": 65,
+      "name": "Daily item, attestation, chain-tdh-lists",
+      "weight": 5,
+      "verified": 40,
+      "decoded": 55,
+      "pct": 49,
       "state": "partial",
-      "line": "Height-0 state root: the genesis build is partly decoded (60-70%), trees not yet reproduced."
+      "line": "Verified 40%, decoded 55%. Open: lists entry layouts [UNKNOWN]; X1-X3, n, m of apply item; c = day_root"
+    },
+    {
+      "name": "Networking: transports, gossip, message ids, admission handshake",
+      "weight": 5,
+      "verified": 15,
+      "decoded": 52,
+      "pct": 37,
+      "state": "open",
+      "line": "Verified 15%, decoded 52%. Open: chain payload layouts of 7 topics; ChainTag; scoring numbers; chain-keep/home-block; HostConfig failure threshold value (Host+0x6600) and field names (address-book sizes read: new 22x8+16, tried 16x4, NETWORK 14.2)"
+    },
+    {
+      "name": "Sync, snapshot, seg/index files, 6529LOG1",
+      "weight": 4,
+      "verified": 45,
+      "decoded": 73,
+      "pct": 62,
+      "state": "partial",
+      "line": "Verified 45%, decoded 73%. Open: Status C source and F producer (A finalized epoch, B finalized root, E head number, D head root settled [BIN], SYNC 11.1); catching_up has no writer on the chain-state route (the phase word is an `Option<CatchUp>` and every caller passes None, SYNC 11.2); per-ask retry; votes/grants fetch; LOG1 data check"
+    },
+    {
+      "name": "Duties: proposing, voting, block building, timing",
+      "weight": 5,
+      "verified": 5,
+      "decoded": 35,
+      "pct": 23,
+      "state": "open",
+      "line": "Verified 5%, decoded 35%. Open: block assembly policy; voter step function; slot offsets; mempool rules"
     }
   ]
 }
