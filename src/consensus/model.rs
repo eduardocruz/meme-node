@@ -71,6 +71,68 @@ impl EpochMixes {
     }
 }
 
+/// RANDAO mixes along any fork, not only the canonical chain: a vote's committee is drawn from the mix of the chain
+/// its head sits on, so the reveals are folded along that head's parent links (VERIFIER S4/C2, "fork mixes").
+pub struct ForkMixes {
+    g: super::scan::Graph,
+    canon: std::collections::HashMap<B32, usize>,
+    /// Mix after each canonical block, by height (index 0 = the anchor, the genesis block adds no reveal).
+    after: Vec<B32>,
+}
+
+impl ForkMixes {
+    pub fn new(g: super::scan::Graph, anchor: &B32) -> Self {
+        let mut after = Vec::with_capacity(g.chain.len());
+        let mut mix = *anchor;
+        for h in &g.chain {
+            if h.height >= 1 {
+                mix = randao_next_mix(&mix, &h.reveal);
+            }
+            after.push(mix);
+        }
+        let canon = g.chain_roots.iter().enumerate().map(|(i, r)| (*r, i)).collect();
+        ForkMixes { g, canon, after }
+    }
+    pub fn canonical_len(&self) -> usize {
+        self.after.len()
+    }
+    /// True when `head` is a known block that is not on the canonical chain.
+    pub fn is_fork(&self, head: &B32) -> bool {
+        self.g.by_root.contains_key(head) && !self.canon.contains_key(head)
+    }
+    /// The mix a draw for epoch `e` reads on the chain ending at block `head`: mix after the last block of epoch e-2
+    /// of that chain (the anchor when e < 2). None when `head` is not an archived block.
+    pub fn draw_mix(&self, head: &B32, e: u64) -> Option<B32> {
+        let anchor = self.after[0];
+        let mut fork: Vec<&Light> = Vec::new();
+        let mut k = *head;
+        let fp = loop {
+            if let Some(i) = self.canon.get(&k) {
+                break *i;
+            }
+            let (row, parent) = self.g.by_root.get(&k)?;
+            fork.push(row);
+            k = *parent;
+        };
+        if e < 2 {
+            return Some(anchor);
+        }
+        let ke = e - 2;
+        fork.reverse(); // ascending, first child of the fork point first
+        let last_in_fork = fork.iter().rposition(|h| h.slot / 8 <= ke);
+        if let Some(j) = last_in_fork {
+            let mut mix = self.after[fp];
+            for h in &fork[..=j] {
+                mix = randao_next_mix(&mix, &h.reveal);
+            }
+            return Some(mix);
+        }
+        // last canonical block (height <= fp) with epoch <= ke
+        let n = self.g.chain[..=fp].partition_point(|h| h.slot / 8 <= ke);
+        Some(if n == 0 { anchor } else { self.after[n - 1] })
+    }
+}
+
 /// Predict the proposer of every block after the genesis block. `pick` chooses the roster for a block from its
 /// cycle day; blocks without a roster are skipped.
 pub fn predict_with<'a>(chain: &[Light], anchor: &B32, pick: &dyn Fn(u64) -> Option<&'a Vec<Seat>>) -> Vec<Outcome> {
@@ -139,5 +201,43 @@ pub fn summarize(o: &[Outcome]) -> Summary {
         leading_run,
         first_miss_height: o.get(leading_run).map(|x| x.height),
         by_day: by.into_iter().map(|(d, (m, n))| (d, m, n)).collect(),
+    }
+}
+
+#[cfg(test)]
+mod fork_mix_tests {
+    use super::*;
+    use crate::consensus::scan::Graph;
+
+    fn light(height: u64, slot: u64, tag: u8) -> Light {
+        Light { row: 0, height, slot, rule: 5, proposer: [0; 32], reveal: [tag; 96] }
+    }
+
+    /// Canonical 0-1-2-3 (slots 0, 8, 16, 24 = epochs 0..3); a fork block at height 2 (slot 17, epoch 2) off block 1.
+    #[test]
+    fn mix_follows_the_chain_of_the_head() {
+        let (r0, r1, r2, r3, rf) = ([0u8; 32], [1u8; 32], [2u8; 32], [3u8; 32], [9u8; 32]);
+        let chain = vec![light(0, 0, 0), light(1, 8, 1), light(2, 16, 2), light(3, 24, 3)];
+        let fork = light(2, 17, 9);
+        let mut by_root = std::collections::HashMap::new();
+        for (l, r, p) in [(&chain[0], r0, [0u8; 32]), (&chain[1], r1, r0), (&chain[2], r2, r1), (&chain[3], r3, r2), (&fork, rf, r1)] {
+            by_root.insert(r, (l.clone(), p));
+        }
+        let anchor = [7u8; 32];
+        let fm = ForkMixes::new(Graph { by_root, chain: chain.clone(), chain_roots: vec![r0, r1, r2, r3] }, &anchor);
+        let em = EpochMixes::fold(&chain, &anchor);
+        // canonical heads agree with the canonical fold for every epoch
+        for e in 0..8 {
+            assert_eq!(fm.draw_mix(&r3, e), Some(em.draw_mix(e)), "epoch {e}");
+        }
+        assert!(fm.is_fork(&rf) && !fm.is_fork(&r3));
+        // a draw for epoch 4 reads epoch 2: canonical = after block 2, fork = after the fork block
+        let m1 = randao_next_mix(&anchor, &chain[1].reveal);
+        assert_eq!(fm.draw_mix(&r3, 4), Some(randao_next_mix(&m1, &chain[2].reveal)));
+        assert_eq!(fm.draw_mix(&rf, 4), Some(randao_next_mix(&m1, &fork.reveal)));
+        // epoch 3 reads epoch 1 (before the fork point): same on both chains
+        assert_eq!(fm.draw_mix(&rf, 3), fm.draw_mix(&r3, 3));
+        // unknown head
+        assert_eq!(fm.draw_mix(&[5u8; 32], 4), None);
     }
 }
