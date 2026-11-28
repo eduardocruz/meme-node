@@ -149,6 +149,14 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
         }
     }
 
+    // Finality: replay of the step over the vote tallies against the stored 0c1a versions.
+    {
+        let rp = crate::consensus::ffg::replay_bundled();
+        for (t, ok) in &rp.results {
+            r.add("finality.step", format!("end of epoch {t}: justified/finalized/bits equal the stored record"), *ok, "");
+        }
+    }
+
     // Genesis files: hashes in genesis.hashes, and the files root stored in anchor.bin (offset 74).
     {
         let hashes = include_str!("../testdata/genesis/genesis.hashes");

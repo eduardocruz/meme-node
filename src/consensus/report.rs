@@ -50,7 +50,7 @@ pub fn run(i: &Inputs) -> Result<Value> {
         let outcomes = model::predict(&chain, &model::anchor_mix(&root), &rosters);
         let s = model::summarize(&outcomes);
         let open = model::summarize(&model::predict_open(&chain, &model::anchor_mix(&root), &rosters));
-        return Ok(json!({"available": true, "mode": "model", "headers": chain.len(), "dropped_fork_rows": dropped, "rosters": rosters.len(), "summary": s, "open_days": open}));
+        return Ok(json!({"available": true, "mode": "model", "headers": chain.len(), "dropped_fork_rows": dropped, "rosters": rosters.len(), "summary": s, "open_days": open, "finality": serde_json::to_value(super::ffg::replay_bundled()).unwrap_or(Value::Null)}));
     }
     // Legacy hypothesis probe on the sample blocks.
     let api = if i.api.exists() { Some(data::Api::load(&i.api)?) } else { None };
@@ -108,4 +108,11 @@ pub fn ffg_tally(i: &Inputs, bodies: &[PathBuf], inclusive: bool) -> Result<Vec<
     }
     let canon = super::ffg::canonical_roots(scan_p)?;
     super::ffg::tally(&super::ffg::Inputs { bodies, canon: &canon, rosters: &rosters, mixes: &mixes, inclusive })
+}
+
+/// Replay the finality step over the vote tallies and compare with the stored 0c1a versions.
+pub fn ffg_replay(i: &Inputs, bodies: &[PathBuf], records: &std::path::Path) -> Result<super::ffg::Replay> {
+    let tallies = ffg_tally(i, bodies, true)?;
+    let canon = super::ffg::canonical_roots(i.scan.as_ref().ok_or_else(|| anyhow!("--scan required"))?)?;
+    Ok(super::ffg::replay(&tallies, &canon, &super::ffg::load_records(records)?))
 }
