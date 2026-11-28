@@ -137,6 +137,23 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
             }
         }
 
+        // TDH daily-apply item (section 2, kind 1): its fields must equal the stored cycle header, and hash to its cycle root.
+        for (sid, items) in &body.sections {
+            if *sid != 2 { continue }
+            for it in items {
+                let Some(hd) = crate::tdh_commit::daily_apply_header(it) else { continue };
+                let day = hd["cycle_day"].as_u64().unwrap_or(0);
+                let stored = crate::tdh_commit::BUNDLED_CYCLES.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["header"]["cycle_day"].as_u64() == Some(day));
+                let Some(st) = stored else { continue };
+                let mut same = true;
+                for f in ["tdh_rule_id", "cutoff_number", "cutoff_hash", "cutoff_timestamp", "wallet_root", "wallet_count", "identity_count", "total_tdh", "token_root", "token_count"] {
+                    same &= hd[f] == st["header"][f];
+                }
+                let root = crate::tdh_commit::cycle_root(&hd).map(|x| hex0x(&x));
+                r.add("tdh.daily_apply", format!("block {h} item for day {day}"), same && hd["cycle_ts"] == st["header"]["boundary"] && root.as_deref() == st["cycle_root"].as_str(), format!("root {root:?}"));
+            }
+        }
+
         // BLS: block signature and RANDAO reveal by the proposer.
         if opt.bls {
             match pubkeys.get(&hex0x(&hdr.proposer)) {
