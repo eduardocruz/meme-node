@@ -71,6 +71,12 @@ enum Mode {
         /// Body exports (`bodies-*.txt`): print the per-epoch vote tally (needs --scan, --anchor, --rosters).
         #[arg(long, num_args = 1..)]
         ffg_bodies: Vec<PathBuf>,
+        /// With --ffg-bodies: replay the finality step against the stored 0c1a versions (`finality-records-all.txt`).
+        #[arg(long)]
+        finality_records: Option<PathBuf>,
+        /// With --ffg-bodies: write the compact tally fixture (epoch lag0 lag8 active_total) to this file.
+        #[arg(long)]
+        tallies_out: Option<PathBuf>,
         /// With --ffg-bodies: the checkpoint of epoch E is the last block with slot < 8E instead of <= 8E.
         #[arg(long)]
         exclusive: bool,
@@ -128,7 +134,7 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, exclusive } => {
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, finality_records, tallies_out, exclusive } => {
             if let [file, range] = &dump_mixes[..] {
                 let (a, b) = range.split_once(':').ok_or_else(|| anyhow::anyhow!("range is FROM:TO"))?;
                 let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
@@ -137,6 +143,17 @@ fn main() -> Result<ExitCode> {
             }
             if !ffg_bodies.is_empty() {
                 let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                if let Some(out) = &tallies_out {
+                    let t = meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, true)?;
+                    std::fs::write(out, meme_node::consensus::ffg::tallies_to_text(&t))?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(rec) = &finality_records {
+                    let rp = meme_node::consensus::report::ffg_replay(&i, &ffg_bodies, rec)?;
+                    println!("finality replay: {} of {} steps match the stored records; B tally equals the stored last B for {} of {} epoch groups", rp.matched, rp.steps, rp.versions_consistent, rp.versions_checked);
+                    for m in &rp.mismatches { println!("  {m}"); }
+                    return Ok(if rp.matched == rp.steps { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+                }
                 for t in meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, !exclusive)? {
                     println!("epoch {} votes {:>3} wrong_target {:>3} voters {:>3} weight {}/{} = {:.3} {}", t.epoch, t.votes, t.wrong_target, t.voters, t.weight, t.total, t.ratio, if t.justified { "JUSTIFIED" } else { "" });
                     eprintln!("bitmap {} {}", t.epoch, t.bitmap);
