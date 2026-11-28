@@ -1,0 +1,204 @@
+//! Handlers 0x101, 0x102, 0x103, 0x10d, 0x10e, 0x10f, 0x110, 0x120, 0x121 (OPS-HANDLERS-1xx sections 3-8, 9h). [BIN] ordered
+//! conditions; nothing here occurs on the archived chain.
+use super::member::*;
+use super::rec::*;
+use super::{fail, Body, Exec, Res, R};
+use crate::hash::B32;
+
+/// Free-handle test shared by 0x101, 0x103: status 1 -> HANDLE_TAKEN, status 2 with `reservedUntil > now` -> HANDLE_RESERVED.
+fn handle_free(ex: &Exec, h: &str, detail: u32) -> R {
+    if let Some(r) = ex.get(&key(0x0105, &[h.as_bytes()])).and_then(|v| Handle::dec(v)) {
+        if r.status == 1 { return fail(0x2103, detail); }
+        if r.status == 2 && r.reserved_until > ex.ctx.now_ms { return fail(0x2104, detail); }
+    }
+    Ok(())
+}
+
+/// 0x101 `identity::create` 0x10321e060. Rule >= 6: native membership path (section 4). Rules 1..5: legacy path (9h, order only):
+/// with a `legacyId` the model stops (`tdh::cluster_of` and the reservation checks are not decoded); without one it runs steps 1-7
+/// and notes that the `Meter::add(bind work)` amounts are unknown.
+pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
+    if ex.ctx.actor_tag != 0 { return Err(Res::Internal("IDENTITY_CREATE signed by other than principal zero")); }
+    let native = ex.ctx.rules.version >= 6;
+    let (signer, now, height) = (ex.ctx.actor, ex.ctx.now_ms, ex.ctx.height);
+    let handle = b.s("handle");
+    let cid = b.bytes("profileDocCid");
+    if b.opt("legacyId").is_some() {
+        return Err(if native { Res::Internal("a legacyId step 6 refuses under native membership") } else { Res::Gap("legacy IDENTITY_CREATE with a legacyId (0108 reservation, tdh::cluster_of)") });
+    }
+    if !native && ex.tdh_current_day().is_none() { return fail(0x210a, 0); }
+    let pid = object_id(&ex.ctx.tx_id, 0, 0x101);
+    if ex.has(&key(0x0101, &[&pid])) { return Err(Res::Internal("new principal exists already")); }
+    if ex.has(&key(0x0102, &[&signer])) { return fail(0x2101, 0); }
+    if rejoin_waits(ex, &signer, &pid, now, ex.ctx.rules.rejoin_wait_ms) { return fail(0x210e, 0); }
+    if !handle.is_empty() { handle_free(ex, &handle, 0x20000)?; }
+    numbers_assign(ex, 1, &Z32, &pid);
+    ex.put_principal(&pid, &Principal::new(1, height, signer, &handle));
+    bind(ex, &signer, &pid, 1, Z32, 0)?;
+    if !native { ex.note("legacy create: Meter::add(bind work) amount not decoded"); }
+    if !handle.is_empty() {
+        let since = if native { now } else { height };
+        ex.put(key(0x0105, &[handle.as_bytes()]), Handle { principal: pid, status: 1, since, reserved_until: 0 }.enc());
+    }
+    if !native {
+        ex.put(key(0x0104, &[&pid]), Profile { version: 1, doc: cid, updated: height }.enc());
+    } else if !cid.is_empty() {
+        ex.put(key(0x0104, &[&pid]), Profile { version: 1, doc: cid, updated: height }.enc());
+    }
+    Ok(())
+}
+
+/// 0x102 `profile::replace` 0x10320eb00.
+pub fn profile_replace(ex: &mut Exec, b: &Body) -> R {
+    let pid = ex.ctx.principal;
+    if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() && !ex.ctx.grant_scopes.iter().any(|s| s.0 == 0x101 && s.1 == pid) { return fail(0x1005, 0); }
+    let mut p = ex.get(&key(0x0104, &[&pid])).and_then(|v| Profile::dec(v)).ok_or(Res::State("typed get of an absent 0104"))?;
+    if p.version as u128 != b.u("expectedVersion") { return fail(0x1001, 0x10000); }
+    let doc = b.bytes("docCid");
+    if doc == p.doc { return fail(0x100c, 0x20000); }
+    p.version = p.version.checked_add(1).ok_or(Res::Fail(0x1008, 0x10000))?;
+    p.doc = doc;
+    p.updated = ex.ctx.height;
+    ex.put(key(0x0104, &[&pid]), p.enc());
+    Ok(())
+}
+
+/// 0x103 `handle::claim` 0x1031bf420.
+pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
+    let pid = ex.ctx.principal;
+    let mut p = ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?;
+    let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
+    if p.handle != cur { return fail(0x1001, 0x20000); }
+    handle_free(ex, &new, 0x10000)?;
+    let now = ex.ctx.now_ms;
+    ex.put(key(0x0105, &[new.as_bytes()]), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
+    if !cur.is_empty() {
+        let cooldown = ex.ctx.rules.handle_cooldown_ms;
+        let until = now.saturating_add(cooldown);
+        ex.put(key(0x0105, &[cur.as_bytes()]), Handle { principal: Z32, status: 2, since: now, reserved_until: until }.enc());
+        queue_add(ex, 1, until, 0x0f32, &Z32, cur.as_bytes());
+    }
+    p.handle = new;
+    ex.put_principal(&pid, &p);
+    Ok(())
+}
+
+/// `signer::identity_checks` gate for 0x10d / 0x10e (section 3), run before the handler.
+pub fn gate_keep_leave(ex: &Exec, op: u16) -> R {
+    let pid = ex.ctx.principal;
+    let p = ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?;
+    if p.status != 2 { return fail(0x2109, 0); }
+    if op == 0x10e { return Ok(()); }
+    let h = ex.get(&key(0x0110, &[&pid])).and_then(|v| Hold::dec(v)).ok_or(Res::Internal("a HELD principal with no Hold"))?;
+    if !h.seniors.contains(&ex.ctx.actor) || h.contested != 0 { return fail(0x210b, 0); }
+    if ex.has(&key(0x0111, &[&pid, &ex.ctx.actor])) { return fail(0x210b, 0); }
+    Ok(())
+}
+
+/// 0x10d `held::keep` 0x103272f70.
+pub fn keep(ex: &mut Exec, _b: &Body) -> R {
+    if ex.ctx.actor_tag != 1 { return Err(Res::Internal("IDENTITY_KEEP signed by other than a wallet")); }
+    let (pid, w) = (ex.ctx.principal, ex.ctx.actor);
+    ex.put(key(0x0111, &[&pid, &w]), empty_val(0x0111));
+    let Some(mut h) = ex.get(&key(0x0110, &[&pid])).and_then(|v| Hold::dec(v)) else { return Ok(()) };
+    ex.meter_add(5000)?;
+    let ends = ex.ctx.now_ms.checked_add(ex.ctx.rules.keep_wait_ms).ok_or(Res::Internal("a KEEP round past 2^64 ms"))?;
+    h.keep_ends_ms = ends;
+    ex.put(key(0x0110, &[&pid]), h.enc());
+    queue_add(ex, 1, ends, 0x0f3f, &pid, &[]);
+    ex.note("held::keep_due (queue item 0x0f3f consumer, rule::apply_target) is not run by the op");
+    Ok(())
+}
+
+/// 0x10e `held::leave` 0x103273540.
+pub fn leave(ex: &mut Exec, _b: &Body) -> R {
+    if ex.ctx.actor_tag != 1 { return Err(Res::Internal("IDENTITY_LEAVE signed by other than a wallet")); }
+    let (pid, w) = (ex.ctx.principal, ex.ctx.actor);
+    ex.del(&key(0x0111, &[&pid, &w]));
+    unbind(ex, &pid, &w)?;
+    ex.meter_add(1000)?;
+    let day = (ex.ctx.now_ms / 86_400_000) as u32;
+    ex.put(key(0x0112, &[&pid, &w]), W::rec(0x0112).u32(day).done());
+    fix_anchor(ex, &pid)?;
+    Ok(())
+}
+
+/// 0x10f `membership::join` 0x103287e70 (rule 6).
+pub fn join(ex: &mut Exec, b: &Body) -> R {
+    let (w, pid, now) = (b.addr("wallet"), ex.ctx.principal, ex.ctx.now_ms);
+    if ex.binding(&w).is_some() { return fail(0x2101, 0x10000); }
+    if rejoin_waits(ex, &w, &pid, now, ex.ctx.rules.rejoin_wait_ms) { return fail(0x210e, 0x10000); }
+    let p = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
+    if p.wallets >= ex.ctx.rules.max_wallets { return fail(0x210f, 0); }
+    let cycle = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
+    bind(ex, &w, &pid, 8, Z32, cycle)
+}
+
+/// 0x110 `membership::remove` 0x103288300 (rule 6).
+pub fn remove(ex: &mut Exec, b: &Body) -> R {
+    let (w, pid, now) = (b.addr("wallet"), ex.ctx.principal, ex.ctx.now_ms);
+    match ex.binding(&w) { Some(x) if x.principal == pid => {} _ => return fail(0x2111, 0x10000) }
+    let p = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
+    if p.wallets < 2 { return fail(0x2110, 0); }
+    unlist(ex, &pid, &w)?;
+    log_append(ex, 2);
+    ex.put(key(0x0114, &[&w]), LeftAt { left_ms: now, from: pid }.enc());
+    if w == p.anchor {
+        let (new, n) = lowest_bound(ex, &pid).ok_or(Res::State("lowest_bound of an empty identity"))?;
+        // price per remaining wallet: table 0 and 2: 3700, table 1: 500 (OPS-HANDLERS-1xx 9d)
+        let price = if ex.ctx.rules.work_selector == 1 { 500 } else { 3700 };
+        ex.meter_add(price * n as u64)?;
+        let mut p2 = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
+        p2.anchor = new;
+        ex.put_principal(&pid, &p2);
+    }
+    Ok(())
+}
+
+fn deleg_keys(scope: u8, holder: &B32, coll: &Addr, del: &Addr, uc: u16, all: u8, tok: &B32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (u, a) = (uc.to_be_bytes(), [all]);
+    let s = [scope];
+    (
+        key(0x0120, &[&s, holder, coll, del, &u, &a, tok]),
+        key(0x0121, &[del, &s, holder, coll, &u, &a, tok]),
+        key(0x0122, &[coll, &s, holder, del, &u, &a, tok]),
+    )
+}
+
+/// 0x120 `delegation::set` 0x103275d00 (rule 6): no failure code of its own.
+pub fn delegation_set(ex: &mut Exec, b: &Body) -> R {
+    let (scope, holder) = match ex.ctx.actor_tag {
+        0 => (2u8, addr_word(&ex.ctx.actor)),
+        _ => {
+            if ex.ctx.principal == Z32 { return Err(Res::Internal("a delegation signed by no wallet past step 9")); }
+            (1u8, ex.ctx.principal)
+        }
+    };
+    let (coll, del, uc, all, tok) = (b.addr("collection"), b.addr("delegate"), b.u("useCase") as u16, b.u("allTokens") as u8, b.b32("tokenId"));
+    let (k0, k1, k2) = deleg_keys(scope, &holder, &coll, &del, uc, all, &tok);
+    let existed = ex.has(&k0);
+    let val = W::rec(0x0120).u64(b.u("expiry") as u64).u8(2).u64(ex.ctx.height).u64(0).u32(0).raw(&ex.ctx.actor).done();
+    ex.put(k0, val);
+    if !existed {
+        ex.put(k1, empty_val(0x0121));
+        ex.put(k2, empty_val(0x0122));
+    }
+    Ok(())
+}
+
+/// 0x121 `delegation::revoke` 0x103275ff0 (rule 6).
+pub fn delegation_revoke(ex: &mut Exec, b: &Body) -> R {
+    if ex.ctx.actor_tag != 0 && ex.ctx.principal == Z32 { return Err(Res::Internal("a delegation signed by no wallet past step 9")); }
+    let (scope, holder) = (b.u("scope") as u8, b.b32("holder"));
+    if scope == 2 && ex.ctx.principal != Z32 {
+        let ok = word_addr(&holder).and_then(|a| ex.binding(&a)).map(|x| x.principal == ex.ctx.principal).unwrap_or(false);
+        if !ok { return fail(0x2121, 0x20000); }
+    }
+    let (coll, del, uc, all, tok) = (b.addr("collection"), b.addr("delegate"), b.u("useCase") as u16, b.u("allTokens") as u8, b.b32("tokenId"));
+    let (k0, k1, k2) = deleg_keys(scope, &holder, &coll, &del, uc, all, &tok);
+    if !ex.has(&k0) { return fail(0x2120, 0); }
+    ex.del(&k0);
+    ex.del(&k1);
+    ex.del(&k2);
+    Ok(())
+}
