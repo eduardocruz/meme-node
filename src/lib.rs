@@ -4,6 +4,7 @@
 //! against block data), then `consensus`, then `full`. This crate is the library; the CLI is in `main.rs`.
 
 pub mod auth;
+pub mod beside;
 pub mod bls;
 pub mod bls_sweep;
 pub mod body;
