@@ -24,6 +24,9 @@ enum Mode {
         /// Validator public keys, `key_id pubkey48` per line.
         #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
         pubkeys: PathBuf,
+        /// Directory of day roster `.ce` files; their pubkeys are added for proposers of earlier days.
+        #[arg(long)]
+        rosters: Option<PathBuf>,
         /// Also run BLS checks (block signatures, RANDAO reveals, vote aggregates). Slower.
         #[arg(long)]
         bls: bool,
@@ -91,9 +94,14 @@ enum Mode {
 
 fn main() -> Result<ExitCode> {
     match Cli::parse().mode {
-        Mode::Verify { blocks, api, pubkeys, bls, verbose, json } => {
+        Mode::Verify { blocks, api, pubkeys, rosters, bls, verbose, json } => {
             let api = if api.exists() { Some(data::Api::load(&api)?) } else { None };
-            let pk = data::load_pubkeys(&pubkeys)?;
+            let mut pk = data::load_pubkeys(&pubkeys)?;
+            if let Some(d) = rosters {
+                for (k, v) in meme_node::consensus::roster::pubkeys_from_dir(&d)? {
+                    pk.entry(k).or_insert(v);
+                }
+            }
             let report = verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
