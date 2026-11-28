@@ -1,0 +1,305 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use meme_node::{data, verify};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "meme-node", about = "Independent 6529 validator (staged: verify -> consensus -> full)")]
+struct Cli {
+    #[command(subcommand)]
+    mode: Mode,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Read-only conformance: recompute everything the spec defines and compare with real blocks.
+    Verify {
+        /// Blocks, JSON lines {height, slot, rule, header, body} (spec repo `blocks-dump.txt` format).
+        #[arg(long, default_value = "testdata/blocks-dump.txt")]
+        blocks: PathBuf,
+        /// Read blocks straight from the `.seg` files of a chain folder instead of `--blocks` (read-only scan).
+        #[arg(long)]
+        seg: Option<PathBuf>,
+        /// With --seg: only heights FIRST:LAST.
+        #[arg(long)]
+        heights: Option<String>,
+        /// Local-API JSON lines {route, body} for cross-checks (optional).
+        #[arg(long, default_value = "testdata/node-json.txt")]
+        api: PathBuf,
+        /// Validator public keys, `key_id pubkey48` per line.
+        #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
+        pubkeys: PathBuf,
+        /// Directory of day roster `.ce` files; their pubkeys are added for proposers of earlier days.
+        #[arg(long)]
+        rosters: Option<PathBuf>,
+        /// Also run BLS checks (block signatures, RANDAO reveals, vote aggregates). Slower.
+        #[arg(long)]
+        bls: bool,
+        /// Print every check, not just failures and the summary.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Emit the full report as JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Consensus: score the proposer model on the header scan, or probe hypotheses on the sample blocks.
+    Consensus {
+        #[arg(long, default_value = "testdata/node-json.txt")]
+        api: PathBuf,
+        /// Sample blocks, used for the fallback probe.
+        #[arg(long, default_value = "testdata/blocks-dump.txt")]
+        blocks: PathBuf,
+        /// Header scan (`headers-all.txt`).
+        #[arg(long)]
+        scan: Option<PathBuf>,
+        /// canonical-forks.txt (fork resolution).
+        #[arg(long)]
+        canonical: Option<PathBuf>,
+        /// canonical-forks-oracle.txt (fork choice by stored RANDAO transitions; wins over --canonical).
+        #[arg(long)]
+        oracle: Option<PathBuf>,
+        /// anchor.hex (genesisFilesRoot is read from it).
+        #[arg(long)]
+        anchor: Option<PathBuf>,
+        /// Directory of day roster `.ce` files (spec repo `spec/data/rosters/`).
+        #[arg(long)]
+        rosters: Option<PathBuf>,
+        /// Write RANDAO mixes for epochs FROM:TO (needs --scan and --anchor) to this file and exit.
+        #[arg(long, num_args = 2, value_names = ["FILE", "FROM:TO"])]
+        dump_mixes: Vec<String>,
+        /// Body exports (`bodies-*.txt`): print the per-epoch vote tally (needs --scan, --anchor, --rosters).
+        #[arg(long, num_args = 1..)]
+        ffg_bodies: Vec<PathBuf>,
+        /// With --ffg-bodies: replay the finality step against the stored 0c1a versions (`finality-records-all.txt`).
+        #[arg(long)]
+        finality_records: Option<PathBuf>,
+        /// With --ffg-bodies: write the compact tally fixture (epoch lag0 lag8 active_total) to this file.
+        #[arg(long)]
+        tallies_out: Option<PathBuf>,
+        /// With --ffg-bodies: replay LMD-GHOST at every fork inside the bodies, with votes in blocks up to WINDOW slots later.
+        #[arg(long)]
+        fork_window: Option<u64>,
+        /// With --ffg-bodies: the checkpoint of epoch E is the last block with slot < 8E instead of <= 8E.
+        #[arg(long)]
+        exclusive: bool,
+        /// Roster JSON (`/chain/roster` body) for the fallback probe.
+        #[arg(long)]
+        roster: Option<PathBuf>,
+    },
+    /// Full chain: recover the roster of each UTC day with the BLS vote oracle, then BLS-check every vote against its day's roster.
+    Fullchain {
+        /// Body export, JSON lines (the concatenated `bodies-all` chunks).
+        #[arg(long)]
+        bodies: PathBuf,
+        #[arg(long)]
+        scan: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/anchor.hex")]
+        anchor: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/registry-0c13.txt")]
+        registry: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/roster-current-20784.json")]
+        roster: PathBuf,
+        #[arg(long, default_value = "testdata/consensus/rosters")]
+        rosters: PathBuf,
+        /// Day rosters file (`day n id,id,...`). Read as a cache when it exists, rewritten with the result.
+        #[arg(long, default_value = "testdata/consensus/day-rosters.txt")]
+        out: PathBuf,
+        /// Search budget per day, in candidate rosters.
+        #[arg(long, default_value_t = 3e6)]
+        budget: f64,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+        /// Write the JSON report to this file as well.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Do not search; only use the cache.
+        #[arg(long)]
+        no_search: bool,
+    },
+    /// Recompute the state_root of the exported block from the stored state (spec state-root-verify.md update 5).
+    StateRoot {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
+    /// Derive the roster from 0c13/0c15 state (listed keys of candidates with weight > 0) and compare with 0c17.
+    RosterDerive {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
+    /// Replay the state snapshot plus every commit and recompute the state_root of each block.
+    StateReplay {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
+    /// Predict each block's state ops from its body and compare with the real commits.
+    StatePredict {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+        /// Body exports (JSON lines or .gz) covering 37415..38240.
+        #[arg(long, required = true)]
+        bodies: Vec<PathBuf>,
+        #[arg(long, default_value = "testdata/consensus/day-rosters.txt")]
+        rosters: PathBuf,
+    },
+    /// Check the settlement per-key amounts (SETTLEMENT.md) against the state commits.
+    SettleCheck {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
+    /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
+    Dashboard {
+        #[arg(long, default_value = "testdata/blocks-dump.txt")]
+        blocks: PathBuf,
+        #[arg(long, default_value = "testdata/node-json.txt")]
+        api: PathBuf,
+        #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
+        pubkeys: PathBuf,
+        /// Consensus inputs (see `consensus`).
+        #[arg(long)]
+        scan: Option<PathBuf>,
+        #[arg(long)]
+        roster: Option<PathBuf>,
+        #[arg(long)]
+        rosters: Option<PathBuf>,
+        #[arg(long)]
+        anchor: Option<PathBuf>,
+        #[arg(long)]
+        canonical: Option<PathBuf>,
+        #[arg(long, default_value_t = 6529)]
+        port: u16,
+    },
+    /// State execution, sync, networking, proposing and voting. Not implemented yet.
+    Full,
+}
+
+fn main() -> Result<ExitCode> {
+    match Cli::parse().mode {
+        Mode::Verify { blocks, seg, heights, api, pubkeys, rosters, bls, verbose, json } => {
+            let api = if api.exists() { Some(data::Api::load(&api)?) } else { None };
+            let mut pk = data::load_pubkeys(&pubkeys)?;
+            if let Some(d) = rosters {
+                for (k, v) in meme_node::consensus::roster::pubkeys_from_dir(&d)? {
+                    pk.entry(k).or_insert(v);
+                }
+            }
+            let report = {
+                let range = match &heights { Some(h) => { let (a, b) = h.split_once(':').ok_or_else(|| anyhow::anyhow!("--heights is FIRST:LAST"))?; Some((a.parse()?, b.parse()?)) } None => None };
+                match seg {
+                    Some(dir) => verify::verify(&data::SegDir { dir, range }, api.as_ref(), &pk, &verify::Options { bls })?,
+                    None => verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls })?,
+                }
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                report.print(verbose);
+            }
+            Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StateRoot { dir } => {
+            let r = meme_node::state::verify_dir(&dir)?;
+            println!("height {} slot {}: tree1 {} leaves, tree2 {} leaves", r.height, r.slot, r.tree1_leaves, r.tree2_leaves);
+            println!("computed 0x{}\nheader   0x{}\n{}", hex::encode(r.computed), hex::encode(r.header), if r.ok { "MATCH" } else { "NO MATCH" });
+            Ok(if r.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::RosterDerive { dir } => {
+            let mut ok = true;
+            for d in meme_node::roster_derive::derive(&dir)? {
+                let (n, a, w) = d.stored.unwrap();
+                let m = n as usize == d.keys && a as usize == d.accounts && w == d.w;
+                // only the newest stored roster is comparable with the live candidate list
+                println!("0c17 day {}: stored N {} accounts {} W {} | derived N {} accounts {} W {} (zero-weight candidates {}) {}", d.day, n, a, w, d.keys, d.accounts, d.w, d.zero_weight_candidates, if m { "MATCH" } else { "-" });
+                if d.day == 20785 { ok &= m; }
+            }
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StateReplay { dir } => {
+            let r = meme_node::state::replay(&dir)?;
+            println!("replayed to height {}: {} blocks recomputed; {} with a stored header, {} match; {} computed without header; ambiguous beside {}; skipped {:?}; fail heights (first 20) {:?}", r.last_height, r.blocks, r.with_header, r.matched, r.no_header_computed, r.ambiguous_beside, r.skipped_no_beside, &r.fail_heights[..r.fail_heights.len().min(20)]);
+            Ok(if r.matched == r.with_header && r.with_header > 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::StatePredict { dir, bodies, rosters } => {
+            let r = meme_node::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(rosters)?)?;
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string("testdata/consensus/roster-current-20784.json")?)?;
+            let w: std::collections::BTreeMap<[u8; 32], u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((meme_node::hash::unhex32(k["key_id"].as_str()?).ok()?, k["weight"].as_str()?.parse().ok()?))).collect();
+            let act: std::collections::BTreeMap<[u8; 32], u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((meme_node::hash::unhex32(k["key_id"].as_str()?).ok()?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
+            let st = meme_node::state_predict::run(&dir, &bodies, &r, &w, &act)?;
+            println!("{}", serde_json::to_string_pretty(&st)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::SettleCheck { dir } => {
+            let r = meme_node::settle::check(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
+            let r = meme_node::consensus::rosterfit::run(&bodies, &scan, &anchor, &registry, &roster, &rosters, &out, budget, threads, no_search)?;
+            if let Some(p) = report { std::fs::write(p, serde_json::to_string(&r)?)?; }
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, finality_records, tallies_out, fork_window, exclusive } => {
+            if let [file, range] = &dump_mixes[..] {
+                let (a, b) = range.split_once(':').ok_or_else(|| anyhow::anyhow!("range is FROM:TO"))?;
+                let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                std::fs::write(file, meme_node::consensus::report::dump_mixes(&i, a.parse()?, b.parse()?)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if !ffg_bodies.is_empty() {
+                let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                if let Some(w) = fork_window {
+                    let r = meme_node::consensus::report::fork_check(&i, &ffg_bodies, w)?;
+                    println!("LMD-GHOST over {} forks: canonical child chosen {} times; {} forks had votes for a child, {} of those agree", r.forks, r.agree, r.decided_by_votes, r.agree_decided);
+                    for d in r.disagree.iter().take(20) { println!("  {d}"); }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(out) = &tallies_out {
+                    let t = meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, true)?;
+                    std::fs::write(out, meme_node::consensus::ffg::tallies_to_text(&t))?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(rec) = &finality_records {
+                    let rp = meme_node::consensus::report::ffg_replay(&i, &ffg_bodies, rec)?;
+                    println!("finality replay: {} of {} steps match the stored records; B tally equals the stored last B for {} of {} epoch groups", rp.matched, rp.steps, rp.versions_consistent, rp.versions_checked);
+                    for m in &rp.mismatches { println!("  {m}"); }
+                    return Ok(if rp.matched == rp.steps { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+                }
+                for t in meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, !exclusive)? {
+                    println!("epoch {} votes {:>3} wrong_target {:>3} voters {:>3} weight {}/{} = {:.3} {}", t.epoch, t.votes, t.wrong_target, t.voters, t.weight, t.total, t.ratio, if t.justified { "JUSTIFIED" } else { "" });
+                    eprintln!("bitmap {} {}", t.epoch, t.bitmap);
+                    eprintln!("lag {} {}", t.epoch, t.weight_lag.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
+            if v["mode"] == "model" {
+                let s = &v["summary"];
+                println!("{} canonical headers ({} fork rows dropped), {} day rosters", v["headers"], v["dropped_fork_rows"], v["rosters"]);
+                println!("proposer model (rules 1 and 2, day-{} roster): {} of {} blocks predicted", meme_node::consensus::model::PROVEN_ROSTER_DAY, s["matched"], s["scored"]);
+                let o = &v["open_days"];
+                println!("rule 3 and later with the same roster: {} of {} (expected to miss: roster in force or the voter-window filter changed)", o["matched"], o["scored"]);
+                for d in o["by_day"].as_array().into_iter().flatten() {
+                    println!("  rule {}: {} / {}", d[0], d[1], d[2]);
+                }
+            } else if v["available"] == true {
+                println!("{} headers, roster of {} seats (fallback probe; pass --scan --anchor --rosters for the model)", v["headers"], v["roster"]);
+                for h in v["hypotheses"].as_array().into_iter().flatten() {
+                    println!("{:>5}/{:<5} {}", h["matches"], h["total"], h["name"].as_str().unwrap_or(""));
+                }
+            } else {
+                println!("no roster data");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Dashboard { blocks, api, pubkeys, scan, roster, rosters, anchor, canonical, port } => {
+            let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, oracle: None, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
+            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::Full => {
+            eprintln!("this mode is not implemented yet; see README roadmap");
+            Ok(ExitCode::from(2))
+        }
+    }
+}

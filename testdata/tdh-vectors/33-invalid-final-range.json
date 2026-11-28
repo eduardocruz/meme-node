@@ -1,0 +1,55 @@
+{
+ "description": "A product base x beta of 2^53 or more is outside tdh-v1.0.",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1099511627776
+  },
+  {
+   "block": 1002,
+   "tx_index": 0,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4a10",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x0000000000000000000000000000000000000000",
+   "amount": 1099511627776
+  }
+ ],
+ "expected_invalid": "base * beta >= 2^53 (S8.7)",
+ "derivation": "H = 2^40: one transaction mints 2^40 copies of Meme 2 to B and B burns them to ZERO, a mint S5 counts and netting leaves with no copy anywhere. Meme 1's rate is 100 x 2^40 cents. A holds it for 100 days: base = 2^40 x 100 > 2^53 / 100, so base x beta >= 2^53. (Until 2026-10-15 this vector used a transfer from ZERO to ZERO, which is no longer a mint, S3.4.)",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

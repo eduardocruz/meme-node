@@ -1,0 +1,26 @@
+//! meme-node: an independent 6529 validator.
+//!
+//! Staged modes on one program (see README): `verify` (read-only conformance of the spec
+//! against block data), then `consensus`, then `full`. This crate is the library; the CLI is in `main.rs`.
+
+pub mod auth;
+pub mod bls;
+pub mod body;
+pub mod consensus;
+pub mod dashboard;
+pub mod data;
+pub mod duties;
+pub mod hash;
+pub mod opschema;
+pub mod ops;
+pub mod header;
+pub mod report;
+pub mod roster_derive;
+pub mod settle;
+pub mod state;
+pub mod state_predict;
+pub mod tx;
+pub mod verify;
+pub mod tdh;
+pub mod tdh_commit;
+pub mod votes;

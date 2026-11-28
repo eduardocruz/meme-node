@@ -1,0 +1,67 @@
+{
+ "description": "No result: two delegation events at one position, although neither is kept (S3.1, S6.1).",
+ "params": {
+  "season_starts": [
+   1
+  ]
+ },
+ "transfers": [
+  {
+   "block": 1001,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000f4628",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "memes"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "memes"
+  },
+  {
+   "block": 1200,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REVOKE",
+   "from": "0x00000000000000000000000000000000000000a1",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "collection": "0x00000000000000000000000000000000000c0110"
+  },
+  {
+   "block": 1200,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REVOKE",
+   "from": "0x00000000000000000000000000000000000000b2",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "collection": "0x00000000000000000000000000000000000c0110"
+  }
+ ],
+ "expected_invalid": "two delegation events at one position, kept or not (S3.1)",
+ "derivation": "A and B confirm a consolidation (blocks 1100 and 1101). Block 1200 then holds two REVOKE events at one position (txIndex 0, logIndex 0), both under a collection that S6.1 does not keep. S3.1 requires every log exactly once and checks the positions of all delegation events before S6.1's filter, so the input has no result. Checking only kept events would accept it and confirm A-B (difftest finding F1).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

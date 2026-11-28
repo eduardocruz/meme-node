@@ -1,0 +1,416 @@
+{
+ "description": "The registry governs its lists: other genesis_ids, nakamoto_ids and consolidation_collections, and another consolidation_use_case, which an event without use_case takes (S6.1, S8.3, S10; the vector format).",
+ "params": {
+  "season_starts": [
+   1,
+   5
+  ],
+  "genesis_ids": [
+   1,
+   2
+  ],
+  "nakamoto_ids": [
+   3
+  ],
+  "consolidation_collections": [
+   "0x00000000000000000000000000000000000000c0",
+   "0x33fd426905f149f8376e227d0c9d3340aad17af1"
+  ],
+  "consolidation_use_case": 1000
+ },
+ "transfers": [
+  {
+   "block": 1000,
+   "tx_index": 0,
+   "log_index": 0,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d0",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 1,
+   "log_index": 1,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d1",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a1",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 2,
+   "log_index": 2,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d2",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b2",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 3,
+   "log_index": 3,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d3",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 4,
+   "log_index": 4,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d4",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 5,
+   "log_index": 5,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d5",
+   "contract": "memes",
+   "token": 1,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000e5",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 6,
+   "log_index": 6,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d6",
+   "contract": "memes",
+   "token": 2,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000f6",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 7,
+   "log_index": 7,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d7",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000a7",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 8,
+   "log_index": 8,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d8",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000b8",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 9,
+   "log_index": 9,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007d9",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000c9",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 10,
+   "log_index": 10,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007da",
+   "contract": "memes",
+   "token": 5,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000da",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 11,
+   "log_index": 11,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007db",
+   "contract": "memes",
+   "token": 3,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 12,
+   "log_index": 12,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007dc",
+   "contract": "memes",
+   "token": 4,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 13,
+   "log_index": 13,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007dd",
+   "contract": "memes",
+   "token": 6,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  },
+  {
+   "block": 1000,
+   "tx_index": 14,
+   "log_index": 14,
+   "batch_pos": 0,
+   "timestamp": 1783036799,
+   "tx": "0x00000000000000000000000000000000000000000000000000000000000007de",
+   "contract": "memes",
+   "token": 7,
+   "from": "0x0000000000000000000000000000000000000000",
+   "to": "0x00000000000000000000000000000000000000ee",
+   "amount": 1
+  }
+ ],
+ "consolidation_events": [
+  {
+   "block": 1100,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c3",
+   "to": "0x00000000000000000000000000000000000000d4",
+   "collection": "0x00000000000000000000000000000000000000c0"
+  },
+  {
+   "block": 1101,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000d4",
+   "to": "0x00000000000000000000000000000000000000c3",
+   "collection": "0x00000000000000000000000000000000000000c0"
+  },
+  {
+   "block": 1102,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000e5",
+   "to": "0x00000000000000000000000000000000000000f6",
+   "collection": "all"
+  },
+  {
+   "block": 1103,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000f6",
+   "to": "0x00000000000000000000000000000000000000e5",
+   "collection": "all"
+  },
+  {
+   "block": 1104,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000a7",
+   "to": "0x00000000000000000000000000000000000000b8",
+   "collection": "memes",
+   "use_case": 999
+  },
+  {
+   "block": 1105,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000b8",
+   "to": "0x00000000000000000000000000000000000000a7",
+   "collection": "memes",
+   "use_case": 999
+  },
+  {
+   "block": 1106,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000c9",
+   "to": "0x00000000000000000000000000000000000000da",
+   "collection": "memes"
+  },
+  {
+   "block": 1107,
+   "tx_index": 0,
+   "log_index": 0,
+   "kind": "REGISTER",
+   "from": "0x00000000000000000000000000000000000000da",
+   "to": "0x00000000000000000000000000000000000000c9",
+   "collection": "memes"
+  }
+ ],
+ "expected": {
+  "H": 3,
+  "rates": {
+   "memes#1": 100,
+   "memes#2": 100,
+   "memes#3": 100,
+   "memes#4": 100,
+   "memes#5": 300,
+   "memes#6": 300,
+   "memes#7": 300
+  },
+  "identities": {
+   "0x00000000000000000000000000000000000000a1": {
+    "balance": 2,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 101,
+    "final": 202
+   },
+   "0x00000000000000000000000000000000000000b2": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 101,
+    "final": 101
+   },
+   "0x00000000000000000000000000000000000000c3-0x00000000000000000000000000000000000000d4": {
+    "balance": 2,
+    "raw": 200,
+    "base": 200,
+    "boost_c": 101,
+    "final": 202
+   },
+   "0x00000000000000000000000000000000000000e5": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000f6": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000a7": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000b8": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000c9-0x00000000000000000000000000000000000000da": {
+    "balance": 2,
+    "raw": 200,
+    "base": 400,
+    "boost_c": 101,
+    "final": 404
+   },
+   "0x00000000000000000000000000000000000000ee": {
+    "balance": 4,
+    "raw": 400,
+    "base": 800,
+    "boost_c": 101,
+    "final": 808
+   }
+  },
+  "wallets": {
+   "0x00000000000000000000000000000000000000c3": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000d4": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 100,
+    "final": 100
+   },
+   "0x00000000000000000000000000000000000000c9": {
+    "balance": 1,
+    "raw": 100,
+    "base": 100,
+    "boost_c": 101,
+    "final": 101
+   },
+   "0x00000000000000000000000000000000000000da": {
+    "balance": 1,
+    "raw": 100,
+    "base": 300,
+    "boost_c": 100,
+    "final": 300
+   }
+  },
+  "absent": [
+   "0x00000000000000000000000000000000000000e5-0x00000000000000000000000000000000000000f6",
+   "0x00000000000000000000000000000000000000a7-0x00000000000000000000000000000000000000b8"
+  ],
+  "totals": {
+   "final": 2117,
+   "base": 2100,
+   "raw": 1500,
+   "final_excluding_sinks": 2117
+  }
+ },
+ "derivation": "Wallets are named by their last two hex digits (0x...a1 is a1). Registry: season_starts [1, 5], genesis_ids [1, 2] (tdh-v1.0: 1, 2, 3), nakamoto_ids [3] (tdh-v1.0: 4), consolidation_collections [0x...c0, The Memes] (tdh-v1.0: The Memes and 0x8888...8888; the list is ascending) and consolidation_use_case 1000. Every copy is minted 100 days before T in its own transaction of block 1000, so raw is 100 a copy. Memes 1-7 are eligible: season 1 (Memes 1-4) is boostable and season 2 (5 on) is current. Editions: Memes 1-4 have 3 copies, Memes 5-7 one; H = 3, so Memes 1-4 have rate 1.00 (base 100 a copy) and 5-7 rate 3.00 (base 300). Genesis: a1 holds Memes 1 and 2, so +0.01, beta 1.01, final 101 + 101 = 202; under tdh-v1.0 it would need Meme 3 too. Nakamoto: b2 holds Meme 3, beta 1.01, final 101; a7 and b8 hold Meme 4, no longer the Nakamoto id, so beta 1.00 and final 100 each; ee holds Memes 3, 4, 6 and 7: Nakamoto, beta 1.01, final 101 + 101 + 303 + 303 = 808. Consolidation events without use_case have the registry's consolidation_use_case, 1000. c3 and d4 register each other under 0x...c0, which the registry lists: kept, so the identity c3-d4 holds Memes 1 and 2: Genesis, beta 1.01, final 202, while the wallets c3 and d4 (beta 1.00) have 100 each. e5 and f6 register under 0x8888...8888, which this registry does not list: not kept, each its own identity with final 100. a7 and b8 give use_case 999: not kept. c9 and da register under The Memes without use_case: kept; the identity c9-da holds Memes 3 and 5: Nakamoto, beta 1.01, final 101 + 303 = 404 (wallets 101 and 300). Totals: 202 + 101 + 202 + 100 + 100 + 100 + 100 + 404 + 808 = 2,117 (difftest findings F4, F5 and E8).",
+ "cycle": {
+  "block": 26165481,
+  "timestamp": 1791676799
+ }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>meme-node dashboard</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#667085;--line:#e3e6ec;--ok:#1a9e55;--bad:#d92d20;--warn:#d98a00;--blue:#2f6fed}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1319;--card:#171d27;--fg:#e6e9ef;--mut:#98a2b3;--line:#283040;--ok:#3ccb7f;--bad:#ff6b5e;--warn:#f2b441;--blue:#6e9bff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 10px}
+.sub{color:var(--mut);margin-bottom:16px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.card b{display:block;font-size:24px}.card span{color:var(--mut);font-size:13px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}tr:last-child td{border-bottom:0}
+.grid{display:flex;flex-wrap:wrap;gap:6px}.b{width:46px;height:46px;border-radius:8px;border:2px solid transparent;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-weight:600}
+.b.ok{background:var(--ok)}.b.bad{background:var(--bad)}.b.sel{border-color:var(--fg)}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;color:#fff}.done{background:var(--ok)}.partial{background:var(--warn)}.blocked{background:var(--bad)}.todo{background:var(--mut)}
+.pass{color:var(--ok);font-weight:600}.fail{color:var(--bad);font-weight:600}code{font-size:12.5px;color:var(--mut);word-break:break-all}
+.goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:14px}.goal b{font-size:32px}.goal .gname{font-weight:600;margin:2px 0 8px}.goal.opt{opacity:.75}.goal .bar{margin-bottom:8px}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
+button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+#detail{margin-top:10px}.scroll{overflow-x:auto}
+</style></head><body><main>
+<h1>meme-node</h1>
+<div class="sub">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine. <button onclick="load()">Refresh</button></div>
+<div id="app">Loading…</div>
+</main>
+<script>
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let D=null,sel=null;
+async function load(){
+  document.getElementById('app').textContent='Running checks…';
+  try{const r=await fetch('/api/report');D=await r.json();if(D.error)throw new Error(D.error);render()}
+  catch(e){document.getElementById('app').innerHTML='<p class="fail">'+esc(e.message)+'</p>'}
+}
+function blockOf(c){const m=/^block (\d+)\b/.exec(c.subject);return m?+m[1]:null}
+function render(){
+  const byBlock={},fam={};
+  for(const c of D.checks){const h=blockOf(c);if(h!=null)(byBlock[h]??=[]).push(c);const f=(fam[c.family]??={p:0,n:0});f.n++;f.p+=c.ok}
+  const total=D.passed+D.failed;
+  let h='';
+  const P=D.progress;
+  if(P&&P.goals){h+='<h2>Spec progress</h2><div class="goals">'+P.goals.map(g=>`<div class="card goal${g.optional?' opt':''}"><b>${g.pct}%</b><div class="gname">${esc(g.name)}</div><div class="bar"><i style="width:${g.pct}%"></i></div><span>${esc(g.line)}</span></div>`).join('')+'</div>'+
+    `<div class="scroll"><table><tr><th>Area</th><th>%</th><th></th><th>State</th><th>Status</th></tr>`+P.areas.map(a=>`<tr><td>${esc(a.name)}</td><td>${a.pct}</td><td><div class="bar"><i style="width:${a.pct}%"></i></div></td><td class="${a.state=='verified'?'pass':a.state=='open'?'fail':''}">${esc(a.state)}</td><td>${esc(a.line)}</td></tr>`).join('')+`</table></div><p class="sub">Estimates, updated ${esc(P.updated||'')}. Source: testdata/progress.json.</p>`}
+  h+=`<div class="cards">
+   <div class="card"><b class="${D.failed?'fail':'pass'}">${D.failed?D.failed+' failing':'All passing'}</b><span>${D.passed} of ${total} checks</span></div>
+   <div class="card"><b>${D.blocks.length}</b><span>blocks checked</span></div>
+   <div class="card"><b>${Object.keys(fam).length}</b><span>check families</span></div>
+   <div class="card"><b>${D.coverage.filter(x=>x.status=='done').length}/${D.coverage.length}</b><span>spec areas done</span></div></div>`;
+  h+='<h2>Blocks</h2><div class="grid">'+D.blocks.map(b=>{const cs=byBlock[b.height]||[];const bad=cs.some(c=>!c.ok);
+    return `<div class="b ${bad?'bad':'ok'} ${sel==b.height?'sel':''}" title="slot ${b.slot}, rule ${b.rule}" onclick="pick(${b.height})">${b.height}</div>`}).join('')+'</div><div id="detail"></div>';
+  h+='<h2>Check families</h2><div class="scroll"><table><tr><th>Family</th><th>Pass</th><th></th></tr>'+Object.entries(fam).map(([k,v])=>
+    `<tr><td>${esc(k)}</td><td class="${v.p==v.n?'pass':'fail'}">${v.p} / ${v.n}</td><td><div class="bar"><i style="width:${100*v.p/v.n}%"></i></div></td></tr>`).join('')+'</table></div>';
+  h+='<h2>Spec coverage</h2><div class="scroll"><table><tr><th>Area</th><th>Status</th><th>Note</th></tr>'+D.coverage.map(x=>
+    `<tr><td>${esc(x.area)}</td><td><span class="pill ${x.status}">${x.status}</span></td><td>${esc(x.note)}</td></tr>`).join('')+'</table></div>';
+  const c=D.consensus;h+='<h2>Consensus progress</h2>';
+  if(!c.available)h+='<p class="sub">'+esc(c.error||'No consensus data found.')+'</p>';
+  else if(c.mode=='model'){const s=c.summary;
+    h+=`<div class="cards"><div class="card"><b class="${s.matched==s.scored?'pass':'fail'}">${s.matched} / ${s.scored}</b><span>proposers predicted</span></div>
+     <div class="card"><b>${c.open_days.matched} / ${c.open_days.scored}</b><span>blocks from rule 3 on (expected to miss)</span></div>
+     <div class="card"><b>${c.headers}</b><span>canonical headers, ${c.rosters} rosters</span></div>${c.finality?`<div class="card"><b class="${c.finality.matched==c.finality.steps?'pass':'fail'}">${c.finality.matched} / ${c.finality.steps}</b><span>finality steps equal the stored 0c1a record (epochs ${c.finality.timeline.length?c.finality.timeline[0][0]+' to '+c.finality.timeline[c.finality.timeline.length-1][0]:''})</span></div>`:''}</div>
+     <p class="sub">Proposer model from the spec (R = network id, RANDAO anchor, mix of epoch E-2, previous-day roster). Proven for rules 1 and 2 (blocks 1 to 9541). From rule 3 (block 9542) the draw changes: roster in force or the voter-window filter (open).</p>
+     <div class="scroll"><table><tr><th>Rule version</th><th>Matched (same roster)</th><th></th></tr>`+c.open_days.by_day.map(([d,m,n])=>`<tr><td>${d}</td><td class="${m==n?'pass':'fail'}">${m} / ${n}</td><td><div class="bar"><i style="width:${n?100*m/n:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
+  else{
+    h+=`<p class="sub">Fallback probe on ${esc(c.source)}: ${c.headers} headers, roster of ${c.roster}. Start with --scan, --anchor and --rosters to score the real model.</p>
+    <div class="scroll"><table><tr><th>Hypothesis</th><th>Matches</th><th></th></tr>`+c.hypotheses.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.matches} / ${x.total}</td><td><div class="bar"><i style="width:${x.total?100*x.matches/x.total:0}%"></i></div></td></tr>`).join('')+'</table></div>'}
+  const PR=D.predict;
+  if(PR&&Object.keys(PR).length){const names={'0c10':'RANDAO state','0c11':'RANDAO mix (puts and prunes)','0c19':'Participation bitmap (day 20784 blocks)','0a05':'Fee market price (tx-less blocks)','0a06':'Fee-share windows (day 20784 blocks)','0a07':'Fee-share head and tail (day 20784)','0c18':'Epoch checkpoints and pruning','0912':'Per-key vote stats (credited keys and proposer, day 20784)','0c1a':'Finality weights, same-epoch blocks (day 20784)'};
+    h+='<h2>State transition: predicted ops vs real commits</h2><div class="scroll"><table><tr><th>Family</th><th>What</th><th>Predicted ops matching the commit</th><th></th></tr>'+Object.entries(PR).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(names[k]||'')}</td><td class="${v.missed==0?'pass':'fail'}">${v.matched} / ${v.predicted}</td><td><div class="bar"><i style="width:${v.predicted?100*v.matched/v.predicted:0}%"></i></div></td></tr>`).join('')+'</table></div><p class="sub">Commits 37415 to 38240 (826 blocks). Only these families are predicted so far; the rest of each commit is not.</p>'}
+  const ST=D.settle;
+  if(ST&&ST.checks){h+=`<h2>Settlement per-key amounts (day 20784, blocks 37874 to 37886)</h2><div class="scroll"><table><tr><th>Check</th><th>Matches</th><th></th></tr>`+Object.entries(ST.checks).map(([k,v])=>`<tr><td>${esc(k)}</td><td class="${v.ok==v.total?'pass':'fail'}">${v.ok} / ${v.total}</td><td><div class="bar"><i style="width:${v.total?100*v.ok/v.total:0}%"></i></div></td></tr>`).join('')+`</table></div><p class="sub">Issuance, pool split, largest-remainder rule, per-key award, vesting and the 0902 total, ported from SETTLEMENT.md. Which accounts are walked per block is taken from the commit (the walk model is not ported).</p>`}
+  const S=D.stateroot;
+  if(S&&S.computed){h+=`<h2>State root (block ${S.height})</h2><div class="cards"><div class="card"><b class="${S.ok?'pass':'fail'}">${S.ok?'MATCH':'NO MATCH'}</b><span>state_root recomputed from the stored state (${S.tree1_leaves} + ${S.tree2_leaves} trie leaves, both accumulators, rule schedule, 18-word commitment) vs the header's</span></div></div><p class="sub"><code>${S.computed}</code></p>`}
+  else if(S&&S.error){h+=`<p class="sub">State root: ${esc(S.error)}</p>`}
+  const F=D.fullchain;
+  if(F&&F.days){h+='<h2>Full chain (37,914 bodies, days 20770 to 20784)</h2>';
+    h+=`<div class="cards"><div class="card"><b class="${F.bls_ok>=0.99*F.votes?'pass':'fail'}">${F.bls_ok} / ${F.votes}</b><span>vote aggregates verify against their UTC day's roster</span></div></div>
+    <p class="sub">Rosters per day come from the section-4 auth grants plus the BLS oracle. Proposer: rules 1 and 2 use the whole roster (exact); from rule 3 the voter window E-7..E-4 is used and per-key weights are the limit (exact only where the day's weights are known, day 20784).</p>
+    <div class="scroll"><table><tr><th>Day</th><th>Roster</th><th>Votes BLS ok</th><th>Proposer primary match</th><th>Backup (misses)</th><th>Roster-slot slots (primary/backup)</th><th></th></tr>`+F.days.map(x=>{const p=(F.proposer||{})[x.day];const pm=p?`${p.primary_match} / ${p.blocks}`:'';return `<tr><td>${x.day}</td><td>${x.roster_n??'-'}</td><td class="${x.bls_ok>=0.98*x.votes?'pass':'fail'}">${x.bls_ok} / ${x.votes}</td><td class="${p&&p.primary_match>=0.95*p.blocks?'pass':'fail'}">${pm}</td><td>${p?p.backup_match:''}</td><td>${p&&p.roster_slot_slots?`${p.roster_slot_slots} (${p.roster_slot_primary}/${p.roster_slot_backup})`:''}</td><td><div class="bar"><i style="width:${p&&p.blocks?100*p.primary_match/p.blocks:0}%"></i></div></td></tr>`}).join('')+'</table></div>'}
+  document.getElementById('app').innerHTML=h;byB=byBlock;if(sel)pick(sel)
+}
+let byB={};
+function pick(h){sel=h;document.querySelectorAll('.b').forEach(e=>e.classList.toggle('sel',e.textContent==h));
+  const cs=byB[h]||[];document.getElementById('detail').innerHTML=`<div class="scroll"><table><tr><th colspan="3">Block ${h}: ${cs.filter(c=>c.ok).length} of ${cs.length} checks pass</th></tr>`+
+   cs.map(c=>`<tr><td class="${c.ok?'pass':'fail'}">${c.ok?'PASS':'FAIL'}</td><td>${esc(c.family)}</td><td>${esc(c.subject)}${c.ok||!c.detail?'':'<br><code>'+esc(c.detail)+'</code>'}</td></tr>`).join('')+'</table></div>'}
+load();
+</script></body></html>

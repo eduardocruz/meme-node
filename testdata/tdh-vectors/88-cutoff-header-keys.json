@@ -1,0 +1,65 @@
+{
+ "description": "Cutoffs from headers whose keys and values are not in canonical form (S4.2, README, \"Types\").",
+ "cutoff": {
+  "date": "20261011",
+  "headers": {
+   "26165481": 1791676799,
+   "26165482": 1791676811
+  },
+  "finalized": 26165482,
+  "expected": {
+   "block": 26165481,
+   "timestamp": 1791676799
+  }
+ },
+ "cutoff_invalid": [
+  {
+   "date": "20261011",
+   "headers": {
+    "026165481": 1791676799,
+    "26165482": 1791676811
+   },
+   "finalized": 26165482,
+   "reason": "header key \"026165481\" is not the canonical decimal of a block number"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "+26165481": 1791676799,
+    "26165482": 1791676811
+   },
+   "finalized": 26165482,
+   "reason": "header key \"+26165481\" is not the canonical decimal of a block number"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "26165481": 1791676799,
+    "26165482": "1791676811"
+   },
+   "finalized": 26165482,
+   "reason": "header timestamp \"1791676811\" is a string, not a uint64"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "0": -0,
+    "26165481": 1791676799,
+    "26165482": 1791676811
+   },
+   "finalized": 26165482,
+   "reason": "header timestamp -0 is not a uint64"
+  },
+  {
+   "date": "20261011",
+   "headers": {
+    "26165481": 1791676799,
+    "26165482": 1791676811
+   },
+   "finalized": "26165482",
+   "reason": "finalized \"26165482\" is a string, not a uint64"
+  }
+ ],
+ "days": [],
+ "derivation": "A cutoff's headers map block numbers to timestamps with the same types as timestamps: each key the canonical decimal of a uint64, each value a uint64 in canonical JSON form, and finalized a uint64. Valid case: blocks 26,165,481 and 26,165,482, stamped 1,791,676,799 and 1,791,676,811, straddle the 2026-10-11 boundary 1,791,676,800, so B is 26,165,481 with T = 1,791,676,799. Cases 0-4 are that case with one value out of form: a key with a leading zero, a key with a sign, a timestamp written as a string, a header of block 0 stamped -0, and finalized written as a string. Each is malformed, so there is no cutoff; read as the number it spells, each finds the valid case's cutoff."
+}
