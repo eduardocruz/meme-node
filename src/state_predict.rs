@@ -261,8 +261,10 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                 let mut v = p.clone();
                 v[125..133].copy_from_slice(&wa.to_be_bytes());
                 v[133..141].copy_from_slice(&wb.to_be_bytes());
-                // flags and checkpoints can only change at an epoch change (not predicted): only same-epoch blocks are compared
-                if eb == ps / 8 && &v != p {
+                if eb != ps / 8 {
+                    ffg_step(&mut v, p, eb, prior, &out);
+                }
+                if &v != p {
                     out.push((vec![0x0c, 0x1a], Some(v)));
                 }
             }
@@ -377,4 +379,54 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
         }
     }
     Ok(stats)
+}
+
+/// FFG step at the first block of epoch `e` (FINALITY.md sections 3-4): `v` is the new 0c1a value (A/B already rolled),
+/// `p` the old one. Epochs tested: e-2 with the old A and e-1 with the old B.
+fn ffg_step(v: &mut [u8], p: &[u8], e: u64, prior: &Rec, out: &[(Vec<u8>, Option<Vec<u8>>)]) {
+    let u = |b: &[u8], a: usize| u64::from_be_bytes(b[a..a + 8].try_into().unwrap());
+    let (old_a, old_b) = (u(p, 125), u(p, 133));
+    let (old_bits, pj, cj) = (p[4], u(p, 5), u(p, 45));
+    let (pj_root, cj_root) = (p[13..45].to_vec(), p[53..85].to_vec());
+    let fin_before = (p[85..125].to_vec(), 0u8);
+    let _ = fin_before;
+    let ck = |ep: u64| -> Option<Vec<u8>> {
+        let mut k = vec![0x0c, 0x18];
+        k.extend(ep.to_be_bytes());
+        prior.get(&k).cloned().or_else(|| out.iter().find(|(kk, _)| kk == &k).and_then(|(_, v)| v.clone())).map(|x| x[4..36].to_vec())
+    };
+    let tally_ok = |ep: u64, t: u64| -> bool {
+        let day = crate::consensus::model::day_of_slot(ep * 8) as u32;
+        let mut k = vec![0x0c, 0x17];
+        k.extend(day.to_be_bytes());
+        let Some(r) = prior.get(&k) else { return false };
+        let (w, x, f) = (u(r, 76) as u128, u(r, 84) as u128, u(r, 92) as u128);
+        let m = std::cmp::max(2 * x, w.saturating_sub(f));
+        2 * m < 6 * t as u128
+    };
+    let mut bits = (old_bits << 1) & 0xe;
+    let (mut ncj, mut ncj_root) = (cj, cj_root.clone());
+    if e >= 3 && tally_ok(e - 2, old_a) {
+        if let Some(r) = ck(e - 2) { ncj = e - 2; ncj_root = r; bits |= 2; }
+    }
+    if e >= 2 && tally_ok(e - 1, old_b) {
+        if let Some(r) = ck(e - 1) { ncj = e - 1; ncj_root = r; bits |= 1; }
+    }
+    let cur = e - 1;
+    let mut fin: Option<(u64, Vec<u8>)> = None;
+    if bits & 0xe == 0xe && pj + 3 == cur { fin = Some((pj, pj_root.clone())); }
+    if bits & 0x6 == 0x6 && pj + 2 == cur { fin = Some((pj, pj_root.clone())); }
+    if bits & 0x7 == 0x7 && cj + 2 == cur { fin = Some((cj, cj_root.clone())); }
+    if bits & 0x3 == 0x3 && cj + 1 == cur { fin = Some((cj, cj_root.clone())); }
+    v[4] = bits;
+    v[5..13].copy_from_slice(&cj.to_be_bytes());
+    v[13..45].copy_from_slice(&cj_root);
+    v[45..53].copy_from_slice(&ncj.to_be_bytes());
+    v[53..85].copy_from_slice(&ncj_root);
+    if let Some((fe, fr)) = fin {
+        v[85..93].copy_from_slice(&fe.to_be_bytes());
+        v[93..125].copy_from_slice(&fr);
+    }
+    let y = u(p, 141) + 1;
+    v[141..149].copy_from_slice(&y.to_be_bytes());
 }
