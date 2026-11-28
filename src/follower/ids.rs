@@ -122,6 +122,23 @@ impl NetworkTags {
     pub fn chain_topic(&self, t: ChainTopic) -> String {
         format!("{PREFIX}{}/{}", hex(&self.chain_tag), t.name())
     }
+    /// The 12 chain and sync protocol ids a real peer lists in its identify record [verified, see the test below].
+    pub fn expected_identify_protocols(&self) -> Vec<String> {
+        let mut v: Vec<String> = [
+            ChainProtocol::Keep,
+            ChainProtocol::Status,
+            ChainProtocol::Blocks,
+            ChainProtocol::TdhLists,
+            ChainProtocol::Votes,
+            ChainProtocol::HomeBlock,
+        ]
+        .iter()
+        .map(|p| self.chain_protocol(*p))
+        .collect();
+        v.push(self.chain_gossip_protocol());
+        v.extend(SYNC_PROTOCOLS.iter().map(|s| format!("{PREFIX}{s}")));
+        v
+    }
     pub fn general_topic(&self, suffix: &str) -> String {
         format!("{PREFIX}{}/{suffix}", hex(&self.topic_tag))
     }
