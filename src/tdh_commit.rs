@@ -38,6 +38,23 @@ pub fn cycle_root(header: &Value) -> Option<B32> {
     ]))
 }
 
+/// Fields of a section-2 TdhDailyApply item (kind 1) up to the token count; the 108 bytes after it (side-list roots
+/// and counts, not needed for the cycle root) are not decoded yet [BIN layout of the head confirmed on block 35030].
+/// `u16 kind=1 | u32 day | u64 cycle_ts | rule_id | u64 cutoff_number | cutoff_hash | u64 cutoff_ts | wallet_root |
+///  u32 wallet_count | u32 identity_count | u64 total_tdh | token_root | u32 token_count | ...`
+pub fn daily_apply_header(it: &[u8]) -> Option<Value> {
+    if it.len() < 178 || be(&it[0..2]) != 1 {
+        return None;
+    }
+    let hx = |a: usize| hex0x(&it[a..a + 32]);
+    Some(serde_json::json!({
+        "cycle_day": be(&it[2..6]) as u64, "cycle_ts": be(&it[6..14]) as u64, "tdh_rule_id": hx(14),
+        "cutoff_number": be(&it[46..54]) as u64, "cutoff_hash": hx(54), "cutoff_timestamp": be(&it[86..94]) as u64,
+        "wallet_root": hx(94), "wallet_count": be(&it[126..130]) as u64, "identity_count": be(&it[130..134]) as u64,
+        "total_tdh": be(&it[134..142]) as u64, "token_root": hx(142), "token_count": be(&it[174..178]) as u64,
+    }))
+}
+
 pub const BUNDLED_CYCLES: &str = include_str!("../testdata/tdh-cycles.txt");
 
 #[cfg(test)]
