@@ -96,13 +96,13 @@
       "name": "Validator duties (propose, vote, attest)",
       "pct": 55,
       "state": "partial",
-      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, vote format and inclusion window, signer guards, TDH attestation end to end. Open: exact wake and send offsets, vote seat grouping, backup proposer ranks, tx order across principals. Nothing is implemented; needs a node that may run. Signing guards (vote and proposal) and BLS vote signing are implemented in src/duties.rs with unit tests; the per-slot voter step, proposer block build and gossip are not."
+      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, vote format and inclusion window, signer guards, TDH attestation end to end. Open: exact wake and send offsets, vote seat grouping, backup proposer ranks, tx order across principals. Nothing is implemented; needs a node that may run. Signing guards (vote and proposal) and BLS vote signing are implemented in src/duties.rs with unit tests; the per-slot voter step, catch-up slots and target selection are pure functions with tests; proposer block build and gossip are not."
     },
     {
       "name": "Settlement machinery",
       "pct": 80,
       "state": "partial",
-      "line": "Payout and settlement rules specified (SETTLEMENT.md, settlement.py); not yet ported to meme-node."
+      "line": "Payout and settlement rules specified (SETTLEMENT.md, settlement.py); not yet ported to meme-node Balance puts 0901: kind-2 283/283, kind-3 315/317."
     },
     {
       "name": "Settlement per-key amounts",
