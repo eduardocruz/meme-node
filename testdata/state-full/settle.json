@@ -1,0 +1,42 @@
+{
+  "blocks": 13,
+  "keys": 318,
+  "checks": {
+    "0902 issued += sum X": {
+      "total": 13,
+      "ok": 13
+    },
+    "0910 proposal N": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 proposal R": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote D (W)": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote N": {
+      "total": 1,
+      "ok": 1
+    },
+    "0910 vote R": {
+      "total": 1,
+      "ok": 1
+    },
+    "0916 w0 = X": {
+      "total": 318,
+      "ok": 318
+    },
+    "0916 w1 = release": {
+      "total": 315,
+      "ok": 315
+    },
+    "0920 bytes": {
+      "total": 315,
+      "ok": 315
+    }
+  }
+}
