@@ -317,3 +317,39 @@ pub fn zero_units(ov: &mut Ov, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
         }
     }
 }
+
+/// Clean-up of the first finished round of 0d0c (tdh_round_check.py): once `b < day` or `a < applied`, n entries leave from the tail of the round's
+/// signer index per block (0d0b, 0d07, and the tally records 0d05/0d06 of the removed signers); the last chunk deletes 0d0a and 0d08 and drops the round.
+/// n is budget-limited: 47 per block, 1 per block while the settlement walk uses the budget (STATE-TRANSITION V12.3).
+pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, walk: bool) {
+    let Some(lst) = ov.get(&key(0x0d0c, &[])) else { return };
+    let nround = u32at(&lst, 4);
+    if nround == 0 {
+        return;
+    }
+    let (a, b) = (u32at(&lst, 8), u32at(&lst, 12));
+    let dk = lst[8..16].to_vec();
+    if !(b < day || a < applied) {
+        return;
+    }
+    let k0a = key(0x0d0a, &[&dk]);
+    let Some(c) = ov.get(&k0a) else { return };
+    let cnt = u32at(&c, 4);
+    let n = if walk { 1 } else { cnt.min(47) };
+    for idx in cnt - n..cnt {
+        let Some(r0b) = ov.get(&key(0x0d0b, &[&dk, &idx.to_be_bytes()])) else { continue };
+        let kid = r0b[4..36].to_vec();
+        let Some(o7) = ov.get(&key(0x0d07, &[&dk, &kid])) else { continue };
+        ov.del(key(0x0d0b, &[&dk, &idx.to_be_bytes()]));
+        ov.del(key(0x0d07, &[&dk, &kid]));
+        ov.del(key(0x0d05, &[&dk, &o7[4..36]]));
+        ov.del(key(0x0d06, &[&dk, &o7[36..68]]));
+    }
+    if cnt - n > 0 {
+        ov.put(k0a, val(0x0d0a, &[&(cnt - n).to_be_bytes()]));
+    } else {
+        ov.del(k0a);
+        ov.del(key(0x0d08, &[&dk]));
+        ov.put(key(0x0d0c, &[]), val(0x0d0c, &[&(nround - 1).to_be_bytes(), &lst[16..]]));
+    }
+}
