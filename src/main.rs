@@ -225,6 +225,11 @@ fn main() -> Result<ExitCode> {
                 println!("0c17 day {}: stored N {} accounts {} W {} | derived N {} accounts {} W {} (zero-weight candidates {}) {}", d.day, n, a, w, d.keys, d.accounts, d.w, d.zero_weight_candidates, if m { "MATCH" } else { "-" });
                 if d.day == 20785 { ok &= m; }
             }
+            // lease pass, lapse queue and the 22:00 fix, replayed over every commit of the export
+            let rosters = meme_node::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string("testdata/consensus/day-rosters.txt")?)?;
+            let r = meme_node::roster_derive::fix_report(&dir, &rosters)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            ok &= r["fix_commits"] == 1 && r["fix_ops_predicted"] == r["fix_ops_matched"] && r["fix_family_ops_not_predicted"] == 0 && r["other_commits_with_fix_family_writes"] == 0;
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::StateReplay { dir } => {
