@@ -508,11 +508,14 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
-    tdh_clean(ov, day, applied, false);
     registry(ov, cx, day, day_roll);
     numbering(ov, cx);
     zero_units(ov, tdh);
-    unit_header(ov);
+    let walk = crate::predict_settle::settle(ov, cx, applied);
+    tdh_clean(ov, day, applied, walk);
+    if !walk {
+        unit_header(ov);
+    }
 }
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
