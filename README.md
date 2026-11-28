@@ -74,3 +74,9 @@ Static data only. This program never runs the official binaries and never reads 
 | [`6529-validator-binary`](https://github.com/eduardocruz/6529-validator-binary) | The official validator 0.27.1 binaries we work from. `spec/HANDOFF.md` is what's verified, `spec/MISSING.md` lists what's still needed. `spec/spec6529.py` is the reference implementation, checked by `verify_all.py`. |
 | [`6529-tdh-node`](https://github.com/eduardocruz/6529-tdh-node) | Older independent TDH work. Not a base for this repo; the binary's embedded vectors are authoritative. |
 | [`6529-client`](https://github.com/eduardocruz/6529-client) | A Rust library and CLI that build and sign chain transfers locally. |
+
+## Real chain data, `--seg` and finality
+
+- `verify --blocks bodies-34700-37774.txt --rosters DIR --bls` runs over the real body exports of the spec repo's `data/chain-exports` branch: all 3080 blocks (and the 502 of `bodies-9400-9900.txt`, fork siblings included) pass header, body root, results root, vote format, proposal signature and RANDAO reveal. `--rosters` adds the pubkeys of earlier days' keys. Without an API dump the tx checks are structural only (`tx.decode`, `tx.sender`).
+- `verify --seg CHAIN_DIR [--heights A:B]` reads blocks straight from the `.seg` files (read-only scan, same rule as the spec's `dump_bodies.py`), so it can run against a whole chain folder.
+- `consensus --scan ... --anchor ... --rosters ... --ffg-bodies BODIES...` prints, per target epoch, the weight of distinct committee members whose included votes name the canonical checkpoint (last block with slot <= 8E). The target roots all match the canonical chain, but the per-day roster is not known (see MISSING), so the ratios are approximate. The finality state machine (`finality.rs`) is not yet checked against the 0c1a record.

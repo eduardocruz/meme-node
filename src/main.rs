@@ -18,6 +18,12 @@ enum Mode {
         /// Blocks, JSON lines {height, slot, rule, header, body} (spec repo `blocks-dump.txt` format).
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
         blocks: PathBuf,
+        /// Read blocks straight from the `.seg` files of a chain folder instead of `--blocks` (read-only scan).
+        #[arg(long)]
+        seg: Option<PathBuf>,
+        /// With --seg: only heights FIRST:LAST.
+        #[arg(long)]
+        heights: Option<String>,
         /// Local-API JSON lines {route, body} for cross-checks (optional).
         #[arg(long, default_value = "testdata/node-json.txt")]
         api: PathBuf,
@@ -62,6 +68,12 @@ enum Mode {
         /// Write RANDAO mixes for epochs FROM:TO (needs --scan and --anchor) to this file and exit.
         #[arg(long, num_args = 2, value_names = ["FILE", "FROM:TO"])]
         dump_mixes: Vec<String>,
+        /// Body exports (`bodies-*.txt`): print the per-epoch vote tally (needs --scan, --anchor, --rosters).
+        #[arg(long, num_args = 1..)]
+        ffg_bodies: Vec<PathBuf>,
+        /// With --ffg-bodies: the checkpoint of epoch E is the last block with slot < 8E instead of <= 8E.
+        #[arg(long)]
+        exclusive: bool,
         /// Roster JSON (`/chain/roster` body) for the fallback probe.
         #[arg(long)]
         roster: Option<PathBuf>,
@@ -94,7 +106,7 @@ enum Mode {
 
 fn main() -> Result<ExitCode> {
     match Cli::parse().mode {
-        Mode::Verify { blocks, api, pubkeys, rosters, bls, verbose, json } => {
+        Mode::Verify { blocks, seg, heights, api, pubkeys, rosters, bls, verbose, json } => {
             let api = if api.exists() { Some(data::Api::load(&api)?) } else { None };
             let mut pk = data::load_pubkeys(&pubkeys)?;
             if let Some(d) = rosters {
@@ -102,7 +114,13 @@ fn main() -> Result<ExitCode> {
                     pk.entry(k).or_insert(v);
                 }
             }
-            let report = verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls })?;
+            let report = {
+                let range = match &heights { Some(h) => { let (a, b) = h.split_once(':').ok_or_else(|| anyhow::anyhow!("--heights is FIRST:LAST"))?; Some((a.parse()?, b.parse()?)) } None => None };
+                match seg {
+                    Some(dir) => verify::verify(&data::SegDir { dir, range }, api.as_ref(), &pk, &verify::Options { bls })?,
+                    None => verify::verify(&data::DumpFile(blocks), api.as_ref(), &pk, &verify::Options { bls })?,
+                }
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -110,11 +128,19 @@ fn main() -> Result<ExitCode> {
             }
             Ok(if report.failed() == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes } => {
+        Mode::Consensus { api, blocks, scan, canonical, oracle, anchor, rosters, roster, dump_mixes, ffg_bodies, exclusive } => {
             if let [file, range] = &dump_mixes[..] {
                 let (a, b) = range.split_once(':').ok_or_else(|| anyhow::anyhow!("range is FROM:TO"))?;
                 let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
                 std::fs::write(file, meme_node::consensus::report::dump_mixes(&i, a.parse()?, b.parse()?)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if !ffg_bodies.is_empty() {
+                let i = meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 };
+                for t in meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, !exclusive)? {
+                    println!("epoch {} votes {:>3} wrong_target {:>3} voters {:>3} weight {}/{} = {:.3} {}", t.epoch, t.votes, t.wrong_target, t.voters, t.weight, t.total, t.ratio, if t.justified { "JUSTIFIED" } else { "" });
+                    eprintln!("bitmap {} {}", t.epoch, t.bitmap);
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             let v = meme_node::consensus::report::run(&meme_node::consensus::report::Inputs { blocks, api, scan, canonical, oracle, anchor, rosters, roster, day: 0 }.with_fixture_defaults())?;
