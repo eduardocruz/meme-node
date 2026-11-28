@@ -9,7 +9,7 @@
     },
     {
       "name": "Full validator",
-      "pct": 78,
+      "pct": 80,
       "line": "The read-only verifier plus what a node must do itself: execute state transitions, sync, talk to peers, and propose, vote and attest."
     },
     {
@@ -40,9 +40,9 @@
     },
     {
       "name": "TDH commit, attest and Ethereum ingestion",
-      "pct": 96,
+      "pct": 98,
       "state": "verified",
-      "line": "Wallet, token and cycle roots reproduced from live logs; the 286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists specified. Open: inactive-key weight, 0d06/0d08 layouts, list framing."
+      "line": "Wallet, token, cycle and history roots reproduced from raw logs; the 286-byte daily-apply item rebuilt byte for byte (15 of 15); all 347 attestations BLS-verify and the quorum replay matches every apply block; chain-tdh-lists layouts, framing and serving limits specified and verified on day 20784. Open: inactive-key weight, 0d06/0d08 layouts, cutoff T on a missed-slot day."
     },
     {
       "name": "Committees and RANDAO",
@@ -82,21 +82,21 @@
     },
     {
       "name": "Networking",
-      "pct": 68,
+      "pct": 80,
       "state": "partial",
-      "line": "Gossipsub message id, validation mode, mesh and size limits, scoring thresholds and the topic list are read from the binary and checked against captures; the app-score counters, some content-level reject rules and live-peer behaviour are still open."
+      "line": "Specified from the binary: gossipsub message id, validation, mesh and size limits, scoring and app-score, ban and connection limits, the topic list including the seven legacy topics, wire framing of every request-response protocol, chain-status and chain-votes layouts (checked on captures), sync answers and registry tags, the block gossip decision procedure. Open: tx code to verdict mapping, chain-keep and home-block payloads, objects sub-kinds, PeerKeyStatement digest, RequestLimiter budgets; the message id is confirmed in code only; nothing tested against live peers."
     },
     {
       "name": "Sync",
-      "pct": 45,
+      "pct": 50,
       "state": "partial",
-      "line": "Specified; not exercised against a live chain."
+      "line": "Request and answer layouts specified (NETWORK-SYNC, NETWORK-SYNC-ANSWERS); not exercised against a live chain."
     },
     {
       "name": "Validator duties (propose, vote, attest)",
-      "pct": 55,
+      "pct": 65,
       "state": "partial",
-      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, vote format and inclusion window, signer guards, TDH attestation end to end. Open: exact wake and send offsets, vote seat grouping, backup proposer ranks, tx order across principals. Nothing is implemented; needs a node that may run. Signing guards (vote and proposal) and BLS vote signing are implemented in src/duties.rs with unit tests; the per-slot voter step, catch-up slots and target selection are pure functions with tests; proposer block build and gossip are not."
+      "line": "Specified: the slot clock (37,774 of 37,774 blocks), block build order and caps, fee recurrence, voter step machine (wake at slot start + 17 s, one signature per key, seat grouping, 466-byte padded gossip), vote format and inclusion window, signer guards, TDH attestation end to end. Open: vote step inputs H/F/W, proposer_valid payload, backup proposer ranks (proposer thread), tx order across principals. Signing guards (vote and proposal) and BLS vote signing are implemented in src/duties.rs with unit tests; the per-slot voter step, catch-up slots and target selection are pure functions with tests; proposer block build and gossip are not."
     },
     {
       "name": "Settlement machinery",
