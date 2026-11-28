@@ -743,7 +743,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
     let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6"]);
-    let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"]);
+    let need_concat = need_corpus || want(&["C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9", "S5", "T2"]);
     let mut corpus: Vec<Blk> = Vec::new();
     if need_concat {
         let t0 = Instant::now();
@@ -754,7 +754,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 corpus = c;
             }
             Err(e) => {
-                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9"] {
+                for id in ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6", "C10", "S4", "C2", "C5", "C6", "C7", "C8", "C9", "S5", "T2"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
@@ -889,7 +889,15 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
                 .collect();
             let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
-            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true })
+            let mut day_rosters = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).map(|p| std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::consensus::rosterfit::rosters_from_text(&t))).transpose()?;
+            // day 20785 is not in the BLS-fit list: its roster is the one derived from the state (310 keys == stored 0c17)
+            if let (Some(m), Ok((ks, n))) = (day_rosters.as_mut(), crate::roster_derive::roster_at_fix(&state, 20785)) {
+                // only when the list has as many keys as the stored 0c17 record says
+                if n == Some(ks.len() as u32) {
+                    m.entry(20785).or_insert(ks);
+                }
+            }
+            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true, day_rosters })
         })();
         match res {
             Ok(r) => {
@@ -899,7 +907,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 };
                 if want(&["S5"]) {
                     let (p, n) = fam(&["tdh.attest_sig"]);
-                    rows.push(mk("S5", p, n, Some("only items of the roster's own day (20784) are checkable; other days need that day's roster (VERIFIER S5: 111/346)"), "TdhAttest aggregate over the bitmap keys of the live roster".into()));
+                    rows.push(mk("S5", p, n, Some("items whose day-b roster is not available (VERIFIER S5 had 111/346 with the live roster only)"), "TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b (day-rosters.txt per day, the roster of day 20785 re-derived from the state at its 22:00 fix commit, 310 keys == stored 0c17)".into()));
                 }
                 if want(&["T2"]) {
                     let (p, n) = fam(&["tdh.daily_apply", "tdh.cycle_root"]);
@@ -920,7 +928,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     // C1: RANDAO mixes folded from the canonical headers vs the stored 0c11 mixes
     if want(&["C1"]) {
         let (t0, from) = (Instant::now(), rows.len());
-        let r = (|| -> Result<(u64, u64)> {
+        let r = (|| -> Result<(u64, u64, String)> {
             let (chain, _) = crate::consensus::scan::load_parents(&data.join("headers-all-parents.txt"))?;
             let bin = unhex(std::fs::read_to_string(data.join("anchor.hex"))?.trim())?;
             let root = crate::consensus::model::genesis_files_root(&bin).ok_or_else(|| anyhow!("anchor too short"))?;
@@ -941,18 +949,36 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 }
             }
             let last = em.last_epoch().unwrap_or(0);
+            let last_stored = by_epoch.keys().next_back().copied().unwrap_or(0);
             let (mut ok, mut tot) = (0, 0);
+            let mut note = String::new();
             for (e, vs) in &by_epoch {
                 if *e > last {
                     continue;
                 }
                 tot += 1;
-                ok += vs.iter().any(|v| v[..] == em.mix_of(*e)[..]) as u64;
+                if vs.iter().any(|v| v[..] == em.mix_of(*e)[..]) {
+                    ok += 1;
+                } else if *e == last_stored {
+                    // The state copy ends mid-epoch: every block rewrites its epoch's 0c11 record, so the last
+                    // stored record is the running mix after the last block the copy had applied. Find that block.
+                    let mut mx = crate::consensus::model::anchor_mix(&root);
+                    for h in chain.iter().filter(|h| h.height >= 1) {
+                        mx = crate::header::randao_next_mix(&mx, &h.reveal);
+                        if h.slot / 8 == *e && vs.iter().any(|v| v[..] == mx[..]) {
+                            ok += 1;
+                            let in_epoch = chain.iter().filter(|c| c.height >= 1 && c.slot / 8 == *e).count();
+                            let applied = chain.iter().filter(|c| c.height >= 1 && c.slot / 8 == *e && c.height <= h.height).count();
+                            note = format!("explained: epoch {e} is the last stored epoch and its record is the running mix after block {} (slot {}, {applied} of {in_epoch} canonical blocks of that epoch): the state copy ends mid-epoch, the later blocks were never written to it", h.height, h.slot);
+                            break;
+                        }
+                    }
+                }
             }
-            Ok((ok, tot))
+            Ok((ok, tot, note))
         })();
         match r {
-            Ok((p, n)) => rows.push(mk("C1", p, n, Some("epochs on fork mixes / the tail of the scan (VERIFIER C1: 2,564/2,569)"), "mix of epoch k = running fold of the canonical reveals (parent-link chain) == a stored 0c11 record of epoch k".into())),
+            Ok((p, n, note)) => rows.push(mk("C1", p, n, Some("epochs on fork mixes (VERIFIER C1: 2,564/2,569)"), format!("{note}{}mix of epoch k = running fold of the canonical reveals (parent-link chain) == a stored 0c11 record of epoch k", if note.is_empty() { "" } else { "; " }))),
             Err(e) => rows.push(err_row("C1", &e)),
         }
         timed(&mut rows, from, t0);
