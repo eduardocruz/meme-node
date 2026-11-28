@@ -9,7 +9,7 @@ fn block_checks_pass_on_the_archive() {
         eprintln!("MEME_DATA not set: skipping the archive run");
         return;
     };
-    let only = ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "C10", "B9", "T6"].map(String::from).to_vec();
+    let only = ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "C10", "B9", "T5", "T6", "R2"].map(String::from).to_vec();
     let r = run(&Opts { data: d.into(), sf: None, only, threads: 2, report: None }).expect("run");
     for row in &r.rows {
         if row.tool == "rust" {
@@ -17,5 +17,5 @@ fn block_checks_pass_on_the_archive() {
         }
     }
     assert!(r.rows.iter().any(|x| x.id == "B9" && x.status == "DECODED-ONLY"));
-    assert!(r.rows.iter().any(|x| x.id == "T6" && x.status == "PYTHON-ONLY"));
+    assert!(r.rows.iter().any(|x| x.id == "T6" && (x.status == "PASS" || x.status == "PARTIAL")));
 }
