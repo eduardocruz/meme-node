@@ -9,6 +9,60 @@ use std::path::Path;
 
 pub type Rec = BTreeMap<Vec<u8>, Vec<u8>>;
 
+#[derive(Default, Clone)]
+pub struct DayW {
+    pub w: BTreeMap<B32, u64>,
+    pub act: BTreeMap<B32, u64>,
+}
+
+/// roster(D+1) rebuilt from the state at the 22:00 fix commit (STATE-TRANSITION V0, tools/roster_next.py): keys of 0c13 records in
+/// state 1 whose account has a 0c15 candidate record with weight > 0; key weight = account weight split by bps (largest remainder,
+/// ties to the smaller key id). `active` = not first (account not in the previous roster) and `now_ms - t_last < 86,400,000`, t_last > 0.
+pub fn derive_roster_next(rec: &Rec, prev: &[B32], now_ms: u64) -> (Vec<B32>, DayW) {
+    let mut cand: BTreeMap<Vec<u8>, (u64, u64)> = BTreeMap::new(); // address20 -> (weight, t_last from 0c12)
+    for (k, v) in rec {
+        if k.len() == 6 && k[0] == 0x0c && k[1] == 0x15 && v.len() >= 44 {
+            cand.insert(v[16..36].to_vec(), (u64::from_be_bytes(v[36..44].try_into().unwrap()), 0));
+        }
+    }
+    for (k, v) in rec {
+        if k.len() == 34 && k[0] == 0x0c && k[1] == 0x12 && v.len() == 102 {
+            if let Some(c) = cand.get_mut(&k[14..34].to_vec()) {
+                c.1 = u64::from_be_bytes(v[94..102].try_into().unwrap());
+            }
+        }
+    }
+    let prev_accts: std::collections::BTreeSet<Vec<u8>> = prev.iter().filter_map(|id| { let mut k = vec![0x0c, 0x13]; k.extend(id); rec.get(&k).map(|v| v[16..36].to_vec()) }).collect();
+    let mut by: BTreeMap<Vec<u8>, Vec<(B32, u64)>> = BTreeMap::new();
+    for (k, v) in rec {
+        if k.len() == 34 && k[0] == 0x0c && k[1] == 0x13 && v.len() == 92 && v[86] == 1 && cand.get(&v[16..36]).map(|c| c.0 > 0).unwrap_or(false) {
+            by.entry(v[16..36].to_vec()).or_default().push((k[2..34].try_into().unwrap(), u16::from_be_bytes(v[84..86].try_into().unwrap()) as u64));
+        }
+    }
+    let mut out = DayW::default();
+    let mut ids = vec![];
+    for (a, ks) in &by {
+        let (w, t_last) = cand[a];
+        let tot: u64 = ks.iter().map(|x| x.1).sum();
+        let mut base: Vec<(u64, u64, B32)> = ks.iter().map(|(id, b)| ((w as u128 * *b as u128 / tot as u128) as u64, (w as u128 * *b as u128 % tot as u128) as u64, *id)).collect();
+        let rem = w - base.iter().map(|x| x.0).sum::<u64>();
+        let mut order: Vec<usize> = (0..base.len()).collect();
+        order.sort_by(|&i, &j| base[j].1.cmp(&base[i].1).then(base[i].2.cmp(&base[j].2)));
+        for &i in order.iter().take(rem as usize) {
+            base[i].0 += 1;
+        }
+        let first = !prev_accts.contains(a);
+        let active = !first && t_last > 0 && now_ms.saturating_sub(t_last) < 86_400_000;
+        for (wi, _, id) in base {
+            out.w.insert(id, wi);
+            out.act.insert(id, if active { wi } else { 0 });
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    (ids, out)
+}
+
 #[derive(Default, Debug, serde::Serialize)]
 pub struct FamilyStat {
     pub predicted: usize,
@@ -17,13 +71,28 @@ pub struct FamilyStat {
     pub first_miss: Option<u64>,
 }
 
+/// Commit-level result: a commit is fully predicted when every real op (put value or delete) is among the predicted ops
+/// with the same value, and no predicted op is wrong.
+#[derive(Default, Debug, serde::Serialize)]
+pub struct Report {
+    pub commits: usize,
+    pub commits_with_body: usize,
+    pub fully_predicted: usize,
+    pub real_ops: usize,
+    pub real_ops_predicted: usize,
+    /// First commits that are not fully predicted (up to 12) with the families of the missed or wrong ops.
+    pub first_not_full: Vec<(u64, Vec<String>)>,
+    /// Real ops not predicted (or predicted wrongly), by family.
+    pub unpredicted_by_family: BTreeMap<String, usize>,
+    pub families: BTreeMap<String, FamilyStat>,
+}
+
 /// Predicted ops (key, Some(value) = put / None = delete) of one block for the families this slice covers.
 pub struct Ctx<'a> {
     pub rosters: &'a BTreeMap<u64, Vec<B32>>,
-    /// Key weights of day 20784 (live roster); committee weight sums are only known for that day.
-    pub weights: &'a BTreeMap<B32, u64>,
-    /// Same, zero for inactive keys (what a vote credit adds).
-    pub active: &'a BTreeMap<B32, u64>,
+    /// Key weights of a day (full weight, and weight with inactive keys at zero = what a vote credit adds to 0c1a).
+    /// Day 20784 comes from the fixture, day 20785 is derived from the 0c13/0c15 state at the 22:00 fix (`derive_roster_next`).
+    pub dw: &'a BTreeMap<u64, DayW>,
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
 }
@@ -99,23 +168,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
             out.push((k, Some(v)));
         }
         // V3: fee-share windows 0a06 / 0a07 (amount = sum of the slot committee's weights, known for day 20784 only)
-        let day = crate::consensus::model::day_of_slot(slot);
-        let mut amount: Option<u128> = None;
-        if day == 20784 {
-            if let Some(ids) = rosters.get(&day) {
-                let mut mk = vec![0x0c, 0x11];
-                mk.extend(eb.saturating_sub(2).to_be_bytes());
-                if let Some(m) = prior.get(&mk).or_else(|| out_mix(&out, &mk)) {
-                    let mix: B32 = m[4..36].try_into()?;
-                    let mut sorted = ids.clone();
-                    sorted.sort();
-                    let com = crate::consensus::committees::construct(&sorted, eb, &mix, &crate::hash::NETWORK_ID);
-                    if let Some(c) = com.get((slot % 8) as usize).and_then(|x| x.first()) {
-                        amount = Some(c.iter().map(|k| *cx.weights.get(k).unwrap_or(&0) as u128).sum());
-                    }
-                }
-            }
-        }
+        let amount: Option<u128> = slot_amount(slot, prior, &out, cx);
         if let Some(amount) = amount {
             let first = eb != ps / 8;
             let min_live = if first { slot_floor(eb) } else { 0 };
@@ -161,7 +214,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
     // 0c19 participation: bit i (LSB first) of the epoch's bitmap = i-th key of the key_id-sorted roster of the vote's day,
     // set when a vote of that epoch's committee seat with multiplicity > 0 is included.
     let mut bm: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
-    let mut credited: Vec<(B32, u64)> = vec![]; // (key, vote epoch), in order
+    let mut credited: Vec<(B32, u64, u64)> = vec![]; // (key, vote epoch, vote slot), in order
     let mut credits_ok = true;
     if let Some(votes) = b.sections.iter().find(|s| s.0 == 3) {
         for it in &votes.1 {
@@ -202,7 +255,7 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                         let was = entry[i / 8] >> (i % 8) & 1 == 1;
                         entry[i / 8] |= 1 << (i % 8);
                         if valid && !was {
-                            credited.push((*key, e));
+                            credited.push((*key, e, v.slot));
                         }
                     } else {
                         credits_ok = false;
@@ -211,19 +264,33 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
             }
         }
     }
-    // V4: 0912 per-key stats (credited keys + proposer) and 0c1a accumulated weights, for blocks of day 20784
+    // V4: 0912 per-key stats (credited keys + proposer) and 0c1a accumulated weights
     let day_now = crate::consensus::model::day_of_slot(slot);
-    if credits_ok && day_now == 20784 && !cx.weights.is_empty() {
+    if credits_ok && cx.dw.contains_key(&day_now) {
         let proposer: B32 = ctx[64..96].try_into()?;
         let cycle_day = (day_now as u32).to_be_bytes();
-        let mut keys: BTreeMap<B32, (bool, u128)> = BTreeMap::new(); // key -> (is proposer, credited weight)
-        for (k, _) in &credited {
-            keys.entry(*k).or_default().1 += *cx.weights.get(k).unwrap_or(&0) as u128;
+        let dwd = &cx.dw[&day_now];
+        // order inside a block: proposer first, then credited keys in vote order (V11.4)
+        let mut order: Vec<(B32, bool, u128)> = vec![(proposer, true, 0)];
+        for c in &credited {
+            let w = *cx.dw.get(&crate::consensus::model::day_of_slot(c.2)).map(|d| &d.w).unwrap_or(&dwd.w).get(&c.0).unwrap_or(&0) as u128;
+            match order.iter_mut().find(|o| o.0 == c.0) {
+                Some(o) => o.2 += w,
+                None => order.push((c.0, false, w)),
+            }
         }
-        keys.entry(proposer).or_default().0 = true;
+        let k11 = {
+            let mut k = vec![0x09, 0x11];
+            k.extend(cycle_day);
+            k
+        };
         let mut all_ok = true;
         let mut recs = vec![];
-        for (k, (is_prop, w)) in &keys {
+        let (mut sum11, mut cnt11) = match prior.get(&k11) {
+            Some(p) if p.len() == 24 => (u128::from_be_bytes(p[4..20].try_into()?), u32::from_be_bytes(p[20..24].try_into()?)),
+            _ => (0, 0),
+        };
+        for (k, is_prop, w) in &order {
             let mut rk = vec![0x09, 0x12];
             rk.extend(cycle_day);
             rk.extend(k);
@@ -236,11 +303,54 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     v[40..56].copy_from_slice(&ws.to_be_bytes());
                     recs.push((rk, Some(v)));
                 }
-                _ => all_ok = false,
+                _ => {
+                    // creation: 0912 = tag | a32 | u32 proposals | u128 weight | u32 index (= 0911 count before); 0913[day||index] = key; 0911 count += 1
+                    let mut ck = vec![0x0c, 0x13];
+                    ck.extend(k);
+                    match prior.get(&ck) {
+                        Some(c) if c.len() == 92 => {
+                            let mut v = vec![0x09, 0x12, 0, 1];
+                            v.extend(&c[4..36]);
+                            v.extend((*is_prop as u32).to_be_bytes());
+                            v.extend(w.to_be_bytes());
+                            v.extend(cnt11.to_be_bytes());
+                            recs.push((rk, Some(v)));
+                            let mut k13 = vec![0x09, 0x13];
+                            k13.extend(cycle_day);
+                            k13.extend(cnt11.to_be_bytes());
+                            let mut v13 = vec![0x09, 0x13, 0, 1];
+                            v13.extend(k);
+                            recs.push((k13, Some(v13)));
+                            cnt11 += 1;
+                        }
+                        _ => all_ok = false,
+                    }
+                }
             }
         }
         if all_ok {
             out.extend(recs);
+            // 0911 = tag | u128 sum of the committee weights of every slot of the day since the previous block | u32 count
+            if let Some(ps) = cx.parent_slot {
+                let lo = if prior.contains_key(&k11) { ps + 1 } else { slot };
+                let mut delta = Some(0u128);
+                for sl in lo..=slot {
+                    if crate::consensus::model::day_of_slot(sl) != day_now {
+                        continue;
+                    }
+                    delta = match (delta, slot_amount(sl, prior, &out, cx)) {
+                        (Some(d), Some(a)) => Some(d + a),
+                        _ => None,
+                    };
+                }
+                if let Some(d) = delta {
+                    sum11 += d;
+                    let mut v = vec![0x09, 0x11, 0, 1];
+                    v.extend(sum11.to_be_bytes());
+                    v.extend(cnt11.to_be_bytes());
+                    out.push((k11.clone(), Some(v)));
+                }
+            }
         }
         if let (Some(ps), Some(p)) = (cx.parent_slot, prior.get(&vec![0x0c, 0x1a])) {
             if p.len() == 149 {
@@ -250,8 +360,8 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
                     wa = wb;
                     wb = 0;
                 }
-                for (k, e) in &credited {
-                    let w = *cx.active.get(k).unwrap_or(&0);
+                for (k, e, vs) in credited.iter().map(|c| (&c.0, &c.1, c.2)) {
+                    let w = *cx.dw.get(&crate::consensus::model::day_of_slot(vs)).map(|d| &d.act).unwrap_or(&dwd.act).get(k).unwrap_or(&0);
                     if *e == eb {
                         wb += w;
                     } else if *e + 1 == eb {
@@ -270,6 +380,41 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
             }
         }
     }
+    // V11.6: 0c12 / 0c15 vote touch: an account is touched iff a credited vote's slot start is later than its stored t_last;
+    // t_last := slot start ms of the newest credited vote slot of its keys in the block (the paired 0c15[number-1] too).
+    {
+        let mut newest: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+        for c in &credited {
+            let mut ck = vec![0x0c, 0x13];
+            ck.extend(c.0);
+            if let Some(r) = prior.get(&ck).filter(|r| r.len() == 92) {
+                let e = newest.entry(r[4..36].to_vec()).or_default();
+                *e = (*e).max(c.2);
+            }
+        }
+        for (a32, vs) in newest {
+            let ms = crate::state::GENESIS_MS + vs * crate::state::SLOT_MS;
+            let mut k12 = vec![0x0c, 0x12];
+            k12.extend(&a32);
+            let Some(r12) = prior.get(&k12).filter(|r| r.len() == 102) else { continue };
+            if ms <= u64::from_be_bytes(r12[94..102].try_into()?) {
+                continue;
+            }
+            let mut v12 = r12.clone();
+            v12[94..102].copy_from_slice(&ms.to_be_bytes());
+            out.push((k12, Some(v12)));
+            let number = u32::from_be_bytes(r12[70..74].try_into()?);
+            if number > 0 {
+                let mut k15 = vec![0x0c, 0x15];
+                k15.extend((number - 1).to_be_bytes());
+                if let Some(r15) = prior.get(&k15).filter(|r| r.len() == 66) {
+                    let mut v15 = r15.clone();
+                    v15[54..62].copy_from_slice(&ms.to_be_bytes());
+                    out.push((k15, Some(v15)));
+                }
+            }
+        }
+    }
     for (e, bytes) in bm {
         let mut k = vec![0x0c, 0x19];
         k.extend(e.to_be_bytes());
@@ -278,7 +423,245 @@ fn predict_inner(body: &[u8], prior: &Rec, rosters: &BTreeMap<u64, Vec<B32>>, cx
         v.extend(bytes);
         out.push((k, Some(v)));
     }
+    out.extend(tdh_items(&b, prior, cx));
     Ok(out)
+}
+
+/// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
+/// the 0d05/0d06 tally while the day is not passed, and the daily apply (0001, 0d03, 0d08, 0d09 and the day-2 deletes).
+/// Not modelled: the clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) and 0d0c.
+fn tdh_items(b: &crate::body::Body, prior: &Rec, cx: &Ctx) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+    let empty = (2u16, vec![]);
+    let items = b.sections.iter().find(|s| s.0 == 2).unwrap_or(&empty);
+    let mut ov: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    macro_rules! get {
+        ($k:expr) => {
+            match ov.get($k) {
+                Some(v) => v.clone(),
+                None => prior.get($k).cloned(),
+            }
+        };
+    }
+    let be32 = |x: &[u8]| u32::from_be_bytes(x[..4].try_into().unwrap());
+    let cnt = |v: &Option<Vec<u8>>| v.as_ref().map(|v| be32(&v[4..8])).unwrap_or(0);
+    let mut attest: Vec<(u32, u32, B32, B32, u64)> = vec![];
+    let mut daily: Option<&Vec<u8>> = None;
+    for it in &items.1 {
+        let kind = u16::from_be_bytes([it[0], it[1]]);
+        if kind == 1 && it.len() == 286 {
+            daily = Some(it);
+        }
+        if kind != 2 || it.len() < 87 + 96 {
+            continue;
+        }
+        let (a, bb) = (be32(&it[2..6]), be32(&it[6..10]));
+        let (c, d): (B32, B32) = (it[10..42].try_into().unwrap(), it[42..74].try_into().unwrap());
+        let e = u64::from_be_bytes(it[74..82].try_into().unwrap());
+        let f = it[82];
+        let blen = be32(&it[83..87]) as usize;
+        let Some(bitmap) = it.get(87..87 + blen) else { continue };
+        let Some(ids) = cx.rosters.get(&(bb as u64)) else { continue };
+        let mut sorted = ids.clone();
+        sorted.sort();
+        let agree: B32 = if c == [0; 32] { [0; 32] } else { crate::hash::k(&[&crate::hash::t("6529.TdhAgree.v1"), &c, &d, &crate::hash::u(e)]) };
+        let mut k22 = vec![0x09, 0x22];
+        k22.extend(a.to_be_bytes());
+        let mut kab = a.to_be_bytes().to_vec();
+        kab.extend(bb.to_be_bytes());
+        let mut k0a = vec![0x0d, 0x0a];
+        k0a.extend(&kab);
+        let (mut n22, mut n0a) = (cnt(&get!(&k22)), cnt(&get!(&k0a)));
+        let (o22, o0a) = (n22, n0a);
+        for (i, key) in sorted.iter().enumerate() {
+            if i / 8 >= bitmap.len() || bitmap[i / 8] >> (i % 8) & 1 == 0 {
+                continue;
+            }
+            if c != [0; 32] {
+                let mut k24 = vec![0x09, 0x24];
+                k24.extend(a.to_be_bytes());
+                k24.extend(key);
+                if get!(&k24).is_none() {
+                    ov.insert(k24, Some(vec![0x09, 0x24, 0, 1]));
+                    let mut k23 = vec![0x09, 0x23];
+                    k23.extend(a.to_be_bytes());
+                    k23.extend(n22.to_be_bytes());
+                    let mut v23 = vec![0x09, 0x23, 0, 1];
+                    v23.extend(key);
+                    ov.insert(k23, Some(v23));
+                    n22 += 1;
+                }
+            }
+            let mut k07 = vec![0x0d, 0x07];
+            k07.extend(&kab);
+            k07.extend(key);
+            let mut v07 = vec![0x0d, 0x07, 0, 1];
+            v07.extend(c);
+            v07.extend(agree);
+            v07.push(f);
+            match get!(&k07) {
+                None => {
+                    ov.insert(k07, Some(v07));
+                    let mut k0b = vec![0x0d, 0x0b];
+                    k0b.extend(&kab);
+                    k0b.extend(n0a.to_be_bytes());
+                    let mut v0b = vec![0x0d, 0x0b, 0, 1];
+                    v0b.extend(key);
+                    ov.insert(k0b, Some(v0b));
+                    n0a += 1;
+                }
+                Some(old) if old.len() == 69 && old[4..36] == [0; 32] && c != [0; 32] => {
+                    ov.insert(k07, Some(v07));
+                }
+                _ => {}
+            }
+        }
+        if n22 != o22 {
+            let mut v = vec![0x09, 0x22, 0, 1];
+            v.extend(n22.to_be_bytes());
+            ov.insert(k22, Some(v));
+        }
+        if n0a != o0a {
+            let mut v = vec![0x0d, 0x0a, 0, 1];
+            v.extend(n0a.to_be_bytes());
+            ov.insert(k0a, Some(v));
+        }
+        if c != [0; 32] {
+            attest.push((a, bb, c, agree, e));
+            let _ = d;
+        }
+    }
+    // tally 0d05[a||b||c] = total | weight(f=1) | weight(f=2) | 0 and 0d06[a||b||agree] = total, over the distinct signer keys of the
+    // (a, b, c) group, written while the day is not passed (no 0d08[a||b]) and a == b
+    let mut done: Vec<(u32, u32, B32)> = vec![];
+    for (a, bb, c, agree, _) in &attest {
+        if a != bb || done.contains(&(*a, *bb, *c)) {
+            continue;
+        }
+        done.push((*a, *bb, *c));
+        let mut k08 = vec![0x0d, 0x08];
+        k08.extend(a.to_be_bytes());
+        k08.extend(bb.to_be_bytes());
+        if prior.contains_key(&k08) {
+            continue;
+        }
+        let Some(dwd) = cx.dw.get(&(*bb as u64)) else { continue };
+        let mut pre = vec![0x0d, 0x07];
+        pre.extend(a.to_be_bytes());
+        pre.extend(bb.to_be_bytes());
+        let mut keys: BTreeMap<Vec<u8>, Vec<u8>> = prior.range(pre.clone()..).take_while(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (k, v) in ov.range(pre.clone()..).take_while(|(k, _)| k.starts_with(&pre)) {
+            match v {
+                Some(v) => keys.insert(k.clone(), v.clone()),
+                None => keys.remove(k),
+            };
+        }
+        let (mut tot, mut w1, mut w2) = (0u64, 0u64, 0u64);
+        for (k, v) in &keys {
+            if v.len() != 69 || v[4..36] != c[..] {
+                continue;
+            }
+            let key: B32 = k[10..42].try_into().unwrap();
+            let w = *dwd.act.get(&key).unwrap_or(&0); // tally counts ACTIVE weight
+            tot += w;
+            match v[68] {
+                1 => w1 += w,
+                2 => w2 += w,
+                _ => {}
+            }
+        }
+        let mut k05 = vec![0x0d, 0x05];
+        k05.extend(a.to_be_bytes());
+        k05.extend(bb.to_be_bytes());
+        k05.extend(c);
+        let mut v05 = vec![0x0d, 0x05, 0, 1];
+        for x in [tot, w1, w2, 0] {
+            v05.extend(x.to_be_bytes());
+        }
+        ov.insert(k05, Some(v05));
+        let mut k06 = vec![0x0d, 0x06];
+        k06.extend(a.to_be_bytes());
+        k06.extend(bb.to_be_bytes());
+        k06.extend(agree);
+        let mut v06 = vec![0x0d, 0x06, 0, 1];
+        v06.extend(tot.to_be_bytes());
+        ov.insert(k06, Some(v06));
+    }
+    // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key])
+    if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8) {
+        let d = be32(&p01[4..8]);
+        let mut k22 = vec![0x09, 0x22];
+        k22.extend((d - 1).to_be_bytes());
+        if let Some(v) = prior.get(&k22) {
+            ov.insert(k22, None);
+            for i in 0..be32(&v[4..8]) {
+                let mut k23 = vec![0x09, 0x23];
+                k23.extend((d - 1).to_be_bytes());
+                k23.extend(i.to_be_bytes());
+                if let Some(v23) = prior.get(&k23) {
+                    let mut k24 = vec![0x09, 0x24];
+                    k24.extend((d - 1).to_be_bytes());
+                    k24.extend(&v23[4..36]);
+                    ov.insert(k24, None);
+                }
+                ov.insert(k23, None);
+            }
+        }
+    }
+    // daily apply (kind 1): the last attest of the block names the passing (c, d, e)
+    if let Some(it) = daily {
+        let day = be32(&it[2..6]);
+        let mut k01 = vec![0x00, 0x01];
+        let mut v01 = vec![0x00, 0x01, 0, 1];
+        v01.extend(day.to_be_bytes());
+        k01.truncate(2);
+        ov.insert(k01, Some(v01));
+        let mut k03 = vec![0x0d, 0x03];
+        k03.extend(day.to_be_bytes());
+        let mut v03 = vec![0x0d, 0x03, 0, 1];
+        v03.extend(&it[6..286]);
+        ov.insert(k03, Some(v03));
+        for fam in [0x03u8, 0x09] {
+            let mut k = vec![0x0d, fam];
+            k.extend((day - 2).to_be_bytes());
+            ov.insert(k, None);
+        }
+        if let Some((a, bb, c, _, e)) = attest.last() {
+            if let Some(last_d) = items.1.iter().rev().find(|x| x.len() >= 87 && x[0] == 0 && x[1] == 2).map(|x| x[42..74].to_vec()) {
+                let mut k08 = vec![0x0d, 0x08];
+                k08.extend(a.to_be_bytes());
+                k08.extend(bb.to_be_bytes());
+                let mut v08 = vec![0x0d, 0x08, 0, 1];
+                v08.extend(c);
+                v08.extend(&last_d);
+                v08.extend(e.to_be_bytes());
+                ov.insert(k08, Some(v08));
+                let mut k09 = vec![0x0d, 0x09];
+                k09.extend(day.to_be_bytes());
+                let mut v09 = vec![0x0d, 0x09, 0, 1];
+                v09.extend(&last_d);
+                v09.extend(e.to_be_bytes());
+                ov.insert(k09, Some(v09));
+            }
+        }
+    }
+    ov.into_iter().collect()
+}
+
+/// Sum of the weights of the committee seated for `slot` (day roster, mix of epoch-2); None when roster, weights or mix are unknown.
+fn slot_amount(slot: u64, prior: &Rec, out: &[(Vec<u8>, Option<Vec<u8>>)], cx: &Ctx) -> Option<u128> {
+    let day = crate::consensus::model::day_of_slot(slot);
+    let ids = cx.rosters.get(&day)?;
+    let dwd = cx.dw.get(&day)?;
+    let eb = slot / 8;
+    let mut mk = vec![0x0c, 0x11];
+    mk.extend(eb.saturating_sub(2).to_be_bytes());
+    let m = prior.get(&mk).or_else(|| out_mix(out, &mk))?;
+    let mix: B32 = m[4..36].try_into().ok()?;
+    let mut sorted = ids.clone();
+    sorted.sort();
+    let com = crate::consensus::committees::construct(&sorted, eb, &mix, &crate::hash::NETWORK_ID);
+    let c = com.get((slot % 8) as usize).and_then(|x| x.first())?;
+    Some(c.iter().map(|k| *dwd.w.get(k).unwrap_or(&0) as u128).sum())
 }
 
 fn body_slot(body: &[u8]) -> Option<u64> {
@@ -300,7 +683,7 @@ fn out_mix<'a>(out: &'a [(Vec<u8>, Option<Vec<u8>>)], k: &[u8]) -> Option<&'a Ve
 }
 
 /// Replay: apply each real commit; before it, predict from the prior state and compare per family.
-pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<B32, u64>, active: &BTreeMap<B32, u64>) -> Result<BTreeMap<String, FamilyStat>> {
+pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<B32, u64>, active: &BTreeMap<B32, u64>) -> Result<Report> {
     use std::io::{BufRead, BufReader, Read};
     let mut body_of: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
     for p in bodies {
@@ -319,9 +702,15 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
     }
     let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
     let mut stats: BTreeMap<String, FamilyStat> = BTreeMap::new();
+    let mut rep = Report::default();
     let mut parent_slot: Option<u64> = None;
+    let mut rosters_l = rosters.clone();
+    let mut dw: BTreeMap<u64, DayW> = BTreeMap::new();
+    dw.insert(20784, DayW { w: weights.clone(), act: active.clone() });
+    let mut cur_slot: Option<u64> = None;
     for c in commits {
         let seq = c["seq"].as_u64().unwrap();
+        rep.commits += 1;
         let actual: BTreeMap<Vec<u8>, Option<Vec<u8>>> = c["ops"]
             .as_array()
             .unwrap()
@@ -337,7 +726,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters, weights, active, parent_slot }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
@@ -345,8 +734,26 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                     }
                 }
             }
+            cur_slot = best_slot;
             parent_slot = best_slot.or(parent_slot);
             if let Some((_, p)) = best {
+                let pm: BTreeMap<&Vec<u8>, &Option<Vec<u8>>> = p.iter().map(|(k, v)| (k, v)).collect();
+                let mut bad: Vec<String> = vec![];
+                for (k, v) in &actual {
+                    rep.real_ops += 1;
+                    if pm.get(k).map(|x| *x == v).unwrap_or(false) {
+                        rep.real_ops_predicted += 1;
+                    } else {
+                        let f = hex::encode(&k[..2.min(k.len())]);
+                        *rep.unpredicted_by_family.entry(f.clone()).or_default() += 1;
+                        if !bad.contains(&f) { bad.push(f); }
+                    }
+                }
+                for (k, v) in &p {
+                    if actual.get(k) != Some(v) { let f = format!("wrong:{}", hex::encode(&k[..2])); if !bad.contains(&f) { bad.push(f); } }
+                }
+                rep.commits_with_body += 1;
+                if bad.is_empty() { rep.fully_predicted += 1; } else if rep.first_not_full.len() < 12 { rep.first_not_full.push((seq, bad)); }
                 if std::env::var("PRED_DEBUG").ok().and_then(|x| x.parse::<u64>().ok()) == Some(seq) {
                     for (k, v) in &p {
                         if actual.get(k) != Some(v) {
@@ -367,6 +774,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                 }
             }
         }
+        let new_rosters: Vec<u64> = actual.iter().filter(|(k, v)| k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.is_some()).map(|(k, _)| u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64).collect();
         for (k, v) in actual {
             match v {
                 Some(v) => {
@@ -377,8 +785,17 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                 }
             }
         }
+        // the 22:00 fix creates roster(D+1): rebuild it (keys and weights) from the post-commit 0c13/0c15 state
+        for d in new_rosters {
+            if let (false, Some(prev), Some(sl)) = (rosters_l.contains_key(&d), rosters_l.get(&(d - 1)), cur_slot) {
+                let (ids, w) = derive_roster_next(&rec, prev, crate::state::GENESIS_MS + sl * crate::state::SLOT_MS);
+                rosters_l.insert(d, ids);
+                dw.insert(d, w);
+            }
+        }
     }
-    Ok(stats)
+    rep.families = stats;
+    Ok(rep)
 }
 
 /// FFG step at the first block of epoch `e` (FINALITY.md sections 3-4): `v` is the new 0c1a value (A/B already rolled),

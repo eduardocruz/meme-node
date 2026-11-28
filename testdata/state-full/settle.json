@@ -47,12 +47,8 @@
       "ok": 315
     },
     "walk last settled account = model": {
-      "total": 12,
-      "ok": 8
-    },
-    "walk rollover": {
-      "total": 1,
-      "ok": 1
+      "total": 13,
+      "ok": 13
     }
   }
 }
