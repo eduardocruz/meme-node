@@ -15,6 +15,7 @@ ruint = "1.21.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tiny-keccak = { version = "2.0.2", features = ["keccak"] }
+sha2 = "0.11.2"
 
 # Live follower (docs/FOLLOWER.md section 6): everything with a socket sits behind this feature, off by default,
 # so a plain `cargo build` / `cargo test` stays socket-free. Versions are pinned exactly and are over two weeks old.

@@ -87,6 +87,18 @@ enum Mode {
         #[arg(long)]
         roster: Option<PathBuf>,
     },
+    /// Run the spec repo's conformance vector pack (`spec/conformance/vectors/*.json`) against the Rust code.
+    Conformance {
+        /// Directory of vector files.
+        #[arg(long, default_value = "testdata/conformance-vectors")]
+        vectors: PathBuf,
+        /// Directory with `state-full/` (state-live.txt, schedule-v1-v5.bin), for the vectors that read stored state.
+        #[arg(long, default_value = "testdata")]
+        testdata: PathBuf,
+        /// Write the JSON result to this file.
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// Full chain: recover the roster of each UTC day with the BLS vote oracle, then BLS-check every vote against its day's roster.
     Fullchain {
         /// Body export, JSON lines (the concatenated `bodies-all` chunks).
@@ -419,6 +431,14 @@ fn main() -> Result<ExitCode> {
             let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, oracle: None, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
             Ok(ExitCode::SUCCESS)
+        }
+        Mode::Conformance { vectors, testdata, report } => {
+            let r = meme_node::conformance::run(&meme_node::conformance::Opts { vectors, testdata })?;
+            r.print();
+            if let Some(p) = report {
+                std::fs::write(&p, serde_json::to_string_pretty(&r)? + "\n")?;
+            }
+            Ok(if r.totals.fail == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::VerifyAll { data, sf, report, only, threads } => {
             let r = meme_node::verify_all::run(&meme_node::verify_all::Opts { data, sf, only, threads, report })?;

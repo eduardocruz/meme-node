@@ -305,7 +305,7 @@ fn canonical_chain(corpus: &[Blk]) -> Vec<usize> {
 }
 
 /// Rule params in force at `rule` (schedule entries 1..=rule applied in order, later entries override).
-fn params_at(ents: &[crate::state::SchedEntry], rule: u32) -> BTreeMap<u16, Vec<u8>> {
+pub fn params_at(ents: &[crate::state::SchedEntry], rule: u32) -> BTreeMap<u16, Vec<u8>> {
     let mut m = BTreeMap::new();
     for e in ents.iter().filter(|e| e.version <= rule) {
         for (id, v) in &e.params {
@@ -316,20 +316,20 @@ fn params_at(ents: &[crate::state::SchedEntry], rule: u32) -> BTreeMap<u16, Vec<
 }
 
 /// FeeResource of params 0x711 / 0x712: kind u8, u16 (6), u64 target per slot, u64 max per block, u128 min base fee, u16 den.
-struct FeeRes {
-    kind: u8,
-    target: u128,
-    max: u128,
-    min: u128,
-    den: u128,
+pub struct FeeRes {
+    pub kind: u8,
+    pub target: u128,
+    pub max: u128,
+    pub min: u128,
+    pub den: u128,
 }
 
-fn fee_res(v: &[u8]) -> Option<FeeRes> {
+pub fn fee_res(v: &[u8]) -> Option<FeeRes> {
     (v.len() == 37).then(|| FeeRes { kind: v[0], target: be(&v[3..11]), max: be(&v[11..19]), min: be(&v[19..35]), den: be(&v[35..37]) })
 }
 
 /// `FeeResource::next_base_fee` 0x10335b980 [BIN]; None = the two error cases (used > max, elapsed 0).
-fn next_base_fee(r: &FeeRes, price: u128, used: u128, elapsed: u128) -> Option<u128> {
+pub fn next_base_fee(r: &FeeRes, price: u128, used: u128, elapsed: u128) -> Option<u128> {
     const MAXP: u128 = 21_000_000_000 * 1_000_000_000_000_000_000;
     if used > r.max || elapsed == 0 {
         return None;
