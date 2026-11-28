@@ -106,3 +106,5 @@ Inputs: the 8 `bodies-all` chunks of the spec repo (37,914 bodies), the parents 
 Update: `state-predict` now also covers 0c18 checkpoints and pruning (209/209, STATE-TRANSITION V2), 0a06 fee-share windows (5644/5644) and 0a07 (422/422) for day 20784 blocks (V3: amount = sum of the slot committee's weights), and 0c19 including the prunes (572/572).
 
 Update: `state-predict` also matches 0912 per-key vote stats (12579/12579) and 0c1a finality weights on same-epoch blocks (332/332), both for day 20784 blocks with bodies (up to 37774); the vote-credit rule is from STATE-TRANSITION V4 (0912 adds the full key weight, 0c1a the active weight).
+
+`meme-node settle-check` ports the settlement per-key amounts (issuance, make_split, share, vesting; SETTLEMENT.md) and checks them against commits 37874..37886: 0916 w0 = X 318/318, w1 = release 315/315, 0920 bytes 315/315, 0902 issued 13/13, 0910 rules 5/5. The walk order and budget, account removals and w2 are not ported.

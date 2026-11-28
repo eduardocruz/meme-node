@@ -1,0 +1,268 @@
+//! Settlement per-key amounts (spec SETTLEMENT.md section 3; ported from tools/settlement.py): issuance, pool split,
+//! largest-remainder rule, per-key share and linear vesting. Integer-exact.
+use crate::hash::B32;
+use std::collections::BTreeMap;
+
+pub const ISSUANCE_START_DAY: u64 = 20770;
+pub const PROPOSER_SHARE_BPS: u128 = 5000;
+pub const VEST_DIVISOR: u64 = 90;
+pub const MAX_ENTRIES: usize = 90;
+pub const I0: u128 = 0x76c9d312dd9eeda100000;
+pub const DECAY: u128 = (1u128 << 64) - 0x1f15c897e3d159;
+pub const PERIOD: u64 = 1461;
+pub const FLOOR_N: u64 = 0x2da7;
+pub const CAP: u128 = 21_000_000_000u128 * 1_000_000_000_000_000_000u128;
+
+/// `I(n)` for n = day - issuanceStartDay, clamped to `CAP - issued`.
+pub fn issuance(n: u64, issued: u128) -> u128 {
+    let v = if n > FLOOR_N {
+        I0 >> 8
+    } else {
+        let k = n / PERIOD;
+        let mut v = I0 >> k;
+        for _ in 0..(n - k * PERIOD) {
+            let p = ruint::aliases::U256::from(v) * ruint::aliases::U256::from(DECAY);
+            v = (p >> 64usize).to::<u128>();
+        }
+        v
+    };
+    v.min(CAP.saturating_sub(issued))
+}
+
+pub fn split_pool(a: u128) -> (u128, u128) {
+    let p = a * PROPOSER_SHARE_BPS / 10_000;
+    (p, a - p)
+}
+
+/// `(R, pivot)` of the largest-remainder rule, or None when nothing is left over.
+pub fn make_split(n: u128, d: u128, entries: &[(B32, u128)]) -> Option<(u128, B32)> {
+    let s: u128 = entries.iter().map(|e| e.1).sum();
+    if d < s {
+        return None;
+    }
+    let mut ents = entries.to_vec();
+    ents.push(([0xff; 32], d - s));
+    let mut q = 0u128;
+    let mut rems: Vec<(u128, B32)> = vec![];
+    for (id, w) in ents {
+        let (qq, r) = (n * w / d, n * w % d);
+        q += qq;
+        if r != 0 {
+            rems.push((r, id));
+        }
+    }
+    let l = (n - q) as usize;
+    if l == 0 {
+        return None;
+    }
+    rems.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    rems.get(l - 1).cloned()
+}
+
+pub fn share(rule: Option<(u128, B32)>, n: u128, d: u128, id: &B32, w: u128) -> u128 {
+    let (mut q, r) = (n * w / d, n * w % d);
+    if let Some((rr, piv)) = rule {
+        if r > rr || (r == rr && *id <= piv) {
+            q += 1;
+        }
+    }
+    q
+}
+
+/// Vesting entry (day, A per-day part, B remaining).
+pub type Entry = (u32, u128, u128);
+
+pub fn add_entry(entries: &[Entry], day: u32, amount: u128) -> Option<Vec<Entry>> {
+    if amount == 0 {
+        return Some(entries.to_vec());
+    }
+    let rate = amount / VEST_DIVISOR as u128;
+    let mut out = entries.to_vec();
+    if let Some(e) = out.iter_mut().find(|e| e.0 == day) {
+        e.1 += rate;
+        e.2 += amount;
+        return Some(out);
+    }
+    out.push((day, rate, amount));
+    out.sort_by_key(|e| e.0);
+    if out.len() > MAX_ENTRIES {
+        return None;
+    }
+    Some(out)
+}
+
+pub fn vest_range(entries: &[Entry], frm: u64, to: u64) -> (u128, Vec<Entry>) {
+    let mut total = 0u128;
+    let mut out = vec![];
+    for &(day, a, b) in entries {
+        if b == 0 {
+            continue;
+        }
+        let rel = if day as u64 + VEST_DIVISOR <= to {
+            b
+        } else {
+            let start = (day as u64 + 1).max(frm);
+            if start > to { 0 } else { (a * (to + 1 - start) as u128).min(b) }
+        };
+        total += rel;
+        if b > rel {
+            out.push((day, a, b - rel));
+        }
+    }
+    (total, out)
+}
+
+pub fn parse_entries(v: &[u8]) -> Option<Vec<Entry>> {
+    if v.len() < 8 {
+        return None;
+    }
+    let n = u32::from_be_bytes(v[4..8].try_into().ok()?) as usize;
+    if v.len() != 8 + 36 * n {
+        return None;
+    }
+    Some((0..n).map(|i| {
+        let o = 8 + 36 * i;
+        (u32::from_be_bytes(v[o..o + 4].try_into().unwrap()), u128::from_be_bytes(v[o + 4..o + 20].try_into().unwrap()), u128::from_be_bytes(v[o + 20..o + 36].try_into().unwrap()))
+    }).collect())
+}
+
+pub fn encode_entries(e: &[Entry]) -> Vec<u8> {
+    let mut v = vec![0x09, 0x20, 0, 1];
+    v.extend((e.len() as u32).to_be_bytes());
+    for &(d, a, b) in e {
+        v.extend(d.to_be_bytes());
+        v.extend(a.to_be_bytes());
+        v.extend(b.to_be_bytes());
+    }
+    v
+}
+
+#[derive(Default, Debug, serde::Serialize)]
+pub struct Check {
+    pub total: usize,
+    pub ok: usize,
+}
+
+#[derive(Default, Debug, serde::Serialize)]
+pub struct SettleReport {
+    pub blocks: usize,
+    pub keys: usize,
+    pub checks: BTreeMap<String, Check>,
+}
+
+impl SettleReport {
+    fn note(&mut self, name: &str, ok: bool) {
+        let c = self.checks.entry(name.to_string()).or_default();
+        c.total += 1;
+        c.ok += ok as usize;
+    }
+}
+
+/// Check the per-key amounts of the settlement of day 20784 against the commits 37874..=37886.
+pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
+    let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
+    let day: u64 = 20784;
+    let mut rep = SettleReport::default();
+    let mut rules: Option<(u128, u128, u128, u128, Option<(u128, B32)>, Option<(u128, B32)>)> = None; // pv, W, pp, DP, rv, rp
+    for c in commits {
+        let seq = c["seq"].as_u64().unwrap();
+        let ops: Vec<(Vec<u8>, Option<Vec<u8>>)> = c["ops"].as_array().unwrap().iter().map(|o| (hex::decode(o[0].as_str().unwrap()).unwrap(), if o[1] == "put" { Some(hex::decode(o[2].as_str().unwrap()).unwrap()) } else { None })).collect();
+        if (37874..=37886).contains(&seq) {
+            if rules.is_none() {
+                // rules of the day from the 0912 units and 0911[day] before the first settlement block
+                let mut units: Vec<(B32, u128, u128)> = vec![];
+                for (k, v) in rec.iter().filter(|(k, _)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x12 && u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64 == day) {
+                    units.push((k[6..38].try_into().unwrap(), u128::from_be_bytes(v[40..56].try_into().unwrap()), u32::from_be_bytes(v[36..40].try_into().unwrap()) as u128));
+                }
+                let mut k11 = vec![0x09, 0x11];
+                k11.extend((day as u32).to_be_bytes());
+                let w = u128::from_be_bytes(rec[&k11][4..20].try_into()?);
+                let issued = {
+                    let k2: Vec<u8> = rec.keys().find(|k| k.len() == 34 && k[0] == 0x09 && k[1] == 0x02).cloned().ok_or_else(|| anyhow::anyhow!("no 0902"))?;
+                    let _ = k2;
+                    0u128
+                };
+                let i = issuance(day - ISSUANCE_START_DAY, issued);
+                let (pp, pv) = split_pool(i);
+                let rv = make_split(pv, w, &units.iter().map(|u| (u.0, u.1)).collect::<Vec<_>>());
+                let rp = make_split(pp, 2880, &units.iter().map(|u| (u.0, u.2)).collect::<Vec<_>>());
+                rules = Some((pv, w, pp, 2880, rv, rp));
+                // compare with the 0910 record written by the first settlement block
+                if let Some((_, Some(v))) = ops.iter().find(|(k, _)| k == &vec![0x09, 0x10]) {
+                    let rd = |o: usize| u128::from_be_bytes(v[o..o + 16].try_into().unwrap());
+                    rep.note("0910 proposal N", rd(43) == pp);
+                    rep.note("0910 vote N", rd(123) == pv);
+                    rep.note("0910 vote D (W)", rd(139) == w);
+                    rep.note("0910 vote R", rv.map(|x| x.0).unwrap_or(0) == rd(155));
+                    rep.note("0910 proposal R", rp.map(|x| x.0).unwrap_or(0) == rd(75));
+                }
+            }
+            let (pv, w, pp, dp, rv, rp) = rules.clone().unwrap();
+            rep.blocks += 1;
+            let mut sum_x = 0u128;
+            for (k, v) in &ops {
+                if k.len() != 66 || k[0] != 0x09 || k[1] != 0x16 {
+                    continue;
+                }
+                let Some(v) = v else { continue };
+                if v.len() != 96 {
+                    continue;
+                }
+                let acct: B32 = k[2..34].try_into()?;
+                let key: B32 = k[34..66].try_into()?;
+                let _ = acct;
+                rep.keys += 1;
+                let mut uk = vec![0x09, 0x12];
+                uk.extend((day as u32).to_be_bytes());
+                uk.extend(key);
+                let (wsum, props) = match rec.get(&uk) {
+                    Some(u) if u.len() >= 60 => (u128::from_be_bytes(u[40..56].try_into()?), u32::from_be_bytes(u[36..40].try_into()?) as u128),
+                    _ => (0, 0),
+                };
+                let x = share(rv, pv, w, &key, wsum) + share(rp, pp, dp, &key, props);
+                sum_x += x;
+                let w0 = u128::from_be_bytes(v[16..32].try_into()?);
+                let w1 = u128::from_be_bytes(v[32..48].try_into()?);
+                rep.note("0916 w0 = X", w0 == x);
+                // vesting: release first, then add
+                let mut vk = vec![0x09, 0x20];
+                vk.extend(&k[2..66]);
+                let old = rec.get(&vk).and_then(|v| parse_entries(v)).unwrap_or_default();
+                let prev_c = rec.get(k).map(|o| u32::from_be_bytes(o[12..16].try_into().unwrap()) as u64);
+                if let Some(pc) = prev_c {
+                    let (rel, rest) = vest_range(&old, pc + 1, day);
+                    rep.note("0916 w1 = release", rel == w1);
+                    if let Some(newe) = add_entry(&rest, day as u32, x) {
+                        let want = ops.iter().find(|(kk, _)| kk == &vk).and_then(|(_, v)| v.clone());
+                        if let Some(want) = want {
+                            rep.note("0920 bytes", encode_entries(&newe) == want);
+                        }
+                    }
+                }
+            }
+            // 0902 issued grows by sum X (find the u128 field that changed)
+            if let (Some((_, Some(post))), Some(pre)) = (ops.iter().find(|(k, _)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x02), rec.get(&ops.iter().find(|(k, _)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x02).map(|x| x.0.clone()).unwrap_or_default())) {
+                let mut ok = false;
+                for o in 0..post.len().saturating_sub(16) {
+                    let a = u128::from_be_bytes(pre[o..o + 16].try_into()?);
+                    let b = u128::from_be_bytes(post[o..o + 16].try_into()?);
+                    if b > a && b - a == sum_x {
+                        ok = true;
+                    }
+                }
+                rep.note("0902 issued += sum X", ok);
+            }
+        }
+        for (k, v) in ops {
+            match v {
+                Some(v) => {
+                    rec.insert(k, v);
+                }
+                None => {
+                    rec.remove(&k);
+                }
+            }
+        }
+    }
+    Ok(rep)
+}

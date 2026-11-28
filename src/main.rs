@@ -137,6 +137,11 @@ enum Mode {
         #[arg(long, default_value = "testdata/consensus/day-rosters.txt")]
         rosters: PathBuf,
     },
+    /// Check the settlement per-key amounts (SETTLEMENT.md) against the state commits.
+    SettleCheck {
+        #[arg(long, default_value = "testdata/state-full")]
+        dir: PathBuf,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1): per-block results, spec coverage, consensus progress.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -205,6 +210,11 @@ fn main() -> Result<ExitCode> {
             let act: std::collections::BTreeMap<[u8; 32], u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((meme_node::hash::unhex32(k["key_id"].as_str()?).ok()?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
             let st = meme_node::state_predict::run(&dir, &bodies, &r, &w, &act)?;
             println!("{}", serde_json::to_string_pretty(&st)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Mode::SettleCheck { dir } => {
+            let r = meme_node::settle::check(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
             Ok(ExitCode::SUCCESS)
         }
         Mode::Fullchain { bodies, scan, anchor, registry, roster, rosters, out, budget, threads, report, no_search } => {
