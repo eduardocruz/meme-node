@@ -1,0 +1,2639 @@
+{
+ "types": {
+  "EIP712Domain": [
+   [
+    "name",
+    [
+     "string",
+     64
+    ]
+   ],
+   [
+    "version",
+    [
+     "string",
+     8
+    ]
+   ],
+   [
+    "salt",
+    [
+     "bytesN",
+     32
+    ]
+   ]
+  ],
+  "TxHeader": [
+   [
+    "ruleVersion",
+    [
+     "uint",
+     32
+    ]
+   ],
+   [
+    "principal",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "keyType",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "keyId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "authRef",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "nonceLane",
+    [
+     "uint",
+     32
+    ]
+   ],
+   [
+    "nonce",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "notBefore",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "expiresAt",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "ethRefNumber",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "ethRefHash",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "feeMode",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "sponsorRef",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "maxFee",
+    [
+     "uint",
+     128
+    ]
+   ],
+   [
+    "maxWork",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "tipPerRU",
+    [
+     "uint",
+     128
+    ]
+   ]
+  ],
+  "SponsorApproval": [
+   [
+    "txId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "maxFee",
+    [
+     "uint",
+     128
+    ]
+   ]
+  ],
+  "GroupRef": [
+   [
+    "groupId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "version",
+    [
+     "uint",
+     32
+    ]
+   ]
+  ],
+  "Scope": [
+   [
+    "objectKind",
+    [
+     "uint",
+     16
+    ]
+   ],
+   [
+    "objectId",
+    [
+     "bytesN",
+     32
+    ]
+   ]
+  ],
+  "BudgetLimit": [
+   [
+    "kind",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "assetId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "limit",
+    [
+     "uint",
+     128
+    ]
+   ]
+  ],
+  "Member": [
+   [
+    "kind",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "value",
+    [
+     "bytesN",
+     32
+    ]
+   ]
+  ],
+  "Clause": [
+   [
+    "metric",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "category",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "rater",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "min",
+    [
+     "int",
+     64
+    ]
+   ],
+   [
+    "max",
+    [
+     "int",
+     64
+    ]
+   ]
+  ],
+  "SubjectRef": [
+   [
+    "subjectId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "version",
+    [
+     "uint",
+     32
+    ]
+   ]
+  ],
+  "RepRead": [
+   [
+    "node",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "approver",
+    [
+     "uint",
+     32
+    ]
+   ]
+  ],
+  "ApproveProposal": [
+   [
+    "proposalId",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "account",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "opType",
+    [
+     "uint",
+     16
+    ]
+   ],
+   [
+    "action",
+    [
+     "struct",
+     "BalanceTransferBody"
+    ]
+   ],
+   [
+    "expiresAt",
+    [
+     "uint",
+     64
+    ]
+   ]
+  ],
+  "PayoutRecipient": [
+   [
+    "kind",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "id",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "bps",
+    [
+     "uint",
+     16
+    ]
+   ]
+  ],
+  "PolicyMember": [
+   [
+    "kind",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "id",
+    [
+     "bytesN",
+     32
+    ]
+   ]
+  ],
+  "PolicyNode": [
+   [
+    "class",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "op",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "inputs",
+    [
+     "set",
+     16,
+     [
+      "uint",
+      8
+     ]
+    ]
+   ],
+   [
+    "arg",
+    [
+     "bytes",
+     64
+    ]
+   ]
+  ],
+  "Policy": [
+   [
+    "version",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "members",
+    [
+     "set",
+     16,
+     [
+      "struct",
+      "PolicyMember"
+     ]
+    ]
+   ],
+   [
+    "nodes",
+    [
+     "set",
+     96,
+     [
+      "struct",
+      "PolicyNode"
+     ]
+    ]
+   ]
+  ],
+  "DecisionConfig": [
+   [
+    "kind",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "creditSource",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "creditParam",
+    [
+     "bytesN",
+     32
+    ]
+   ],
+   [
+    "creditor",
+    [
+     "opt",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ],
+   [
+    "creditScope",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "creditMode",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "minVote",
+    [
+     "int",
+     64
+    ]
+   ],
+   [
+    "maxVote",
+    [
+     "int",
+     64
+    ]
+   ],
+   [
+    "perEntryCap",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "participationStart",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "participationEnd",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "votingStart",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "votingEnd",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "firstResult",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "gaps",
+    [
+     "set",
+     16,
+     [
+      "uint",
+      64
+     ]
+    ]
+   ],
+   [
+    "rolling",
+    [
+     "bool"
+    ]
+   ],
+   [
+    "scheduleEnd",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "timeLock",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "winnersPerResult",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "maxEntriesPerAuthor",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "outcomeTemplateHash",
+    [
+     "bytesN",
+     32
+    ]
+   ]
+  ]
+ },
+ "ops": [
+  {
+   "id": 257,
+   "name": "IDENTITY_CREATE",
+   "primary": "IdentityCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "legacyId",
+     [
+      "opt",
+      [
+       "bytesN",
+       16
+      ]
+     ]
+    ],
+    [
+     "handle",
+     [
+      "string",
+      15
+     ]
+    ],
+    [
+     "profileDocCid",
+     [
+      "bytes",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 258,
+   "name": "PROFILE_REPLACE",
+   "primary": "ProfileReplace",
+   "flag": 0,
+   "fields": [
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "docCid",
+     [
+      "bytes",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 259,
+   "name": "HANDLE_CLAIM",
+   "primary": "HandleClaim",
+   "flag": 0,
+   "fields": [
+    [
+     "handle",
+     [
+      "string",
+      15
+     ]
+    ],
+    [
+     "expectedCurrent",
+     [
+      "string",
+      15
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 260,
+   "name": "ACCOUNT_CONTROL_CHANGE",
+   "primary": "AccountControlChange",
+   "flag": 0,
+   "fields": [
+    [
+     "expectedAnchor",
+     [
+      "address"
+     ]
+    ],
+    [
+     "newAnchor",
+     [
+      "address"
+     ]
+    ],
+    [
+     "expectedFundsPolicy",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "newFundsPolicy",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 261,
+   "name": "POLICY_SET",
+   "primary": "PolicySet",
+   "flag": 0,
+   "fields": [
+    [
+     "version",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "members",
+     [
+      "set",
+      16,
+      [
+       "struct",
+       "PolicyMember"
+      ]
+     ]
+    ],
+    [
+     "nodes",
+     [
+      "set",
+      96,
+      [
+       "struct",
+       "PolicyNode"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 262,
+   "name": "RECOVERY_START",
+   "primary": "RecoveryStart",
+   "flag": 0,
+   "fields": [
+    [
+     "version",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "members",
+     [
+      "set",
+      16,
+      [
+       "struct",
+       "PolicyMember"
+      ]
+     ]
+    ],
+    [
+     "nodes",
+     [
+      "set",
+      96,
+      [
+       "struct",
+       "PolicyNode"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 264,
+   "name": "PROPOSAL_CREATE",
+   "primary": "ProposalCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "account",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expiresAt",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "opType",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "action",
+     [
+      "struct",
+      "BalanceTransferBody"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 265,
+   "name": "PROPOSAL_APPROVE",
+   "primary": "ProposalApprove",
+   "flag": 0,
+   "fields": [
+    [
+     "proposalId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "approvals",
+     [
+      "set",
+      48,
+      [
+       "bytes",
+       65
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 266,
+   "name": "SHARED_CREATE",
+   "primary": "SharedCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "version",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "members",
+     [
+      "set",
+      16,
+      [
+       "struct",
+       "PolicyMember"
+      ]
+     ]
+    ],
+    [
+     "nodes",
+     [
+      "set",
+      96,
+      [
+       "struct",
+       "PolicyNode"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 267,
+   "name": "POLICY_CANCEL",
+   "primary": "PolicyCancel",
+   "flag": 0,
+   "fields": [
+    [
+     "kind",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "proposalId",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 268,
+   "name": "PROPOSAL_EXECUTE",
+   "primary": "ProposalExecute",
+   "flag": 0,
+   "fields": [
+    [
+     "proposalId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "repReads",
+     [
+      "list",
+      256,
+      [
+       "struct",
+       "RepRead"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 269,
+   "name": "IDENTITY_KEEP",
+   "primary": "IdentityKeep",
+   "flag": 0,
+   "fields": []
+  },
+  {
+   "id": 270,
+   "name": "IDENTITY_LEAVE",
+   "primary": "IdentityLeave",
+   "flag": 0,
+   "fields": []
+  },
+  {
+   "id": 271,
+   "name": "IDENTITY_JOIN",
+   "primary": "IdentityJoin",
+   "flag": 0,
+   "fields": [
+    [
+     "wallet",
+     [
+      "address"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 272,
+   "name": "IDENTITY_REMOVE",
+   "primary": "IdentityRemove",
+   "flag": 0,
+   "fields": [
+    [
+     "wallet",
+     [
+      "address"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 288,
+   "name": "DELEGATION_SET",
+   "primary": "DelegationSet",
+   "flag": 0,
+   "fields": [
+    [
+     "collection",
+     [
+      "address"
+     ]
+    ],
+    [
+     "delegate",
+     [
+      "address"
+     ]
+    ],
+    [
+     "useCase",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "allTokens",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "tokenId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expiry",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 289,
+   "name": "DELEGATION_REVOKE",
+   "primary": "DelegationRevoke",
+   "flag": 0,
+   "fields": [
+    [
+     "scope",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "holder",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "collection",
+     [
+      "address"
+     ]
+    ],
+    [
+     "delegate",
+     [
+      "address"
+     ]
+    ],
+    [
+     "useCase",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "allTokens",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "tokenId",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 513,
+   "name": "NONCE_SKIP",
+   "primary": "NonceSkip",
+   "flag": 0,
+   "fields": [
+    [
+     "keyId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "lane",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "newNext",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 769,
+   "name": "CAPABILITY_GRANT",
+   "primary": "CapabilityGrant",
+   "flag": 0,
+   "fields": [
+    [
+     "granteeKind",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "grantee",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "granteeKeyType",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "granteePublicKey",
+     [
+      "bytes",
+      128
+     ]
+    ],
+    [
+     "ops",
+     [
+      "list",
+      32,
+      [
+       "uint",
+       16
+      ]
+     ]
+    ],
+    [
+     "flags",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "scopes",
+     [
+      "list",
+      8,
+      [
+       "struct",
+       "Scope"
+      ]
+     ]
+    ],
+    [
+     "budgets",
+     [
+      "list",
+      4,
+      [
+       "struct",
+       "BudgetLimit"
+      ]
+     ]
+    ],
+    [
+     "notBefore",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "expiresAt",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "acceptMode",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 770,
+   "name": "CAPABILITY_ACCEPT",
+   "primary": "CapabilityAccept",
+   "flag": 0,
+   "fields": [
+    [
+     "grantId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "accept",
+     [
+      "bool"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 771,
+   "name": "CAPABILITY_REVOKE",
+   "primary": "CapabilityRevoke",
+   "flag": 0,
+   "fields": [
+    [
+     "grantId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "p2pSeqCutoff",
+     [
+      "opt",
+      [
+       "uint",
+       64
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1025,
+   "name": "GROUP_CREATE",
+   "primary": "GroupCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "controller",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "visibility",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "defHash",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "predicateMode",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "clauses",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Clause"
+      ]
+     ]
+    ],
+    [
+     "includes",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Member"
+      ]
+     ]
+    ],
+    [
+     "excludes",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Member"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1026,
+   "name": "GROUP_REPLACE",
+   "primary": "GroupReplace",
+   "flag": 0,
+   "fields": [
+    [
+     "groupId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "newController",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "defHash",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "predicateMode",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "clauses",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Clause"
+      ]
+     ]
+    ],
+    [
+     "includes",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Member"
+      ]
+     ]
+    ],
+    [
+     "excludes",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "Member"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1027,
+   "name": "ROLE_GRANT",
+   "primary": "RoleGrant",
+   "flag": 0,
+   "fields": [
+    [
+     "scopeId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "role",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "member",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expiresAt",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1028,
+   "name": "ROLE_REVOKE",
+   "primary": "RoleRevoke",
+   "flag": 0,
+   "fields": [
+    [
+     "scopeId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "role",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "member",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1281,
+   "name": "WAVE_CREATE",
+   "primary": "WaveCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "waveType",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "controller",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "readGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "postGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "adminGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "metadataCid",
+     [
+      "bytes",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1282,
+   "name": "WAVE_POLICY_REPLACE",
+   "primary": "WavePolicyReplace",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "decisionId",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "newController",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "readGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "postGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "adminGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "submitGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "voteGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "metadataCid",
+     [
+      "bytes",
+      64
+     ]
+    ],
+    [
+     "decision",
+     [
+      "opt",
+      [
+       "struct",
+       "DecisionConfig"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1283,
+   "name": "WAVE_CLOSE",
+   "primary": "WaveClose",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "disposition",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1284,
+   "name": "MODERATION_DECIDE",
+   "primary": "ModerationDecide",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "policyVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "action",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "subjects",
+     [
+      "list",
+      16,
+      [
+       "struct",
+       "SubjectRef"
+      ]
+     ]
+    ],
+    [
+     "reasonHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "until",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1537,
+   "name": "WAVE_PAUSE_SET",
+   "primary": "WavePauseSet",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "pauseId",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "expectedPauseVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "start",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "end",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "reason",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1538,
+   "name": "WAVE_PAUSE_REMOVE",
+   "primary": "WavePauseRemove",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "pauseId",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "expectedPauseVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1539,
+   "name": "DECISION_OPEN",
+   "primary": "DecisionOpen",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "workCreditAU",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "workFundTokens",
+     [
+      "uint",
+      128
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1540,
+   "name": "SUBMISSION_CREATE",
+   "primary": "SubmissionCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "manifestHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "contentCid",
+     [
+      "bytes",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1541,
+   "name": "SUBMISSION_WITHDRAW",
+   "primary": "SubmissionWithdraw",
+   "flag": 0,
+   "fields": [
+    [
+     "entryId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1542,
+   "name": "VOTE_SET",
+   "primary": "VoteSet",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "entryId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "amount",
+     [
+      "int",
+      64
+     ]
+    ],
+    [
+     "priorVoteVersion",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "budgetScope",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1552,
+   "name": "DECISION_CREATE",
+   "primary": "DecisionCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "submitGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "voteGroup",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "metadataCid",
+     [
+      "bytes",
+      64
+     ]
+    ],
+    [
+     "decision",
+     [
+      "struct",
+      "DecisionConfig"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1553,
+   "name": "DECISION_ARCHIVE",
+   "primary": "DecisionArchive",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedConfigVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "disposition",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1793,
+   "name": "RATING_SET",
+   "primary": "RatingSet",
+   "flag": 0,
+   "fields": [
+    [
+     "matter",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "targetKind",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "target",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "category",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "categoryName",
+     [
+      "string",
+      100
+     ]
+    ],
+    [
+     "value",
+     [
+      "int",
+      64
+     ]
+    ],
+    [
+     "priorVersion",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2305,
+   "name": "BALANCE_TRANSFER",
+   "primary": "BalanceTransfer",
+   "flag": 0,
+   "fields": [
+    [
+     "assetId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "amount",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "recipientKind",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "recipient",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "memo",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2306,
+   "name": "PAYOUT_SET",
+   "primary": "PayoutSet",
+   "flag": 0,
+   "fields": [
+    [
+     "validatorKeyId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "recipients",
+     [
+      "set",
+      64,
+      [
+       "struct",
+       "PayoutRecipient"
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2307,
+   "name": "PENDING_CLAIM",
+   "primary": "PendingClaim",
+   "flag": 0,
+   "fields": [
+    [
+     "pendingIds",
+     [
+      "list",
+      16,
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2308,
+   "name": "AWARD_DELIVERY_SET",
+   "primary": "AwardDeliverySet",
+   "flag": 0,
+   "fields": [
+    [
+     "mode",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2309,
+   "name": "AWARD_CLAIM",
+   "primary": "AwardClaim",
+   "flag": 0,
+   "fields": [
+    [
+     "amount",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "maxCredits",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2561,
+   "name": "FEE_SPONSOR_SET",
+   "primary": "FeeSponsorSet",
+   "flag": 0,
+   "fields": [
+    [
+     "fundingSource",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "beneficiaryMode",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "beneficiaries",
+     [
+      "list",
+      8,
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "group",
+     [
+      "struct",
+      "GroupRef"
+     ]
+    ],
+    [
+     "ops",
+     [
+      "list",
+      32,
+      [
+       "uint",
+       16
+      ]
+     ]
+    ],
+    [
+     "scopes",
+     [
+      "list",
+      8,
+      [
+       "struct",
+       "Scope"
+      ]
+     ]
+    ],
+    [
+     "perActionCap",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "perPrincipalCap",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "totalCap",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "perPrincipalPerCycleCap",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "perPrincipalFailCap",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "pledgePerCycle",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "flags",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "minIdentityAgeCycles",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "expiresAt",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 2562,
+   "name": "FEE_SPONSOR_REVOKE",
+   "primary": "FeeSponsorRevoke",
+   "flag": 0,
+   "fields": [
+    [
+     "allowanceId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 3073,
+   "name": "VALIDATOR_ENROLL",
+   "primary": null,
+   "flag": 1,
+   "fields": null
+  },
+  {
+   "id": 3074,
+   "name": "VALIDATOR_CONFIGURE",
+   "primary": null,
+   "flag": 2,
+   "fields": null
+  },
+  {
+   "id": 3075,
+   "name": "VALIDATOR_EXIT",
+   "primary": null,
+   "flag": 1,
+   "fields": null
+  },
+  {
+   "id": 3076,
+   "name": "MISBEHAVIOR_SUBMIT",
+   "primary": "MisbehaviorSubmit",
+   "flag": 0,
+   "fields": [
+    [
+     "evidenceType",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "keyId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "height",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "round",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "itemA",
+     [
+      "bytes",
+      5120
+     ]
+    ],
+    [
+     "itemB",
+     [
+      "bytes",
+      5120
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 3585,
+   "name": "PROTOCOL_UPGRADE_SCHEDULE",
+   "primary": "ProtocolUpgradeSchedule",
+   "flag": 0,
+   "fields": [
+    [
+     "ruleVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "ruleSetHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "activationHeight",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "activationCycle",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "programIdsRoot",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "migrationPlanHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "approvalRef",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 3586,
+   "name": "PROTOCOL_UPGRADE_CANCEL",
+   "primary": "ProtocolUpgradeCancel",
+   "flag": 0,
+   "fields": [
+    [
+     "ruleVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "ruleSetHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "approvalRef",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  }
+ ],
+ "variants": [
+  {
+   "base": 257,
+   "version": 2,
+   "primary": "IdentityCreate2",
+   "fields": [
+    [
+     "legacyId",
+     [
+      "opt",
+      [
+       "bytesN",
+       16
+      ]
+     ]
+    ],
+    [
+     "handle",
+     [
+      "string",
+      15
+     ]
+    ],
+    [
+     "profileDocCid",
+     [
+      "bytes",
+      64
+     ]
+    ],
+    [
+     "grantee",
+     [
+      "opt",
+      [
+       "bytesN",
+       32
+      ]
+     ]
+    ],
+    [
+     "granteeKeyType",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "granteePublicKey",
+     [
+      "bytes",
+      128
+     ]
+    ],
+    [
+     "ops",
+     [
+      "list",
+      32,
+      [
+       "uint",
+       16
+      ]
+     ]
+    ],
+    [
+     "flags",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "scopes",
+     [
+      "list",
+      8,
+      [
+       "struct",
+       "Scope"
+      ]
+     ]
+    ],
+    [
+     "budgets",
+     [
+      "list",
+      4,
+      [
+       "struct",
+       "BudgetLimit"
+      ]
+     ]
+    ],
+    [
+     "notBefore",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "expiresAt",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  }
+ ]
+}

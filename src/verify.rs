@@ -96,6 +96,13 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
                 match tx::parse_tx(t) {
                     Ok(x) => {
                         r.add("tx.decode", &name, x.sigs_start <= t.len(), format!("op 0x{:04x}", x.op_type));
+                        if !matches!(x.op, tx::Op::Transfer(_)) {
+                            // Op outside the verified set: schema decode must end exactly at the signature section.
+                            match crate::opschema::decode_tx(t) {
+                                Ok(d) => r.add("tx.schema", &name, true, format!("{} txId {}", d.primary, hex0x(&d.tx_id))),
+                                Err(e) => r.add("tx.schema", &name, false, e.to_string()),
+                            }
+                        }
                         if matches!(x.op, tx::Op::Transfer(_)) {
                             r.add("tx.sender", &name, tx::tx_sender(t).is_ok(), "no sender recovered");
                         }
