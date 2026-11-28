@@ -75,3 +75,9 @@ fn seg_scan_recovers_sample_blocks() {
     assert_eq!(got.len(), blocks.len());
     assert!(got.iter().zip(&blocks).all(|(a, b)| a.header == b.header && a.body == b.body));
 }
+
+#[test]
+fn finality_step_replays_stored_records() {
+    let r = meme_node::consensus::ffg::replay_bundled();
+    assert!(r.steps >= 40 && r.matched == r.steps, "{:?}", r.mismatches);
+}
