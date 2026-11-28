@@ -1,0 +1,283 @@
+# FOLLOWER: a read-only, non-voting peer for the 6529 chain
+
+Status: **offline preparation only.** No code in this repository opens a socket, starts Tor or runs a
+validator. The live connection is **not approved** (Eduardo has not signed off in this thread); the
+steps that need it are listed in section 6. Source of every wire fact below: the spec repository
+(`spec/NETWORK*.md`, `SYNC.md`, `TDH-LISTS.md`, `spec/data/network`), static analysis of the 0.27.1
+binary and the probe captures. Evidence tags as in the spec: **[verified]** reproduced on captured or
+chain data, **[BIN]** read from the binary, **[INF]** inferred, **[UNKNOWN]** not resolved.
+
+## 1. Scope
+
+The follower is its own process with its own data directory, its own Tor client and its own throwaway
+libp2p identity. It follows the chain and listens; it holds no validator key and speaks no duty.
+
+In scope (phase 1, passive follower):
+- Connect over Tor only, to the built-in bootstrap peers (7 entries, public release data, each with an onion3
+  address on virtual port 6529) and to peers learned from them.
+- `chain-status` polling and `chain-blocks` catch-up to learn the head and fetch missing blocks.
+- Passive receive of the three chain gossip topics (`chain-block`, `chain-tx`, `chain-tdh-attest`).
+- Local verification with the existing `meme-node` code: framing, block root, body root, results root, proposer
+  and aggregate BLS signatures where the roster is known.
+
+Out of scope: voting or signing of any kind, proposing, submitting or relaying transactions, running an onion
+service, serving blocks or any request to other peers, the legacy TDH "cycle" layer (the seven general topics
+and `/sync/*`), `chain-keep`, `chain-home-block`, executing state (a later phase, separate approval), and
+anything on the operator's own validator.
+
+Phases: **P0** offline codecs and docs (this change). **P1** live read-only follow (needs approval, section 6).
+**P2** optional: `chain-tdh-lists` and state execution to check state roots. **P3** never: any role that signs.
+
+## 2. Rules addendum
+
+These extend the repository rules (CLAUDE.md in the spec repo and HANDOFF section 1), which always apply.
+
+The follower **may**:
+1. Dial peers over Tor (onion3 addresses) and accept nothing inbound.
+2. Run identify, ping and the gossipsub subscription handshake for the three chain topics.
+3. Send `chain-status` and `chain-blocks` requests, at the rates in section 5.
+4. Store public chain data (blocks, roots) in its own data directory.
+5. Write public chain data, scripts and notes to git.
+
+The follower **must never**:
+1. Publish to any gossip topic, relay or forward a message as an Accept verdict it did not verify, or answer any request.
+2. Open, accept or write `chain-votes`, `chain-keep` or `chain-home-block`, or send any `/sync/*` request.
+3. Hold, load or sign with a BLS key; send a `PeerKeyStatement`; claim to be a validator or a roster member.
+4. Dial or listen on clearnet (no TCP 4001, QUIC, `tls/ws`; the bootstrap rows' clearnet addresses are ignored).
+5. Start an onion service. Phase 1 has no inbound at all.
+6. Run, attach to or reconfigure `validator`, `validator-app` or `lyrebird`, or use their data folders.
+7. Read, list or create anything named `keys`, `signer`, `secrets` or `tor` under the operator's validator
+   data folder. (The follower's own `tor/` directory is a different directory and is its own.)
+8. Call the operator's local API except the public GET routes of HANDOFF section 1.
+9. Write an IP address, onion address or PeerId into a log, note, issue, commit or report.
+10. Connect at all before Eduardo approves the live phase in the thread. Until then the code has no socket,
+    Tor or libp2p dependency, and a live implementation must sit behind a cargo feature that is off by default.
+
+Enforcement in code: `src/follower/policy.rs` (`check(Action)`: every network action must pass through it,
+tests assert nothing that publishes, votes, signs or dials clearnet is allowed; `forbidden_path`; `redact`).
+
+Redaction: IPv4 addresses, onion3 hosts and `12D3KooW...` PeerIds are replaced by `<ip>`, `<onion>`, `<peer>`
+(`policy::redact`) before any text leaves the process. Bootstrap data is read from the spec repository's
+`spec/data/bootstrap.txt` at run time, not copied into this repository.
+
+## 3. Data directory and Tor
+
+Default `--data-dir` is a new directory (suggested `~/.meme-follower`), never the validator folder:
+
+```
+<data-dir>/
+  chain/    blocks and roots the follower fetched (public chain data), its own layout
+  p2p/      identity.key: a throwaway Ed25519 libp2p key, fresh per start by default
+  tor/      the follower's own Tor client state (arti), never shared with the validator's
+  log/      redacted logs only
+```
+
+- The libp2p identity is random and not tied to any account. Real home validators also use a fresh PeerId at
+  each start (`p2p.identity = "fresh"`) [BIN], so a fresh id is not conspicuous.
+- Startup must refuse a `--data-dir` that has a `keys`, `signer` or `secrets` path component
+  (`policy::forbidden_path`) or that equals or sits inside the validator's folder.
+- Tor: the validator embeds `arti-client` 0.48 and bundles `lyrebird` for bridges [BIN]. The follower would use
+  the arti crate in process, with its own state directory and no bridges in phase 1. It must not run the
+  bundled `lyrebird` or use the validator's Tor state. A direct Tor connection to onion3 addresses needs
+  no exit node.
+
+## 4. Protocol map
+
+All integers are big-endian. Tags: `{ChainTag}` = `4b67ba7b8c3e6971` (mainnet) and `{topic_tag}` = `25e6b17a`.
+
+### 4.1 Request class to libp2p protocol id [verified ids, BIN class bytes]
+
+| Class (`ChainNet::request` byte, [BIN]) | Protocol id | Framing | Request | Response | Follower |
+|---|---|---|---|---|---|
+| 0 blocks | `/6529/validator/1/{ChainTag}/chain-blocks` | SyncCodec `u32 len` frame | BlocksRequest, frame cap 4096 | list of blocks, cap 0x100104 | use |
+| 1 status | `/6529/validator/1/{ChainTag}/chain-status` | SyncCodec | empty (`00000000`) | Status, 98 bytes | use |
+| 2 tdh-lists | `/6529/validator/1/{ChainTag}/chain-tdh-lists` | SyncCodec | 41 bytes | up to 22371 bytes | P2 only |
+| votes stream | `/6529/validator/1/{ChainTag}/chain-votes` | one-way `u16 len` frames | none | none | never |
+| keep | `/6529/validator/1/{ChainTag}/chain-keep` | `KeepCodec`, read to EOF | byte list {0,1,2} | byte list {1,2} | never |
+| home block | `/6529/validator/1/{ChainTag}/chain-home-block` | `u16 len` | serialized block | accept/reject [UNKNOWN] | never |
+| gossip (chain) | `/6529/validator/1/{ChainTag}/chain-gossip/1.2` | gossipsub | n/a | n/a | subscribe |
+| gossip (general) | `/meshsub/1.0.0` to `1.3.0` | gossipsub | n/a | n/a | not subscribed |
+| sync | `/6529/validator/1/sync/{votes,grants,objects,proofs,history}` | SyncCodec | see 4.8 | see 4.8 | never |
+| peers | `/6529/validator/1/peers` | SyncCodec | `53 21 00 01` | 0x5322 list of records | off in P1 |
+| other | `/6529/validator/1/kad`, `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0`, `/ipfs/ping/1.0.0`, `/libp2p/autonat/1.0.0`, `/libp2p/circuit/relay/0.2.0/stop` | libp2p | | | identify and ping only |
+
+The set of 12 chain and sync protocol ids was compared with the `protocols` list of real peers' identify records:
+all 12 match (test `ids::protocol_ids_match_captured_identify`). Class bytes 0 and 1 are from `ChainNet::request`
+callers (`blocks_by_range`, `status`); class 2 follows the `ChainProtocol` enum order (0 blocks, 1 status, 2 tdh-lists).
+
+SyncCodec timing [BIN]: 60 s request timeout, 16 concurrent streams per connection, a half-close after the
+request is written, an inbound length prefix must arrive within 20 s. Frame caps are in the table above and in
+`src/follower/blocks.rs`, `status.rs`, `tdh_lists.rs`, `sync.rs`.
+
+### 4.2 Identify and agent string
+
+- `protocol_version` = `/6529/validator/1/25e6b17a` (the 4-byte TDH-layer topic tag, **not** the 8-byte ChainTag)
+  [verified on 19 identify records; mainnet peers all show it, another network shows a different tag].
+  `25e6b17a` = first 4 bytes of `K(T("6529.Network.v1") || K("6529-validator-2") || GENESIS)` [verified, recomputed
+  in `ids::tdh_network_id`].
+- `agent_version` = `6529-validator/<version>`, at most 32 characters [BIN]. Real peers show `6529-validator/0.27.1`
+  and `6529-validator/0.1.0-rc.21` [verified]. The follower sends `6529-validator/0.0.1-follower` (30 chars),
+  honest and valid by the format rule. Whether a peer rejects an unknown version string is [UNKNOWN].
+- A peer on another network is disconnected; a connection that never identifies within 1 minute is closed [BIN].
+- Peers with a gossipsub score below -80 are blocked for 3600 s [BIN], so the follower must not misbehave (5.3).
+- ChainTag derivation [verified]: `K(T("6529.ChainActivation.v1") || NETWORK_ID || block_root(height 0))[0..8]`
+  (`ids::chain_tag`, test `chain_tag_from_anchor`).
+
+### 4.3 chain-status and the Status layout (98 bytes) [verified size and field positions]
+
+Request frame `00000000` (11 of 11 captured requests). Response `00000062` + 98 bytes (102 on the wire):
+
+| off | size | field | evidence |
+|---|---|---|---|
+| 0 | 2 | version = 1 | [BIN] decode requires `0001` |
+| 2 | 8 | A (u32 in the binary struct) | 0 in all 11 captures; meaning [UNKNOWN] |
+| 10 | 32 | B root | constant in all captures; probably the finalized-side root [INF] |
+| 42 | 8 | C | 0 in all captures; [UNKNOWN] |
+| 50 | 32 | D = head root | [verified]: a real peer's vote quotes `(E, D)` of our status |
+| 82 | 8 | E = head slot (equal to height on the 1-block-per-slot devnet) | [verified] on devnet, mainnet split slot/height [UNKNOWN] |
+| 90 | 8 | F | 0 in all captures; [UNKNOWN] |
+
+Caveat: the 11 captured answers are the probe's own (a listen-only node), not a validator's, so what a validator
+puts in A, C, F is not observed. Codec and tests: `src/follower/status.rs`. Poll cadence: a real devnet peer polled
+about once per devnet slot; a validator's scheduler constant is [UNKNOWN]. The follower polls at most once per
+mainnet slot (30 s) per peer.
+
+### 4.4 chain-blocks: BlocksRequest and BlocksResponse [BIN, no capture exists]
+
+```
+request  by range : 01 | u64 start_height | u16 count        count 1..=64          11 bytes
+request  by root  : 02 | u32 n | n x 32-byte block root      n 1..=64               5 + 32n bytes
+response          : u32 count | count x (u32 len | block)     count <= 64, item <= 16384, total <= 1 MiB
+```
+Both inside the SyncCodec `u32 len` frame (request cap 4096, response cap 4 + 64*4 + 1 MiB).
+`block` is the gossip block form `41 03 00 01 | 41 01 00 01 | signed header | 41 02 | body` [verified on 17 captured
+gossip messages and on all 26 dumped mainnet blocks, `blocks::block_message_roundtrip_on_real_blocks`]; its length
+is exactly header + `body_len`, and `body_len` counts the 2-byte `41 02` tag.
+Server behaviour [BIN]: by-range does a binary search of the canonical index (40-byte entries: u64 height and 32-byte root);
+by-root walks parents down to the server's finalized root; a block it cannot serve gives a shorter list [INF].
+Requests are served at most 16 at once, 4 per peer [BIN]; the caller side uses class byte 0.
+[UNKNOWN]: whether the server answers a range above its head with an empty list or a refusal, and whether
+`total <= 1 MiB` counts the length prefixes. The follower treats both as valid short answers.
+
+### 4.5 Gossip: topics, message id, validation
+
+Chain instance (protocol `chain-gossip/1.2`, anonymous validation mode, `validate_messages` on, whitelist subscription filter) [BIN]:
+
+| Topic (full name) | Payload cap | max_transmit | Payload |
+|---|---|---|---|
+| `/6529/validator/1/4b67ba7b8c3e6971/chain-block` | 16384 | 16436 | one Block as in 4.4 [verified] |
+| `/6529/validator/1/4b67ba7b8c3e6971/chain-tx` | 16644 | 16693 | `u32 count (1..=64) | count x (u32 len | tx)`, each tx <= 16384 [verified, 1 capture] |
+| `/6529/validator/1/4b67ba7b8c3e6971/chain-tdh-attest` | 512 | 568 | 211 or 495 bytes, byte 0 = 1, byte 0xd2 = hasItem [BIN] |
+
+- Topic names [verified]: mainnet and two devnets show exactly these three suffixes on `peer_subscribed` events. The seven general topics
+  `/6529/validator/1/25e6b17a/{votes,grants,certs,reports,evidence,proofs,releases}` belong to the legacy TDH layer; the
+  follower does not subscribe to them.
+- Message id [BIN]: `keccak256(topic_string || data)[0..20]` (`behaviour::message_id` 0x101cc41c0, installed as the `message_id_fn` of both
+  gossipsub instances). **Not confirmed on data**: the probe's own ids are not usable and no captured IHAVE/IWANT exists, so it stays
+  [BIN], not [verified]. Needed for IHAVE, IWANT and IDONTWANT. Code: `ids::message_id`.
+- Mesh and scoring facts that matter to a quiet subscriber [BIN]: chain instance mesh `(D_lo, D, D_hi, out_min)` is `(2, 3, 4, 1)` or derived
+  from a budget, between 4 and 12 for `D_hi`; thresholds gossip -10, publish -50, graylist -80 (the node blocks the peer at -80); invalid
+  message penalty weight -10 on 0.999 decay; per-peer admission rates 2, 1, 1, 7 messages per second for the four limited kinds.
+- Follower verdict policy (this repository's choice, [INF] that it is safe): validate locally, report **Ignore** for every message so nothing is forwarded.
+  Ignore costs no score in gossipsub; Accept would forward and make the follower answer for what it forwards.
+  A non-forwarding peer may be pruned from a mesh over time; the follower then relies on `chain-blocks` catch-up.
+- Bootstrap racks subscribe to all three chain topics [verified on `peer_subscribed`].
+
+### 4.6 chain-votes [BIN structure, verified on one capture]
+
+It is not request/response. A validator pushes votes on a one-way stream: `u16 outer_len | u16 inner_len | CommitteeAggregate | optional zero padding`
+(writer refuses 0x10000 bytes or more; the captured message is unpadded). `CommitteeAggregate` = the 152-byte vote core of a block-body section 3
+item | participation | 96-byte BLS signature. Captured 259-byte message: slot 11, target epoch 1 = slot / 8, participation bytes `0000 00000001 01`,
+read as version 0, n = 1, one bitmap byte [INF]. Block items use version 1 (`u16 1 | u32 n | n x u16`). There is no response [INF].
+A non-roster sender is dropped at the content stage (`ChainVotes::speaks`). Whether validators push to non-validator peers is [UNKNOWN].
+The follower never opens the stream; codec only for documentation and tests (`src/follower/votes.rs`).
+
+### 4.7 chain-tdh-lists [BIN, entry hashes verified against real roots, wire bodies never captured]
+
+Request, 41 bytes in a `u32` frame (45 on the wire): `u32 day | u8 kind (1..=4) | root[32] | u32 chunk_index`. Kinds: 1 wallet leaves
+(entry 69 B, chunk 256), 2 changes (20 B, 256), 3 pairs (40 B, 256), 4 actors (variable, chunk 32). The token list is not served.
+Response (cap 22371 = 32 x 672 + 2 + 1 + 27 x 32): `u16 count | entries | u8 proof_len | proof_len x 32-byte siblings`, or the single byte `00` (NotServed).
+Entries: wallet `wallet[20] | cid[32] | u64 identity_final | u64 wallet_final | u8 n_wallets`; change `wallet[20]`; pair `a[20] | b[20]`; actor
+`wallet[20] | u32 n | u32 k1 | k1 x addr[20] | u32 k2 | k2 x addr[20]`, k1 and k2 <= 16. Server keeps the latest 2 TDH days; at most 4 requests of this kind in flight, 4 per peer.
+Codec: `src/follower/tdh_lists.rs` (synthetic vectors; proofs are not checked there, see TDH-LISTS "Client check").
+
+### 4.8 sync/* (legacy layer) and the history format [BIN]
+
+Bodies start `u16 tag | u16 version = 1`. Request/answer pairs: votes 0x5310/0x5311, grants 0x5312/0x5313, objects 0x5314/0x5315,
+proofs 0x5316/0x5317, history 0x5318/0x5319, refused 0x531f (`u8 reason` 1 Busy, 2 NotHeld, 3 Invalid).
+- votes request: `u32 cycle | u8 present | 32-byte after_key_id`. **Correction**: the captured cycle `0000510a` is 20746, not 21770 as the spec text says [verified]. Answer: `u32 cycle_day | list(votes, <= 0x1000 items, each a 201-byte 0x5301 Vote) | bool more | fixed32 next_after`.
+- **history = 0x5318**: `root[32] | u64 history_count | u64 from_leaf | u32 max_leaves` (1..=0x2000, `from_leaf < history_count`), 56 bytes; answer 0x5319:
+  `fixed32 history_root | u64 from_leaf | bytes history_entries (<= 0x3fffcf) | bool more`. **proofs = 0x5316**: `u32 from | u32 to` (`to - from < 64`); answer 0x5317 list of
+  <= 0x80 TProof items. This resolves the tag swap between NETWORK-SYNC.md and NETWORK-SYNC-ANSWERS.md in favour of the latter [INF, strong]: the history answer
+  echoes `root` and `from_leaf`, and `0x2000 leaves x 512 bytes` equals the 4 MiB answer cap. The link from protocol string to tag is [INF] (no selector found).
+- The wire encoding of one history entry inside `history_entries` is [UNKNOWN]; its content is the TdhHistoryLog leaf of `HISTORY-ROOT.md` (block number and hash, timestamp, tx index and hash, log index, address, topics, data).
+- objects sub-kinds 1..6: three lookups by `n` (1, 3, 4), one by hash (2), a latest item (5), a no-argument query (6); names and payloads [UNKNOWN].
+Codec for requests: `src/follower/sync.rs`. Not used by the follower.
+
+## 5. Resolution ledger
+
+Resolved by this pass (all from existing captures and spec text; the tests in `src/follower/` replay the real bytes):
+
+| Gap | Result | Tag |
+|---|---|---|
+| request class to protocol id map | table 4.1; all 12 ids match real identify records | [verified] ids, [BIN] class bytes |
+| identify string | `/6529/validator/1/25e6b17a`, agent `6529-validator/<ver>` <= 32 chars | [verified] |
+| Status (98 bytes) | 2+8+32+8+32+8+8 layout, head root at 50, head slot at 82 | [verified] layout; names A, B, C, F [UNKNOWN] |
+| BlocksRequest framing and limits | two request kinds, count 1..=64, caps 4096 / 0x100104 / 16384 per block / 1 MiB | [BIN] |
+| BlocksResponse framing | `u32 count | (u32 len | block)`, blocks parse and link on real data | [BIN] framing, [verified] block form |
+| gossip topic names | three chain topics with ChainTag, seven general with topic tag | [verified] |
+| gossip message id | `keccak256(topic || data)[0..20]` | [BIN], not confirmed on data |
+| chain-votes | not a request; `u16 | u16 | CommitteeAggregate`; participation form for one voter | [verified] on 1 capture, form of participation [INF] |
+| tdh-lists wire format | request and response layouts, caps, entry sizes | [BIN] |
+| sync/history wire format | request 56 bytes, answer fields; tag swap settled | [BIN], [INF] for the swap |
+| sync/votes captured cycle | 20746, not 21770 | [verified] |
+
+Still [UNKNOWN] (cannot be closed from static analysis plus the existing captures):
+1. Any real `chain-blocks` response body (needs one live capture), including the empty and above-head cases.
+2. A real validator's Status A, C, F and whether mainnet E is slot or height.
+3. The gossip message-id formula on a real IHAVE/IWANT/IDONTWANT (needs a live control message).
+4. Whether a non-validator may open `chain-status` and `chain-blocks` toward validators, and what a peer without a `PeerKeyStatement`
+   is allowed (the `SyncCodec::admit` path refuses an "unknown peer" [BIN]; the probe was served *by* a real peer, the opposite direction).
+   `PeerKeyStatement` operand `a` is [INF] the TDH network id.
+5. Whether validators push `chain-votes` to non-validators.
+6. `chain-keep` byte semantics, `chain-home-block` answer bytes, `chain-tdh-attest` middle fields.
+7. Exact body of `sync/history` entries, objects sub-kinds, grants answer layout.
+8. Gossipsub mesh parameters of the bootstrap racks and the app-score constants (rate headroom).
+9. Request limiter budgets on a rack as seen from outside: per-peer 64 in flight, 1 MiB/s token bucket, 2 MiB pending per peer [BIN], values from the binary's own constructor.
+
+Rate budget for P1 (conservative against item 9): at most 2 peers connected, 1 `chain-status` per peer per 30 s, 1 `chain-blocks` request in flight per peer
+with `count <= 16`, at most 3 consecutive failed requests per peer before dropping the connection (the validator does the same, 3 [BIN]), exponential backoff after that.
+
+## 6. Live connection checklist (not approved yet)
+
+Everything below needs Eduardo's explicit approval in the thread first. Nothing here has been run.
+1. Add a cargo feature `live`, off by default, holding the libp2p, arti and tokio dependencies. `cargo test` without the feature must stay socket-free.
+2. Tor client with its own state dir, connect to one bootstrap onion3 address; run identify only, log the redacted agent and protocol list, and stop.
+3. Compare the identify list with `ids` (expected: all 12 ids). If it differs, stop and report.
+4. Send one `chain-status`; decode with `status::decode_response`; log head slot only. Compare with the public explorer or the local read-only API on the Mac.
+5. Send one `chain-blocks` by-range request of count 2 near the head; save the raw response bytes to `spec/data/network/` (public chain data) so item 1 of section 5 closes.
+6. Subscribe to the three chain topics for a few minutes with the Ignore verdict policy; save raw messages and message ids for item 3.
+7. Only then run a longer follow with the rates above.
+
+What would help from the Mac without touching the validator (all optional, public routes or static analysis only): none of the open items needs it. They need a live
+capture from the follower itself, which is step 5 and 6 above.
+
+## 7. Code map (`src/follower/`)
+
+| File | Contents |
+|---|---|
+| `mod.rs` | module overview, no I/O |
+| `frame.rs` | `u32` SyncCodec frame, list framing, `u16` stream framing |
+| `ids.rs` | protocol ids, topics, identify string, agent rule, ChainTag and TDH network id derivations, message id |
+| `status.rs` | Status codec and chain-status request/response frames |
+| `blocks.rs` | BlocksRequest, BlocksResponse, BlockMessage parse and body-root check |
+| `votes.rs` | chain-votes stream parse, CommitteeAggregate |
+| `tdh_lists.rs` | tdh-lists request and chunk response |
+| `sync.rs` | `/sync/*` request bodies, refused answer |
+| `policy.rs` | allow/deny table for network actions, forbidden paths, redaction |
+
+Tests use bytes taken from the spec captures (Status answers, the 259-byte vote, sync request frames, protocol lists, the anchor) and `testdata/blocks-dump.txt`.
+
+## Fork schedule
+
+The 0.27.1 beacon (Ethereum) schedule appears to stop at epoch 502988 (2027-01-15). Meme Node must carry its own updatable fork schedule (a data file, not baked into the binary) so Ethereum ingestion keeps working after that date.
