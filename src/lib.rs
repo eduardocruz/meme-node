@@ -23,6 +23,7 @@ pub mod opschema;
 pub mod ops;
 pub mod header;
 pub mod release;
+pub mod replay;
 pub mod report;
 pub mod predict_settle;
 pub mod predict_sys;

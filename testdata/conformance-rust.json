@@ -2,10 +2,10 @@
   "vectors_dir": "testdata/conformance-vectors",
   "totals": {
     "total": 883,
-    "pass": 877,
+    "pass": 883,
     "partial": 25,
     "fail": 0,
-    "not_implemented": 6
+    "not_implemented": 0
   },
   "files": [
     {
@@ -41,18 +41,18 @@
       "area": "body-rules",
       "counts": {
         "total": 1,
-        "pass": 0,
+        "pass": 1,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -209,10 +209,10 @@
       "area": "proposer",
       "counts": {
         "total": 106,
-        "pass": 105,
+        "pass": 106,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "proposer.backup_flag": {
@@ -238,10 +238,10 @@
         },
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -251,10 +251,10 @@
       "area": "committees",
       "counts": {
         "total": 143,
-        "pass": 142,
+        "pass": 143,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "randao.anchor": {
@@ -273,10 +273,10 @@
         },
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -405,18 +405,18 @@
       "area": "state-execution",
       "counts": {
         "total": 22,
-        "pass": 21,
+        "pass": 22,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         },
         "scan.bindings_call": {
           "total": 11,
@@ -440,18 +440,18 @@
       "area": "settlement",
       "counts": {
         "total": 35,
-        "pass": 34,
+        "pass": 35,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         },
         "settle.add_entry": {
           "total": 1,
@@ -517,18 +517,18 @@
       "area": "state-root",
       "counts": {
         "total": 7,
-        "pass": 6,
+        "pass": 7,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 1
+        "not_implemented": 0
       },
       "by_kind": {
         "replay.cmd": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         },
         "state.tree_root": {
           "total": 5,
@@ -583,9 +583,7 @@
       "failures": []
     }
   ],
-  "not_implemented_kinds": {
-    "replay.cmd": "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)"
-  },
+  "not_implemented_kinds": {},
   "partial_kinds": {
     "op.exec_model": "Op::check (code and detail) and base work are compared on every vector, and the handler is run on an empty store where the vector expects Ok; verdicts that need a pre-state the vector only describes in text (state codes 0x2xxx, \"see ...\" notes, non-empty-store Ok) are not compared (tests/ops_exec.rs covers them with hand-built stores)"
   }
