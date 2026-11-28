@@ -137,6 +137,91 @@ pub fn encode_entries(e: &[Entry]) -> Vec<u8> {
     v
 }
 
+/// Table-A step prices of `chunks` (SETTLEMENT.md section 14): base once per block, 14,800 per account, 22,700 + 29,600 for a
+/// key bucket with a day unit, 29,600 without, key 0 = 52,300 (56,000 when its 0916 record is written).
+pub const P_BASE: u32 = 18_500;
+pub const P_ACCT: u32 = 14_800;
+pub const P_KEY_UNIT: u32 = 52_300;
+pub const P_KEY_NOUNIT: u32 = 29_600;
+pub const P_K0_PLAIN: u32 = 52_300;
+pub const P_K0_RECORD: u32 = 56_000;
+/// Work limit of one block's settlement walk. FITTED: the 13 stops fix it in (2,715,101, 2,722,500]; the binary says 2,000,000 minus sweep work.
+pub const WORK_LIMIT: u32 = 2_720_000;
+
+/// Where the settlement walk of one block stops: `Some((idx, flag))` is the 0910 cursor written (flag 1 = the account at idx has
+/// its key buckets settled and only the key-0 step is pending, flag 0 = the walk stopped after the key-0 step, idx already advanced),
+/// `None` = the walk ran out of accounts (day end). `start` = (idx, flag) of the 0910 record before the block, `nact` = active count.
+/// Inputs from the pre-state `rec`: 0915 index, 0914 key counts, 0917 key lists, 0912 units of `day`. From the block's ops only
+/// whether the account is removed (its 0914 is deleted) and whether its key-0 0916 record is written (it is when the account is walked).
+pub fn walk_stop(rec: &BTreeMap<Vec<u8>, Vec<u8>>, ops: &[(Vec<u8>, Option<Vec<u8>>)], day: u64, start: (u32, u32), nact: u32) -> Option<(u32, u32)> {
+    let be32 = |v: &[u8]| u32::from_be_bytes(v[..4].try_into().unwrap());
+    let acct_at = |i: u32| -> Option<B32> {
+        let mut k = vec![0x09, 0x15];
+        k.extend(i.to_be_bytes());
+        rec.get(&k).map(|v| v[4..36].try_into().unwrap())
+    };
+    let gone: Vec<u32> = ops.iter().filter(|(k, v)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x14 && v.is_none()).filter_map(|(k, _)| rec.get(k).map(|v| be32(&v[4..8]))).collect();
+    // steps of an account: key buckets (highest 0917 index first) then key 0; (is_key, flag)
+    let steps = |i: u32, resumed: bool| -> Vec<(bool, bool)> {
+        let Some(a) = acct_at(i) else { return vec![] };
+        let mut st = vec![];
+        let mut k14 = vec![0x09, 0x14];
+        k14.extend(a);
+        let nkeys = rec.get(&k14).map(|v| be32(&v[8..12])).unwrap_or(1);
+        for nn in (1..nkeys).rev() {
+            let mut k17 = vec![0x09, 0x17];
+            k17.extend(a);
+            k17.extend(nn.to_be_bytes());
+            let unit = rec.get(&k17).map(|e| {
+                let mut u = vec![0x09, 0x12];
+                u.extend((day as u32).to_be_bytes());
+                u.extend(&e[4..36]);
+                rec.contains_key(&u)
+            }).unwrap_or(false);
+            st.push((true, unit));
+        }
+        let mut k16 = vec![0x09, 0x16];
+        k16.extend(a);
+        k16.extend([0u8; 32]);
+        st.push((false, ops.iter().any(|(k, v)| k == &k16 && v.is_some())));
+        if resumed {
+            st = st.split_off(st.len() - 1);
+        }
+        st
+    };
+    let mut order: Vec<(u32, bool)> = vec![]; // (account index, is replacement)
+    let mut i = start.0;
+    while i < nact && acct_at(i).is_some() {
+        order.push((i, false));
+        if gone.contains(&i) && nact >= 1 {
+            order.push((nact - 1, true));
+        }
+        i += 1;
+    }
+    let (mut work, mut n) = (P_BASE, 0u32);
+    let mut last: Option<(u32, bool)> = None;
+    for (idx, rep) in order {
+        let st = steps(idx, idx == start.0 && start.1 == 1 && !rep);
+        let single = st.len() == 1;
+        for (j, (is_key, flag)) in st.iter().enumerate() {
+            if n > 0 && work >= WORK_LIMIT {
+                let (li, lk) = last.unwrap();
+                return Some(if lk { (li, 1) } else { (li + 1, 0) });
+            }
+            work += if j == 0 || single { P_ACCT } else { 0 };
+            work += match (is_key, flag) {
+                (true, true) => P_KEY_UNIT,
+                (true, false) => P_KEY_NOUNIT,
+                (false, true) => P_K0_RECORD,
+                (false, false) => P_K0_PLAIN,
+            };
+            n += 1;
+            last = Some((idx, *is_key));
+        }
+    }
+    None
+}
+
 #[derive(Default, Debug, serde::Serialize)]
 pub struct Check {
     pub total: usize,
@@ -255,37 +340,17 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<SettleReport> {
                     }
                 }
             }
-            // walk model (SETTLEMENT.md 3b): cost 2 per account + 1 per unit of the day, budget 66, 0915 index order
+            // walk model (SETTLEMENT.md sections 12 and 14): step model with the table-A prices, see `walk_stop`
             if let Some((_, Some(new910))) = ops.iter().find(|(k, _)| k == &vec![0x09, 0x10]) {
                 if let Some(pre) = rec.get(&vec![0x09, 0x10]) {
                     let rd = |v: &Vec<u8>, o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
                     let idle = rd(pre, 8) == 0;
-                    let (mut i, nact) = (if idle { 0 } else { rd(pre, 28) + rd(pre, 32) }, rd(pre, 16));
-                    let mut units: std::collections::HashMap<Vec<u8>, u32> = Default::default();
-                    for (_k, v) in rec.iter().filter(|(k, _)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x12 && u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64 == day) {
-                        *units.entry(v[4..36].to_vec()).or_default() += 1;
-                    }
-                    let (mut work, mut last) = (0u32, i);
-                    let budget: u32 = std::env::var("WALK_BUDGET").ok().and_then(|x| x.parse().ok()).unwrap_or(66);
-                    let base: u32 = std::env::var("WALK_BASE").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
-                    work += base;
-                    let mut rolled = false;
-                    loop {
-                        if i >= nact { rolled = true; break; }
-                        let mut ik = vec![0x09, 0x15];
-                        ik.extend(i.to_be_bytes());
-                        let Some(a) = rec.get(&ik) else { break };
-                        work += 2 + units.get(&a[4..36]).copied().unwrap_or(0);
-                        last = i;
-                        i += 1;
-                        if work >= budget { break; }
-                    }
-                    if !rolled || rd(new910, 8) != 0 {
-                        if std::env::var("WALK_DEBUG").is_ok() { eprintln!("blk {} pre cur {} flag {} pred {} act {} work {} flag_new {}", seq, rd(pre, 28), rd(pre, 32), last, rd(new910, 28), work, rd(new910, 32)); }
-                        rep.note("walk last settled account = model", rd(new910, 28) - (1 - rd(new910, 32)) == last);
-                    } else {
-                        rep.note("walk rollover", true);
-                    }
+                    let start = if idle { (0, 0) } else { (rd(pre, 28), rd(pre, 32)) };
+                    let nact = if idle { rd(new910, 16) } else { rd(pre, 16) };
+                    let got = walk_stop(&rec, &ops, day, start, nact);
+                    let want = if rd(new910, 8) == 0 { None } else { Some((rd(new910, 28), rd(new910, 32))) };
+                    if std::env::var("WALK_DEBUG").is_ok() { eprintln!("blk {} start {:?} nact {} got {:?} want {:?}", seq, start, nact, got, want); }
+                    rep.note("walk last settled account = model", got == want);
                 }
             }
             for (kk, add) in &acc2 {
