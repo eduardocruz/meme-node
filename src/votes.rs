@@ -48,3 +48,135 @@ pub fn vote_msg(v: &Vote) -> B32 {
         &v.x,
     ])
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Votes::apply validity (VOTES-APPLY.md, 0x1031eaed0). Every failing check is a block-level error `(code, vote index)`.
+
+/// vote slot == 0
+pub const VOTE_SLOT_ZERO: u32 = 0x414;
+/// vote slot >= block slot, or epoch(vote slot) + voteInclusionEpochs <= epoch(block slot)
+pub const VOTE_WINDOW: u32 = 0x2c05;
+/// source/target epochs structurally wrong (target epoch must be epoch(vote slot), source epoch below it, or both 0)
+pub const VOTE_CHECKPOINTS: u32 = 0x2c06;
+/// participation list does not fit the committee layout of the vote's slot
+pub const VOTE_COUNTS: u32 = 0x2c08;
+/// the same vote twice in one block
+pub const VOTE_REPEATED: u32 = 0x2c09;
+
+pub const VOTE_INCLUSION_EPOCHS: u64 = 2;
+pub const SLOTS_PER_EPOCH: u64 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoteError {
+    pub code: u32,
+    pub index: usize,
+}
+
+/// Seats a slot's committee must have for `n` roster keys (C = 1, `n*(s+1)/8 - n*s/8`, PROPOSER.md 10).
+pub fn committee_size(n: usize, slot: u64) -> usize {
+    let s = (slot % SLOTS_PER_EPOCH) as usize;
+    n * (s + 1) / 8 - n * s / 8
+}
+
+/// The per-vote structural checks of `Votes::apply` that need only the vote and the block slot. Wrong head, source
+/// root or target root are NOT errors (the vote is accepted and simply not credited, VOTES-APPLY.md); the roster
+/// (0x2c07), the settled-day guard (0x413) and the signature (0x2c0a, see bls-sweep and fullchain) are checked elsewhere.
+/// `roster_n(slot)` is the roster size of the vote's day when known (committee layout check 0x2c08).
+pub fn check_vote(v: &Vote, block_slot: u64, roster_n: &dyn Fn(u64) -> Option<usize>) -> Result<(), u32> {
+    if v.slot == 0 {
+        return Err(VOTE_SLOT_ZERO);
+    }
+    if v.slot >= block_slot || v.slot / SLOTS_PER_EPOCH + VOTE_INCLUSION_EPOCHS <= block_slot / SLOTS_PER_EPOCH {
+        return Err(VOTE_WINDOW);
+    }
+    let e = v.slot / SLOTS_PER_EPOCH;
+    let ok_pair = v.tgt_epoch == e && v.src_epoch < e || v.tgt_epoch == 0 && v.src_epoch == 0 && e == 0;
+    if !ok_pair {
+        return Err(VOTE_CHECKPOINTS);
+    }
+    if let Some(n) = roster_n(v.slot) {
+        if v.seats.len() != committee_size(n, v.slot) {
+            return Err(VOTE_COUNTS);
+        }
+    }
+    Ok(())
+}
+
+/// Identity of a vote inside a block for the repeat check [INF: `ChainVote::digest` is a hash of the vote's fields;
+/// two identical items collide under any such digest].
+pub fn vote_digest(item: &[u8]) -> B32 {
+    k(&[&t("6529.ChainVote.item"), item])
+}
+
+/// `Votes::apply` structural pass over one block's section-3 items, in order. First failure wins, as in the binary.
+pub fn apply_check(items: &[Vec<u8>], block_slot: u64, roster_n: &dyn Fn(u64) -> Option<usize>) -> Result<(), VoteError> {
+    let mut seen = std::collections::HashSet::new();
+    for (index, it) in items.iter().enumerate() {
+        let err = |code| VoteError { code, index };
+        let v = parse_vote(it).map_err(|_| err(VOTE_COUNTS))?;
+        check_vote(&v, block_slot, roster_n).map_err(err)?;
+        if !seen.insert(vote_digest(it)) {
+            return Err(err(VOTE_REPEATED));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use super::*;
+
+    fn item(slot: u64, src: u64, tgt: u64, seats: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(slot.to_be_bytes());
+        b.extend([1u8; 32]);
+        b.extend(src.to_be_bytes());
+        b.extend([2u8; 32]);
+        b.extend(tgt.to_be_bytes());
+        b.extend([3u8; 32]);
+        b.extend([4u8; 32]);
+        b.extend(1u16.to_be_bytes());
+        b.extend((seats as u32).to_be_bytes());
+        for _ in 0..seats {
+            b.extend(1u16.to_be_bytes());
+        }
+        b.extend([0u8; 96]);
+        b
+    }
+    const N: usize = 305;
+    fn rn(_: u64) -> Option<usize> {
+        Some(N)
+    }
+
+    #[test]
+    fn accepts_a_normal_vote_and_rejects_each_rule() {
+        // vote slot in epoch 4900 (committee index 3), block in epoch 4901 (lag 1)
+        let vs = 4900 * 8 + 3;
+        let seats = committee_size(N, vs);
+        let good = item(vs, 4899, 4900, seats);
+        assert_eq!(apply_check(&[good.clone()], 4901 * 8, &rn), Ok(()));
+        // window: same slot, and lag 2 epochs
+        assert_eq!(apply_check(&[good.clone()], vs, &rn), Err(VoteError { code: VOTE_WINDOW, index: 0 }));
+        assert_eq!(apply_check(&[good.clone()], 4902 * 8, &rn), Err(VoteError { code: VOTE_WINDOW, index: 0 }));
+        assert_eq!(apply_check(&[good.clone()], 4902 * 8 - 1, &rn), Ok(()));
+        // slot zero
+        assert_eq!(apply_check(&[item(0, 0, 0, 38)], 10, &rn), Err(VoteError { code: VOTE_SLOT_ZERO, index: 0 }));
+        // checkpoints: target epoch not the vote's epoch, source not below target
+        assert_eq!(apply_check(&[item(vs, 4899, 4899, seats)], 4901 * 8, &rn).unwrap_err().code, VOTE_CHECKPOINTS);
+        assert_eq!(apply_check(&[item(vs, 4900, 4900, seats)], 4901 * 8, &rn).unwrap_err().code, VOTE_CHECKPOINTS);
+        // counts
+        assert_eq!(apply_check(&[item(vs, 4899, 4900, seats + 1)], 4901 * 8, &rn).unwrap_err().code, VOTE_COUNTS);
+        // repeat: the same vote twice in one block; the failing index is the second
+        assert_eq!(apply_check(&[good.clone(), good], 4901 * 8, &rn), Err(VoteError { code: VOTE_REPEATED, index: 1 }));
+    }
+
+    #[test]
+    fn wrong_head_or_roots_are_not_errors() {
+        let vs = 4900 * 8 + 3;
+        let mut v = item(vs, 4899, 4900, committee_size(N, vs));
+        v[8] ^= 0xff; // head
+        v[48] ^= 0xff; // source root
+        v[88] ^= 0xff; // target root
+        assert_eq!(apply_check(&[v], 4901 * 8, &rn), Ok(()));
+    }
+}
