@@ -2,10 +2,10 @@
   "vectors_dir": "testdata/conformance-vectors",
   "totals": {
     "total": 883,
-    "pass": 669,
-    "partial": 27,
+    "pass": 828,
+    "partial": 0,
     "fail": 0,
-    "not_implemented": 214
+    "not_implemented": 55
   },
   "files": [
     {
@@ -118,10 +118,10 @@
       "area": "network",
       "counts": {
         "total": 32,
-        "pass": 28,
+        "pass": 31,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 4
+        "not_implemented": 1
       },
       "by_kind": {
         "net.block_msg": {
@@ -175,10 +175,10 @@
         },
         "net.votes_page": {
           "total": 3,
-          "pass": 0,
+          "pass": 3,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 3
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -286,116 +286,116 @@
       "area": "release",
       "counts": {
         "total": 104,
-        "pass": 0,
+        "pass": 104,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 104
+        "not_implemented": 0
       },
       "by_kind": {
         "release.address": {
           "total": 1,
-          "pass": 0,
+          "pass": 1,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 1
+          "not_implemented": 0
         },
         "release.assess": {
           "total": 13,
-          "pass": 0,
+          "pass": 13,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 13
+          "not_implemented": 0
         },
         "release.backup_duty": {
           "total": 4,
-          "pass": 0,
+          "pass": 4,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 4
+          "not_implemented": 0
         },
         "release.chain_floor": {
           "total": 7,
-          "pass": 0,
+          "pass": 7,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 7
+          "not_implemented": 0
         },
         "release.channel": {
           "total": 4,
-          "pass": 0,
+          "pass": 4,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 4
+          "not_implemented": 0
         },
         "release.checkpoint_line": {
           "total": 2,
-          "pass": 0,
+          "pass": 2,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 2
+          "not_implemented": 0
         },
         "release.digest": {
           "total": 2,
-          "pass": 0,
+          "pass": 2,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 2
+          "not_implemented": 0
         },
         "release.envelope": {
           "total": 7,
-          "pass": 0,
+          "pass": 7,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 7
+          "not_implemented": 0
         },
         "release.go_back_blocked": {
           "total": 9,
-          "pass": 0,
+          "pass": 9,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 9
+          "not_implemented": 0
         },
         "release.install_pick": {
           "total": 10,
-          "pass": 0,
+          "pass": 10,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 10
+          "not_implemented": 0
         },
         "release.may_go_back": {
           "total": 11,
-          "pass": 0,
+          "pass": 11,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 11
+          "not_implemented": 0
         },
         "release.may_install": {
           "total": 5,
-          "pass": 0,
+          "pass": 5,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 5
+          "not_implemented": 0
         },
         "release.verify": {
           "total": 7,
-          "pass": 0,
+          "pass": 7,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 7
+          "not_implemented": 0
         },
         "release.version_cmp": {
           "total": 14,
-          "pass": 0,
+          "pass": 14,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 14
+          "not_implemented": 0
         },
         "release.version_number": {
           "total": 8,
-          "pass": 0,
+          "pass": 8,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 8
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -405,10 +405,10 @@
       "area": "state-execution",
       "counts": {
         "total": 22,
-        "pass": 0,
+        "pass": 21,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 22
+        "not_implemented": 1
       },
       "by_kind": {
         "replay.cmd": {
@@ -420,17 +420,17 @@
         },
         "scan.bindings_call": {
           "total": 11,
-          "pass": 0,
+          "pass": 11,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 11
+          "not_implemented": 0
         },
         "scan.pace": {
           "total": 10,
-          "pass": 0,
+          "pass": 10,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 10
+          "not_implemented": 0
         }
       },
       "failures": []
@@ -440,10 +440,10 @@
       "area": "settlement",
       "counts": {
         "total": 35,
-        "pass": 24,
+        "pass": 34,
         "partial": 0,
         "fail": 0,
-        "not_implemented": 11
+        "not_implemented": 1
       },
       "by_kind": {
         "replay.cmd": {
@@ -483,17 +483,17 @@
         },
         "settle.pay_out_entry": {
           "total": 4,
-          "pass": 0,
+          "pass": 4,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 4
+          "not_implemented": 0
         },
         "settle.price_slot": {
           "total": 6,
-          "pass": 0,
+          "pass": 6,
           "partial": 0,
           "fail": 0,
-          "not_implemented": 6
+          "not_implemented": 0
         },
         "settle.split_pool": {
           "total": 4,
@@ -552,10 +552,10 @@
       "area": "tx",
       "counts": {
         "total": 78,
-        "pass": 57,
-        "partial": 27,
+        "pass": 78,
+        "partial": 0,
         "fail": 0,
-        "not_implemented": 21
+        "not_implemented": 0
       },
       "by_kind": {
         "tx.eip712_type": {
@@ -567,10 +567,10 @@
         },
         "tx.op": {
           "total": 48,
-          "pass": 27,
-          "partial": 27,
+          "pass": 48,
+          "partial": 0,
           "fail": 0,
-          "not_implemented": 21
+          "not_implemented": 0
         },
         "tx.transfer": {
           "total": 5,
@@ -585,31 +585,8 @@
   ],
   "not_implemented_kinds": {
     "net.peer_id": "no PeerId derivation in the default build (libp2p is behind the `live` feature and not called by any library function)",
-    "net.votes_page": "no Inbound::votes_answer paging function (the follower never serves votes)",
     "op.exec_model": "no Rust op-handler execution model (only wire decode, txId and type strings exist); the vectors are model text compared with spec/data/op-vectors.json",
-    "release.address": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.assess": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.backup_duty": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.chain_floor": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.channel": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.checkpoint_line": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.digest": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.envelope": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.go_back_blocked": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.install_pick": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.may_go_back": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.may_install": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.verify": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.version_cmp": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "release.version_number": "no signed release list / version policy code in the Rust crate (RELEASES spec area)",
-    "replay.cmd": "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)",
-    "scan.bindings_call": "010d binding scan exists only inside state prediction (predict_sys::bind_scan, one fixed step per block), not as bs_call(record, applied, budget, lists)",
-    "scan.pace": "roster scan pace (scan_step accounts per block from budget) is an input of predict_sys::scan_pass, not computed",
-    "settle.pay_out_entry": "no pay_out entry-charge function with table A/B and delivery mode (only the P_PAY constant)",
-    "settle.price_slot": "settle.rs has the table-A prices as loose constants (P_BASE, P_ACCT, ...), no SettleRules price table A/B lookup by offset",
-    "tx.op": "op validity check / signature-list admission (`op_check`, `sig_list`) has no Rust implementation"
+    "replay.cmd": "runs a spec Python tool and greps its output; there is no Rust invocation of it (the Rust equivalents are the verify-all / state-replay / settle-check modes)"
   },
-  "partial_kinds": {
-    "tx.op": "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)"
-  }
+  "partial_kinds": {}
 }
