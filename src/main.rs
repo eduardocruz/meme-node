@@ -140,6 +140,7 @@ fn main() -> Result<ExitCode> {
                 for t in meme_node::consensus::report::ffg_tally(&i, &ffg_bodies, !exclusive)? {
                     println!("epoch {} votes {:>3} wrong_target {:>3} voters {:>3} weight {}/{} = {:.3} {}", t.epoch, t.votes, t.wrong_target, t.voters, t.weight, t.total, t.ratio, if t.justified { "JUSTIFIED" } else { "" });
                     eprintln!("bitmap {} {}", t.epoch, t.bitmap);
+                    eprintln!("lag {} {}", t.epoch, t.weight_lag.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
                 }
                 return Ok(ExitCode::SUCCESS);
             }
