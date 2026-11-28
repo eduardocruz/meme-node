@@ -157,6 +157,14 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
         }
     }
 
+    // TDH cycle roots of the five real cycle records.
+    for l in crate::tdh_commit::BUNDLED_CYCLES.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(l)?;
+        let day = v["header"]["cycle_day"].as_u64().unwrap_or(0);
+        let got = crate::tdh_commit::cycle_root(&v["header"]).map(|x| hex0x(&x));
+        r.add("tdh.cycle_root", format!("day {day}"), got.as_deref() == v["cycle_root"].as_str(), format!("got {got:?}"));
+    }
+
     // Genesis files: hashes in genesis.hashes, and the files root stored in anchor.bin (offset 74).
     {
         let hashes = include_str!("../testdata/genesis/genesis.hashes");
