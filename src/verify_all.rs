@@ -1164,7 +1164,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
             }
             ok += xd + rd;
             tot += xn + rn;
-            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; one input is forced from the stored 0c17 W, not from a table: the TDH weight of account 83ee0458 for the applied days 20781-20784", other == 0 && missed == 0)))
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every account weight is a row of spec data/tdh-account-weights-20764-20784.json (identity final recomputed from raw Ethereum logs by the spec's tdh_e2e.py / tdh_derive_days.py, cycle root equal on chain), including account 83ee0458 (28,907 / 28,948 / 28,989 / 29,033 for the applied days 20781-20784); the raw logs themselves are not in the archive, so the derivation is not re-run here, only its output is consumed", other == 0 && missed == 0)))
         })();
         match r {
             Ok((p, n, note)) => rows.push(mk("C4", p, n, None, note)),
