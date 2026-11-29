@@ -118,15 +118,29 @@ pub enum Event {
     Start(Box<StartRecord>),
 }
 
-/// The start (release) record of event 7, `Store+0x58..+0xa8` (FINALITY 15.10.1). Only the words the gates read are
-/// modelled: the release root (words 0..3, compared in refusal code 5), the floor slot (word 5, `Store+0x88`) and the set
-/// of keys a block below the floor may hang from (`Store+0x90`). Word 4 and the exact content of the set are [INF].
+/// The start record of event 7 = `Release`, 9 words at `Store+0x60..+0xa8` (FINALITY 15.10.1, 15.10.8 pin 4 [BIN]):
+/// words 0..3 the release root (`+0x60`, compared in refusal code 5), word 4 (`+0x80`) one word the gate never reads
+/// (not decoded; kept, never used), word 5 the floor slot (`Store+0x88`), words 6..8 a B-tree (root, height, len) at
+/// `Store+0x90` that the gate tests the block's `NewBlock+0x30` key against. Those keys are parent keys of pre-release
+/// blocks [INF, consistent with the gate]. The value side of the tree is not decoded (known limit), so the tree is a set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRecord {
     pub release_root: B32,
+    /// Word 4 (`Store+0x80`): never read by any gate (15.10.8 pin 4); carried so the record is the full 9 words.
+    pub word4: u64,
     pub floor_slot: u64,
-    /// Keys (the `NewBlock+0x30` link of a block) accepted below the floor.
+    /// Keys (the `NewBlock+0x30` link of a block) accepted below the floor: the B-tree at `Store+0x90`.
     pub pre_floor: BTreeSet<B32>,
+}
+
+impl StartRecord {
+    /// `Release::checkpoint_at(&self, &mut [u8; 32])` (0x1030f1f80): walks the B-tree at `Store+0x90`; with an empty tree
+    /// the argument is returned unchanged (15.10.8 pin 4 [BIN]). [GAP] With a non-empty tree the remap of a key found
+    /// in it was not decoded (value side), so the argument is returned unchanged there too and `Store::update`
+    /// does not call it (the binary does, 0x102c2d964/972).
+    pub fn checkpoint_at(&self, key: B32) -> B32 {
+        key
+    }
 }
 
 /// Block-gate refusal codes of `Store::refuse` (FINALITY 15.10.2), in the order of the checks [BIN].
@@ -180,6 +194,10 @@ pub enum Reject {
     ZeroSlotsPerEpoch,
     /// Event 6 whose epoch differs from the store's justified epoch: map dropped [BIN 14.8].
     WeightsEpoch,
+    /// The gate's ancestor walk (code 4 or 5) would pass the root of the tree. In the binary this is `unwrap_failed`, a panic
+    /// path and not a defined result (15.10.8 pin 6); the port reports it instead of crashing. It is not a refusal code and
+    /// is never counted by `Core::refuse`. Unreachable while the invariant of pin 6 holds (see `gate_block`).
+    WalkPastRoot,
 }
 
 /// `Store::vote` result `(al, dl)` (FINALITY 15.10.3): al 0 applied, 1 block-borne vote of an unknown block, 2 dropped,
@@ -226,7 +244,7 @@ pub struct Store {
     blocks: HashMap<B32, Info>,
     children: HashMap<B32, Vec<B32>>,
     /// key -> (vote slot, head, target epoch): one entry per key, replaced only by a vote of a strictly greater target
-    /// epoch (15.10.3; 13.2 had "strictly greater slot", ambiguous pin, see docs/FORKCHOICE-RUST.md).
+    /// epoch (`cmp rax,[r13]; jbe skip`, 0x102c2d2c9, 15.10.8 pin 1 [BIN]: no slot compare against the stored entry exists).
     latest: BTreeMap<B32, (u64, B32, u64)>,
     marks: BTreeMap<B32, BTreeSet<Mark>>,
     weights: Option<WeightMap>,
@@ -236,6 +254,13 @@ pub struct Store {
     start: Option<StartRecord>,
     /// The last refusal made by the block gate (the effect `Store::refuse` appends); taken by [`Core`].
     last_refusal: Option<RefusalRecord>,
+}
+
+/// The keep predicate of `prune_with` (closure 0x102c37160, FINALITY 15.10.8 pin 3 [BIN]):
+/// `keep(k) = parent_of[k] != root || k in ancestors`. A block is dropped from the keep set only when it is a direct child
+/// of `root` that is not in the ancestor set; every other block passes (what is then unreachable goes in the rebuild).
+pub fn prune_keep(parent: &B32, root: &B32, key: &B32, ancestors: &HashSet<B32>) -> bool {
+    parent != root || ancestors.contains(key)
 }
 
 fn cp_key(c: &Checkpoint) -> (u64, B32) {
@@ -413,23 +438,18 @@ impl Store {
         Outcome::Applied
     }
 
-    /// Ancestor of `b` at `slot` as the gate computes it: [`Store::ancestor_at`], except that a walk that reaches the root
-    /// of the tree (its parent is not in the tree) ends there, so that a base block above `slot` is its own ancestor [INF].
-    fn gate_ancestor(&self, b: &B32, slot: u64) -> Option<B32> {
-        let mut cur = *b;
-        loop {
-            let i = self.blocks.get(&cur)?;
-            if i.slot <= slot || !self.blocks.contains_key(&i.parent) {
-                return Some(cur);
-            }
-            cur = i.parent;
-        }
-    }
-
     /// The block gate of the event-1 arm (0x102c24edf..0x102c26ace, FINALITY 15.10.2 [BIN]): `Store::add` itself never
     /// refuses. The key is the parent link of the block (`NewBlock+0x30`, name [INF]). Order of the checks: zero key
     /// (Error), 1 unknown key, 2 slot not above the key's slot, 3 slot above the store clock's slot, 4 ancestor at the
     /// first slot of the finalized epoch is not the finalized root, 5 the start-record floor.
+    ///
+    /// **Invariant (15.10.8 pin 6 [BIN/INF]).** The walks of codes 4 and 5 are [`Store::ancestor_at`]; the binary's walk
+    /// (`ancestors_at` 0x1030e4050 and the gate's inline loop) ends in `unwrap_failed` when a parent link is missing, so
+    /// a walk that would pass the root of the tree is a panic path, not a result. It cannot happen because (a) code 1
+    /// refuses a key that is not in the tree before any walk, (b) every tree member's parent is in the tree except the
+    /// root's, and after a prune the root is the finalized block, whose slot is at or below the first slot of its epoch,
+    /// so the walk to that slot stops at or before the root. Where a walk would still pass the root (a base block above
+    /// the first slot of its own finalized epoch) the port returns [`Reject::WalkPastRoot`] and changes nothing.
     pub fn gate_block(&self, b: &NewBlock) -> Result<(), Reject> {
         if b.parent == [0; 32] {
             return Err(Reject::ZeroBlockRoot);
@@ -442,13 +462,22 @@ impl Store {
         if b.slot > self.cur_slot() {
             return refuse(Refusal::FutureSlot);
         }
-        if self.gate_ancestor(&b.parent, self.finalized.epoch * self.p.slots_per_epoch) != Some(self.finalized.root) {
-            return refuse(Refusal::NotOnFinalized);
+        match self.ancestor_at(&b.parent, self.finalized.epoch * self.p.slots_per_epoch) {
+            None => return Err(Reject::WalkPastRoot),
+            Some(a) if a != self.finalized.root => return refuse(Refusal::NotOnFinalized),
+            Some(_) => {}
         }
         if let Some(r) = &self.start {
             let fin_slot = self.blocks.get(&self.finalized.root).map_or(0, |i| i.slot);
             if fin_slot < r.floor_slot {
-                let ok = if b.slot < r.floor_slot { r.pre_floor.contains(&b.parent) } else { self.gate_ancestor(&b.parent, r.floor_slot) == Some(r.release_root) };
+                let ok = if b.slot < r.floor_slot {
+                    r.pre_floor.contains(&b.parent)
+                } else {
+                    match self.ancestor_at(&b.parent, r.floor_slot) {
+                        None => return Err(Reject::WalkPastRoot),
+                        Some(a) => a == r.release_root,
+                    }
+                };
                 if !ok {
                     return refuse(Refusal::StartRecord);
                 }
@@ -629,20 +658,42 @@ impl Store {
         (out, c)
     }
 
-    /// `prune_with(finalized_root)` (0x102c27730, FINALITY 15.10.4 and 15.10.5), run whenever the finalized checkpoint
-    /// moves: the tree keeps the finalized root and its descendants [INF keep rule], `Store+0x238/+0x260` are re-derived
-    /// from the kept blocks, the weight map is revalidated, and the marks are rebuilt: every tag-1 or tag-3 mark becomes
-    /// the absorbing tag-1 mark (payload kept), a tag-0 mark survives only while its block root is kept (and is then
-    /// re-added unchanged), the rest is dropped. Votes stay in the latest-message map. Tag 2 does not exist.
+    /// `prune_with(finalized_root)` (0x102c27730, FINALITY 15.10.4, 15.10.5 and 15.10.8 pin 3), run whenever the finalized
+    /// checkpoint moves. Keep rule [BIN, predicate closure 0x102c37160]: [`prune_keep`] on every block of the tree, with the
+    /// tree's current root and the ancestor path of the finalized root; what the predicate leaves unreachable from the
+    /// finalized root is then removed [INF, ExtractIf/Topo rebuild], so the tree ends as the finalized root's subtree.
+    /// `Store+0x238/+0x260` are re-derived from the kept blocks and the marks are rebuilt: every tag-1 or tag-3 mark becomes
+    /// the absorbing tag-1 mark (payload kept), a tag-0 mark survives only while its block root is kept, the rest is
+    /// dropped. Votes stay in the latest-message map. Tag 2 does not exist. **The weight map is never touched** (pin 3: no
+    /// store to `Store+0x00` or `+0x40`): only event 6 replaces it, and the clock and block arms invalidate it (14.8).
     pub fn prune_with(&mut self, finalized_root: B32) {
         if !self.blocks.contains_key(&finalized_root) {
             return;
         }
+        // The retained root = the root of the tree (the one block whose parent is not in it); the ancestor set = the path
+        // from the finalized root up to it. [INF: the argument of `ancestors_at` and the identity of "root" in the closure
+        // were read as these; any other reading would drop the finalized root's own children, which 15.10.4 keeps.] A prune
+        // to the root itself changes nothing in the tree (the binary only calls it when the finalized root changed).
+        let tree_root = self.blocks.iter().filter(|(_, i)| !self.blocks.contains_key(&i.parent)).map(|(r, i)| (i.slot, *r)).min().map(|x| x.1);
+        let mut ancestors: HashSet<B32> = HashSet::new();
+        let mut cur = finalized_root;
+        while let Some(i) = self.blocks.get(&cur) {
+            if !ancestors.insert(cur) {
+                break;
+            }
+            cur = i.parent;
+        }
         let mut keep: HashSet<B32> = HashSet::new();
-        let mut stack = vec![finalized_root];
-        while let Some(r) = stack.pop() {
-            if keep.insert(r) {
-                stack.extend(self.children.get(&r).into_iter().flatten().copied());
+        if tree_root == Some(finalized_root) {
+            keep.extend(self.blocks.keys().copied());
+        } else {
+            let root = tree_root.unwrap_or([0; 32]);
+            let kept_by_predicate: HashSet<B32> = self.blocks.iter().filter(|(r, i)| prune_keep(&i.parent, &root, r, &ancestors)).map(|(r, _)| *r).collect();
+            let mut stack = vec![finalized_root];
+            while let Some(r) = stack.pop() {
+                if kept_by_predicate.contains(&r) && keep.insert(r) {
+                    stack.extend(self.children.get(&r).into_iter().flatten().copied());
+                }
             }
         }
         self.blocks.retain(|r, _| keep.contains(r));
@@ -676,7 +727,6 @@ impl Store {
                 self.marks.insert(k, out);
             }
         }
-        self.invalidate_weights();
     }
 
     /// `own_weights` (13.1.3): head root -> summed weight; skips marked keys, keys without a weight entry and votes
@@ -817,27 +867,20 @@ impl Choice {
             other => self.store.apply(other),
         }
     }
-    /// The re-offer of `Core::steps` (FINALITY 15.10.3): when the store's slot differs from `Choice+0x3e0` the field is
-    /// updated, the held vector is taken and split stably; the ready votes are offered again, in vector order, the others
-    /// are put back in their old order. The `partition` predicate was not decoded [INF]: a vote is ready when it can no
-    /// longer park for the reason it parked (`dl` 1: its slot is now in the past; `dl` 0: its head and target blocks are
-    /// now in the tree). A ready vote that parks again is appended behind the ones that stayed.
+    /// The re-offer of `Core::steps` (FINALITY 15.10.3, 15.10.8 pin 2 [BIN]): when the store's slot differs from
+    /// `Choice+0x3e0` the field is updated and the whole held vector is taken. The `Iterator::partition` (0x102b600f0) has
+    /// **no predicate**: every held vote goes to the first list and the second list (written back as the held vector) is
+    /// always empty. Each vote is offered again through [`Choice::offer`], one by one in arrival order, and `offer` parks
+    /// again whatever still returns al 3 (so `Store::vote` does the filtering, and the cap of 1,024 and the overflow
+    /// counter apply anew). A vote that now classifies as dropped (e.g. its target epoch is no longer current) leaves.
     pub fn reoffer(&mut self) -> Vec<(Outcome, VoteClass)> {
         let now = self.store.cur_slot();
         if now == self.slot {
             return Vec::new();
         }
         self.slot = now;
-        let (ready, rest): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(|h| {
-            if h.detail == 1 {
-                h.vote.slot < now
-            } else {
-                let troot = if h.vote.tgt_root == [0; 32] { self.store.justified.root } else { h.vote.tgt_root };
-                self.store.has_block(&h.vote.head) && self.store.has_block(&troot)
-            }
-        });
-        self.held = rest;
-        ready.iter().map(|h| self.offer(&h.keys, &h.vote, false)).collect()
+        let held = std::mem::take(&mut self.held);
+        held.iter().map(|h| self.offer(&h.keys, &h.vote, false)).collect()
     }
 }
 
@@ -926,6 +969,17 @@ impl Core {
             self.refusals.push_back(r);
         }
     }
+    /// `Core::follow` (0x102af4b20, FINALITY 15.10.8 pin 7 [BIN]): the **only** code that fills the event-6 queue
+    /// (`Core+0xea0`), from the checkpoints of the Finalization results, FIFO and de-duplicated. A tick (event 0), even one
+    /// that moves the justified checkpoint at an epoch boundary, never enqueues anything; `Core::steps` otherwise only
+    /// drains the queue (step 6).
+    fn follow(&mut self, checkpoints: Vec<Checkpoint>) {
+        for c in checkpoints {
+            if !self.queue.contains(&c) {
+                self.queue.push_back(c);
+            }
+        }
+    }
     /// One `Core::steps` pass. `build` makes the event-6 weight map of a queued checkpoint (14.7).
     pub fn steps(&mut self, inp: StepIn, build: &dyn Fn(&Checkpoint) -> WeightMap) -> StepOut {
         let mut out = StepOut::default();
@@ -940,12 +994,8 @@ impl Core {
             self.choice.step(Event::Window { keys, x });
         }
         out.phases.push(Phase::Window);
-        // (4) follow: FIFO, de-duplicated
-        for c in inp.follow {
-            if !self.queue.contains(&c) {
-                self.queue.push_back(c);
-            }
-        }
+        // (4) follow: the only producer of the event-6 queue
+        self.follow(inp.follow);
         out.phases.push(Phase::Follow);
         // (5) block round: events 1, then events 2
         for b in inp.blocks {
@@ -1454,7 +1504,7 @@ mod tests {
         st.apply(Event::Tick { now_ms: Params::default().slot_start_ms(slot) });
     }
     fn start_rec(release: u8, floor: u64, pre: &[u8]) -> StartRecord {
-        StartRecord { release_root: id(release), floor_slot: floor, pre_floor: pre.iter().map(|b| id(*b)).collect() }
+        StartRecord { release_root: id(release), word4: 0, floor_slot: floor, pre_floor: pre.iter().map(|b| id(*b)).collect() }
     }
 
     /// 15.10.1: the start record is accepted once, only while the tree holds at most one block; else an Error effect and
@@ -1545,6 +1595,9 @@ mod tests {
         let p = Params::default();
         let new = |anchor_slot: u64, floor: u64| {
             let mut st = Store::new(p, id(1), anchor_slot).unwrap();
+            // a base block above slot 0 is the finalized block of its own epoch (pin 6: the gate's walk must not pass the root)
+            st.finalized = cp(anchor_slot / p.slots_per_epoch, 1);
+            st.justified = st.finalized;
             assert_eq!(st.apply(Event::Start(Box::new(start_rec(2, floor, &[1])))), Outcome::Applied);
             tick(&mut st, 40);
             st
@@ -1561,20 +1614,20 @@ mod tests {
         assert_eq!(add(&mut st, 10, 2, 10), Outcome::Applied); // slot == floor: the key itself (block 2) is compared
         assert_eq!(add(&mut st, 11, 5, 10), five); // slot == floor, the key (block 5) is not the release root
         assert_eq!(st.take_refusal().unwrap().code, Refusal::StartRecord);
-        // a finalized block at or above the floor (the base block at slot 20): no code 5
-        let mut st = new(20, 10);
+        // a finalized block at or above the floor (the base block at slot 16): no code 5
+        let mut st = new(16, 10);
         st.start.as_mut().unwrap().pre_floor.clear();
-        assert_eq!(add(&mut st, 6, 1, 21), Outcome::Applied);
+        assert_eq!(add(&mut st, 6, 1, 17), Outcome::Applied);
         // floor 0 is never above the finalized slot
         let mut st = new(0, 0);
         st.start.as_mut().unwrap().pre_floor.clear();
         assert_eq!(add(&mut st, 6, 1, 9), Outcome::Applied);
         // floor above the finalized slot: on again, key 1 in the map passes, without it code 5
-        let mut st = new(20, 30);
-        assert_eq!(add(&mut st, 6, 1, 21), Outcome::Applied);
-        let mut st = new(20, 30);
+        let mut st = new(16, 30);
+        assert_eq!(add(&mut st, 6, 1, 17), Outcome::Applied);
+        let mut st = new(16, 30);
         st.start.as_mut().unwrap().pre_floor.clear();
-        assert_eq!(add(&mut st, 6, 1, 21), five);
+        assert_eq!(add(&mut st, 6, 1, 17), five);
     }
 
     /// 15.10.3: only gossip votes with result al 3 are parked, in arrival order, at most 1,024; the 1,025th and later are
@@ -1608,8 +1661,9 @@ mod tests {
         assert_eq!(ch.dropped(), 2 + 1100 - 1024);
     }
 
-    /// 15.10.3: when the slot changes the held votes are taken, split stably, the ready ones offered again in vector order
-    /// and the rest put back in their old order.
+    /// 15.10.3 / 15.10.8 pin 2: when the slot changes EVERY held vote is offered again, one by one in arrival order (the
+    /// partition has no predicate); `offer` re-parks those that still return al 3, in the same order, and only the slot
+    /// change triggers it.
     #[test]
     fn held_votes_are_reoffered_when_the_slot_changes() {
         let mut st = store_at(20, &[(10, 5), (11, 5), (12, 5)]);
@@ -1623,19 +1677,45 @@ mod tests {
         // no slot change: nothing happens
         assert!(ch.reoffer().is_empty());
         assert_eq!(ch.held().len(), 3);
-        // slot 21: the slot-20 vote can be applied; the two unknown-block votes stay, in their old order
+        // slot 21: all three are offered, in arrival order; the slot-20 vote applies, the other two park again in order
         tick(&mut ch.store, 21);
         let re = ch.reoffer();
-        assert_eq!(re.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied]);
+        assert_eq!(re.iter().map(|x| (x.0, x.1.al)).collect::<Vec<_>>(), vec![(Outcome::Wait, 3), (Outcome::Applied, 0), (Outcome::Wait, 3)]);
         assert_eq!(ch.held().iter().map(|h| h.vote.head).collect::<Vec<_>>(), vec![id(9), id(8)]);
         assert_eq!(ch.store.latest_vote(&id(11)), Some((20, id(2))));
-        // block 9 arrives: at the next slot change that vote is ready and applies; block 8 never came
+        // block 9 arrives: at the next slot change the vote applies and block 8's vote parks again
         assert_eq!(ch.step(Event::Block(Box::new(blk(9, 2, 4)))), Outcome::Applied);
         assert_eq!(ch.reoffer().len(), 0); // same slot: nothing yet
         tick(&mut ch.store, 22);
         let re = ch.reoffer();
-        assert_eq!(re.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied]);
+        assert_eq!(re.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied, Outcome::Wait]);
         assert_eq!(ch.held().iter().map(|h| h.vote.head).collect::<Vec<_>>(), vec![id(8)]);
+    }
+
+    /// 15.10.8 pin 2: nothing filters a held vote but `Store::vote`: a vote that now classifies as dropped leaves, the
+    /// cap of 1,024 applies to the re-parked list anew, and a vote of a slot that is still not past stays parked.
+    #[test]
+    fn reoffer_has_no_predicate_store_vote_decides() {
+        let mut st = store_at(20, &[(10, 5)]);
+        st.apply(Event::Block(Box::new(blk(2, 1, 3))));
+        let mut ch = Choice::new(st);
+        let unknown = VoteMsg { slot: 19, head: id(9), tgt_epoch: 2, tgt_root: id(9) };
+        ch.offer(&[id(10)], &unknown, false);
+        assert_eq!(ch.held().len(), 1);
+        // two epochs later its target epoch is neither current nor previous: result (2, 0), the vote is gone
+        tick(&mut ch.store, 33);
+        assert_eq!(ch.reoffer().iter().map(|x| x.1).collect::<Vec<_>>(), vec![VoteClass { al: 2, dl: 0 }]);
+        assert!(ch.held().is_empty());
+        // a full buffer is re-offered whole and re-parks whole, in order; nothing is dropped by the re-offer itself
+        let mut ch = Choice::new(store_at(20, &[(10, 5)]));
+        for i in 0..HOLD_LIMIT as u64 {
+            ch.offer(&[id(10)], &VoteMsg { slot: 19 - (i % 2), head: id(9), tgt_epoch: 2, tgt_root: id(9) }, false);
+        }
+        let before: Vec<_> = ch.held().iter().map(|h| h.vote.slot).collect();
+        tick(&mut ch.store, 21);
+        assert_eq!(ch.reoffer().len(), HOLD_LIMIT);
+        assert_eq!(ch.held().iter().map(|h| h.vote.slot).collect::<Vec<_>>(), before);
+        assert_eq!(ch.dropped(), 0);
     }
 
     /// 15.10.4 / 15.10.5: `prune_with` runs when the finalized checkpoint moves: it keeps the finalized root's subtree,
@@ -1761,9 +1841,9 @@ mod tests {
         let out = core.steps(StepIn { now_ms: at(20), votes: vec![vote(19, 9)], ..Default::default() }, &build);
         assert_eq!(out.votes, vec![Outcome::Wait]);
         assert_eq!(core.choice.held().len(), 1);
-        // call at slot 21 brings block 9: the re-offer ran before the block round, so the vote is still held
+        // call at slot 21 brings block 9: the re-offer ran before the block round, so the vote is parked again
         let out = core.steps(StepIn { now_ms: at(21), blocks: vec![blk(9, 2, 4)], ..Default::default() }, &build);
-        assert!(out.reoffered.is_empty());
+        assert_eq!(out.reoffered.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Wait]); // offered again (no predicate), parked again
         assert_eq!(core.choice.held().len(), 1);
         // call at slot 22: now it is ready
         let out = core.steps(StepIn { now_ms: at(22), ..Default::default() }, &build);
@@ -1791,5 +1871,133 @@ mod tests {
         let out = core.steps(StepIn { now_ms: at(5), blocks: vec![blk(2, 1, 4)], ..Default::default() }, &build);
         assert_eq!(out.blocks, vec![Outcome::Applied]);
         assert_eq!(core.refused_total(), 20);
+    }
+
+    // ---- FINALITY 15.10.8 (pass 7, spec PR 80) -------------------------------------------------------------------------
+
+    /// Pin 3: the keep predicate, on the four prune_keep vectors of the spec (`prune_keep.json`, constructed inputs; R root,
+    /// B and C children of R, D child of B, E child of C).
+    #[test]
+    fn prune_keep_predicate_spec_vectors() {
+        let (r, b, c, d, e) = (id(0xaa), id(0xbb), id(0xcc), id(0xdd), id(0xee));
+        let tree = [(b, r), (c, r), (d, b), (e, c)];
+        let keep = |root: B32, anc: &[B32]| -> Vec<B32> {
+            let anc: HashSet<B32> = anc.iter().copied().collect();
+            let mut v: Vec<B32> = tree.iter().filter(|(k, par)| prune_keep(par, &root, k, &anc)).map(|(k, _)| *k).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(keep(r, &[b]), vec![b, d, e]); // child on the ancestor path kept, sibling child dropped, grandchildren kept
+        assert_eq!(keep(r, &[]), vec![d, e]); // both children of the root dropped, grandchildren kept
+        assert_eq!(keep(r, &[b, c]), vec![b, c, d, e]);
+        assert_eq!(keep(id(0), &[]), vec![b, c, d, e]); // the root is nobody's parent: everything kept
+    }
+
+    /// Pin 3: `prune_with` drops the old root and the other branch of the root's children, keeps the finalized root's whole
+    /// subtree (forks included), and never touches the weight map (here a map for an epoch other than the justified one
+    /// survives the call; only the clock and block arms invalidate it, 14.8).
+    #[test]
+    fn prune_with_keeps_the_subtree_and_never_touches_the_weight_map() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 20);
+        st.apply(Event::Weights(wm(0, &[(10, 5)])));
+        // 1 -> 2 -> 4 -> 5, 4 -> 6 (a fork inside the kept subtree), 1 -> 3 -> 7 (the other branch of the root's children)
+        for (r, par, sl) in [(2, 1, 8), (3, 1, 9), (4, 2, 10), (5, 4, 11), (6, 4, 12), (7, 3, 13)] {
+            assert_eq!(st.apply(Event::Block(Box::new(blk(r, par, sl)))), Outcome::Applied);
+        }
+        assert!(st.weights_installed());
+        st.justified = cp(1, 4); // map epoch 0 != justified epoch 1: a stale map that only a clock/block arm may drop
+        st.prune_with(id(4));
+        for r in [4, 5, 6] {
+            assert!(st.has_block(&id(r)));
+        }
+        for r in [1, 2, 3, 7] {
+            assert!(!st.has_block(&id(r)));
+        }
+        assert!(st.weights_installed(), "prune_with must not drop the weight map");
+        // pruning to the tree's own root changes nothing
+        st.prune_with(id(4));
+        assert_eq!(st.block_count(), 3);
+        assert!(st.weights_installed());
+        // the next clock arm does drop the stale map
+        tick(&mut st, 21);
+        assert!(!st.weights_installed());
+    }
+
+    /// Pin 4: the start record is the full 9 words (word 4 carried, never read) and `Release::checkpoint_at` returns its
+    /// argument when the tree is empty (the non-empty remap is a GAP and is modelled as the identity too).
+    #[test]
+    fn start_record_word4_is_never_read_and_checkpoint_at_is_identity_on_an_empty_tree() {
+        let p = Params::default();
+        // every gate result is the same for any word 4
+        for w in [0u64, 7, u64::MAX] {
+            let mut st = Store::new(p, id(1), 0).unwrap();
+            let mut rec = start_rec(2, 10, &[1]);
+            rec.word4 = w;
+            assert_eq!(st.apply(Event::Start(Box::new(rec))), Outcome::Applied);
+            tick(&mut st, 40);
+            assert_eq!(st.apply(Event::Block(Box::new(blk(2, 1, 8)))), Outcome::Applied);
+            assert_eq!(st.apply(Event::Block(Box::new(blk(6, 2, 9)))), Outcome::Rejected(Reject::Refused(Refusal::StartRecord)));
+        }
+        let empty = StartRecord { release_root: id(2), word4: 0, floor_slot: 10, pre_floor: BTreeSet::new() };
+        assert_eq!(empty.checkpoint_at(id(9)), id(9));
+        assert_eq!(start_rec(2, 10, &[1]).checkpoint_at(id(1)), id(1));
+    }
+
+    /// Pin 6: code 1 catches an unknown key before any ancestor walk, so a walk past the root is never reached through
+    /// it; after a prune the tree root is the finalized block and every accepted parent reaches it; a base block above the
+    /// first slot of its own finalized epoch (the binary's `unwrap_failed` path) is reported as `WalkPastRoot`, changes
+    /// nothing and is not a refusal.
+    #[test]
+    fn gate_walk_never_passes_the_root_after_a_prune() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 20);
+        for (r, par, sl) in [(2, 1, 8), (3, 2, 9), (4, 2, 10)] {
+            st.apply(Event::Block(Box::new(blk(r, par, sl))));
+        }
+        st.update(cp(0, 1), cp(1, 2)); // finalize block 2 (slot 8 = first slot of epoch 1): the tree root is now block 2
+        assert!(!st.has_block(&id(1)) && st.has_block(&id(2)));
+        let first = st.finalized().epoch * p.slots_per_epoch;
+        for r in [2, 3, 4] {
+            assert_eq!(st.ancestor_at(&id(r), first), Some(id(2)), "block {r} reaches the root");
+        }
+        // an unknown key (also the pruned old root) is code 1, never a walk
+        for k in [1u8, 77] {
+            assert_eq!(st.apply(Event::Block(Box::new(blk(9, k, 12)))), Outcome::Rejected(Reject::Refused(Refusal::UnknownParent)));
+            assert_eq!(st.take_refusal().unwrap().code, Refusal::UnknownParent);
+        }
+        assert_eq!(st.apply(Event::Block(Box::new(blk(9, 4, 12)))), Outcome::Applied);
+        // a base block at slot 20 whose finalized epoch is 0 (first slot 0 < 20): the walk would pass the root
+        let mut st = Store::new(p, id(1), 20).unwrap();
+        tick(&mut st, 30);
+        let n = st.block_count();
+        assert_eq!(st.apply(Event::Block(Box::new(blk(2, 1, 21)))), Outcome::Rejected(Reject::WalkPastRoot));
+        assert_eq!(st.block_count(), n);
+        assert!(st.take_refusal().is_none());
+    }
+
+    /// Pin 7: only `Core::follow` (the Finalization checkpoints of the call) fills the event-6 queue; a tick, even one
+    /// that moves the justified checkpoint at an epoch boundary, enqueues nothing and no map is built for it.
+    #[test]
+    fn ticks_never_fill_the_event_6_queue() {
+        let mut core = core_at(0);
+        let mut b = blk(2, 1, 8);
+        b.unrealized_justified = cp(1, 2); // remembered at add (current-epoch block), applied by the epoch tick
+        let out = core.steps(StepIn { now_ms: at(8), blocks: vec![b], ..Default::default() }, &build);
+        assert_eq!(out.blocks, vec![Outcome::Applied]);
+        assert_eq!(core.store().justified(), cp(0, 1));
+        // tick into epoch 2: the justified checkpoint moves to epoch 1 by the tick alone
+        let out = core.steps(StepIn { now_ms: at(16), ..Default::default() }, &build);
+        assert_eq!(core.store().justified(), cp(1, 2));
+        assert!(out.weights.is_empty());
+        assert_eq!(core.queue_len(), 0);
+        assert!(!core.store().weights_installed()); // the head stays the justified checkpoint until a Finalization result arrives
+        assert_eq!(core.store().head(), id(2));
+        // only follow fills it, and the same call drains it
+        let out = core.steps(StepIn { now_ms: at(16), follow: vec![cp(1, 2)], ..Default::default() }, &build);
+        assert_eq!(out.weights, vec![Outcome::Applied]);
+        assert!(core.store().weights_installed());
     }
 }
