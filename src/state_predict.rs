@@ -571,7 +571,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
 /// the 0d05/0d06 tally while the day is not passed, and the daily apply (0001, 0d03, 0d08, 0d09 and the day-2 deletes).
-/// Not modelled: the clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) and 0d0c.
+/// The clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) is `predict_sys::tdh_clean` (V20.3).
 fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
     let empty = (2u16, vec![]);
     let items = b.sections.iter().find(|s| s.0 == 2).unwrap_or(&empty);
