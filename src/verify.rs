@@ -14,6 +14,9 @@ pub struct Options {
     pub bls: bool,
     /// Roster (key ids) of each UTC day, for TdhAttest items of days other than the live roster's day.
     pub day_rosters: Option<BTreeMap<u64, Vec<[u8; 32]>>>,
+    /// Stored cycle records (`{"header": {...}, "cycle_root": "0x.."}`) of days that are not in the bundled list (the days of the Mac chain export);
+    /// checked like the bundled ones.
+    pub extra_cycles: Vec<Value>,
 }
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -174,7 +177,7 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
             for it in items {
                 let Some(hd) = crate::tdh_commit::daily_apply_header(it) else { continue };
                 let day = hd["cycle_day"].as_u64().unwrap_or(0);
-                let stored = crate::tdh_commit::BUNDLED_CYCLES.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["header"]["cycle_day"].as_u64() == Some(day));
+                let stored = crate::tdh_commit::BUNDLED_CYCLES.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).chain(opt.extra_cycles.iter().cloned()).find(|v| v["header"]["cycle_day"].as_u64() == Some(day));
                 let Some(st) = stored else { continue };
                 let mut same = true;
                 for f in ["tdh_rule_id", "cutoff_number", "cutoff_hash", "cutoff_timestamp", "wallet_root", "wallet_count", "identity_count", "total_tdh", "token_root", "token_count"] {
@@ -243,8 +246,8 @@ pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<Strin
     }
 
     // TDH cycle roots of the five real cycle records.
-    for l in crate::tdh_commit::BUNDLED_CYCLES.lines().filter(|l| !l.trim().is_empty()) {
-        let v: Value = serde_json::from_str(l)?;
+    let bundled: Vec<Value> = crate::tdh_commit::BUNDLED_CYCLES.lines().filter(|l| !l.trim().is_empty()).map(serde_json::from_str).collect::<Result<_, _>>()?;
+    for v in bundled.iter().chain(opt.extra_cycles.iter()) {
         let day = v["header"]["cycle_day"].as_u64().unwrap_or(0);
         let got = crate::tdh_commit::cycle_root(&v["header"]).map(|x| hex0x(&x));
         r.add("tdh.cycle_root", format!("day {day}"), got.as_deref() == v["cycle_root"].as_str(), format!("got {got:?}"));

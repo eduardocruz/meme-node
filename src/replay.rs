@@ -1366,7 +1366,63 @@ fn stored_rosters(state_dir: &Path) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
             }
         }
     }
+    overlay_export_rosters(state_dir, &mut st)?;
     Ok(st)
+}
+
+/// The `0c17` records of the Mac chain export, laid over the archive's: the family snapshots `state-snap-<height>-families.txt` (`key value` hex lines,
+/// the lines of other families are skipped) in ascending height, then the `0c17` ops of the later commits in `state-log-commits-<first>-<last>.jsonl.gz`
+/// (only commits above the newest family snapshot). The newest snapshot, 41570, holds the record of day 20786, the roster of the day the export ends in.
+fn overlay_export_rosters(dir: &Path, st: &mut BTreeMap<Vec<u8>, Vec<u8>>) -> Result<()> {
+    let height = |n: &str, pre: &str, suf: &str| n.strip_prefix(pre).and_then(|r| r.strip_suffix(suf)).and_then(|r| r.split('-').next()?.parse::<u64>().ok());
+    let (mut snaps, mut logs) = (vec![], vec![]);
+    for e in std::fs::read_dir(dir)?.filter_map(|e| e.ok()) {
+        let n = e.file_name().to_string_lossy().to_string();
+        if let Some(h) = height(&n, "state-snap-", "-families.txt") {
+            snaps.push((h, e.path()));
+        } else if let Some(h) = height(&n, "state-log-commits-", ".jsonl.gz") {
+            logs.push((h, e.path()));
+        }
+    }
+    snaps.sort();
+    logs.sort();
+    let mut top = 0u64;
+    for (h, p) in &snaps {
+        for l in std::fs::read_to_string(p)?.lines() {
+            let mut it = l.split_whitespace();
+            let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+            if k.starts_with("0c17") {
+                st.insert(unhex(k)?, unhex(v)?);
+            }
+        }
+        top = top.max(*h);
+    }
+    for (_, p) in &logs {
+        let mut r = BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(p)?));
+        let mut l = String::new();
+        r.read_line(&mut l)?; // the note line
+        loop {
+            l.clear();
+            if r.read_line(&mut l)? == 0 {
+                break;
+            }
+            let c: serde_json::Value = serde_json::from_str(l.trim())?;
+            if c["seq"].as_u64().unwrap_or(0) <= top {
+                continue;
+            }
+            for op in c["ops"].as_array().into_iter().flatten() {
+                let k = unhex(op[0].as_str().unwrap_or(""))?;
+                if k.starts_with(&[0x0c, 0x17]) {
+                    if op[1] == "put" {
+                        st.insert(k, unhex(op[2].as_str().unwrap_or(""))?);
+                    } else {
+                        st.remove(&k);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The roster of one UTC day derived by rule (no BLS fit, no stored roster): `roster_replay.py` over the canonical chain.
@@ -1374,6 +1430,8 @@ pub struct DerivedRoster {
     pub day: u32,
     /// Key ids, sorted ascending.
     pub keys: Vec<B32>,
+    /// The keys of `keys` whose `active` flag is set, sorted ascending.
+    pub active_keys: Vec<B32>,
     pub root: B32,
     /// (N, W, X, F) of the replayed roster.
     pub counts: (u32, u64, u64, u64),
@@ -1402,7 +1460,9 @@ pub fn derive_rosters(inp: &RosterInputs) -> Result<Vec<DerivedRoster>> {
         let record_match = st.get(&k17).map(|v| v[4..36] == root);
         let mut keys: Vec<B32> = ros.iter().map(|e| e.kid).collect();
         keys.sort();
-        out.push(DerivedRoster { day: d, keys, root, counts, x_match, record_match, fixed_at: run.fixed_blocks.get(&d).copied() });
+        let mut active_keys: Vec<B32> = ros.iter().filter(|e| e.active).map(|e| e.kid).collect();
+        active_keys.sort();
+        out.push(DerivedRoster { day: d, keys, active_keys, root, counts, x_match, record_match, fixed_at: run.fixed_blocks.get(&d).copied() });
     }
     Ok(out)
 }
