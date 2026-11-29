@@ -43,7 +43,19 @@ pub struct Options {
     pub to: Option<String>,
 }
 
+/// The watcher's home: `$MEME_WATCHER_HOME`, else systemd's `$STATE_DIRECTORY` (the units make it the only writable
+/// state path), else `~/.meme-watcher`.
 pub fn default_home() -> Result<PathBuf> {
+    if let Ok(h) = std::env::var("MEME_WATCHER_HOME") {
+        if !h.is_empty() {
+            return Ok(PathBuf::from(h));
+        }
+    }
+    if let Ok(h) = std::env::var("STATE_DIRECTORY") {
+        if let Some(first) = h.split(':').next().filter(|f| !f.is_empty()) {
+            return Ok(PathBuf::from(first));
+        }
+    }
     Ok(PathBuf::from(std::env::var("HOME").map_err(|_| anyhow!("no HOME: pass --data-dir"))?).join(".meme-watcher"))
 }
 
@@ -64,7 +76,7 @@ impl Options {
             data_dir,
             exe,
             keys: sign::embedded_keys()?,
-            target: version::TARGET.into(),
+            target: version::platform(),
             current: version::VERSION.into(),
             force: false,
             prerelease: false,
@@ -200,19 +212,36 @@ fn sync_dir(p: &Path) {
     }
 }
 
-/// Unpack the one `meme-watcher` entry of the tar.gz to `dest` (mode 0755, fsync).
-fn unpack_binary(artifact: &Path, dest: &Path) -> Result<()> {
+/// Files the updater manages: the core binary, and (inside a macOS app bundle) the tray binary beside it.
+const TRAY_NAME: &str = "meme-watcher-tray";
+
+fn members(o: &Options) -> Vec<(&'static str, PathBuf)> {
+    let mut v = vec![(BIN_NAME, o.exe.clone())];
+    let tray = o.exe.with_file_name(TRAY_NAME);
+    if tray.is_file() {
+        v.push((TRAY_NAME, tray));
+    }
+    v
+}
+
+/// Unpack the wanted members from the tar.gz next to their destinations as `<dest>.new` (mode 0755, fsync).
+/// Archive layouts: Linux `meme-watcher-<v>-linux-<arch>/meme-watcher` (plus installer files, ignored), macOS
+/// `Meme Watcher.app/Contents/MacOS/{meme-watcher,meme-watcher-tray}`. Returns the names unpacked.
+fn unpack_members(artifact: &Path, wanted: &[(&'static str, PathBuf)]) -> Result<Vec<&'static str>> {
     let f = std::fs::File::open(artifact)?;
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    let mut done: Vec<&'static str> = vec![];
     for e in ar.entries()? {
         let mut e = e?;
         let path = e.path()?.to_path_buf();
-        let is_bin = path.components().count() == 1 && path.file_name().and_then(|n| n.to_str()) == Some(BIN_NAME);
-        if !is_bin {
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        let Some((name, dest)) = wanted.iter().find(|(n, _)| *n == fname) else { continue };
+        let comps: Vec<_> = path.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+        if comps.iter().any(|c| c == ".." || c == "deploy") || done.contains(name) || !e.header().entry_type().is_file() {
             continue;
         }
-        ensure!(e.header().entry_type().is_file(), "artifact entry {BIN_NAME} is not a regular file");
-        ensure!(e.size() > 0 && e.size() <= MAX_BINARY, "artifact binary has an unreasonable size {}", e.size());
+        ensure!(e.size() > 0 && e.size() <= MAX_BINARY, "artifact entry {fname} has an unreasonable size {}", e.size());
+        let new = sibling(dest, ".new");
         let mut out = {
             let mut o = std::fs::OpenOptions::new();
             o.write(true).create(true).truncate(true);
@@ -221,7 +250,7 @@ fn unpack_binary(artifact: &Path, dest: &Path) -> Result<()> {
                 use std::os::unix::fs::OpenOptionsExt;
                 o.mode(0o755);
             }
-            o.open(dest).with_context(|| format!("write {} (is the install directory writable?)", dest.display()))?
+            o.open(&new).with_context(|| format!("write {} (is the install directory writable?)", new.display()))?
         };
         let n = std::io::copy(&mut e, &mut out)?;
         ensure!(n == e.size(), "short read from artifact");
@@ -230,11 +259,12 @@ fn unpack_binary(artifact: &Path, dest: &Path) -> Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
         }
-        return Ok(());
+        done.push(name);
     }
-    bail!("artifact contains no {BIN_NAME} entry at its top level")
+    ensure!(done.contains(&BIN_NAME), "artifact contains no {BIN_NAME} binary");
+    Ok(done)
 }
 
 /// `meme-watcher update`: check, download, verify, swap. Returns None when already up to date.
@@ -264,47 +294,102 @@ fn apply_inner(o: &Options) -> Result<Option<Applied>> {
         bail!("sha256 mismatch: artifact is {got}, the signed manifest says {}: refusing", m.sha256);
     }
     // Verified. Only now does anything get written next to the running binary.
-    let new = sibling(&o.exe, ".new");
-    let prev = sibling(&o.exe, ".prev");
+    let wanted = members(o);
     let r = (|| -> Result<Applied> {
-        unpack_binary(&part, &new)?;
-        let old_sha = sha_file(&o.exe)?;
-        // Keep the running binary as .prev: hard link when possible, copy otherwise; then one atomic rename.
-        let _ = std::fs::remove_file(&prev);
-        if std::fs::hard_link(&o.exe, &prev).is_err() {
-            std::fs::copy(&o.exe, &prev).with_context(|| format!("write {}", prev.display()))?;
-            std::fs::File::open(&prev)?.sync_all()?;
+        let unpacked = unpack_members(&part, &wanted)?;
+        let mut swapped: Vec<PathBuf> = vec![];
+        let mut shas = serde_json::Map::new();
+        // Tray first, core last: the core is the one that matters if anything fails half way.
+        for (name, dest) in wanted.iter().rev() {
+            if !unpacked.contains(name) {
+                continue;
+            }
+            match swap_in(dest) {
+                Ok(old_sha) => {
+                    shas.insert((*name).to_string(), old_sha.into());
+                    swapped.push(dest.clone());
+                }
+                Err(e) => {
+                    for d in &swapped {
+                        let _ = restore_prev(d);
+                    }
+                    return Err(e);
+                }
+            }
         }
-        std::fs::rename(&new, &o.exe).with_context(|| format!("replace {}", o.exe.display()))?;
         sync_dir(&o.exe);
-        write_state(o, &o.current, &old_sha, &cand.version.to_string())?;
-        Ok(Applied { from: o.current.clone(), to: cand.version.to_string(), prev: prev.clone() })
+        resign_bundle(&o.exe);
+        write_state(o, &o.current, &Value::Object(shas), &cand.version.to_string())?;
+        Ok(Applied { from: o.current.clone(), to: cand.version.to_string(), prev: sibling(&o.exe, ".prev") })
     })();
     let _ = std::fs::remove_file(&part);
-    if r.is_err() {
-        let _ = std::fs::remove_file(&new);
+    for (_, d) in &wanted {
+        let _ = std::fs::remove_file(sibling(d, ".new"));
     }
     r.map(Some)
+}
+
+/// Keep `dest` as `dest.prev` (hard link, or copy), then atomically rename `dest.new` over it. Returns the old sha256.
+fn swap_in(dest: &Path) -> Result<String> {
+    let new = sibling(dest, ".new");
+    let prev = sibling(dest, ".prev");
+    let old_sha = sha_file(dest)?;
+    let _ = std::fs::remove_file(&prev);
+    if std::fs::hard_link(dest, &prev).is_err() {
+        std::fs::copy(dest, &prev).with_context(|| format!("write {}", prev.display()))?;
+        std::fs::File::open(&prev)?.sync_all()?;
+    }
+    std::fs::rename(&new, dest).with_context(|| format!("replace {}", dest.display()))?;
+    Ok(old_sha)
+}
+
+fn restore_prev(dest: &Path) -> Result<()> {
+    std::fs::rename(sibling(dest, ".prev"), dest)?;
+    Ok(())
+}
+
+/// Inside `Meme Watcher.app` the binaries are part of the bundle's ad-hoc code signature; refresh it (best effort,
+/// only when the executable sits in `*.app/Contents/MacOS` and `codesign` exists).
+fn resign_bundle(exe: &Path) {
+    let Some(app) = exe.parent().and_then(Path::parent).and_then(Path::parent) else { return };
+    if app.extension().and_then(|e| e.to_str()) == Some("app") && exe.parent().map(|p| p.ends_with("Contents/MacOS")).unwrap_or(false) {
+        let _ = std::process::Command::new("codesign").args(["--force", "--deep", "--sign", "-"]).arg(app).output();
+    }
 }
 
 /// `meme-watcher rollback`: swap the previous binary back (and keep the replaced one as `.prev`, so it toggles).
 pub fn rollback(o: &Options) -> Result<(String, String)> {
     let prev = sibling(&o.exe, ".prev");
-    let swap = sibling(&o.exe, ".swap");
     ensure!(prev.is_file(), "no previous binary ({}): nothing to roll back to", prev.display());
     let st = read_state(o).ok_or_else(|| anyhow!("no update state in {}: refusing to restore an unrecorded binary", o.dir().display()))?;
-    let want = st["prev_sha256"].as_str().ok_or_else(|| anyhow!("update state has no prev_sha256"))?;
-    let have = sha_file(&prev)?;
-    ensure!(have == want, "the previous binary changed on disk since the update (sha256 {have}, recorded {want}): refusing");
-    let cur_sha = sha_file(&o.exe)?;
+    let shas = st["prev_sha256"].as_object().ok_or_else(|| anyhow!("update state has no prev_sha256"))?;
+    // Verify every recorded previous file before touching anything.
+    let todo: Vec<(&'static str, PathBuf, String)> = members(o)
+        .into_iter()
+        .filter_map(|(n, d)| shas.get(n).and_then(Value::as_str).map(|s| (n, d, s.to_string())))
+        .filter(|(_, d, _)| sibling(d, ".prev").is_file())
+        .collect();
+    ensure!(todo.iter().any(|(n, _, _)| *n == BIN_NAME), "update state does not describe the previous {BIN_NAME}");
+    for (_, d, want) in &todo {
+        let have = sha_file(&sibling(d, ".prev"))?;
+        ensure!(&have == want, "the previous binary {} changed on disk since the update (sha256 {have}, recorded {want}): refusing", d.display());
+    }
     let prev_version = st["prev_version"].as_str().unwrap_or("?").to_string();
-    let _ = std::fs::remove_file(&swap);
-    std::fs::hard_link(&o.exe, &swap).or_else(|_| std::fs::copy(&o.exe, &swap).map(|_| ())).with_context(|| format!("write {}", swap.display()))?;
-    std::fs::rename(&prev, &o.exe).with_context(|| format!("replace {}", o.exe.display()))?;
-    std::fs::rename(&swap, &prev)?;
-    sync_dir(&o.exe);
     let now_version = st["version"].as_str().unwrap_or("?").to_string();
-    write_state(o, &prev_version, &cur_sha, &now_version)?;
+    let mut new_shas = serde_json::Map::new();
+    for (name, dest, _) in &todo {
+        let prev = sibling(dest, ".prev");
+        let swap = sibling(dest, ".swap");
+        let cur_sha = sha_file(dest)?;
+        let _ = std::fs::remove_file(&swap);
+        std::fs::hard_link(dest, &swap).or_else(|_| std::fs::copy(dest, &swap).map(|_| ())).with_context(|| format!("write {}", swap.display()))?;
+        std::fs::rename(&prev, dest).with_context(|| format!("replace {}", dest.display()))?;
+        std::fs::rename(&swap, &prev)?;
+        new_shas.insert((*name).to_string(), cur_sha.into());
+    }
+    sync_dir(&o.exe);
+    resign_bundle(&o.exe);
+    write_state(o, &prev_version, &Value::Object(new_shas), &now_version)?;
     write_status(o, "rolled-back", None, Some(&format!("rolled back {now_version} -> {prev_version}; restart to run it")));
     Ok((now_version, prev_version))
 }
@@ -316,8 +401,8 @@ fn read_state(o: &Options) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(state_path(o)).ok()?).ok()
 }
 /// `prev_*` describe the binary kept at `.prev`; `version` is the one now installed.
-fn write_state(o: &Options, prev_version: &str, prev_sha: &str, version: &str) -> Result<()> {
-    atomic_write(&state_path(o), &serde_json::to_vec_pretty(&json!({"version": version, "prev_version": prev_version, "prev_sha256": prev_sha, "updated": crate::civil::iso(now())}))?)
+fn write_state(o: &Options, prev_version: &str, prev_shas: &Value, version: &str) -> Result<()> {
+    atomic_write(&state_path(o), &serde_json::to_vec_pretty(&json!({"version": version, "prev_version": prev_version, "prev_sha256": prev_shas, "updated": crate::civil::iso(now())}))?)
 }
 
 fn now() -> u64 {
@@ -371,13 +456,19 @@ pub fn check_and_record(o: &Options) -> Result<Check> {
 
 /// Opt-in background check (`--auto-check-hours N`): only checks and logs, and installs only with `auto_update`.
 /// Never restarts anything: a newer binary on disk takes effect when the operator restarts the watcher.
-pub fn spawn_auto(o: Options, hours: u64, auto_update: bool) -> std::thread::JoinHandle<()> {
+pub fn spawn_auto(o: Options, hours: u64, auto_update: bool, exit_after_update: bool) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let log = |s: &str| eprintln!("[update] {s}");
         loop {
             if auto_update {
                 match apply(&o) {
-                    Ok(Some(a)) => log(&format!("installed {} (was {}); the running process keeps the old version until you restart it", a.to, a.from)),
+                    Ok(Some(a)) => {
+                        log(&format!("installed {} (was {}); the running process keeps the old version until you restart it", a.to, a.from));
+                        if exit_after_update {
+                            log("exiting so the supervisor starts the new version");
+                            std::process::exit(0);
+                        }
+                    }
                     Ok(None) => log(&format!("up to date ({})", o.current)),
                     Err(e) => log(&format!("update failed, nothing changed: {e:#}")),
                 }
