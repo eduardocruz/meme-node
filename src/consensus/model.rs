@@ -93,6 +93,10 @@ impl ForkMixes {
         let canon = g.chain_roots.iter().enumerate().map(|(i, r)| (*r, i)).collect();
         ForkMixes { g, canon, after }
     }
+    /// Every stored block off the canonical chain with its parent root.
+    pub fn side_blocks(&self) -> impl Iterator<Item = (&Light, &B32)> {
+        self.g.by_root.iter().filter(|(r, _)| !self.canon.contains_key(*r)).map(|(_, (l, p))| (l, p))
+    }
     pub fn canonical_len(&self) -> usize {
         self.after.len()
     }
@@ -100,10 +104,14 @@ impl ForkMixes {
     pub fn is_fork(&self, head: &B32) -> bool {
         self.g.by_root.contains_key(head) && !self.canon.contains_key(head)
     }
-    /// The mix a draw for epoch `e` reads on the chain ending at block `head`: mix after the last block of epoch e-2
-    /// of that chain (the anchor when e < 2). None when `head` is not an archived block.
+    /// The mix a draw for epoch `e` reads on the chain ending at block `head` (VERIFIER S4/C2, PROPOSER 16.3a, FINALITY 15.11):
+    /// walk back from `head` to the LAST block of that chain with slot/8 <= e-2 and take the running mix after it (the anchor
+    /// mix when e < 2 or no block qualifies). A canonical head more than two epochs old therefore reads the mix after the head
+    /// itself, not after later canonical blocks. A side branch folds its own blocks onto the canonical mix after the fork point.
+    /// None when `head` is not an archived block.
     pub fn draw_mix(&self, head: &B32, e: u64) -> Option<B32> {
         let anchor = self.after[0];
+        // path from head back to the fork point (first canonical ancestor); fork blocks newest first
         let mut fork: Vec<&Light> = Vec::new();
         let mut k = *head;
         let fp = loop {
@@ -118,18 +126,19 @@ impl ForkMixes {
             return Some(anchor);
         }
         let ke = e - 2;
-        fork.reverse(); // ascending, first child of the fork point first
-        let last_in_fork = fork.iter().rposition(|h| h.slot / 8 <= ke);
-        if let Some(j) = last_in_fork {
+        // the last qualifying block on the path = the first one met walking back from the head
+        if let Some(j) = fork.iter().position(|h| h.slot / 8 <= ke) {
+            // fork blocks oldest first up to and including it, folded onto the canonical mix after the fork point
             let mut mix = self.after[fp];
-            for h in &fork[..=j] {
+            for h in fork[j..].iter().rev() {
                 mix = randao_next_mix(&mix, &h.reveal);
             }
             return Some(mix);
         }
-        // last canonical block (height <= fp) with epoch <= ke
-        let n = self.g.chain[..=fp].partition_point(|h| h.slot / 8 <= ke);
-        Some(if n == 0 { anchor } else { self.after[n - 1] })
+        match self.g.chain[..=fp].iter().rposition(|h| h.slot / 8 <= ke) {
+            Some(i) => Some(self.after[i]),
+            None => Some(anchor),
+        }
     }
 }
 
@@ -239,5 +248,28 @@ mod fork_mix_tests {
         assert_eq!(fm.draw_mix(&rf, 3), fm.draw_mix(&r3, 3));
         // unknown head
         assert_eq!(fm.draw_mix(&[5u8; 32], 4), None);
+    }
+
+    /// A canonical head more than two epochs old reads the mix after ITSELF, not after later canonical blocks
+    /// (PROPOSER 16.3a); a fork block older than E-2 does not count either way.
+    #[test]
+    fn old_canonical_head_reads_the_mix_after_itself() {
+        let (r0, r1, r2, r3) = ([0u8; 32], [1u8; 32], [2u8; 32], [3u8; 32]);
+        let chain = vec![light(0, 0, 0), light(1, 8, 1), light(2, 16, 2), light(3, 24, 3)];
+        let mut by_root = std::collections::HashMap::new();
+        for (l, r, p) in [(&chain[0], r0, [0u8; 32]), (&chain[1], r1, r0), (&chain[2], r2, r1), (&chain[3], r3, r2)] {
+            by_root.insert(r, (l.clone(), p));
+        }
+        let anchor = [7u8; 32];
+        let fm = ForkMixes::new(Graph { by_root, chain: chain.clone(), chain_roots: vec![r0, r1, r2, r3] }, &anchor);
+        let m1 = randao_next_mix(&anchor, &chain[1].reveal);
+        // head = block 1 (epoch 1), vote epoch 6 reads epoch 4: the mix after block 1; the canonical fold would give the mix after block 3
+        assert_eq!(fm.draw_mix(&r1, 6), Some(m1));
+        let em = EpochMixes::fold(&chain, &anchor);
+        assert_ne!(em.draw_mix(6), m1);
+        // head = genesis: the anchor mix
+        assert_eq!(fm.draw_mix(&r0, 6), Some(anchor));
+        // epoch < 2 reads the anchor whatever the head
+        assert_eq!(fm.draw_mix(&r3, 1), Some(anchor));
     }
 }
