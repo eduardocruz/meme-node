@@ -46,11 +46,11 @@ Checks per block (`src/light/verifier.rs`); each ends Pass, Fail or Skip, all th
 | `results_root` | empty block has the empty results root; blocks with transactions are a counted Skip (needs execution) | refused / skip |
 | `parent` | parent is the tip, height + 1, slot increases, section-1 context (slot, ms, epoch, day, rule, parent) equals the header | block refused |
 | `rule` | header rule equals the rule schedule at the slot | counted, kept |
-| `proposal_sig`, `randao` | BLS proposal signature and RANDAO reveal of the proposer key (Skip when the key is unknown) | block refused |
+| `proposal_sig`, `randao` | BLS proposal signature and RANDAO reveal of the proposer key. **Fail closed**: an unknown proposer key on a non-genesis block is a `proposal_sig` refusal (see the threat model) | block refused |
 | `grants` | section-4 key grants: wallet signature and per-key PoP; rejoin signature. A verified grant adds its keys | counted, kept |
 | `proposer` | proposer draw: primary or rank-1 backup (`proposer_valid`), per-day weights, voter window E-7..E-4 | counted, kept; Skip without a roster for the day, or when a vote of the window could not be checked |
 | `votes_struct` | the `Votes::apply` rules (window, checkpoints, counts, repeats) | counted, kept |
-| `votes_bls` | each vote aggregate verified against the committee of its day roster and the RANDAO mix | counted, kept; Skip without a roster for the day |
+| `votes_bls` | each vote aggregate verified against the committee of its day roster and the RANDAO mix | counted, kept; Skip without a roster for the day, or when a signer's key is unknown (the vote is then not tracked) |
 | `ffg` | FFG tracker step (justified, finalized, bits) and its monotonic invariants | counted, kept; Skip when the epoch's day has no weights or a vote of the block could not be tracked |
 | `forkchoice` | LMD-GHOST store: block inserted, votes admitted, head | counted, kept; Skip while the justified epoch's day has no confirmed weights |
 | `beside` | TxHistory and TdhCycleAcc accumulators extended per block | counted, kept |
@@ -60,6 +60,27 @@ A refused block does not advance the chain; it is logged (`light: FAIL block N c
 `REFUSED`), kept in `light/rejected/` (capped at 100 files) and the follower keeps going (it asks again on the next
 poll). A soft failure is counted, logged and kept (its inputs, rosters and weights, are reference data that may be
 incomplete). Nothing is dropped silently: Skips are counted too, with their reason in the block report.
+
+### Threat model: what is checked, skipped, and refused
+
+- **Authenticated, hard refusal**: network id, body root, parent link and section-1 context, the proposer's BLS signature over the block root and the
+  RANDAO reveal. The proposer key comes from the bundled key list or from a section-4 grant/join of a block this verifier already accepted
+  (grants are signature- and PoP-checked first, kept in `new_keys` and written to the checkpoint, so a restart keeps them).
+- **Unknown proposer key: refused, not held.** A non-genesis block (chain or gossip side block) whose proposer key is in neither place is a
+  `proposal_sig` refusal; it never reaches fork choice. An earlier version counted this as a Skip and accepted the block unauthenticated, which
+  let anyone forge a block under an unlisted key id. Refusing (rather than queueing the block) keeps unverified data out of every state
+  structure. Liveness cost: a legitimately new proposer whose join sits in a block this node has not verified yet is refused until that join
+  arrives; the follower re-requests, so in-order sync recovers on its own, but a gossip side block is simply dropped. A key that is published
+  nowhere stalls the chain at that block until its key is supplied (`pubkeys.txt` in the data dir).
+- **Pinned exception (archive only)**: the public keys of two genesis keys (`b7e26f26...`, `fbc308d3...`) are published nowhere, and they proposed
+  125 archived blocks. Those blocks are accepted with a counted Skip only if their pin (`header::unkeyed_pin`: root, proposer, signature, reveal) is in
+  `testdata/consensus/archive-unkeyed-pins.txt`. Nothing else is accepted without a key.
+- **Votes**: an aggregate is a Pass only when every signer's key is known and the aggregate verifies. An aggregate with an unknown signer key is a
+  counted `votes_bls` Skip and is **not tracked**: it feeds neither the FFG tally nor fork-choice weights, and the block's `ffg` check and the
+  proposer-window check become Skips (as for a day without a roster). Refusing the whole block would let one unlisted voter stall the chain;
+  a Skip is honest and moves nothing.
+- **Skipped (counted, reason in the report)**: results root of blocks with transactions, any check whose roster or weights are not known yet,
+  state root without `--state-dir`. A Skip never counts as a Pass and never advances finality on its own.
 
 Reference data (`src/light/refdata.rs`) is bundled from `testdata/` (validator key list, per-day roster key lists for
 days 20770-20785, the key registry, account weights, release schedule, anchor). Days past the bundle get their roster from one
