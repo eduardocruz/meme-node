@@ -284,6 +284,23 @@ enum Mode {
         threads: usize,
     },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
+    /// Show, check or seal the fork schedule (docs/FORK-SCHEDULE.md): the 0.27.1 Ethereum fork table and rule schedule, as a data file.
+    ForkSchedule {
+        /// Schedule file to use instead of MEME_FORK_SCHEDULE / the embedded default (it must extend the shipped one).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Look up the beacon fork and the rule at this Ethereum beacon epoch (beacon) or 6529 slot (rule).
+        #[arg(long)]
+        epoch: Option<u64>,
+        #[arg(long)]
+        slot: Option<u64>,
+        /// Day number (days since the Unix epoch, 20833 = 2027-01-15).
+        #[arg(long)]
+        day: Option<u64>,
+        /// Recompute the checksum of this hand-edited schedule file in place, after validating it and checking it extends the shipped one.
+        #[arg(long)]
+        seal: Option<PathBuf>,
+    },
     Full,
 }
 
@@ -490,6 +507,42 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::verify_all::run(&meme_node::verify_all::Opts { data, sf, only, threads, report })?;
             r.print();
             Ok(if r.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::ForkSchedule { file, epoch, slot, day, seal } => {
+            use meme_node::fork_schedule::ForkSchedule;
+            if let Some(p) = seal {
+                let sealed = ForkSchedule::seal(&std::fs::read_to_string(&p)?)?;
+                std::fs::write(&p, sealed)?;
+                println!("sealed {}", p.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let s = ForkSchedule::load(file.as_deref())?;
+            let (e, r) = (&s.body.ethereum, &s.body.rules);
+            println!("fork schedule version {} ({} beacon forks, {} rule entries)", s.schedule_version, e.beacon_forks.len(), r.entries.len());
+            println!("ethereum: schedule ends at epoch {} (scan horizon {} unix), weak subjectivity {} epochs", e.schedule_ends_at_epoch, e.scan_horizon_unix, e.weak_subjectivity_epochs);
+            match r.schedule_ends_at_slot {
+                Some(n) => println!("rules: last rule {}, schedule ends at slot {n}", r.entries.last().map_or(0, |x| x.version)),
+                None => println!("rules: last rule {}, open-ended", r.entries.last().map_or(0, |x| x.version)),
+            }
+            let mut ok = true;
+            let mut show = |what: &str, v: Result<String, meme_node::fork_schedule::ScheduleError>| match v {
+                Ok(t) => println!("{what}: {t}"),
+                Err(e) => {
+                    ok = false;
+                    println!("{what}: ERROR {e}");
+                }
+            };
+            if let Some(n) = epoch {
+                show(&format!("beacon epoch {n}"), s.beacon_fork_at_epoch(n).map(|f| f.name.clone()));
+            }
+            if let Some(n) = slot {
+                show(&format!("rule at slot {n}"), s.rule_at_slot(n).map(|x| format!("rule {}", x.version)));
+            }
+            if let Some(d) = day {
+                show(&format!("day {d} beacon"), s.beacon_fork_at_day(d).map(|f| f.name.clone()));
+                show(&format!("day {d} rule"), s.rule_at_day(d).map(|x| format!("rule {}", x.version)));
+            }
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Full => {
             eprintln!("this mode is not implemented yet; see README roadmap");
