@@ -96,7 +96,7 @@ Differences from the Python tools, none of which changes what a vector greps for
 - The tools exit 0 even on a mismatch in two places (`anchor-mix`, `settlement_check`); the ports exit 1, which the vectors (rc 0) accept only when everything matches.
 
 New data (public chain data only, copied from the spec repo's `data/`): `testdata/archive/bodies-all/*.txt.gz` (all stored blocks, 29 MB),
-`randao-mixes-all.txt`, `tdh-account-weights-20764-20779.json`, `cycle-20781..20784.json` (TDH account weights of the applied days).
+`randao-mixes-all.txt`, `tdh-account-weights-20764-20784.json` (identity_final TDH weights of the applied days 20764..20784; 20780..20784 recomputed from Ethereum logs by the spec's `tdh_e2e.py` / `tools/tdh_derive_days.py`; since this table the replay forces no weight from a stored `0c17` W and no longer reads `cycle-20781..20784.json` or the snapshot `0c12` weights).
 
 ## Implemented in the PR 66-69 round
 
