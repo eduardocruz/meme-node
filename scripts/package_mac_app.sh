@@ -30,7 +30,7 @@ tflag=(); out=target/release
 if [ -n "$target" ]; then tflag=(--target "$target"); out="target/$target/release"; fi
 
 if [ "$build" = 1 ]; then
-  cargo build --release "${tflag[@]}" --features "$features" --bin meme-watcher --bin meme-watcher-tray
+  cargo build --release ${tflag[@]+"${tflag[@]}"} --features "$features" --bin meme-watcher --bin meme-watcher-tray
 fi
 for b in meme-watcher meme-watcher-tray; do [ -x "$out/$b" ] || { echo "missing $out/$b" >&2; exit 1; }; done
 
