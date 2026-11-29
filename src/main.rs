@@ -666,8 +666,14 @@ fn main() -> Result<ExitCode> {
             }
             let c = meme_node::tdh_derive::check_tables(&d, &data)?;
             println!("tables: {}/{} days equal over {} accounts; {:?}", c.equal_days, c.days, c.accounts, c.failures);
+            let o = meme_node::eth_offline::run_all(&data, &d);
+            let s = meme_node::eth_offline::summarize(&d, &o);
+            println!("history_root: {} {}", if s.history_ok { "PASS" } else { "FAIL" }, s.history);
+            println!("floors: {} {}", if s.floors_ok { "PASS" } else { "FAIL" }, s.floors);
+            println!("totalMax: {}", s.claims);
+            println!("bundle (checkable half): {} {}", if s.bundle_checkable_ok { "PASS" } else { "FAIL" }, s.bundle);
             println!("{:.1} s", t0.elapsed().as_secs_f64());
-            Ok(if bad == 0 && c.equal_days == c.days { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+            Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Execute { data, state_dir, sf, from, to, report, verbose, no_borrowed } => {
             let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, verbose, no_borrowed })?;
