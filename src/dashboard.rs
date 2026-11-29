@@ -55,15 +55,19 @@ fn build(c: &Config) -> Result<Value> {
 pub fn serve(c: Config) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", c.port))?;
     println!("{} dashboard: http://127.0.0.1:{}/  (read-only, localhost only; Ctrl-C to stop)", c.product, c.port);
+    let c = std::sync::Arc::new(c);
     for stream in listener.incoming() {
         let Ok(mut s) = stream else { continue };
+        let c = c.clone();
+        std::thread::spawn(move || {
         let mut buf = [0u8; 2048];
         let n = s.read(&mut buf).unwrap_or(0);
         let req = String::from_utf8_lossy(&buf[..n]);
         let line = req.lines().next().unwrap_or("");
         let (status, ctype, body) = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["GET", "/" | "/index.html", ..] => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
-            ["GET", p, ..] if p.starts_with("/api/version") || p.starts_with("/api/status") => ("200 OK", "application/json", version_json(&c).to_string()),
+            ["GET", p, ..] if p.starts_with("/api/status") => ("200 OK", "application/json", crate::watcher_status::status_json(c.home.as_deref(), c.port, c.product).to_string()),
+            ["GET", p, ..] if p.starts_with("/api/version") => ("200 OK", "application/json", version_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/report") => match build(&c) {
                 Ok(v) => ("200 OK", "application/json", v.to_string()),
                 Err(e) => ("500 Internal Server Error", "application/json", json!({"error": e.to_string()}).to_string()),
@@ -72,6 +76,7 @@ pub fn serve(c: Config) -> Result<()> {
             _ => ("405 Method Not Allowed", "text/plain", "read-only: GET only".into()),
         };
         let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
     }
     Ok(())
 }
