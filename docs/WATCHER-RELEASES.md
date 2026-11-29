@@ -10,7 +10,7 @@ reads the official validator's folders.
 
 ## 0. Platforms and archives
 
-The packaging scripts build the per-platform archives; `scripts/release.sh` signs and publishes them (it does not rebuild).
+The packaging scripts build the per-platform archives; `scripts/release.sh` signs and publishes them (it does not rebuild). The release body is `docs/RELEASE-NOTES.md` (the operator notes: what is checked, what is not, what needs Ethereum access) under a one-line header; `release.sh` writes it to `dist/release-notes-<version>.md` and passes it with `--notes-file`.
 
 | platform id | archive | built by | script |
 |---|---|---|---|
