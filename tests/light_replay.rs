@@ -53,6 +53,15 @@ fn replay_archive_and_resume() {
     assert_eq!(hard, 0, "no block of the canonical archive may be refused");
     let s = node.status();
     assert_eq!(s.hard_refusals, 0);
+    // the fork-choice check must not fail on the archive: it covers the window trims (every 320 blocks past 640) and the restart rebuild
+    let fc = &s.checks["forkchoice"];
+    assert_eq!(fc.fail, 0, "forkchoice failures on the archive: {:?}", s.last_failures);
+    assert_eq!(s.verify_failures, 0, "{:?}", s.last_failures);
+    if limit == u64::MAX {
+        assert_eq!(n, 39_200, "the whole archive is replayed");
+        assert_eq!(s.blocks_verified, 39_200);
+        assert!(fc.pass > 39_000, "forkchoice mostly passes, not skips: {fc:?}");
+    }
 
     // the three heights of /api/status
     let hs = node.heights();
@@ -73,6 +82,38 @@ fn replay_archive_and_resume() {
     assert_eq!(s2.checks, s.checks);
     assert_eq!(node2.heights().finalized, Some(f));
     assert_eq!(node2.heights().verified, Some(v));
+}
+
+/// The fork-choice window is trimmed and rebuilt at the finalized anchor once it passes 640 blocks; the rebuilt store must keep
+/// admitting blocks (the store's gate refuses a base block above the first slot of its finalized epoch). Fast: 1,500 blocks.
+#[test]
+fn forkchoice_survives_window_trims_and_a_restart() {
+    let Some(d) = data() else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let dir = tmp("fctrim");
+    let mut node = LightNode::open(&dir, NodeCfg::default()).unwrap();
+    let mut chain = Vec::new();
+    archive::for_each_canonical_until(&d, 1500, |_, raw| {
+        chain.push(raw);
+        Ok(())
+    })
+    .unwrap();
+    for raw in &chain[..1200] {
+        assert!(node.on_chain_block(&BlockMessage::parse(raw).unwrap(), raw).accepted);
+    }
+    node.checkpoint().unwrap();
+    drop(node);
+    let mut node = LightNode::open(&dir, NodeCfg::default()).unwrap();
+    for raw in &chain[1200..] {
+        assert!(node.on_chain_block(&BlockMessage::parse(raw).unwrap(), raw).accepted);
+    }
+    let s = node.status();
+    let fc = &s.checks["forkchoice"];
+    assert_eq!(fc.fail, 0, "{:?}", s.last_failures);
+    assert!(fc.pass > 1_000, "{fc:?}");
+    assert_eq!(s.verify_failures, 0, "{:?}", s.last_failures);
 }
 
 #[test]
