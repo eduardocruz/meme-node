@@ -11,6 +11,12 @@ pub const TARGET: &str = env!("MEME_TARGET");
 /// What clap prints after the program name: `0.1.0 (abcdef1, 2026-11-29)`.
 pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("MEME_GIT_SHA"), ", ", env!("MEME_BUILD_DATE"), ")");
 
+/// Release platform id used in asset names and manifests: `macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `linux-aarch64`.
+pub fn platform() -> String {
+    let os = if std::env::consts::OS == "macos" { "macos" } else { std::env::consts::OS };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
 /// `meme-watcher 0.1.0 (abcdef1, 2026-11-29)`.
 pub fn long() -> String {
     format!("{PRODUCT} {CLAP_VERSION}")
