@@ -603,7 +603,7 @@ impl LightVerifier {
                 let mut waits = 0;
                 for (v, keys) in fcv {
                     self.fc.votes.push_back((*v, keys.clone()));
-                    match self.fc.store.apply(Event::Vote { keys: keys.clone(), vote: *v, own: false }) {
+                    match self.fc.store.apply(Event::Vote { keys: keys.clone(), vote: *v, from_block: true }) {
                         Outcome::Rejected(why) => self.rec(rep, "forkchoice", Ck::Fail, format!("vote rejected: {why:?}")),
                         Outcome::Wait => waits += 1,
                         _ => {}
@@ -707,7 +707,7 @@ impl LightVerifier {
         }
         let votes: Vec<_> = self.fc.votes.iter().cloned().collect();
         for (v, keys) in votes {
-            self.fc.store.apply(Event::Vote { keys, vote: v, own: false });
+            self.fc.store.apply(Event::Vote { keys, vote: v, from_block: true });
         }
         self.fc.store.update(just, fin);
         if self.fc.store.justified() != just {
