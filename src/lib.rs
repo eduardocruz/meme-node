@@ -20,6 +20,7 @@ pub mod exec;
 pub mod follower;
 pub mod forward_tail;
 pub mod hash;
+pub mod light;
 pub mod opcheck;
 pub mod opschema;
 pub mod ops;

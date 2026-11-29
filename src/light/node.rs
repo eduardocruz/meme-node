@@ -1,0 +1,251 @@
+//! `LightNode`: verifier plus persistence. Accepted blocks append their signed header to `light/headers.log` (kept
+//! forever, about 0.5 KB each) and their full message to `light/recent/` (bodies are pruned once the block is older than
+//! `keep_bodies` blocks below the finalized height). Refused blocks go to `light/rejected/` (capped). The checkpoint
+//! (`light/checkpoint.json`) is written every `checkpoint_every` accepted blocks, on demand and at shutdown.
+use super::persist::{write_atomic, Ckpt};
+use super::refdata::RefData;
+use super::state_check::StateCheck;
+use super::status::{self, Status};
+use super::verifier::*;
+use crate::follower::blocks::BlockMessage;
+use crate::hash::*;
+use anyhow::{Context, Result};
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct NodeCfg {
+    pub checkpoint_every: u64,
+    /// Bodies kept below the finalized height.
+    pub keep_bodies: u64,
+    /// Directory with a state snapshot and commit log for the state-root check (read only).
+    pub state_dir: Option<PathBuf>,
+}
+
+impl Default for NodeCfg {
+    fn default() -> Self {
+        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None }
+    }
+}
+
+const REJECTED_CAP: usize = 100;
+
+pub struct LightNode {
+    pub v: LightVerifier,
+    dir: PathBuf,
+    hdr: File,
+    hdr_len: u64,
+    recent: VecDeque<(u64, PathBuf)>,
+    since_ckpt: u64,
+    cfg: NodeCfg,
+    started: Instant,
+    verified_this_run: u64,
+    log: Vec<String>,
+    pub peer_head_slot: Option<u64>,
+}
+
+impl LightNode {
+    /// `data_dir` is the watcher's own data directory (already guarded by the caller); everything lives in `light/` below it.
+    pub fn open(data_dir: &Path, cfg: NodeCfg) -> Result<Self> {
+        let dir = data_dir.join("light");
+        for d in ["recent", "rejected", "state"] {
+            fs::create_dir_all(dir.join(d))?;
+        }
+        let mut rd = RefData::bundled()?;
+        let extra = rd.extend_from(&dir)?;
+        let mut log = Vec::new();
+        if extra > 0 {
+            log.push(format!("light: {extra} extra roster/key entries loaded from light/"));
+        }
+        let ck: Option<Ckpt> = match fs::read(dir.join("checkpoint.json")) {
+            Ok(b) => Some(serde_json::from_slice(&b).context("checkpoint.json does not parse; delete it to resync from genesis")?),
+            Err(_) => None,
+        };
+        let hpath = dir.join("headers.log");
+        let mut hdr_len = 0;
+        let mut v = match &ck {
+            Some(c) => {
+                hdr_len = c.hdr_log_len;
+                log.push(format!("light: resumed from checkpoint at height {} (slot {})", c.height, c.slot));
+                LightVerifier::from_checkpoint(rd, c).context("restoring the checkpoint")?
+            }
+            None => {
+                log.push("light: no checkpoint, starting from the genesis block".to_string());
+                LightVerifier::new(rd)
+            }
+        };
+        let hdr = OpenOptions::new().create(true).append(true).open(&hpath)?;
+        hdr.set_len(hdr_len.min(hdr.metadata()?.len()))?;
+        let hdr_len = hdr.metadata()?.len();
+        if let Some(sd) = &cfg.state_dir {
+            match StateCheck::open(sd, &dir.join("state")) {
+                Ok(s) => {
+                    log.push(format!("light: state check on (snapshot dir given), store at seq {}", s.seq()));
+                    v.state = Some(s);
+                }
+                Err(e) => log.push(format!("light: state check OFF: {e:#}")),
+            }
+        }
+        let mut recent: Vec<(u64, PathBuf)> = fs::read_dir(dir.join("recent"))?
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                Some((n.split('-').next()?.parse().ok()?, e.path()))
+            })
+            .collect();
+        recent.sort();
+        Ok(Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None })
+    }
+
+    pub fn drain_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    pub fn tip(&self) -> Option<(u64, B32)> {
+        self.v.tip()
+    }
+
+    /// A block from a range answer: it must extend the tip (the caller checks the linkage of the answer).
+    pub fn on_chain_block(&mut self, m: &BlockMessage, raw: &[u8]) -> BlockReport {
+        let rep = self.v.on_block(m);
+        self.after(&rep, m, raw);
+        rep
+    }
+
+    /// A gossip block: next block of the chain, a side block, or too far ahead (counted, left to the range request).
+    pub fn on_gossip_block(&mut self, m: &BlockMessage, raw: &[u8]) -> BlockReport {
+        let next = match self.v.tip() {
+            None => m.header.height == 0,
+            Some((h, r)) => m.header.height == h + 1 && m.header.parent == r,
+        };
+        if next {
+            return self.on_chain_block(m, raw);
+        }
+        let rep = if self.v.tip().is_some_and(|(h, _)| m.header.height > h + 1) {
+            self.log.push(format!("light: gossip block {} is ahead of tip, left to the range request", m.header.height));
+            BlockReport { height: m.header.height, root: m.root, ..Default::default() }
+        } else {
+            self.v.on_side_block(m)
+        };
+        for f in &rep.failures {
+            self.log.push(format!("light: FAIL block {} check {}: {}", f.height, f.check, f.why));
+        }
+        rep
+    }
+
+    fn after(&mut self, rep: &BlockReport, m: &BlockMessage, raw: &[u8]) {
+        for f in &rep.failures {
+            self.log.push(format!("light: FAIL block {} check {}: {}", f.height, f.check, f.why));
+        }
+        let name = format!("{:012}-{}", m.header.height, hex::encode(&m.root[..4]));
+        if rep.duplicate {
+            return;
+        }
+        if !rep.accepted {
+            self.log.push(format!("light: block {} REFUSED (not stored in the chain, kept in rejected/)", m.header.height));
+            let rj = self.dir.join("rejected");
+            if fs::read_dir(&rj).map(|d| d.count()).unwrap_or(0) < REJECTED_CAP {
+                let _ = fs::write(rj.join(format!("{name}.bin")), raw);
+            }
+            return;
+        }
+        // header log, then the recent window
+        let hb = &raw[8..8 + m.header.size];
+        let mut rec = (hb.len() as u32).to_be_bytes().to_vec();
+        rec.extend_from_slice(hb);
+        if let Err(e) = self.hdr.write_all(&rec) {
+            self.log.push(format!("light: ERROR writing headers.log: {e}"));
+        }
+        self.hdr_len += rec.len() as u64;
+        let p = self.dir.join("recent").join(format!("{name}.bin"));
+        if let Err(e) = fs::write(&p, raw) {
+            self.log.push(format!("light: ERROR writing recent block: {e}"));
+        } else {
+            self.recent.push_back((m.header.height, p));
+        }
+        let fin_h = self.v.fc.window.iter().find(|w| w.root == self.v.fc.store.finalized().root).map(|w| w.height).unwrap_or(0);
+        let floor = fin_h.saturating_sub(self.cfg.keep_bodies);
+        while self.recent.front().is_some_and(|(h, _)| *h < floor) {
+            if let Some((_, p)) = self.recent.pop_front() {
+                let _ = fs::remove_file(p);
+            }
+        }
+        self.since_ckpt += 1;
+        self.verified_this_run += 1;
+        if self.since_ckpt >= self.cfg.checkpoint_every {
+            if let Err(e) = self.checkpoint() {
+                self.log.push(format!("light: ERROR writing checkpoint: {e:#}"));
+            }
+        }
+    }
+
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.hdr.sync_data().ok();
+        if let Some(s) = self.v.state.as_mut() {
+            s.checkpoint()?;
+        }
+        if let Some(c) = self.v.to_checkpoint(self.hdr_len) {
+            write_atomic(&self.dir.join("checkpoint.json"), &serde_json::to_vec(&c)?)?;
+        }
+        self.since_ckpt = 0;
+        Ok(())
+    }
+
+    pub fn status(&self) -> Status {
+        let up = self.started.elapsed().as_secs_f64().max(0.001);
+        let fc = &self.v.fc.store;
+        let head = self.v.head();
+        let tip = self.v.tip.as_ref();
+        Status {
+            product: "Meme Watcher",
+            mode: "light",
+            height: tip.map(|t| t.height),
+            slot: tip.map(|t| t.slot),
+            tip: tip.map(|t| hex::encode(&t.root[..8])),
+            head: tip.map(|_| hex::encode(&head[..8])),
+            head_is_tip: tip.is_some_and(|t| t.root == head),
+            justified_epoch: fc.justified().epoch,
+            finalized_epoch: self.v.ffg.rec.finalized.0,
+            finalized_root: hex::encode(&self.v.ffg.rec.finalized.1[..8]),
+            blocks_verified: self.v.blocks_verified,
+            verify_failures: self.v.total_failures,
+            hard_refusals: self.v.hard_refusals,
+            side_blocks: self.v.side_blocks,
+            head_not_tip_blocks: self.v.head_not_tip,
+            peer_head_slot: self.peer_head_slot,
+            checks: self.v.counters.clone(),
+            last_failures: self.v.failures.iter().rev().take(10).cloned().collect(),
+            rss_kb: status::rss_kb(),
+            peak_rss_kb: status::peak_rss_kb(),
+            uptime_s: up as u64,
+            blocks_per_s: self.verified_this_run as f64 / up,
+            state_snapshot_verified: self.v.state.as_ref().map(|s| s.snapshot_verified),
+        }
+    }
+
+    /// Write `light/status.json` and return the JSON text.
+    pub fn write_status(&self) -> String {
+        let j = serde_json::to_string_pretty(&self.status()).unwrap_or_default();
+        let _ = write_atomic(&self.dir.join("status.json"), j.as_bytes());
+        j
+    }
+
+    pub fn status_line(&self) -> String {
+        let s = self.status();
+        format!(
+            "light: height={:?} head_is_tip={} justified={} finalized={} verified={} failures={} refused={} rss_mb={} {:.0} blocks/s",
+            s.height,
+            s.head_is_tip,
+            s.justified_epoch,
+            s.finalized_epoch,
+            s.blocks_verified,
+            s.verify_failures,
+            s.hard_refusals,
+            s.rss_kb.unwrap_or(0) / 1024,
+            s.blocks_per_s
+        )
+    }
+}

@@ -35,3 +35,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "meme-node"
 path = "src/main.rs"
+
+[[example]]
+name = "loopback_archive_peer"
+required-features = ["live"]
