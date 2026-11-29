@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod beside;
+pub mod civil;
 pub mod bls;
 pub mod bls_sweep;
 pub mod body;
@@ -38,6 +39,8 @@ pub mod state_predict;
 pub mod statestore;
 pub mod triecache;
 pub mod tx;
+pub mod update;
+pub mod version;
 pub mod verify;
 pub mod verify_all;
 pub mod tdh;
