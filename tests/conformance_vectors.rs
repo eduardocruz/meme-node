@@ -13,7 +13,7 @@ fn spec_vector_pack_has_no_failures() {
     }
     assert_eq!(r.totals.fail, 0);
     // guard against the runner silently skipping implemented kinds
-    assert_eq!(r.totals.total, 883);
+    assert_eq!(r.totals.total, 992);
     assert_eq!(r.totals.not_implemented, 0, "a kind lost its Rust implementation");
-    assert!(r.totals.pass >= 883, "pass count regressed: {}", r.totals.pass);
+    assert!(r.totals.pass >= 992, "pass count regressed: {}", r.totals.pass);
 }

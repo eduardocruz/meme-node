@@ -268,12 +268,17 @@ fn join_and_remove_rule6() {
     principal_rec(&mut s, &pid, v.signer, 2, "");
     bind_rec(&mut s, &pid, &v.signer, 0);
     bind_rec(&mut s, &pid, &other, 1);
+    put(&mut s, key(0x0117, &[]), Log { head: [0; 32], changes: 2, wallets: 2 }.enc());
     let (o, st) = run(&v, &s, ctx_for(&v, rules_for(&v)));
     ok_writes(&v, &o);
     let st = st.unwrap();
     assert_eq!(Principal::dec(&st[&key(0x0101, &[&pid])]).unwrap().anchor, other);
     assert!(st.contains_key(&key(0x0114, &[&v.signer])));
     assert_eq!(o.work, 56800 + 3700);
+    // the log chain: 0117 head = K(T(MembershipChange.v1) || head || U(2) || principal || word(wallet)), changes 3, wallets 1
+    let l = Log::dec(&st[&key(0x0117, &[])]).unwrap();
+    assert_eq!((l.changes, l.wallets), (3, 1));
+    assert_eq!(Some(l), meme_node::exec::ids::membership_append(&Log { head: [0; 32], changes: 2, wallets: 2 }, 2, &pid, &v.signer));
     // last wallet
     let mut one = Store::new();
     principal_rec(&mut one, &pid, v.signer, 1, "");
@@ -477,8 +482,9 @@ fn proposal_create_and_cancel() {
     let Val::Struct(f) = &v.body else { panic!() };
     let account: B32 = match &f[0].1 { Val::BytesN(b) => b.clone().try_into().unwrap(), _ => panic!() };
     let exp = match &f[1].1 { Val::Uint(x) => *x as u64, _ => panic!() };
+    // nodes strictly ascending by encoded bytes (Registry::encode refuses anything else)
     let delay = Node { class: 1, op: 6, inputs: vec![], arg: 1u32.to_be_bytes().to_vec() };
-    let pol = mem_policy(&[v.signer], vec![sg(1, 0), delay, Node { class: 1, op: 2, inputs: vec![0, 1], arg: vec![] }, sg(2, 0)]);
+    let pol = mem_policy(&[v.signer], vec![sg(1, 0), delay, sg(2, 0)]);
     let mut s = Store::new();
     put(&mut s, key(0x0109, &[&account]), AccountPolicy { policy: pol.clone(), pending: None, seq: 0 }.enc());
     put(&mut s, key(0x0001, &[]), W::rec(0x0001).u32(20800).done());
@@ -491,7 +497,7 @@ fn proposal_create_and_cancel() {
     let st = st.unwrap();
     let id = meme_node::exec::member::object_id(&c.tx_id, 0, 0x108);
     let p = Proposal::dec(&st[&key(0x010b, &[&id])]).unwrap();
-    assert_eq!((p.status, p.queued_ms, p.policy_hash), (1, 0, policy_hash(&pol)));
+    assert_eq!((p.status, p.queued_ms, p.policy_hash), (1, 0, policy_hash(&pol, 0).unwrap()));
     assert_eq!(rd_open(&st, &account, &p.policy_hash), 1);
     // too far in the future: LIMIT
     let mut far = c.clone();
@@ -523,7 +529,7 @@ fn proposal_execute_runs_the_transfer() {
     put(&mut s, key(0x0109, &[&acct]), AccountPolicy { policy: pol.clone(), pending: None, seq: 0 }.enc());
     principal_rec(&mut s, &acct, signer, 1, "");
     put(&mut s, key(0x0901, &[&[1], &acct, &r.asset]), u128_val(0x0901, 5000));
-    let ph = policy_hash(&pol);
+    let ph = policy_hash(&pol, 0).unwrap();
     let recipient = addr_word(&[0x22; 20]);
     let prop = Proposal { account: acct, non_member_creator: Z32, rule_version: 5, op_type: 0x901, action: Action { asset: r.asset, amount: 1000, recipient_kind: 2, recipient, memo: None }, policy_hash: ph, snapshot_day: 1, wallet_root: Z32, snapshot_total: 0, created_ms: 1, expires_ms: 9_999_999_999_999, queued_ms: 0, status: 1, member_bits: 1, sums: vec![], approvals: 1 };
     put(&mut s, key(0x010b, &[&[5; 32]]), prop.enc());

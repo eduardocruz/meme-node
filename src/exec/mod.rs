@@ -11,6 +11,7 @@
 pub mod check;
 pub mod grant;
 pub mod h1xx;
+pub mod ids;
 pub mod member;
 pub mod money;
 pub mod policy;
@@ -73,8 +74,6 @@ pub struct Hooks {
     pub tdh_weight: BTreeMap<Addr, u64>,
     /// `cap::cap` result for the rater (0x701); None = the cap cannot be computed (Gap).
     pub rating_cap: Option<u128>,
-    /// signers recovered from the approval items of 0x109 (the model has no digest oracle): when set, used instead of ecrecover.
-    pub approval_signers: Option<Vec<Addr>>,
     /// `Credits::left` for 0x905.
     pub credits_left: Option<u32>,
 }
