@@ -2,13 +2,28 @@
 
 Status: **written and tested on the loopback harness and the archive, never run on the live network.**
 "Meme Watcher" is the read-only product (this mode); "Meme Node" is reserved for the full validator. The
-CLI entry is `meme-node watcher` (alias `light`, needs `--features live`); the library API is `meme_node::light`
+product entry is `meme-watcher run` (below); the development CLI entry is `meme-node watcher` (alias `light`, needs `--features live`); the library API is `meme_node::light`
 (`LightNode`, `NodeCfg`), which the `meme-watcher` binary and the tray app wrap.
 
 ```
 meme-node watcher --data-dir DIR --peers peers.txt [--socks 127.0.0.1:9250] [--status-port 8650]
                   [--count 16] [--checkpoint-every 256] [--state-dir STATE] [--no-gossip]
 ```
+
+`meme-watcher run` (what the menu-bar app and the service units start) turns light mode on whenever it starts the follower (`--socks` and
+`--peers`, or `MEME_WATCHER_SOCKS`, `MEME_WATCHER_PEERS`, `<home>/peers.txt`; build with `--features live`). Everything lives under
+`<home>/follower/light/`. `GET http://127.0.0.1:6540/api/status` then carries, next to `state`, `version` and the update fields:
+
+| field | meaning |
+|---|---|
+| `verified_height` | tip height: every block up to it passed the hard checks, in chain order |
+| `finalized_height` | height of the block the FFG tracker finalized (0 until the first finalization) |
+| `head_height` | height of the fork-choice head among the blocks held (never below `verified_height`) |
+| `head_slot`, `peer_head_slot` | slot of our tip, and the head slot announced by the peer in `chain-status` (field E, a slot: slots have gaps, the archive ends at height 39199 = slot 43144) |
+| `state` | `synced` when the tip is within 4 slots of `peer_head_slot`, else `following`; `starting`, `error`, `offline` as before |
+| `light` | the full verifier report (per-check pass/fail/skip, failures, RSS, rate) |
+
+(`src/watcher_status.rs`; the tray parser `src/watcher_tray.rs` reads the first three and `state`.)
 
 All the rules of `docs/FOLLOWER.md` apply unchanged: passive only (it never publishes, votes, signs, relays or serves;
 `policy.rs` still gates every network action), a fresh throwaway libp2p key, its own Tor, nothing of the official
@@ -78,7 +93,25 @@ Grants are kept (they are rare). State lives in `DiskState` (disk LSM, increment
 Machine: 4 vCPU Intel Xeon 2.1 GHz, 16 GB, Linux, release build, **shared with other builds** (load average 12 to 15), so
 the speeds are conservative. RSS from `/proc/self/status` (`VmHWM` peak, `VmRSS` current).
 
-MEASUREMENTS_PLACEHOLDER
+### Long replay of the archive (the same code path)
+
+All 39,200 archived canonical blocks (heights 0..39199, 69 MB of bodies as gossip messages), 2026-11-29, release build.
+
+| Run | Peak RSS | Wall | Result |
+|---|---|---|---|
+| `meme-node light-replay` in process, with the state check on (`--state-dir spec/data/state-full`: snapshot 37414 loaded into `DiskState`, 827 state roots recomputed) | **48.3 MB** (49,472 kB `VmHWM`) | 275 s, 142 blocks/s | 39,200 accepted, 0 refused, 0 failures; `state_root` 827 pass, 0 fail, 38,373 skip (no state below the snapshot or above the last commit) |
+| `meme-node watcher` (the follower's real libp2p client, request-response, framing, gossip off) against `examples/loopback_archive_peer` on 127.0.0.1 (own process, mock SOCKS5 proxy), 64 blocks per request | **22 MB** (22,368 kB at the last status flush; the status line shows 16 MB at 4.5k blocks and 21 MB from 34k blocks on) | 306 s, 128 blocks/s | 39,200 accepted, 0 refused, 0 failures, `verified_height` 39199, `finalized_height` 38785, `head_height` 39199 |
+
+Both are far under the 500 MB budget (about a tenth). The resident set grows slowly with chain length, about 0.2 MB per 1,000 blocks (kept
+grants, the key cache), not with state size: state is on disk. On disk the watcher keeps about 69 MB after the full replay (`headers.log` at
+about 0.5 KB per block, the recent window of bodies, the checkpoint, the `DiskState`). What does not carry over to the live chain: the archive has
+no transactions in its range beyond the counted skips, and the live state is far larger than the 9,000-leaf snapshot; the state check runs
+only where a snapshot and commit log exist (see below), so the live figure is the second row without state, which is the measured one for
+the follower plus verifier. `docs/MEMORY.md` has the numbers for the state store itself (2M synthetic records stay near 32 to 40 MB).
+
+`meme-watcher run` against the same loopback peer (2 s catch-up pace, 16 blocks per request) reported `verified_height` 239 after 50 s, with
+the `light` object and the three heights present in `/api/status` and parsed by `meme-watcher status` and the tray parser.
+
 
 ## What live data is still needed to validate it
 
@@ -87,7 +120,8 @@ MEASUREMENTS_PLACEHOLDER
 2. Rosters of the days after 20784 (and the weights that go with them). The bundle ends at the archive; a live run
    skips the vote, proposer and FFG checks of later days until `rosters.txt` is supplied or roster derivation from
    verified state is wired in (`state_predict::derive_roster_next` exists, state is not available live).
-3. State roots: a live node has no commit source (executing blocks is a later phase). The state check is exercised on
+3. State roots: a live node has no commit source (the light verifier, unlike `docs/EXECUTOR.md`'s `execute`, does not execute blocks; the executor needs
+   a snapshot of the live height, which no live peer serves yet, and borrows two TDH-derived inputs from the commit log) (executing blocks is a later phase). The state check is exercised on
    the archive snapshot and commit log only. Blocks with transactions have no results-root check until execution exists.
 4. Reorg and fork behaviour on the live chain (the archive has only the canonical chain plus 147 stored fork blocks;
    boost, ties and marks never occur in it).

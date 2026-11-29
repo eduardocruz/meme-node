@@ -458,6 +458,9 @@ impl Session {
 
         let st = self.poll_status(peer).await?;
         self.sum.head = Some(st.head_slot());
+        if let Some(l) = self.light.as_mut() {
+            l.peer_head_slot = Some(st.head_slot());
+        }
         if self.cfg.stage == Stage::Status {
             return Ok(());
         }
