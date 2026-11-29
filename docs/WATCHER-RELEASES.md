@@ -1,0 +1,176 @@
+# Meme Watcher: releases, install and self-update
+
+**Meme Watcher** (`meme-watcher`) is the read-only product: a passive, non-voting follower and verifier of the 6529 chain
+(docs/FOLLOWER.md). **Meme Node** is reserved for the full validator, later. The `meme-node` binary in this repository is the
+development tool with all research modes; it is not what gets released.
+
+Everything below concerns versioning and the self-update of `meme-watcher`. The rules of docs/FOLLOWER.md section 2 are
+untouched: updating never starts, stops or touches any other process, never sends anything on the 6529 network, and never
+reads the official validator's folders.
+
+## 0. Platforms and archives
+
+The packaging scripts build the per-platform archives; `scripts/release.sh` signs and publishes them (it does not rebuild).
+
+| platform id | archive | built by | script |
+|---|---|---|---|
+| `macos-aarch64` (Apple silicon) | `meme-watcher-<v>-macos-aarch64.tar.gz` (+ `.zip` for humans) | Mac session | `scripts/package_mac_app.sh` |
+| `macos-x86_64` | `meme-watcher-<v>-macos-x86_64.tar.gz` (+ `.zip`) | Mac session (`--target x86_64-apple-darwin`) | `scripts/package_mac_app.sh --target x86_64-apple-darwin` |
+| `linux-x86_64` | `meme-watcher-<v>-linux-x86_64.tar.gz` | any x86_64 Linux (built in the sandbox) | `scripts/package_linux.sh` |
+| `linux-aarch64` | `meme-watcher-<v>-linux-aarch64.tar.gz` | an aarch64 Linux host, or a cross toolchain | `scripts/package_linux.sh --target aarch64-unknown-linux-gnu` |
+
+Each archive has a `.sha256` beside it. The macOS archives hold `Meme Watcher.app` (menu-bar app plus core, ad-hoc signed); the Linux
+archives hold `meme-watcher`, `install_linux.sh` and `deploy/*.service`. Build features: Linux `live`; macOS `live tray`. The `tray`
+feature adds no dependency on Linux (the GUI crates are macOS-only target dependencies). Linux aarch64 is not built in the sandbox:
+`blst` compiles C and needs the cross compiler (`sudo apt install gcc-aarch64-linux-gnu`, `rustup target add aarch64-unknown-linux-gnu`,
+then `CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+scripts/package_linux.sh --target aarch64-unknown-linux-gnu`).
+
+The platform id is the `<os>-<arch>` of the asset name **and** the manifest `target`; the binary knows its own id at build time. The
+updater downloads `meme-watcher-<v>-<id>.tar.gz`, `.manifest.json` and `.sig`, and from the archive takes only `meme-watcher`
+(anywhere in the archive except under `deploy/`), plus `meme-watcher-tray` when a tray binary already sits next to the running core
+(the macOS app: `Meme Watcher.app/Contents/MacOS/`). Both get `.prev` copies; `rollback` restores both. After swapping inside an
+`.app` the updater re-signs the bundle ad hoc (`codesign --force --deep --sign -`, best effort). Installer files and units in an
+archive are never applied by the updater.
+
+## 1. Versioning
+
+- Semver in `Cargo.toml` (`0.1.0` first). `build.rs` embeds the git short sha and the UTC build date (`SOURCE_DATE_EPOCH` wins
+  when set, for reproducible builds).
+- `meme-watcher --version` prints `meme-watcher 0.1.0 (abcdef1, 2026-11-29)`. `meme-watcher status` asks the running core
+  (`GET http://127.0.0.1:6540/api/status`) and prints its JSON; with none running it prints the version fields and `"state":"offline"`.
+- The dashboard (`meme-watcher dashboard`) shows `v0.1.0 (sha, date)` in its header, plus the last recorded update status, and
+  serves `GET /api/version` and `GET /api/status`, and a `version` field in `/api/report`. The update status is read from
+  `<home>/update/status.json`; the dashboard itself never touches the network.
+- `meme-watcher run` is the headless core that the menu-bar app and the systemd units start. It serves the dashboard and
+  `GET /api/status` on `127.0.0.1:6540` only (`--port` / `MEME_WATCHER_PORT`), starts the follower when `--socks` and `--peers` are
+  given (or `MEME_WATCHER_SOCKS`, `MEME_WATCHER_PEERS`, `<home>/peers.txt`) and the build has `--features live`, and runs the opt-in
+  update checks. Status fields (the contract of `src/watcher_tray.rs`): `state` (starting|following|synced|offline|error), `version`,
+  `git_sha`, `build_date`, `target`, `verified_height` (highest block in the follower's store), `update_available` (version string or
+  null), `update`, `dashboard_url`, `error`. `finalized_height` and `head_height` are not known to the watcher yet and are left out;
+  `synced` means a block was stored in the last 3 minutes.
+- Home directory (`<home>`): `--data-dir` / `--home`, else `$MEME_WATCHER_HOME`, else systemd's `$STATE_DIRECTORY` (the units make it
+  the only writable state path), else `~/.meme-watcher`.
+
+## 2. What the updater does (and never does)
+
+Commands:
+
+| Command | Effect |
+|---|---|
+| `meme-watcher update --check` | Reads the GitHub release list (HTTPS, no auth), downloads the small manifest and `.sig` of the newest release for this target, verifies the signature, reports. Changes nothing but `update/status.json`. |
+| `meme-watcher update` | The same, then downloads the artifact, checks size and sha256 against the signed manifest, unpacks, swaps. |
+| `meme-watcher rollback` | Puts `meme-watcher.prev` back. Running it again toggles back. |
+| `meme-watcher update --to X.Y.Z` | A specific version (older than the running one needs `--force`). |
+| `--force` | Allows a downgrade or reinstall. It does **not** bypass the signature or `min_version`. |
+| `--prerelease` | Also consider pre-release tags. |
+| `--proxy socks5h://127.0.0.1:PORT` | Route the update traffic through a loopback proxy, for example the follower's own Tor. Only loopback proxies are accepted. |
+| `meme-watcher run` or `follow ... --auto-check-hours N` | Opt in (default off). Every N hours (at least 1) it checks, logs `[update] version X is available ...`, and updates `status.json` (shown by the tray and `/api/status` as `update_available`). It installs nothing unless `--auto-update` is also given, and even then the process is not restarted: the new binary runs after you restart. `run --auto-update --exit-after-update` makes the core exit(0) after installing so a supervisor (systemd `Restart=always`) starts the new version. |
+
+Order of operations, and the guarantees:
+
+1. Release list from `api.github.com`; tags `vMAJOR.MINOR.PATCH`; drafts and pre-releases skipped; only releases that carry this
+   target's three assets are candidates. The target triple is baked in at build time (platform ids, section 0).
+2. Manifest and `.sig` are downloaded first (size-capped) and the **signature is verified before anything else is trusted**:
+   Ed25519 over `"meme-watcher release v1\0" || manifest bytes` (the exact file bytes), with the public keys embedded in the
+   binary (`data/release-keys.json`, a list). Unsigned, bad-signature, unknown-key, revoked-key artifacts are refused; an empty
+   embedded key list refuses everything.
+3. Policy on the verified manifest: product `meme-watcher`; target equals this binary's; version equals the release tag;
+   artifact name is `meme-watcher-<version>-<target>.tar.gz`; `min_version` is not above the installed version (when a release
+   needs an intermediate install, the message says so); **anti-downgrade**: the release must be newer than the running version
+   unless `--force`.
+4. The artifact is downloaded to `~/.meme-watcher/update/*.part`, streamed through sha256; length must equal the signed size and the
+   hash must equal the signed sha256. Interrupted, short, long or altered downloads delete the partial file and change nothing.
+5. Only then is anything written next to the running binary: the new binary is unpacked to `meme-watcher.new` (0755, fsync),
+   the running binary is kept as `meme-watcher.prev` (hard link, or a copy), and `meme-watcher.new` is renamed over `meme-watcher`
+   (one atomic rename, then the directory is synced). Its sha256 and version go to `update/state.json`; `rollback` refuses a
+   `.prev` whose hash differs from that record.
+6. It only replaces its own executable (it refuses to run an update unless the binary is called `meme-watcher`) and writes only
+   in its own home (section 1; `--data-dir` to change it; the follower's path rules refuse any validator folder).
+   No process is restarted or signalled.
+
+Network and privacy: update traffic is plain HTTPS to `api.github.com`, `github.com` and GitHub's asset hosts
+(`*.githubusercontent.com`) only; redirects are followed by hand and every hop is host-checked. The user agent is the generic
+`meme-watcher/<version>`; no identifier of the operator, no IP or onion address, no machine id is sent. It is separate from the
+6529 P2P traffic, which only ever goes through the follower's own Tor. (If `HTTPS_PROXY` is set in the environment the HTTP
+client honours it; use `--proxy` with the follower's Tor port to hide your IP from GitHub as well.)
+
+## 3. Keys
+
+- The release signing key is an Ed25519 seed. It is **generated on the release machine (Eduardo's Mac) and never committed**:
+
+  ```
+  meme-watcher release keygen --out ~/.meme-watcher-release/release.key
+  ```
+
+  It writes the seed with mode 0600, refuses to overwrite a file, refuses any path inside a git work tree (so it cannot end up
+  in a commit), and prints the public entry for `data/release-keys.json`. `*.key` and `dist/` are in `.gitignore` as a second net.
+  Back the key file up offline (password manager or an encrypted drive): losing it means shipping a new key by a manual install.
+- `data/release-keys.json` holds only public keys: `{"schema":1,"keys":[{"id","alg":"ed25519","public","status"}]}`. `id` is the
+  first 8 bytes of sha256(public key) in hex and must match (checked at load). `status` is `active` or `revoked`.
+- **Rotation**: (1) generate the new key; (2) add its public entry next to the old one and release version N signed with the **old**
+  key (binaries of version N now trust both); (3) from N+1 on sign with the new key; (4) once everyone is past N, mark the old entry
+  `"status": "revoked"` in a later release. A binary only ever trusts keys that were embedded when it was built, so a new key
+  cannot be introduced by a release signed with a key nobody trusts yet.
+- **Compromise**: revoke the key in a new release signed with a different trusted key. If no other trusted key exists, users must
+  install by hand (section 4).
+
+## 4. Install
+
+First install is by hand, once; after that `meme-watcher update` does the rest.
+
+**Mac (menu-bar app).** Download `meme-watcher-<version>-macos-aarch64.zip` (or `x86_64`) and its `.sha256` from
+https://github.com/eduardocruz/meme-node/releases, then:
+
+```
+shasum -a 256 -c meme-watcher-0.1.0-macos-aarch64.sha256     # must say OK for the zip
+unzip meme-watcher-0.1.0-macos-aarch64.zip && cp -R "Meme Watcher.app" /Applications/
+xattr -dr com.apple.quarantine "/Applications/Meme Watcher.app"   # the app is ad-hoc signed, not notarised
+open "/Applications/Meme Watcher.app"
+```
+
+Details of the app (menu, start at login, logs): docs/WATCHER-MAC.md. The core inside the app is
+`/Applications/Meme Watcher.app/Contents/MacOS/meme-watcher` (`... update --check`, `... update`, `... rollback`). Updating needs the app
+folder to be writable by you (the default for /Applications with an admin account). The first install trusts GitHub plus your own check
+of the hash; every later update is signature-verified by the binary itself.
+
+**Linux.** `tar -xzf meme-watcher-<version>-linux-x86_64.tar.gz && cd meme-watcher-<version>-linux-x86_64 && ./install_linux.sh`
+(docs/WATCHER-LINUX.md). The unit may write only the binary directory and its state directory (`ReadWritePaths=`), which is exactly what
+the updater needs (`meme-watcher.new`, `.prev`, `.swap` beside the binary; `update/` inside the state directory). To have the service
+install verified releases and restart itself, add `--auto-check-hours 6 --auto-update --exit-after-update` to `ExecStart=` (off by default).
+
+**Any platform, by hand.** Unpack the archive, put `meme-watcher` in a folder only you can write to, and run it.
+
+Keep the watcher's files out of the official validator's folders and never run it from inside them.
+
+## 5. Cutting a release (the release machine)
+
+One-time:
+
+1. `cargo build --release` once, then `target/release/meme-watcher release keygen --out ~/.meme-watcher-release/release.key`.
+2. Put the printed public entry into `data/release-keys.json` (replace the empty list), commit **only that file**, merge to `main`.
+   The binaries built from now on trust that key.
+
+Each release:
+
+1. Bump `version` in `Cargo.toml` (semver), commit, merge to `main`, `git pull`, clean tree.
+2. Build the archives: on the Mac `scripts/package_mac_app.sh` (and `--target x86_64-apple-darwin` for Intel), on Linux
+   `scripts/package_linux.sh`. They land in `dist/` (git-ignored).
+3. `MEME_WATCHER_KEY=~/.meme-watcher-release/release.key scripts/release.sh` signs every
+   `dist/meme-watcher-X.Y.Z-<os>-<arch>.tar.gz` (`.manifest.json` and `.sig` next to it) and prints the `gh` and REST commands. Add
+   `--publish` to run `gh release create` (or `gh release upload --clobber` when the tag exists) directly. Set
+   `MEME_WATCHER_MIN_VERSION` when users on older versions must install an intermediate version first.
+4. Archives built on another machine (the Linux one from the sandbox) are public: copy them into `dist/` of the machine that holds the
+   key and sign there. The key never travels.
+4. Check: `meme-watcher update --check` on an older install reports the new version with "signature verified".
+
+The sandbox that wrote this code cannot create the signing key, so the first release (`v0.1.0`) is created on the Mac after the
+public key is committed. No tag or release exists before that.
+
+## 6. Tests
+
+`cargo test --release` (`tests/watcher_update.rs`) runs the updater against a local fake release server on 127.0.0.1 with throwaway
+test keys: good update, rollback and toggle, bad signature, tampered manifest, unknown and revoked key, empty key list, wrong sha,
+wrong length, downgrade refused (and `--force`), `min_version`, interrupted download, download host outside GitHub, tampered
+`.prev`, `--version` format, `release keygen`/`sign` round trip (0600, no overwrite, refuses a git work tree, refuses an open key
+file). It opens no connection other than loopback.
