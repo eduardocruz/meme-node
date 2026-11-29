@@ -1,26 +1,30 @@
 #!/usr/bin/env bash
-# Cut a Meme Watcher release: build --release, pack meme-watcher-<version>-<target>.tar.gz, sign it, and print (or run)
-# the GitHub commands that create the release and upload the three assets.
+# Sign the packaged Meme Watcher archives and (optionally) publish them as a GitHub release.
+# It does not build the archives: scripts/package_mac_app.sh (on a Mac) and scripts/package_linux.sh produce
+# dist/meme-watcher-<version>-<os>-<arch>.tar.gz; this script takes those, signs each one and uploads.
 #
-#   MEME_WATCHER_KEY=/path/to/release.key scripts/release.sh            # build + pack + sign, print the publish commands
-#   MEME_WATCHER_KEY=... scripts/release.sh --publish                   # also create the GitHub release and upload (needs `gh auth`)
-#   MEME_WATCHER_KEY=... scripts/release.sh --publish --target T        # label for a binary built for another target
+#   MEME_WATCHER_KEY=/path/to/release.key scripts/release.sh             # sign every dist archive of this version, print the publish commands
+#   MEME_WATCHER_KEY=... scripts/release.sh --publish                    # also create the GitHub release / upload (needs `gh auth login`)
+#   MEME_WATCHER_KEY=... scripts/release.sh --dist DIR --publish         # archives somewhere else
 #
-# The private key is read from the file named by MEME_WATCHER_KEY (mode 0600, outside any git repository). It is never
-# copied into the repository or the output directory. See docs/WATCHER-RELEASES.md.
+# Platform ids (the <os>-<arch> in the file name, also the manifest "target"): macos-aarch64, macos-x86_64,
+# linux-x86_64, linux-aarch64. Only the .tar.gz files are signed and published as update assets (the macOS .zip is a
+# human download and is attached unsigned when present). The private key is read from the file named by
+# MEME_WATCHER_KEY (mode 0600, outside any git repository); it is never copied anywhere.
+# MEME_WATCHER_MIN_VERSION: oldest installed version that may update straight to this release (default 0.1.0).
+# See docs/WATCHER-RELEASES.md.
 set -euo pipefail
 
 REPO="eduardocruz/meme-node"
-cd "$(dirname "$0")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 publish=0
-target=""
-features=""
+dist="dist"
 while [ $# -gt 0 ]; do
   case "$1" in
     --publish) publish=1 ;;
-    --target) target="$2"; shift ;;
-    --features) features="$2"; shift ;;
+    --dist) dist="${2:?}"; shift ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -39,58 +43,48 @@ if ! grep -q '"public"' data/release-keys.json; then
   exit 1
 fi
 
-if [ -z "$(git status --porcelain --untracked-files=no)" ]; then :; else
-  echo "working tree has uncommitted changes: release builds must come from a clean commit" >&2
-  exit 1
-fi
+# The signing tool is the watcher itself (no features needed). Prefer an existing build.
+signer="target/release/meme-watcher"
+[ -x "$signer" ] || cargo build --release --locked --bin meme-watcher
+[ -x "$signer" ] || { echo "cannot find or build $signer" >&2; exit 1; }
 
-# Build.
-if [ -n "$features" ]; then
-  cargo build --release --locked --bin meme-watcher --features "$features"
-else
-  cargo build --release --locked --bin meme-watcher
-fi
-bin=target/release/meme-watcher
-[ -n "$target" ] || target="$("$bin" status | sed -n 's/.*"target":"\([^"]*\)".*/\1/p')"
-[ -n "$target" ] || { echo "cannot determine the target triple" >&2; exit 1; }
+shopt -s nullglob
+archives=("$dist"/meme-watcher-"$version"-{macos,linux}-{aarch64,x86_64}.tar.gz)
+[ ${#archives[@]} -gt 0 ] || { echo "no archives for $version in $dist/ (run scripts/package_linux.sh or scripts/package_mac_app.sh first)" >&2; exit 1; }
 
-# Pack: one file, `meme-watcher`, at the top of the archive.
-out="dist/$tag"
-rm -rf "$out"; mkdir -p "$out"
-art="meme-watcher-$version-$target.tar.gz"
-stage="$(mktemp -d)"
-cp "$bin" "$stage/meme-watcher"
-chmod 755 "$stage/meme-watcher"
-tar -C "$stage" -czf "$out/$art" meme-watcher
-rm -rf "$stage"
-
-# Sign (hashes the artifact, writes <art>.manifest.json and <art>.sig).
-"$bin" release sign --key "$MEME_WATCHER_KEY" --artifact "$out/$art" --version "$version" --target "$target" ${MEME_WATCHER_MIN_VERSION:+--min-version "$MEME_WATCHER_MIN_VERSION"}
+assets=()
+for a in "${archives[@]}"; do
+  base="$(basename "$a" .tar.gz)"
+  target="${base#meme-watcher-"$version"-}"
+  echo "signing $a (target $target)"
+  "$signer" release sign --key "$MEME_WATCHER_KEY" --artifact "$a" --version "$version" --target "$target" --min-version "${MEME_WATCHER_MIN_VERSION:-0.1.0}"
+  assets+=("$a" "$a.manifest.json" "$a.sig")
+  z="$dist/$base.zip"; [ -f "$z" ] && assets+=("$z")
+  sh="$dist/$base.sha256"; [ -f "$sh" ] && assets+=("$sh")
+done
 
 echo
-echo "Assets in $out:"
-ls -l "$out"
+echo "Assets:"
+ls -l "${assets[@]}"
 
-cmds=(
-  "gh release create $tag --repo $REPO --title \"Meme Watcher $version\" --notes \"Meme Watcher $version ($target). Verify with the embedded keys: meme-watcher update --check.\" $out/$art $out/$art.manifest.json $out/$art.sig"
-)
+notes="Meme Watcher $version. Install and update: docs/WATCHER-RELEASES.md. Check the signature of an installed copy with: meme-watcher update --check."
 echo
-echo "Publish with:"
-printf '  %s\n' "${cmds[@]}"
-echo "To add another target to an existing release:"
-echo "  gh release upload $tag --repo $REPO $out/$art $out/$art.manifest.json $out/$art.sig"
+echo "Publish with the gh CLI:"
+echo "  gh release create $tag --repo $REPO --title \"Meme Watcher $version\" --notes \"$notes\" ${assets[*]}"
+echo "To add or replace assets on an existing release:"
+echo "  gh release upload $tag --repo $REPO --clobber ${assets[*]}"
 echo
-echo "Without gh, with the REST API (GITHUB_TOKEN needs contents:write):"
+echo "Or with the REST API (GITHUB_TOKEN needs contents:write):"
 echo "  id=\$(curl -sS -X POST -H \"Authorization: Bearer \$GITHUB_TOKEN\" -H 'Accept: application/vnd.github+json' https://api.github.com/repos/$REPO/releases -d '{\"tag_name\":\"$tag\",\"name\":\"Meme Watcher $version\"}' | sed -n 's/.*\"id\": *\\([0-9]*\\),.*/\\1/p' | head -1)"
-echo "  for f in $art $art.manifest.json $art.sig; do curl -sS -X POST -H \"Authorization: Bearer \$GITHUB_TOKEN\" -H 'Content-Type: application/octet-stream' --data-binary @$out/\$f \"https://uploads.github.com/repos/$REPO/releases/\$id/assets?name=\$f\"; done"
+echo "  for f in ${assets[*]}; do curl -sS -X POST -H \"Authorization: Bearer \$GITHUB_TOKEN\" -H 'Content-Type: application/octet-stream' --data-binary @\$f \"https://uploads.github.com/repos/$REPO/releases/\$id/assets?name=\$(basename \$f)\"; done"
 
 if [ "$publish" = 1 ]; then
   echo
   echo "Publishing $tag ..."
   if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-    gh release upload "$tag" --repo "$REPO" --clobber "$out/$art" "$out/$art.manifest.json" "$out/$art.sig"
+    gh release upload "$tag" --repo "$REPO" --clobber "${assets[@]}"
   else
-    gh release create "$tag" --repo "$REPO" --title "Meme Watcher $version" --notes "Meme Watcher $version ($target). Verify with the embedded keys: meme-watcher update --check." "$out/$art" "$out/$art.manifest.json" "$out/$art.sig"
+    gh release create "$tag" --repo "$REPO" --title "Meme Watcher $version" --notes "$notes" "${assets[@]}"
   fi
   echo "done: https://github.com/$REPO/releases/tag/$tag"
 fi

@@ -1,0 +1,57 @@
+# Meme Watcher on Linux (headless)
+
+`meme-watcher run` is the whole product on Linux: no GUI, no GUI libraries linked (the `tray` feature pulls GUI crates on macOS only). It follows and verifies the chain read-only and listens on 127.0.0.1 only (status JSON and the local dashboard). It never signs, publishes or serves on the 6529 network.
+
+## Install
+
+Build here or take a release archive (`meme-watcher-<version>-linux-<x86_64|aarch64>.tar.gz`, see WATCHER-RELEASES.md):
+
+```sh
+# from source
+cargo build --release --features live --bin meme-watcher
+scripts/install_linux.sh                 # user mode, no root
+# from a release archive
+tar xzf meme-watcher-*-linux-x86_64.tar.gz && cd meme-watcher-*-linux-x86_64 && ./install_linux.sh
+```
+
+`install_linux.sh` is idempotent (re-run to upgrade; unchanged files are left alone). Modes:
+
+| | `--user` (default) | `--system` (root) |
+|---|---|---|
+| runs as | your account | dedicated unprivileged user `meme-watcher` |
+| binary | `~/.local/bin/meme-watcher` | `/var/lib/meme-watcher/bin/meme-watcher` (symlink in `/usr/local/bin`) |
+| unit | `~/.config/systemd/user/meme-watcher.service` | `/etc/systemd/system/meme-watcher.service` |
+| state | `~/.local/state/meme-watcher` | `/var/lib/meme-watcher` |
+
+Options: `--binary PATH`, `--no-enable` (install without starting).
+
+For a server where you are not logged in: `sudo loginctl enable-linger $USER` (user mode), or use `--system`.
+
+## Operate
+
+```sh
+systemctl --user status meme-watcher        # (system mode: systemctl status meme-watcher)
+journalctl --user -u meme-watcher -f
+meme-watcher status                         # CLI status: state, verified and finalized height, version, update available
+systemctl --user restart meme-watcher
+```
+
+## The twentySix server (headless)
+
+1. Copy the archive (or build) on the server, `./install_linux.sh --system` (or `--user` plus linger).
+2. Check it from SSH: `meme-watcher status` (system mode: `sudo -u meme-watcher meme-watcher status`).
+3. See the dashboard from your laptop through a tunnel; nothing is exposed publicly:
+   `ssh -L 6540:127.0.0.1:6540 user@twentysix-server` then open `http://127.0.0.1:6540/`. The status JSON is `http://127.0.0.1:6540/api/status` through the same tunnel.
+4. Updates: `meme-watcher update` (and `meme-watcher update --check`, `meme-watcher rollback`), see below.
+
+## Hardening and self-update
+
+Both units (`deploy/meme-watcher.service` user, `deploy/meme-watcher.system.service` system): `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome` (read-only in user mode, full in system mode), `PrivateTmp`, `MemoryMax=500M` (no swap), empty `CapabilityBoundingSet` (no capabilities at all, ports above 1024 only), `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX` (outbound networking only, nothing else), `MemoryDenyWriteExecute`, kernel and clock protections, `UMask=0077`, `Restart=always` with a start limit. `systemd-analyze verify` is clean on both (system-mode security exposure score 3.0 OK).
+
+The updater must replace the binary at its own path, so the unit leaves exactly two paths writable: the state directory and the directory holding the binary (`~/.local/bin` in user mode, `/var/lib/meme-watcher/bin` in system mode). The updater writes a sibling temp file and renames it over the binary (same directory, so rename works under `ProtectSystem=strict`). After a successful update the watcher exits and `Restart=always` starts the new version. If the update flow of the self-update worker needs another path (for example a rollback copy), add it to `ReadWritePaths=` in the unit.
+
+If your kernel disallows unprivileged user namespaces, a user-mode unit with sandboxing options may fail to start with status 218 (CAPABILITIES) or 226 (NAMESPACE); use `--system`, or remove the sandboxing lines from the user unit.
+
+## Status of this document
+
+Checked here (Linux x86_64 sandbox): `systemd-analyze verify` on both units, `install_linux.sh --user` idempotency, `cargo test`. Not checked here: starting under a real systemd (the sandbox has no service manager) and the aarch64 build, which needs a cross toolchain or an aarch64 host.

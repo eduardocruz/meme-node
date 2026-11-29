@@ -57,8 +57,43 @@ enum Cmd {
         #[command(subcommand)]
         what: Release,
     },
-    /// Print the version and build identity as JSON.
-    Status,
+    /// Headless core (what the menu-bar app and the systemd units start): the loopback status endpoint
+    /// `http://127.0.0.1:6540/api/status` and dashboard, the follower when configured, and opt-in update checks.
+    Run {
+        /// Loopback port for the status endpoint and dashboard (default: $MEME_WATCHER_PORT or 6540).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The watcher's home (default $MEME_WATCHER_HOME, else systemd's $STATE_DIRECTORY, else ~/.meme-watcher).
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// SOCKS5 address of the follower's OWN Tor (default $MEME_WATCHER_SOCKS). Without it no follower is started.
+        #[arg(long)]
+        socks: Option<std::net::SocketAddr>,
+        /// Dial list (default $MEME_WATCHER_PEERS, else <home>/peers.txt).
+        #[arg(long)]
+        peers: Option<PathBuf>,
+        #[arg(long)]
+        pubkeys: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        poll_secs: u64,
+        /// Opt in: check for a newer signed release every N hours (0 = off). Checks and logs only unless --auto-update.
+        #[arg(long, default_value_t = 0)]
+        auto_check_hours: u64,
+        /// With --auto-check-hours: install a newer verified release. The running process keeps the old version until restarted.
+        #[arg(long)]
+        auto_update: bool,
+        /// With --auto-update: exit (code 0) after installing, so a supervisor (systemd Restart=always) starts the new version.
+        #[arg(long)]
+        exit_after_update: bool,
+        /// Loopback proxy for the update checks.
+        #[arg(long)]
+        update_proxy: Option<String>,
+    },
+    /// Show the running watcher's status (asks http://127.0.0.1:6540/api/status); with none running, prints version and `offline`.
+    Status {
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1) with the version and update status in its header.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -67,7 +102,7 @@ enum Cmd {
         api: PathBuf,
         #[arg(long, default_value = "testdata/validator-pubkeys.txt")]
         pubkeys: PathBuf,
-        #[arg(long, default_value_t = 6529)]
+        #[arg(long, default_value_t = 6540)]
         port: u16,
         /// The watcher's home (default ~/.meme-watcher): the update status is read from <home>/update/status.json.
         #[arg(long)]
@@ -145,6 +180,59 @@ fn opts(net: UpdateNet) -> Result<update::Options> {
     update::Options::for_current(net.data_dir, net.proxy, net.api_base)
 }
 
+fn env_port() -> u16 {
+    std::env::var("MEME_WATCHER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(meme_node::watcher_status::DEFAULT_PORT)
+}
+
+/// GET /api/status on 127.0.0.1 (loopback only), 2 s timeouts. None when nothing answers.
+fn fetch_status(port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok()?;
+    write!(s, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+    let mut t = String::new();
+    s.read_to_string(&mut t).ok()?;
+    t.split_once("\r\n\r\n").map(|(_, b)| b.trim().to_string())
+}
+
+/// Start the follower on its own thread and runtime when it is configured and compiled in; record its state for /api/status.
+fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, peers: Option<PathBuf>, pubkeys: Option<PathBuf>, poll_secs: u64) {
+    use meme_node::watcher_status::{set_follower, set_follower_dir, Follower};
+    let dir = home.join("follower");
+    set_follower_dir(dir.clone());
+    let (Some(socks), Some(peers)) = (socks, peers) else {
+        set_follower(Follower::Off, Some("no follower configured: pass --socks and --peers (or MEME_WATCHER_SOCKS, MEME_WATCHER_PEERS or <home>/peers.txt)".into()));
+        return;
+    };
+    #[cfg(not(feature = "live"))]
+    {
+        let _ = (socks, peers, pubkeys, poll_secs, dir);
+        set_follower(Follower::Off, Some("this build has no live follower (build with --features live)".into()));
+    }
+    #[cfg(feature = "live")]
+    {
+        use meme_node::follower::live::run::{run, Config, Stage};
+        set_follower(Follower::Starting, None);
+        std::thread::spawn(move || {
+            let res = (|| -> Result<()> {
+                let mut cfg = Config::new(socks, peers, dir);
+                cfg.pubkeys = pubkeys;
+                cfg.stage = Stage::Follow;
+                cfg.poll_secs = poll_secs;
+                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                set_follower(Follower::Running, None);
+                rt.block_on(run(cfg))?;
+                Ok(())
+            })();
+            match res {
+                Ok(()) => set_follower(Follower::Failed, Some("follower stopped".into())),
+                Err(e) => set_follower(Follower::Failed, Some(meme_node::follower::policy::redact(&format!("{e:#}")))),
+            }
+        });
+    }
+}
+
 fn main() -> Result<ExitCode> {
     match Cli::parse().cmd {
         Cmd::Update { check, force, to, prerelease, net } => {
@@ -188,8 +276,40 @@ fn main() -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
-        Cmd::Status => {
-            println!("{}", meme_node::version::info_json());
+        Cmd::Status { port } => {
+            let port = port.unwrap_or_else(env_port);
+            match fetch_status(port) {
+                Some(body) => println!("{body}"),
+                None => {
+                    let mut v = meme_node::version::info_json();
+                    v["state"] = "offline".into();
+                    println!("{v}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Run { port, home, socks, peers, pubkeys, poll_secs, auto_check_hours, auto_update, exit_after_update, update_proxy } => {
+            if auto_update && auto_check_hours == 0 {
+                bail!("--auto-update needs --auto-check-hours N");
+            }
+            let port = port.unwrap_or_else(env_port);
+            let home = match home {
+                Some(h) => h,
+                None => update::default_home()?,
+            };
+            meme_node::follower::store::guard_path(&home)?;
+            std::fs::create_dir_all(&home)?;
+            eprintln!("{} (core) home {}", meme_node::version::long(), home.display());
+            if auto_check_hours > 0 {
+                let o = update::Options::for_current(Some(home.clone()), update_proxy, None)?;
+                eprintln!("[update] auto-check every {auto_check_hours}h ({})", if auto_update { "will install verified releases" } else { "check and log only" });
+                update::spawn_auto(o, auto_check_hours, auto_update, exit_after_update);
+            }
+            let socks = socks.or_else(|| std::env::var("MEME_WATCHER_SOCKS").ok().and_then(|s| s.parse().ok()));
+            let peers = peers.or_else(|| std::env::var("MEME_WATCHER_PEERS").ok().map(PathBuf::from)).or_else(|| Some(home.join("peers.txt")).filter(|p| p.is_file()));
+            start_follower(&home, socks, peers, pubkeys, poll_secs);
+            let consensus = meme_node::consensus::report::Inputs { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }.with_fixture_defaults();
+            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), pubkeys: "testdata/validator-pubkeys.txt".into(), consensus, port, product: "meme-watcher", home: Some(home) })?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Dashboard { blocks, api, pubkeys, port, data_dir } => {
@@ -198,6 +318,7 @@ fn main() -> Result<ExitCode> {
                 None => update::default_home()?,
             };
             let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }.with_fixture_defaults();
+            meme_node::watcher_status::set_follower(meme_node::watcher_status::Follower::Off, Some("dashboard only: no follower in this process".into()));
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port, product: "meme-watcher", home: Some(home) })?;
             Ok(ExitCode::SUCCESS)
         }
@@ -221,7 +342,7 @@ fn main() -> Result<ExitCode> {
                     // Separate from the 6529 traffic: plain HTTPS to GitHub (optionally through a loopback proxy), own thread.
                     let o = update::Options::for_current(Some(home.clone()), update_proxy, None)?;
                     eprintln!("[update] auto-check every {auto_check_hours}h ({})", if auto_update { "will install verified releases; never restarts" } else { "check and log only" });
-                    update::spawn_auto(o, auto_check_hours, auto_update);
+                    update::spawn_auto(o, auto_check_hours, auto_update, false);
                 }
                 let data_dir = data_dir.unwrap_or_else(|| home.join("follower"));
                 let mut cfg = Config::new(socks, peers, data_dir);

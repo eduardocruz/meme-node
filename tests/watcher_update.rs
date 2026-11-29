@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-const TARGET: &str = "x86_64-unknown-linux-gnu";
+const TARGET: &str = "linux-x86_64";
 
 enum Resp {
     Body(Vec<u8>),
@@ -83,16 +83,24 @@ fn keys(k: &SigningKey) -> Vec<sign::ReleaseKey> {
     vec![sign::ReleaseKey { id: sign::key_id(&p), public: p, revoked: false }]
 }
 
-fn targz(bin: &[u8]) -> Vec<u8> {
+/// Archive entries as `(path, bytes)`.
+fn targz_files(files: &[(&str, &[u8])]) -> Vec<u8> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut b = tar::Builder::new(gz);
-    let mut h = tar::Header::new_gnu();
-    h.set_path("meme-watcher").unwrap();
-    h.set_size(bin.len() as u64);
-    h.set_mode(0o755);
-    h.set_cksum();
-    b.append(&h, bin).unwrap();
+    for (path, bin) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_path(path).unwrap();
+        h.set_size(bin.len() as u64);
+        h.set_mode(0o755);
+        h.set_cksum();
+        b.append(&h, *bin).unwrap();
+    }
     b.into_inner().unwrap().finish().unwrap()
+}
+
+/// The Linux package layout (scripts/package_linux.sh): a directory with the binary, the installer and the units.
+fn targz(bin: &[u8]) -> Vec<u8> {
+    targz_files(&[("meme-watcher-0.2.0-linux-x86_64/meme-watcher", bin), ("meme-watcher-0.2.0-linux-x86_64/install_linux.sh", b"#!/bin/sh"), ("meme-watcher-0.2.0-linux-x86_64/deploy/meme-watcher.service", b"[Unit]")])
 }
 
 #[derive(Default)]
@@ -103,6 +111,8 @@ struct Mods {
     /// Flip a byte of the manifest after signing.
     tamper_manifest: bool,
     truncate_at: Option<usize>,
+    /// Archive bytes to sign and serve instead of the Linux layout.
+    archive: Option<Vec<u8>>,
     /// Download URL host override (for the host allow-list test).
     evil_url: bool,
 }
@@ -111,7 +121,7 @@ struct Mods {
 fn publish(srv: &Server, signer: &SigningKey, version: &str, bin: &[u8], m: Mods) -> Value {
     let dir = tmp();
     let art = dir.join(sign::artifact_name(version, TARGET));
-    let tgz = targz(bin);
+    let tgz = m.archive.clone().unwrap_or_else(|| targz(bin));
     std::fs::write(&art, &tgz).unwrap();
     let s = sign::sign_artifact(signer, &art, version, TARGET, m.min_version.unwrap_or("0.1.0"), "2026-11-29", None).unwrap();
     let name = s.manifest.artifact.clone();
@@ -390,7 +400,7 @@ fn version_flag_format() {
         Some(v == env!("CARGO_PKG_VERSION") && (sha == "unknown" || (sha.len() == 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))) && date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-')
     });
     assert_eq!(re_ok, Some(true), "{l}");
-    let (ok, out, _) = run(&["status"]);
+    let (ok, out, _) = run(&["status", "--port", "1"]);
     assert!(ok);
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["product"], "meme-watcher");
@@ -458,4 +468,67 @@ fn shipped_binary_refuses_updates_without_embedded_keys_or_a_proper_name() {
     let o = std::process::Command::new(&copy).args(["update", "--check", "--data-dir", d.join("h").to_str().unwrap()]).output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("not named meme-watcher"));
+}
+
+#[test]
+fn macos_app_layout_updates_core_and_tray_and_rolls_back_both() {
+    let k = key(1);
+    let e = env("0.1.0", &k);
+    // Lay the installed binary out like Meme Watcher.app/Contents/MacOS with a tray binary beside it.
+    let tray = e.exe.with_file_name("meme-watcher-tray");
+    std::fs::write(&tray, b"OLD TRAY").unwrap();
+    let mac = targz_files(&[
+        ("Meme Watcher.app/Contents/Info.plist", b"<plist/>"),
+        ("Meme Watcher.app/Contents/MacOS/meme-watcher-tray", b"NEW TRAY"),
+        ("Meme Watcher.app/Contents/MacOS/meme-watcher", b"NEW CORE"),
+    ]);
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", b"", Mods { archive: Some(mac), ..Default::default() })]);
+    update::apply(&e.o).unwrap().unwrap();
+    assert_eq!(std::fs::read(&e.exe).unwrap(), b"NEW CORE");
+    assert_eq!(std::fs::read(&tray).unwrap(), b"NEW TRAY");
+    assert_eq!(std::fs::read(e.exe.with_file_name("meme-watcher.prev")).unwrap(), b"OLD BINARY");
+    assert_eq!(std::fs::read(e.exe.with_file_name("meme-watcher-tray.prev")).unwrap(), b"OLD TRAY");
+    update::rollback(&e.o).unwrap();
+    assert_eq!(std::fs::read(&e.exe).unwrap(), b"OLD BINARY");
+    assert_eq!(std::fs::read(&tray).unwrap(), b"OLD TRAY");
+}
+
+#[test]
+fn archive_without_the_binary_is_refused() {
+    let k = key(1);
+    let e = env("0.1.0", &k);
+    let bad = targz_files(&[("meme-watcher-0.2.0-linux-x86_64/readme.txt", b"hi"), ("deploy/meme-watcher", b"not the core")]);
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", b"", Mods { archive: Some(bad), ..Default::default() })]);
+    assert!(err(update::apply(&e.o)).contains("contains no meme-watcher"));
+    untouched(&e);
+}
+
+#[test]
+fn run_serves_status_on_loopback() {
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let home = tmp();
+    let mut child = std::process::Command::new(bin()).args(["run", "--port", &port.to_string(), "--home", home.to_str().unwrap()]).current_dir(&home).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut body = None;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            write!(s, "GET /api/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+            let mut t = String::new();
+            s.read_to_string(&mut t).unwrap();
+            body = t.split_once("\r\n\r\n").map(|x| x.1.to_string());
+            break;
+        }
+    }
+    let (ok, cli, _) = run(&["status", "--port", &port.to_string()]);
+    let _ = child.kill();
+    let _ = child.wait();
+    let v: Value = serde_json::from_str(&body.expect("status endpoint did not come up")).unwrap();
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert!(["starting", "offline"].contains(&v["state"].as_str().unwrap()), "{v}");
+    assert!(v["update_available"].is_null());
+    assert_eq!(v["dashboard_url"], format!("http://127.0.0.1:{port}/"));
+    assert!(ok && serde_json::from_str::<Value>(&cli).unwrap()["version"] == env!("CARGO_PKG_VERSION"));
 }
