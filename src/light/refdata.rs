@@ -1,4 +1,4 @@
-//! Reference data the Meme Watcher verifier needs and cannot learn from blocks alone: the validator key list, the per-day
+//! Reference data the Meme Watcher verifier needs and cannot learn from blocks alone: the validator key list (plus the keys of the bundled roster `.ce` records), the per-day
 //! roster key lists (recovered with the BLS vote oracle, days 20770-20784 and the replayed 20785), the key registry, account
 //! weights and the rule schedule. All bundled from `testdata/` (public chain data). Days beyond the bundle need
 //! `<data-dir>/light/rosters.txt` (same format as `testdata/consensus/day-rosters.txt`); without it votes of those days are
@@ -12,9 +12,6 @@ use std::path::Path;
 pub struct RefData {
     /// key id -> 48-byte public key (key id recomputed from the key, a corrupted entry is dropped).
     pub pubkeys: BTreeMap<B32, Vec<u8>>,
-    /// Pins (`header::unkeyed_pin`) of archived blocks whose proposer key is published nowhere (two genesis keys): such a block is
-    /// accepted with a counted Skip only if it is byte-for-byte one of these. Every other block of an unknown proposer is refused.
-    pub unkeyed_pins: std::collections::BTreeSet<B32>,
     pub day_rosters: BTreeMap<u64, Vec<B32>>,
     pub registry: BTreeMap<B32, Reg>,
     pub account_weights: BTreeMap<u64, BTreeMap<[u8; 20], u64>>,
@@ -49,6 +46,13 @@ impl RefData {
                 }
             }
         }
+        // Roster `.ce` records carry the 48-byte public key beside the key id (bytes 32..80 of each 152-byte record). Two genesis keys
+        // (b7e26f26..., fbc308d3...) are in no other list; each key is accepted only if its id recomputes from the key (`add`).
+        for ce in [&include_bytes!("../../testdata/consensus/rosters/day-20769.ce")[..]] {
+            for (id, pk) in crate::consensus::roster::ce_pubkeys(ce)? {
+                add(id, pk);
+            }
+        }
         let registry = rosterfit::load_registry(include_str!("../../testdata/consensus/registry-0c13.txt"))?;
         for (id, r) in &registry {
             add(*id, r.pk.clone());
@@ -73,7 +77,6 @@ impl RefData {
             genesis_w: seats.iter().map(|x| (x.key_id, x.weight)).collect(),
             spec_w,
             pubkeys,
-            unkeyed_pins: include_str!("../../testdata/consensus/archive-unkeyed-pins.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| unhex32(l.split_whitespace().next()?).ok()).collect(),
             day_rosters: rosterfit::rosters_from_text(include_str!("../../testdata/consensus/day-rosters.txt"))?
                 .into_iter()
                 .map(|(d, mut v)| {

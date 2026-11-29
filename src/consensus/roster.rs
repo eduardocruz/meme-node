@@ -26,6 +26,19 @@ pub fn parse_ce(b: &[u8]) -> Result<(u32, Vec<Seat>)> {
     Ok((day, seats))
 }
 
+/// Key id and 48-byte public key of every record of a roster `.ce` file (record = 152 bytes: key id 0..32, public key 32..80). The caller
+/// must check `header::key_id(pk) == id` before trusting a pair.
+pub fn ce_pubkeys(b: &[u8]) -> Result<Vec<([u8; 32], Vec<u8>)>> {
+    if b.len() < 44 || b[0..2] != [0x53, 0x07] {
+        bail!("not a roster .ce file");
+    }
+    let n = be(&b[40..44]) as usize;
+    if b.len() < 44 + 152 * n {
+        bail!("roster truncated");
+    }
+    Ok((0..n).map(|i| &b[44 + 152 * i..44 + 152 * (i + 1)]).map(|e| (e[..32].try_into().unwrap(), e[32..80].to_vec())).collect())
+}
+
 /// Load every `*.ce` in `dir`, keyed by the cycle day in the file header. If several files share a day, the one
 /// with the most keys wins (a day's roster can be re-recorded as keys enroll).
 pub fn load_dir(dir: &Path) -> Result<BTreeMap<u32, Vec<Seat>>> {
