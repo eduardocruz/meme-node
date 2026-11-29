@@ -128,7 +128,7 @@ At 40672 this deletes `0d0b` and `0d07` for idx 246..292 (47 entries of the 293 
 
 **Result** (spec main `spec/data`, `--to 42391`): **37415..=40677 all match the header `state_root`** (3263 blocks; 40672, the day roll, and the five following
 47-entry chunks 40673..40677 included). The trace is byte-identical to `executor-trace-37415-39199.tsv.gz` and `executor-trace-37415-39595.tsv.gz`, 27 s, peak RSS 70 MB.
-**The run stops at block 40678** (slot 44646): the block that finishes the clean-up round of (20785, 20785) with its last 11 entries. Write set: `0910 0911 0912:35 0913:33
+**The run stopped at block 40678 before V21** (slot 44646): the block that finishes the clean-up round of (20785, 20785) with its last 11 entries. Write set: `0910 0911 0912:35 0913:33
 0914 0915 0916:33 0917 0a05 0a06 0a07 0c10 0c11 0c12:33 0c15:33 0c19 0c1a 0d05 0d06 0d07:11 0d08 0d0a 0d0b:11 0d0c`; `state_root` differs, no commit exists to diagnose with.
 What was excluded (on the 40678 root, a run per variant): dropping any whole write family (24 families, none restores the root, so no spurious write); the round finish
 variants (0d0a put 0 instead of delete, 0d08 kept, 0d0c left unchanged, no `0d05/0d06` delete, 10 entries instead of 11, the next round (20785, 20786) cleaned in the same call:
@@ -137,6 +137,31 @@ reached: the 41570 six-family snapshot and the state-log commits 41571..42366 (n
 
 Unverified: `total` at 40671 is derived by the executor's own registrations (287), the only check is the root of 40672; the c = 0 branch (half price, no tally delete) is
 checked by the root of 40672 through one entry (idx 291), multi-round chunks and the 1,024 cap have no archived event (vectors only).
+
+## Round finish and the off-roster step of a re-registration (STATE-TRANSITION V21, `tools/round_finish.py`; `predict_sys::off_roster_remove`, `walk_remove`)
+
+Spec PR #100 explains block 40678 (slot 44,646): (a) the round finish of (20785, 20785) with its last 11 entries is exactly the write set of the two archived finishes
+(37844, 37877), which `tdh_clean` already emitted (`0d0b`/`0d07` idx 0..10, `0d05`/`0d06` once, `0d0a`, `0d08` deletes, `0d0c` = [(20785, 20786)]); (b) the block registers
+idx 288 (account 447b79e4.., the first registration in the chain's history of an account that is **on the off-roster list**, removed at 37886), and
+`awards::list_account_in` first calls `off_roster::remove`. That was the missing write: `registry` now, for a new account (no `0914`) with no `091a` (currency switch) record and a
+`091e[account]` record, applies `OffRosterWalk::remove` on the triple of `091f` (slot move rules of the spec, `walk_remove`): `del 091d[last]`, `del 091e[acct]`, `put 091f`
+(at 40678: count 7, next 5, left 0, slot 6 = last: `091f = (6, 5, 0)`, no move). An inconsistent list (no place record, other account in the slot, count 0) writes nothing.
+
+**Result** (spec main `spec/data` with the export, `--to 42391`): **37415..=40708 all match the header `state_root`** (3294 blocks: 40678 included, and the day-20786 TDH
+apply of 40708 with its 106 clean entries), the trace is byte-identical to `executor-trace-37415-39199.tsv.gz` and `executor-trace-37415-39595.tsv.gz`, 28 s, peak RSS 70 MB.
+`tdh_clean` now returns its work and the per-round report `(a, b, entries, finished)` (used by the vectors).
+
+The 30 vectors of `spec/conformance/vectors/round_finish.json` are in `testdata/conformance-vectors/round_finish.json` (1059 vectors, 0 fail): `rf.walk_remove` (9, `walk_remove`),
+`rf.offroster` (6, push model + `off_roster_remove`), `rf.register` (5, the real `registry` over a map pre-state, with the off-roster list, `under_way`, an existing account),
+`rf.clean` (9, the real `tdh_clean`: counts, list, spent, per-round result; the round-level write order of `ops_head` is rebuilt from the report). **Not ported:** the one `replay.cmd`
+vector (`round_finish.py --check`, 52 checks over the 38240-era commit log in the Python state model); the test allows exactly that kind to be not implemented. Its subject
+(clean steps 37838..37877, the registrations, the off-roster pushes) is covered by the executor, whose write sets equal the real commits op for op on 37415..38240.
+
+**The run stops at block 40709** (the first block after the day-20786 TDH apply of 40708, and the first settlement walk since 38240): 1,081 writes (717 deletes), families
+`010d 0901:115 0902 0910 0911 0912:50 0913:25 0916:25 0920:25 0922:2 0923:336 0924:336 0a05 0a06 0a07 0c10 0c11 0c12:23 0c13:7 0c14 0c15:23 0c19 0c1a 0c21:2 0c24:2 0d05 0d06 0d07:40 0d0a:2 0d0b:40`;
+predicted `212ea9d3..`, header `89d85598..`; no commit exists to diagnose with. Probed and not the cause: the walk-start counters `n_a = n_b = n_c` of `0910` (now `0c17[20785].accounts` = 290, the
+inferred V12.2 reading from the single event 37874): `total` (289) and old `n_b` fail already at 37874, old `n_c` (287, the value the day roll stored) keeps 37874 and 40678 matching but does not restore the 40709 root;
+using it only for the walk bound changes nothing. The open question stays in the spec (V12.2: what the walk start stores when `total`, `n_c` and `0c17.accounts` differ).
 
 ## Canonical chain past the archive
 

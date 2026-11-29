@@ -439,6 +439,10 @@ pub fn registry(ov: &mut Ov, day: u32) {
             continue;
         }
         let o14 = ov.get(&key(0x0914, &[&acct]));
+        if o14.is_none() && ov.get(&key(0x091a, &[])).is_none() && ov.get(&key(0x091e, &[&acct])).is_some() {
+            // V21.4 `awards::list_account_in`: an account on the off-roster list that registers again is taken off it first
+            let _ = off_roster_remove(ov, &acct);
+        }
         let n = o14.as_ref().map(|o| u32at(o, 8)).unwrap_or(1);
         let n4 = n.to_be_bytes();
         ov.put(key(0x0917, &[&acct, &n4]), val(0x0917, &[&kid]));
@@ -459,6 +463,56 @@ pub fn registry(ov: &mut Ov, day: u32) {
         }
         ov.put(key(0x0916, &[&acct, &kid]), val(0x0916, &[&n.to_be_bytes(), &day.to_be_bytes(), &(day - 1).to_be_bytes(), &[0u8; 80]]));
     }
+}
+
+/// `OffRosterWalk::remove` (V21.4, 0x103364710) on the triple (count, next, left): the slot is removed and the last entry fills the hole.
+/// Returns the new walk and the two optional moves `(to, from)`; `None` when `count == 0` or `slot > count - 1` (error 0x16).
+pub fn walk_remove(count: u32, next: u32, left: u32, slot: u32) -> Option<((u32, u32, u32), Option<(u32, u32)>, Option<(u32, u32)>)> {
+    if count == 0 || slot > count - 1 {
+        return None;
+    }
+    let last = count - 1;
+    let m = count.min(next);
+    let (move1, hole, r8) = if slot < m {
+        (if slot == m - 1 { None } else { Some((slot, m - 1)) }, m - 1, m - 1)
+    } else {
+        (None, slot, m)
+    };
+    let move2 = if hole == last { None } else { Some((hole, last)) };
+    Some(((last, r8.min(last), left.min(last)), move1, move2))
+}
+
+/// `off_roster::remove` (0x103168470): takes `acct` off the list `091d` / `091e` / `091f`. Returns the writes in emission order (`None` value = delete), or
+/// `None` for an inconsistent list (error 0x1f / 0x2e / 0x16), which leaves the state untouched.
+pub fn off_roster_remove(ov: &mut Ov, acct: &[u8]) -> Option<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+    let place = ov.get(&key(0x091e, &[acct])).map(|v| u32at(&v, 4))?;
+    let f = ov.get(&key(0x091f, &[]))?;
+    let slot = place.checked_sub(1)?;
+    let at = |ov: &Ov, s: u32| ov.get(&key(0x091d, &[&s.to_be_bytes()])).map(|v| v[4..36].to_vec());
+    if at(ov, slot).as_deref() != Some(acct) {
+        return None;
+    }
+    let (w, m1, m2) = walk_remove(u32at(&f, 4), u32at(&f, 8), u32at(&f, 12), slot)?;
+    let last = u32at(&f, 4) - 1;
+    let mut log: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![];
+    let mut moves = vec![];
+    for (to, from) in [m1, m2].into_iter().flatten() {
+        moves.push((to, at(ov, from)?));
+    }
+    for (to, who) in moves {
+        log.push((key(0x091d, &[&to.to_be_bytes()]), Some(val(0x091d, &[&who]))));
+        log.push((key(0x091e, &[&who]), Some(val(0x091e, &[&(to + 1).to_be_bytes()]))));
+    }
+    log.push((key(0x091d, &[&last.to_be_bytes()]), None));
+    log.push((key(0x091e, &[acct]), None));
+    log.push((key(0x091f, &[]), Some(val(0x091f, &[&w.0.to_be_bytes(), &w.1.to_be_bytes(), &w.2.to_be_bytes()]))));
+    for (k, v) in &log {
+        match v {
+            Some(v) => ov.put(k.clone(), v.clone()),
+            None => ov.del(k.clone()),
+        }
+    }
+    Some(log)
 }
 
 /// Identity numbering (0003/0004/0005, STATE-TRANSITION V15.1): `numbers::assign` numbers an address at its first credit, i.e. every address
@@ -556,19 +610,22 @@ pub fn clean_chunk(flags: &[bool], budget: u32) -> (usize, u32, bool) {
 /// roster scan). Rounds of `0d0c` that are `b < day or a < applied` are cleaned in list order, entries from the tail (`0d0b[idx]`, `0d07[key]`, and
 /// `0d05[c]`/`0d06[agree]` only for c != 0). An entry costs (A + B) x 4 (c != 0) or x 2 (c = 0); the next entry is taken only while
 /// `done == 0 || (done < 1024 && used + 4 (A + B) <= budget)`; a finished round costs 3 (A + B) more and the call goes on with the next eligible round.
-pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
+///
+/// Returns the work spent by this call and, per round entered, `(a, b, entries done, finished)` (the shape of the `rf.clean` vectors).
+pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) -> (u32, Vec<(u32, u32, u32, bool)>) {
+    let mut rep: Vec<(u32, u32, u32, bool)> = vec![];
     const AB: u32 = CLEAN_A + CLEAN_B;
     let budget = SYSTEM_BUDGET.saturating_sub(spent);
     let (mut used, mut done) = (0u32, 0u32);
     let mut pos = 0usize;
     loop {
-        let Some(lst) = ov.get(&key(0x0d0c, &[])) else { return };
+        let Some(lst) = ov.get(&key(0x0d0c, &[])) else { return (used, rep) };
         let nround = u32at(&lst, 4) as usize;
         let Some(j) = (pos..nround).find(|&j| {
             let (a, b) = (u32at(&lst, 8 + 8 * j), u32at(&lst, 12 + 8 * j));
             b < day || a < applied
         }) else {
-            return;
+            return (used, rep);
         };
         let dk = lst[8 + 8 * j..16 + 8 * j].to_vec();
         let k0a = key(0x0d0a, &[&dk]);
@@ -578,6 +635,7 @@ pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
         };
         let cnt = u32at(&c, 4);
         let mut idx = cnt;
+        let done0 = done;
         while idx > 0 {
             if !clean_may_take(done, used, budget) {
                 break;
@@ -606,8 +664,10 @@ pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
             if idx < cnt {
                 ov.put(k0a, val(0x0d0a, &[&idx.to_be_bytes()]));
             }
-            return;
+            rep.push((u32at(&dk, 0), u32at(&dk, 4), done - done0, false));
+            return (used, rep);
         }
+        rep.push((u32at(&dk, 0), u32at(&dk, 4), done - done0, true));
         ov.del(k0a);
         ov.del(key(0x0d08, &[&dk]));
         let mut nl = val(0x0d0c, &[&((nround - 1) as u32).to_be_bytes()]);
