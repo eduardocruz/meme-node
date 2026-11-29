@@ -49,7 +49,8 @@ signer="target/release/meme-watcher"
 [ -x "$signer" ] || { echo "cannot find or build $signer" >&2; exit 1; }
 
 shopt -s nullglob
-archives=("$dist"/meme-watcher-"$version"-{macos,linux}-{aarch64,x86_64}.tar.gz)
+archives=()
+for c in "$dist"/meme-watcher-"$version"-{macos,linux}-{aarch64,x86_64}.tar.gz; do [ -f "$c" ] && archives+=("$c"); done
 [ ${#archives[@]} -gt 0 ] || { echo "no archives for $version in $dist/ (run scripts/package_linux.sh or scripts/package_mac_app.sh first)" >&2; exit 1; }
 
 assets=()
