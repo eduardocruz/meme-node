@@ -324,7 +324,7 @@ Tests use bytes taken from the spec captures (Status answers, the 259-byte vote,
 
 ## Fork schedule
 
-The 0.27.1 beacon (Ethereum) schedule appears to stop at epoch 502988 (2027-01-15). Meme Node must carry its own updatable fork schedule (a data file, not baked into the binary) so Ethereum ingestion keeps working after that date.
+The 0.27.1 beacon (Ethereum) schedule stops at epoch 502988 (2027-01-15). Meme Node carries its own updatable fork schedule, a data file (`data/fork-schedule.json`, override `MEME_FORK_SCHEDULE`) with explicit end markers and loud errors past them; see docs/FORK-SCHEDULE.md.
 
 ### Gossip: nothing is re-broadcast (Eduardo, 2026-11-28)
 The Mac also runs the official validator, so the follower must never emit anything it could duplicate. The gossipsub instance
