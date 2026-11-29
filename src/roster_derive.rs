@@ -6,7 +6,7 @@
 //! `first`/`active` flags, hashed into the 0c17 record. See `fix_predict`.
 use crate::hash::{k, t, u, B32};
 use crate::state::load_records;
-use crate::state_predict::Rec;
+use crate::state_predict::View;
 use anyhow::{anyhow, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -197,14 +197,14 @@ pub struct FixResult {
 /// Predict the writes of the 22:00 fix of roster day `day` at instant `t_ms` from the state before the block:
 /// lapse mark (0c22/0c23), the sweep that removes the lapsed candidates by swap-remove (0c15, 0c12.number), 0c16, the 0c17 prune and the new roster.
 /// `prev_accounts` = accounts that have a key in roster(day-1); `touches` = t_last raised by the votes of the same block (account32 -> ms).
-pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>) -> Result<FixResult> {
+pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>) -> Result<FixResult> {
     let ckey = |o: u32| { let mut kk = vec![0x0c, 0x15]; kk.extend(o.to_be_bytes()); kk };
     let mut list: Vec<Vec<u8>> = vec![];
     for o in 0u32.. {
-        match rec.get(&ckey(o)) { Some(v) => list.push(v.clone()), None => break }
+        match rec.get(&ckey(o)) { Some(v) => list.push(v), None => break }
     }
     let n_cand = list.len();
-    if rec.keys().filter(|kk| kk.len() == 6 && kk[0] == 0x0c && kk[1] == 0x15).count() != n_cand { return Err(anyhow!("a candidate list with a gap")); }
+    if rec.scan(&[0x0c, 0x15]).iter().filter(|(kk, _)| kk.len() == 6).count() != n_cand { return Err(anyhow!("a candidate list with a gap")); }
     let acct = |v: &[u8]| -> B32 { v[4..36].try_into().unwrap() };
     let t_first = |v: &[u8]| u64::from_be_bytes(v[46..54].try_into().unwrap());
     let t_last = |v: &[u8]| u64::from_be_bytes(v[54..62].try_into().unwrap());
@@ -217,7 +217,7 @@ pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>
     let k12 = |a: &B32| { let mut kk = vec![0x0c, 0x12]; kk.extend(a); kk };
     let set_number = |a12: &mut BTreeMap<Vec<u8>, Vec<u8>>, a: &B32, num: u32| -> Result<()> {
         let kk = k12(a);
-        let mut v = a12.get(&kk).or_else(|| rec.get(&kk)).cloned().ok_or_else(|| anyhow!("candidate without 0c12"))?;
+        let mut v = a12.get(&kk).cloned().or_else(|| rec.get(&kk)).ok_or_else(|| anyhow!("candidate without 0c12"))?;
         v[70..74].copy_from_slice(&num.to_be_bytes());
         a12.insert(kk, v);
         Ok(())
@@ -234,7 +234,7 @@ pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>
         }
         list.pop();
     }
-    for (kk, v) in a12 { if rec.get(&kk) != Some(&v) { ops.insert(kk, Some(v)); } }
+    for (kk, v) in a12 { if rec.get(&kk).as_ref() != Some(&v) { ops.insert(kk, Some(v)); } }
     for o in 0..n_cand {
         if o >= list.len() { ops.insert(ckey(o as u32), None); }
         else if list[o] != orig[o] { ops.insert(ckey(o as u32), Some(list[o].clone())); }
@@ -253,7 +253,7 @@ pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>
     let new_oldest = day.saturating_sub(RETAIN_DAYS);
     let mut v16 = vec![0x0c, 0x16, 0, 1];
     for x in [f(0), f(1), f(2), list.len() as u32, new_oldest.max(f(4))] { v16.extend(x.to_be_bytes()); }
-    if &v16 != scan { ops.insert(vec![0x0c, 0x16], Some(v16)); }
+    if v16 != scan { ops.insert(vec![0x0c, 0x16], Some(v16)); }
     for d in f(4)..new_oldest {
         let mut kk = vec![0x0c, 0x17]; kk.extend(d.to_be_bytes());
         ops.insert(kk, None);
@@ -261,8 +261,8 @@ pub fn fix_predict(rec: &Rec, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>
     // roster(day): listed keys of surviving candidates with weight > 0
     let cand: BTreeMap<B32, (u64, u64)> = list.iter().map(|v| (acct(v), (u64::from_be_bytes(v[36..44].try_into().unwrap()), eff_last(v)))).collect();
     let mut by: BTreeMap<B32, Vec<(B32, u16)>> = BTreeMap::new();
-    for (kk, v) in rec {
-        if kk.len() == 34 && kk[0] == 0x0c && kk[1] == 0x13 && v.len() > 86 && v[86] == 1 {
+    for (kk, v) in rec.scan(&[0x0c, 0x13]) {
+        if kk.len() == 34 && v.len() > 86 && v[86] == 1 {
             let a: B32 = v[4..36].try_into()?;
             if cand.get(&a).map(|c| c.0 > 0).unwrap_or(false) {
                 by.entry(a).or_default().push((kk[2..34].try_into()?, u16::from_be_bytes(v[84..86].try_into()?)));
@@ -345,10 +345,10 @@ pub fn fix_report(dir: &Path, rosters: &BTreeMap<u64, Vec<B32>>) -> Result<serde
 }
 
 /// Accounts that own a key of `keys` (0c13 key id -> account), for the `first` flag of the next roster.
-pub fn accounts_of_keys(rec: &Rec, keys: &[B32]) -> BTreeSet<B32> {
+pub fn accounts_of_keys(rec: &dyn View, keys: &[B32]) -> BTreeSet<B32> {
     keys.iter().filter_map(|kid| {
         let mut kk = vec![0x0c, 0x13]; kk.extend(kid);
-        rec.get(&kk).and_then(|v| v.get(4..36)).map(|a| a.try_into().unwrap())
+        rec.get(&kk).and_then(|v| v.get(4..36).map(|a| a.try_into().unwrap()))
     }).collect()
 }
 
