@@ -71,7 +71,8 @@ So a root after a commit costs about the touched paths times the depth, plus rer
 
 | Run | Peak RSS | Wall |
 |---|---|---|
-| `meme-node light-replay --data spec/data --state-dir spec/data/state-full` (in process, state check on) | 47.7 MB | 286 s (137 blocks/s) |
-| `meme-node watcher` through the live libp2p client against `examples/loopback_archive_peer` (127.0.0.1), no state check | 22 MB | 306 s (128 blocks/s) |
+| `meme-node light-replay --data spec/data --state-dir spec/data/state-full` (in process, state check on) | 56.4 MB (`VmHWM` 56,440 kB; with rosters derived from the chain fed, fork-choice check at 0 failures) | 333 s (118 blocks/s) |
+| same, no `--state-dir` | 56.3 MB | 295 s (133 blocks/s) |
+| `meme-node watcher` through the live libp2p client against `examples/loopback_archive_peer` (127.0.0.1), no state check (measured before rosters were fed) | 22 MB | 306 s (128 blocks/s) |
 
-Budget for the product is 500 MB; measured is about a tenth of it. Memory is bounded by windows (RANDAO mixes, voter sets, committees, fork-choice window, FFG tally), not by chain length; the slow growth (36 MB at 5k blocks to 44 MB at 35k in the first run) is the kept key grants and the key cache. Per-block bodies are not retained: `light/recent/` keeps those within 64 blocks of the finalized height, `headers.log` keeps about 0.5 KB per block.
+Budget for the product is 500 MB; measured is about a ninth of it (56 MB). Memory is bounded by windows (RANDAO mixes, voter sets, committees, fork-choice window, FFG tally), not by chain length; the slow growth (36 MB at 5k blocks to 44 MB at 35k in the first run) is the kept key grants and the key cache. Per-block bodies are not retained: `light/recent/` keeps those within 64 blocks of the finalized height, `headers.log` keeps about 0.5 KB per block.
