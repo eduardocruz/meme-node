@@ -137,3 +137,123 @@ impl BlockSource for SegDir {
         Ok(out)
     }
 }
+
+/// `(from, to)` of a body chunk file name `bodies-<from>-<to>.txt.gz`.
+pub fn chunk_range(p: &Path) -> Option<(u64, u64)> {
+    let n = p.file_name()?.to_str()?.strip_prefix("bodies-")?.strip_suffix(".txt.gz")?;
+    let (a, b) = n.split_once('-')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// The body chunks of `<data>/bodies-all`, in height order. Chain exports are cumulative (`bodies-39200-42391.txt.gz`, then `bodies-39200-43316.txt.gz`
+/// holds the first run again): a chunk whose range lies inside the range of another chunk is dropped, so the highest-range file of a start wins and
+/// no block is read twice. Files that do not follow the naming are kept.
+pub fn body_chunk_files(data: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let dir = data.join("bodies-all");
+    let all: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
+    let ranges: Vec<Option<(u64, u64)>> = all.iter().map(|p| chunk_range(p)).collect();
+    let mut keep: Vec<(u64, std::path::PathBuf)> = vec![];
+    for (i, p) in all.iter().enumerate() {
+        let r = ranges[i];
+        let covered = r.is_some_and(|(a, b)| ranges.iter().enumerate().any(|(j, o)| j != i && o.is_some_and(|(c, d)| c <= a && b <= d && (c, d) != (a, b) || (c, d) == (a, b) && j < i)));
+        if !covered {
+            keep.push((r.map(|x| x.0).unwrap_or(0), p.clone()));
+        }
+    }
+    keep.sort();
+    Ok(keep.into_iter().map(|x| x.1).collect())
+}
+
+/// Canonical block roots by height up to `to`: `canonical-chain.txt`, extended past its last row by the chunks of a later chain export (blocks with their fork
+/// siblings). The canonical chain beyond the list is the parent walk from the highest block (at most `to`) down to the last listed root; it is used only
+/// if the walk reaches that root at height last + 1, so a chunk that does not continue the list adds nothing (the consumers then report `no data`).
+pub fn canonical_heights(data: &Path, to: u64) -> Result<HashMap<B32, u64>> {
+    use std::io::Read;
+    let text = std::fs::read_to_string(data.join("canonical-chain.txt")).with_context(|| format!("reading {}/canonical-chain.txt", data.display()))?;
+    let mut canon: HashMap<B32, u64> = HashMap::new();
+    let mut last: Option<(u64, B32)> = None;
+    for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let p: Vec<&str> = l.split_whitespace().collect();
+        let h: u64 = p[0].parse()?;
+        let r = unhex32(p[2])?;
+        if last.is_none_or(|x| h > x.0) {
+            last = Some((h, r));
+        }
+        if h <= to {
+            canon.insert(r, h);
+        }
+    }
+    let Some((last_h, last_root)) = last else { return Ok(canon) };
+    if to <= last_h {
+        return Ok(canon);
+    }
+    let mut blocks: HashMap<B32, (u64, B32)> = HashMap::new();
+    for f in body_chunk_files(data)?.iter().filter(|f| chunk_range(f).map(|r| r.1).unwrap_or(u64::MAX) > last_h) {
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(f)?).read_to_string(&mut s).with_context(|| format!("reading {}", f.display()))?;
+        for l in s.lines().filter(|l| !l.trim().is_empty()) {
+            let j: Value = serde_json::from_str(l)?;
+            let (Some(h), Some(hd), Some(bd)) = (j["height"].as_u64(), j["header"].as_str(), j["body"].as_str()) else { continue };
+            if h <= last_h || h > to || bd.is_empty() {
+                continue;
+            }
+            if let Ok(hdr) = crate::header::parse_header(&unhex(hd)?) {
+                blocks.insert(crate::header::block_root(&hdr), (h, hdr.parent));
+            }
+        }
+    }
+    let top = blocks.values().map(|x| x.0).max().unwrap_or(0);
+    let mut tips: Vec<&B32> = blocks.iter().filter(|(_, v)| v.0 == top).map(|(k, _)| k).collect();
+    tips.sort();
+    for tip in tips {
+        let (mut cur, mut walk) = (*tip, vec![]);
+        while let Some((h, parent)) = blocks.get(&cur) {
+            walk.push((cur, *h));
+            cur = *parent;
+        }
+        if cur == last_root && walk.last().map(|w| w.1) == Some(last_h + 1) {
+            canon.extend(walk);
+            break;
+        }
+    }
+    Ok(canon)
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::*;
+
+    fn dir_with(tag: &str, names: &[&str]) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("meme-chunks-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("bodies-all")).unwrap();
+        for n in names {
+            std::fs::write(d.join("bodies-all").join(n), b"").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn chunk_range_reads_the_file_name() {
+        assert_eq!(chunk_range(Path::new("x/bodies-39200-43316.txt.gz")), Some((39200, 43316)));
+        assert_eq!(chunk_range(Path::new("bodies-0-4999.txt.gz")), Some((0, 4999)));
+        assert_eq!(chunk_range(Path::new("headers-39200-43316.txt")), None);
+    }
+
+    /// Run 1 (`bodies-39200-42391`) and run 2 (`bodies-39200-43316`, a superset) of the chain export are both in the folder: only the highest range is read.
+    #[test]
+    fn a_superset_chunk_replaces_the_earlier_export_chunk() {
+        let d = dir_with("sup", &["bodies-38282-39199.txt.gz", "bodies-39200-42391.txt.gz", "bodies-39200-43316.txt.gz", "bodies-0-4999.txt.gz"]);
+        let names: Vec<String> = body_chunk_files(&d).unwrap().iter().map(|p| p.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["bodies-0-4999.txt.gz", "bodies-38282-39199.txt.gz", "bodies-39200-43316.txt.gz"]);
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// Disjoint and partly overlapping ranges are all kept (only a range inside another range is dropped).
+    #[test]
+    fn disjoint_chunks_are_all_kept() {
+        let d = dir_with("dis", &["bodies-0-4999.txt.gz", "bodies-5000-9999.txt.gz", "bodies-9000-12000.txt.gz"]);
+        assert_eq!(body_chunk_files(&d).unwrap().len(), 3);
+        std::fs::remove_dir_all(d).ok();
+    }
+}

@@ -108,3 +108,32 @@ fn run_past_the_day_roll_matches_to_40708() {
     let d = r.first_divergence.expect("the run cannot reach 42391 yet");
     assert!(d.height >= 40709, "{:?}", d);
 }
+
+/// The export run 2 (2026-11-29, `bodies-all/bodies-39200-43316.txt.gz`, blocks 42392..43316) is in the data folder; its `canonical-chain.txt` may end at 42391.
+fn has_run2(o: &Opts) -> bool {
+    o.data.join("bodies-all/bodies-39200-43316.txt.gz").exists()
+}
+
+/// V22 (the settlement walk starts at 40709 with `n_a = n_b = n_c = 287`, the day-roll `n_c`, total 290; the prune of 0922/0923/0924 of day 20785) plus the two
+/// rules found with it (a grant drops the already-ended key rows of an account; a state-2 key that holds a unit of the day is settled, not retired; see
+/// docs/EXECUTOR.md): every header root matches 37415..=40712 (3298 blocks). Block 40713 (the fifth walk block, which also finishes the round (20785, 20786))
+/// is the next divergence. Needs the run-2 export, which also exercises the loader (highest-range chunk, canonical chain extended past 42391).
+#[test]
+fn walk_start_v22_runs_the_executor_past_40709() {
+    let Some(o) = opts("v22", 43316, true) else {
+        eprintln!("MEME_DATA not set: skipping the archive run");
+        return;
+    };
+    if !has_run2(&o) {
+        eprintln!("no 39200-43316 export (run 2) in the data folder: skipping");
+        return;
+    }
+    let dir = o.state_dir.clone();
+    let r = run(&o).expect("run");
+    std::fs::remove_dir_all(dir).ok();
+    assert!(r.matched >= 3298, "{} blocks matched", r.matched);
+    let d = r.first_divergence.expect("the run cannot reach 43316 yet");
+    assert!(d.height >= 40713, "{:?}", d);
+    // a stop is a named divergence, never an error: state_root, 'unsupported:' or 'no data:'
+    assert!(d.kind == "state_root" || d.kind.starts_with("unsupported:") || d.kind.starts_with("no data:") || d.kind == "writes", "{}", d.kind);
+}
