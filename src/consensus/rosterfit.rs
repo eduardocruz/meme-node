@@ -44,15 +44,19 @@ pub struct VoteRec {
     pub v: Vote,
     pub sig: Option<Signature>,
     pub msg: B32,
+    /// Roots of the blocks that include this vote, in file order (the chain of an including block stands in for an
+    /// unarchived head: VERIFIER S4).
+    pub inc: Vec<B32>,
 }
 
 /// All distinct votes of a body export (by slot and signature), in file order.
 pub fn load_votes(path: &std::path::Path) -> Result<Vec<VoteRec>> {
     let txt = std::fs::read_to_string(path)?;
-    let mut seen = std::collections::HashSet::new();
-    let mut out = vec![];
+    let mut seen: HashMap<(u64, Vec<u8>), usize> = HashMap::new();
+    let mut out: Vec<VoteRec> = vec![];
     for l in txt.lines().filter(|l| !l.trim().is_empty()) {
         let d: serde_json::Value = serde_json::from_str(l)?;
+        let broot: Option<B32> = d["root"].as_str().and_then(|r| unhex(r.trim_start_matches("0x")).ok()).and_then(|b| b.try_into().ok());
         let body = crate::body::parse_body(&unhex(d["body"].as_str().ok_or_else(|| anyhow!("no body"))?)?)?;
         for (sid, items) in &body.sections {
             if *sid != crate::body::SECTION_VOTES {
@@ -60,12 +64,18 @@ pub fn load_votes(path: &std::path::Path) -> Result<Vec<VoteRec>> {
             }
             for it in items {
                 let Ok(v) = parse_vote(it) else { continue };
-                if !seen.insert((v.slot, v.sig.to_vec())) {
-                    continue;
+                match seen.entry((v.slot, v.sig.to_vec())) {
+                    std::collections::hash_map::Entry::Occupied(o) => {
+                        out[*o.get()].inc.extend(broot);
+                        continue;
+                    }
+                    std::collections::hash_map::Entry::Vacant(x) => {
+                        x.insert(out.len());
+                    }
                 }
                 let msg = vote_msg(&v);
                 let sig = Signature::from_bytes(&v.sig).ok();
-                out.push(VoteRec { v, sig, msg });
+                out.push(VoteRec { v, sig, msg, inc: broot.into_iter().collect() });
             }
         }
     }
@@ -83,7 +93,13 @@ impl Oracle<'_> {
     /// The mix a vote's committee is drawn from: epoch e-2 of the chain the vote's head sits on.
     pub fn vote_mix(&self, r: &VoteRec) -> B32 {
         let e = r.v.slot / 8;
-        self.forks.and_then(|f| f.draw_mix(&r.v.head, e)).unwrap_or_else(|| self.mixes.draw_mix(e))
+        self.fork_mix(r, e).unwrap_or_else(|| self.mixes.draw_mix(e))
+    }
+
+    /// Mix of epoch e-2 on the vote's own chain: its head, or (head not archived) the first archived including block.
+    pub fn fork_mix(&self, r: &VoteRec, e: u64) -> Option<B32> {
+        let f = self.forks?;
+        f.draw_mix(&r.v.head, e).or_else(|| r.inc.iter().find_map(|b| f.draw_mix(b, e)))
     }
 
     /// Does the vote's aggregate verify against the committee implied by this roster (key ids, any order)?
@@ -364,6 +380,14 @@ pub struct DayResult {
     pub ok: u64,
     pub no_roster: u64,
     pub early: u64,
+    /// Votes whose mix is read from the chain of the archived head / of an including block (head not archived) /
+    /// from the canonical chain (neither archived: must stay 0).
+    pub mix_head: u64,
+    pub mix_including: u64,
+    pub mix_canonical_fallback: u64,
+    /// Votes (epoch >= 2) whose own-chain mix differs from the canonical mix, and how many of them verify.
+    pub mix_differs: u64,
+    pub mix_differs_ok: u64,
 }
 
 /// BLS-check every vote against the roster of its UTC day. Parallel over votes.
@@ -381,11 +405,23 @@ pub fn check_all(o: &Oracle, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>
                         e.votes += 1;
                         // epoch < 2 draws from the anchor mix: counted in `early` and checked like any other vote
                         e.early += (r.v.slot / 8 < 2) as u64;
+                        let ep = r.v.slot / 8;
+                        let canon = o.mixes.draw_mix(ep);
+                        let own = o.forks.and_then(|f| f.draw_mix(&r.v.head, ep));
+                        let via = if own.is_some() { None } else { o.fork_mix(r, ep) };
+                        match (own, via) {
+                            (Some(_), _) => e.mix_head += 1,
+                            (None, Some(_)) => e.mix_including += 1,
+                            _ => e.mix_canonical_fallback += 1,
+                        }
+                        let differs = ep >= 2 && own.or(via).is_some_and(|m| m != canon);
+                        e.mix_differs += differs as u64;
                         match rosters.get(&d) {
                             None => e.no_roster += 1,
                             Some(ids) => {
                                 if o.check(ids, r) {
-                                    e.ok += 1
+                                    e.ok += 1;
+                                    e.mix_differs_ok += differs as u64;
                                 }
                             }
                         }
@@ -404,6 +440,11 @@ pub fn check_all(o: &Oracle, votes: &[VoteRec], rosters: &BTreeMap<u64, Vec<B32>
             t.ok += r.ok;
             t.no_roster += r.no_roster;
             t.early += r.early;
+            t.mix_head += r.mix_head;
+            t.mix_including += r.mix_including;
+            t.mix_canonical_fallback += r.mix_canonical_fallback;
+            t.mix_differs += r.mix_differs;
+            t.mix_differs_ok += r.mix_differs_ok;
         }
     }
     tot
@@ -541,7 +582,7 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
             }
         }
     }
-    let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "roster_n": vote_rosters.get(d).map(|x| x.len())})).collect();
+    let days: Vec<serde_json::Value> = res.iter().map(|(d, r)| serde_json::json!({"day": d, "votes": r.votes, "bls_ok": r.ok, "no_roster": r.no_roster, "epoch_lt_2": r.early, "mix_head": r.mix_head, "mix_including": r.mix_including, "mix_canonical_fallback": r.mix_canonical_fallback, "mix_differs": r.mix_differs, "mix_differs_ok": r.mix_differs_ok, "roster_n": vote_rosters.get(d).map(|x| x.len())})).collect();
     let (v, ok): (u64, u64) = res.values().fold((0, 0), |a, r| (a.0 + r.votes, a.1 + r.ok));
     let prop = {
         let aw = load_account_weights(&std::fs::read_to_string("testdata/consensus/account-weights.txt")?);
@@ -573,13 +614,32 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
             weights.insert(d, w);
             owners.insert(d, own);
         }
+        // Day 20785 has no archived cycle record: the account weights are the 0c15 candidate weights of the state at its fix commit.
+        let mut prop_rosters = f.rosters.clone();
+        if let (Some(ks), Some(sd)) = (vote_rosters.get(&20785), state) {
+            if let Ok(aw85) = crate::roster_derive::candidate_weights_at_fix(sd, 20785) {
+                let (w, own, missing) = key_weights(20785, ks, &reg, &grants, &aw85, &lw, None);
+                wlog.push(format!("day 20785: weights sum {} over {} keys, {missing} accounts without a candidate weight (state at the fix)", w.values().sum::<u64>(), w.len()));
+                weights.insert(20785, w);
+                owners.insert(20785, own);
+                prop_rosters.insert(20785, ks.clone());
+            }
+        }
         for l in &wlog {
             eprintln!("{l}");
         }
-        let voters = epoch_voters(&em, &votes, &f.rosters);
-        let rep = proposer_report(&chain, &em, &voters, &f.rosters, &weights, &owners, None);
+        let voters = epoch_voters(&em, &votes, &prop_rosters);
+        let rep = proposer_report(&chain, &em, &voters, &prop_rosters, &weights, &owners, None);
         let mut v = serde_json::to_value(rep.iter().map(|(d, r)| (d.to_string(), r)).collect::<BTreeMap<_, _>>())?;
         v["_weights"] = serde_json::json!(wlog);
+        // Stored side blocks: the draw reads the mix of epoch E-2 of the block's PARENT chain (PROPOSER 16.3a), versus the canonical mix.
+        let side = side_blocks_with_parent_mix(&fm);
+        let side_canon: Vec<_> = side.iter().map(|(h, _)| (*h, em.draw_mix(h.slot / 8))).collect();
+        let tally = |r: &BTreeMap<u64, PropDay>| r.values().fold((0u64, 0u64), |a, d| (a.0 + d.valid_primary + d.valid_backup, a.1 + d.rejected));
+        let (ok_parent, rej_parent) = tally(&proposer_report_blocks(&side, None, &voters, &prop_rosters, &weights, &owners, None));
+        let (ok_canon, rej_canon) = tally(&proposer_report_blocks(&side_canon, None, &voters, &prop_rosters, &weights, &owners, None));
+        let differs = side.iter().zip(&side_canon).filter(|(a, b)| a.1 != b.1).count();
+        v["_side"] = serde_json::json!({"stored": side.len(), "checked": ok_parent + rej_parent, "valid_parent_mix": ok_parent, "rejected_parent_mix": rej_parent, "valid_canonical_mix": ok_canon, "checked_canonical_mix": ok_canon + rej_canon, "mix_differs": differs});
         v
     };
     Ok(serde_json::json!({"votes": v, "bls_ok": ok, "days": days, "proposer": prop, "log": f.log}))
@@ -957,9 +1017,29 @@ pub fn gone_account(k: &B32) -> Option<B32> {
 }
 
 pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
+    let blocks: Vec<(&super::scan::Light, B32)> = chain.iter().filter(|h| h.height >= 1).map(|h| (h, em.draw_mix(h.slot / 8))).collect();
+    proposer_report_blocks(&blocks, Some(em), voters, rosters, weights, owners, only_day)
+}
+
+/// Every stored block that is not on the canonical chain, with the mix of epoch E-2 on the chain that ends at its PARENT
+/// (PROPOSER 16.3a: the same rule as for votes). Blocks whose parent is not archived are left out.
+pub fn side_blocks_with_parent_mix<'a>(fm: &'a ForkMixes) -> Vec<(&'a super::scan::Light, B32)> {
+    let mut v: Vec<(&super::scan::Light, B32)> = fm
+        .side_blocks()
+        .filter(|(l, _)| l.height >= 1)
+        .filter_map(|(l, parent)| Some((l, fm.draw_mix(parent, l.slot / 8)?)))
+        .collect();
+    v.sort_by_key(|(l, _)| (l.height, l.slot));
+    v
+}
+
+/// `proposer_valid` over explicit (block, mix) pairs. `em` (canonical mixes) only feeds the wrong-mix power test and is
+/// `None` for side blocks.
+#[allow(clippy::too_many_arguments)]
+pub fn proposer_report_blocks(blocks: &[(&super::scan::Light, B32)], em: Option<&EpochMixes>, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
     use super::proposer::{is_roster_slot, makers, proposer_valid, window_on, MakersIn};
     let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
-    for h in chain.iter().filter(|h| h.height >= 1) {
+    for (h, mix) in blocks.iter().map(|(h, m)| (*h, *m)) {
         let d = day_of_slot(h.slot);
         if only_day.is_some_and(|x| x != d) {
             continue;
@@ -993,7 +1073,6 @@ pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &B
                 None => gone_account(k).unwrap_or(*k),
             }
         };
-        let mix = em.draw_mix(e);
         let mk = makers(&MakersIn { rule: h.rule, slot: h.slot, roster: &sorted, weight: &wt, account: &acct, pool: pool.as_ref(), mix });
         let verdict = proposer_valid(&mk, &h.proposer);
         let hit = mk.primary == Some(h.proposer);
@@ -1004,7 +1083,7 @@ pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &B
             Err(_) => day.rejected += 1,
         }
         // Power of the check: the same block judged with a wrong mix input (epoch E-1 instead of E-2) must mostly fail.
-        if e >= 2 {
+        if let (Some(em), true) = (em, e >= 2) {
             let wrong = makers(&MakersIn { rule: h.rule, slot: h.slot, roster: &sorted, weight: &wt, account: &acct, pool: pool.as_ref(), mix: em.draw_mix(e - 1) });
             day.wrong_mix_tests += 1;
             day.wrong_mix_accepted += proposer_valid(&wrong, &h.proposer).is_ok() as u64;
