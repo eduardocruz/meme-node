@@ -41,3 +41,18 @@ fn roster_roots_match_python() {
     assert_eq!(out.stdout, want);
     assert!(out.stdout.contains(" True True ("), "the stored 0c17 records of the later days must match");
 }
+
+/// The same replay through the public `derive_rosters` entry (what `verify-all` C4 and S5 use): every day 20770..20785 is derived by rule and
+/// its rosterRoot equals the vote field x of the day; the days that have a stored 0c17 record equal it.
+#[test]
+fn derive_rosters_is_rule_derived_for_all_16_days() {
+    let td = testdata();
+    let r = meme_node::replay::derive_rosters(&meme_node::replay::RosterInputs { archive: td.join("archive"), anchor: td.join("consensus/anchor.hex"), genesis: td.join("genesis/roster"), state: td.join("state-full") }).unwrap();
+    assert_eq!(r.len(), 16);
+    assert_eq!((r[0].day, r[15].day), (20770, 20785));
+    assert!(r.iter().all(|d| d.x_match == Some(true)), "x_match: {:?}", r.iter().map(|d| (d.day, d.x_match)).collect::<Vec<_>>());
+    assert_eq!(r.iter().filter(|d| d.record_match == Some(true)).count(), 7);
+    assert!(r.iter().all(|d| d.record_match != Some(false)));
+    assert_eq!(r[15].keys.len(), 310);
+    assert!(r.iter().all(|d| d.keys.windows(2).all(|w| w[0] < w[1])));
+}

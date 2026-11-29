@@ -1,11 +1,11 @@
 {
  "total_weight": 94,
  "items": 38,
- "reproduced_pct": 81.7,
- "missing_pct": 18.3,
- "data_bound_pct": 16.5,
- "closable_pct": 1.8,
- "ceiling_pct": 83.5,
+ "reproduced_pct": 84.2,
+ "missing_pct": 15.8,
+ "data_bound_pct": 15.5,
+ "closable_pct": 0.3,
+ "ceiling_pct": 84.5,
  "open": [
   {
    "id": "B9",
@@ -60,32 +60,6 @@
    "evidence": "2 of 4 features exercised: latest-vote subtree weights and reorg over side branches (96/96 forks, 52 same-slot + 44 different-slot, 10 side branches of 2+ blocks, 60 votes on non-canonical heads); boost (smallest margin 13 x boost), tie-break: no data; binary reads closed 2026-11-29 (justified write"
   },
   {
-   "id": "T4",
-   "group": "TDH and system",
-   "check": "Ethereum ingestion: cutoff, floors, history_root, bundle check",
-   "weight": 2,
-   "reproduced": 0.25,
-   "decoded": 0.55,
-   "gap_points": 1.5,
-   "gap_pct": 1.6,
-   "kind": "data-bound",
-   "why": "Needs raw Ethereum logs, floors and the bundle, which the archive does not hold.",
-   "evidence": "1 of 4 features reproduced (cutoff block, 21/21); history_root never reproduced"
-  },
-  {
-   "id": "S5",
-   "group": "Signatures",
-   "check": "TDH attest (section 2 kind 2) BLS over the bitmap keys",
-   "weight": 2,
-   "reproduced": 0.32,
-   "decoded": 0.9,
-   "gap_points": 1.36,
-   "gap_pct": 1.45,
-   "kind": "closable",
-   "why": "Closable now: 111/346 verify with the current roster, rest belong to earlier rosters",
-   "evidence": "111/346 verify with the current roster, rest belong to earlier rosters"
-  },
-  {
    "id": "T5",
    "group": "TDH and system",
    "check": "Fee market update (decay, increase, elapsed > 1)",
@@ -110,6 +84,19 @@
    "kind": "data-bound",
    "why": "No section 5 fault item in the archive.",
    "evidence": "no section 5 item in the archive"
+  },
+  {
+   "id": "T4",
+   "group": "TDH and system",
+   "check": "Ethereum ingestion: cutoff, floors, history_root, bundle check",
+   "weight": 2,
+   "reproduced": 0.75,
+   "decoded": 0.95,
+   "gap_points": 0.5,
+   "gap_pct": 0.53,
+   "kind": "data-bound",
+   "why": "Needs raw Ethereum logs, floors and the bundle, which the archive does not hold.",
+   "evidence": "3 of 4 features reproduced against public Ethereum (needs network, not in verify_all default; `verify_all.py --eth`): cutoff 21/21 cycles; history_root + history_count 21/21 cycles from 420,954 raw logs; floors: Manifold account + slot proofs (rounds 1 and 2, claim word 0, storageProtocol) checked a"
   },
   {
    "id": "T6",
