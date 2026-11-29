@@ -16,18 +16,21 @@ function is reported as not implemented with the reason and is never counted as 
 
 ## Result
 
-883 vectors in 13 files (the spec README says "about 908"; the files present contain 883): **883 pass (25 of them partial), 0 fail, 0 not implemented**.
+992 vectors in 16 files (spec PR 69; was 883 in 13 files): **992 pass (25 of them partial), 0 fail, 0 not implemented**.
 The 25 partial passes are all `op.exec_model` (see below); every other pass compares every key of `expected`.
 
 | file | area | vectors | pass | fail | not implemented |
 |---|---|---:|---:|---:|---:|
 | blocks.json | blocks | 51 | 51 | 0 | 0 |
 | body-rules.json | body-rules | 1 | 1 | 0 | 0 |
+| claim.json | claim | 13 | 13 | 0 | 0 |
 | committees.json | committees | 25 | 25 | 0 | 0 |
+| derived.json | derived-ids | 71 | 71 | 0 | 0 |
 | fee_market.json | fee-market | 231 | 231 | 0 | 0 |
 | network.json | network | 32 | 32 | 0 | 0 |
 | ops.json | ops | 48 | 48 | 0 | 0 |
 | proposer.json | proposer | 106 | 106 | 0 | 0 |
+| queue.json | queue | 25 | 25 | 0 | 0 |
 | randao.json | randao | 143 | 143 | 0 | 0 |
 | release.json | release | 104 | 104 | 0 | 0 |
 | scan.json | state-execution | 22 | 22 | 0 | 0 |
@@ -90,6 +93,13 @@ Differences from the Python tools, none of which changes what a vector greps for
 New data (public chain data only, copied from the spec repo's `data/`): `testdata/archive/bodies-all/*.txt.gz` (all stored blocks, 29 MB),
 `randao-mixes-all.txt`, `tdh-account-weights-20764-20779.json`, `cycle-20781..20784.json` (TDH account weights of the applied days).
 
+## Implemented in the PR 66-69 round
+
+- `derived.*` (71 vectors, 9 kinds) and `rules.grant_lists` (7, in the same file) through `src/exec/ids.rs`, `src/exec/rules.rs::grant_lists`, `src/ed25519_check.rs` and the exec `Op::check` (`derived.payout_check`). `derived.id` includes the `category_id` vectors (A-Z bytes only; non-ASCII UTF-8 bytes are never changed, contrary to the note that it lowercases Unicode).
+- `queue.*` (25: bucket, cost, run, staged_visible, staged_expire), `claim.credits` (10) and `state.opt_bytes` (3) through `src/workqueue.rs` (ports of spec `workqueue.py` and `tools/claim_credits.py`). The handlers do not call the `Queue` model yet.
+- `tx.op`: the 0x902 recipient count / sum failure is list-level (detail 0x20000); check_grant key type 2 now runs the Ed25519 enrollable test.
+- Not applicable in this crate (no code to change): the Windows go-back text already used target, current, target, current; there is no voter `proposer_valid` payload or grant-fetch code.
+
 ## Implemented earlier (round 3)
 
 - `op.exec_model` (48) through `src/exec` (`check_op`, `base_op_work`, `apply`; same dispatch as `tests/ops_exec.rs`). Per vector: decode the tx, recover the signer, run `Op::check` and compare code and detail when the vector expects a check reject (23 full passes), compare the base-work table where the vector gives `work`, and where the vector expects `Ok` run the handler on an empty store and require status Ok plus the model's write tags. 23 vectors pass in full. The other 25 are reported as **partial**: their verdict (state codes `0x2xxx` such as ADDRESS_BOUND / HANDLE_TAKEN / DELEGATION_ABSENT, `see OPS-HANDLERS...` notes, the two policy/shared-create shape notes, or an `Ok` that needs existing records) depends on a pre-state the vector describes only in words. For those, `Op::check` acceptance and base work are compared, the handler outcome is not; `tests/ops_exec.rs` covers them with hand-built stores.
@@ -104,4 +114,4 @@ New data (public chain data only, copied from the spec repo's `data/`): `testdat
 - `net.votes_page` (3) as `votes::votes_page`.
 - Runner fix: `compare` used to skip an `error` key holding a string (only `error: true` was checked), which would have passed any wrong message; a string is now compared exactly (affects `release.envelope`).
 
-Vectors that contradict the spec text: none seen. Caveats carried from the spec, not from the vectors: the `ids::category_id` tag, the Ed25519 point test in `check_grant`, the item index of the 0x902 sum error and the Windows message placeholder order are [INF] in the spec and are followed as written there.
+Vectors that contradict the spec text: none seen. Caveats carried from the spec, not from the vectors: these four items (category_id tag, Ed25519 point test, the 0x902 sum error index, the Windows placeholder order) were [INF] in the spec and are now [BIN] (spec PR 69, implemented).

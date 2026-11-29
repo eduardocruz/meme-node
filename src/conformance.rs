@@ -619,6 +619,171 @@ fn k_replay(c: &Ctx, i: &Value, e: &Value) -> Outcome {
     Outcome::Fail(format!("rc {} (want {rc}), missing {missing:?}, unexpected {present:?}; stdout tail: {tail}", out.rc))
 }
 
+// ------------------------------------------------------------------ work queue, claim credits, derived ids (spec PR 66-69)
+fn k_queue(kind: &str, i: &Value) -> Result<Value> {
+    use crate::workqueue as wq;
+    Ok(match kind {
+        "queue.bucket" => obj(vec![("bucket", json!(wq::bucket_of(u64f(i, "ms")?)))]),
+        "queue.cost" => obj(vec![("cost", json!(wq::cost(num(i, "kind")? as u16, &hx(i, "data")?)))]),
+        "queue.run" => {
+            let mut q = wq::Queue::new();
+            let mut placed = vec![];
+            for a in field(i, "adds")?.as_array().ok_or_else(|| anyhow!("adds"))? {
+                let (b, s) = q.add(num_of(&a[0])? as u64, num_of(&a[1])? as u16, num_of(&a[2])? as u64, &hex::decode(a[3].as_str().unwrap_or(""))?);
+                placed.push(json!([b, s]));
+            }
+            let mut runs = vec![];
+            for r in field(i, "runs")?.as_array().ok_or_else(|| anyhow!("runs"))? {
+                let (done, spent) = q.run(num_of(&r[0])? as u64, num_of(&r[1])? as usize, num_of(&r[2])? as u64);
+                runs.push(json!({"done": done.iter().map(|d| json!([d.0, d.1, d.2])).collect::<Vec<_>>(), "spent": spent, "head": [q.head.0, q.head.1, q.head.2]}));
+            }
+            obj(vec![("placed", Value::Array(placed)), ("runs", Value::Array(runs))])
+        }
+        "queue.staged_visible" => obj(vec![("visible", json!(wq::staged_visible(u64f(i, "now")?, u64f(i, "put")?)))]),
+        "queue.staged_expire" => {
+            let mut ent = BTreeMap::new();
+            for (k, v) in field(i, "entries")?.as_object().ok_or_else(|| anyhow!("entries"))? {
+                ent.insert(k.parse::<u64>()?, (num_of(&v[0])? as u8, hex::decode(v[1].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("id"))?, num_of(&v[2])? as u64));
+            }
+            let mut rec = BTreeMap::new();
+            for (k, v) in field(i, "rec")?.as_object().ok_or_else(|| anyhow!("rec"))? {
+                let (w, id) = k.split_once(':').ok_or_else(|| anyhow!("rec key"))?;
+                rec.insert((w.parse::<u8>()?, hex::decode(id)?.try_into().map_err(|_| anyhow!("id"))?), num_of(v)? as u64);
+            }
+            let (rm, oldest) = wq::staged_expire(&ent, u64f(i, "oldest")?, u64f(i, "next")?, u64f(i, "now")?, &rec).map_err(|e| anyhow!(e))?;
+            obj(vec![("removed", Value::Array(rm.iter().map(|(s, w, id, d)| json!([s, w, hex::encode(id), d])).collect())), ("oldest", json!(oldest))])
+        }
+        other => bail!("unknown queue kind {other}"),
+    })
+}
+
+fn k_opt_bytes(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("hex", json!(hex::encode(crate::workqueue::opt_bytes_encode(&hx(i, "value")?))))]))
+}
+
+fn k_claim_credits(i: &Value) -> Result<Value> {
+    use crate::workqueue::{claim_credits, ClaimErr};
+    let pairs = |v: &Value| -> Result<Vec<(u16, u16)>> { v.as_array().ok_or_else(|| anyhow!("pairs"))?.iter().map(|x| Ok((num_of(&x[0])? as u16, num_of(&x[1])? as u16))).collect() };
+    let recs = pairs(field(i, "recipients")?)?;
+    let mut routes: BTreeMap<usize, Vec<(u16, u16)>> = BTreeMap::new();
+    for (k, v) in field(i, "routes")?.as_object().ok_or_else(|| anyhow!("routes"))? {
+        routes.insert(k.parse()?, pairs(v)?);
+    }
+    let r = claim_credits(num(i, "amount")?, &recs, num(i, "left")? as u16, num(i, "limit")? as u16, num(i, "minimum")?, &|j| routes.get(&j).cloned());
+    Ok(match r {
+        Ok(c) => obj(vec![("credits", json!(c))]),
+        Err(ClaimErr::Internal(c)) => obj(vec![("error", json!(format!("0x{c:x}")))]),
+        Err(ClaimErr::Panic(m)) => obj(vec![("error", json!(format!("panic {m}")))]),
+    })
+}
+
+fn k_derived(kind: &str, i: &Value) -> Result<Value> {
+    use crate::exec::ids as d;
+    use crate::exec::rec::{Log, Node, Policy};
+    let a32 = |v: &Value, k: &str| -> Result<B32> { h32(v, k) };
+    let addr = |v: &Value, k: &str| -> Result<[u8; 20]> { hx(v, k)?.try_into().map_err(|_| anyhow!("field {k} is not 20 bytes")) };
+    Ok(match kind {
+        "derived.id" => {
+            let a = field(i, "args")?;
+            let r = match st(i, "fn")? {
+                "derived_id" => d::derived_id(&a32(a, "base")?, u64f(a, "n")?, num(a, "kind")? as u16),
+                "asset_6529" => d::asset_6529(),
+                "asset_fake6529" => d::asset_fake6529(),
+                "pending_id" => d::pending_id(&a32(a, "base")?, u64f(a, "n")?),
+                "holder_id" => d::holder_id(&hx(a, "x16")?.try_into().map_err(|_| anyhow!("x16"))?),
+                "principal_id_of_address" => d::principal_id_of_address(&addr(a, "address")?),
+                "object_id" => d::object_id(&a32(a, "tx_id")?, num(a, "index")? as u32, num(a, "op_type")? as u16),
+                "key_id" => d::key_id(num(a, "key_type")? as u8, &hx(a, "key")?),
+                "category_id" => d::category_id(st(a, "name")?),
+                f => bail!("unknown derived.id fn {f}"),
+            };
+            obj(vec![("id", hex_str(&r))])
+        }
+        "derived.policy_hash" => {
+            let p = field(i, "policy")?;
+            let mut members = vec![];
+            for m in field(p, "members")?.as_array().ok_or_else(|| anyhow!("members"))? {
+                members.push((num_of(&m[0])? as u8, hex::decode(m[1].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("member id"))?));
+            }
+            let mut nodes = vec![];
+            for n in field(p, "nodes")?.as_array().ok_or_else(|| anyhow!("nodes"))? {
+                let inputs = n[2].as_array().ok_or_else(|| anyhow!("inputs"))?.iter().map(|x| num_of(x).map(|v| v as u8)).collect::<Result<Vec<_>>>()?;
+                nodes.push(Node { class: num_of(&n[0])? as u8, op: num_of(&n[1])? as u8, inputs, arg: hex::decode(n[3].as_str().unwrap_or(""))? });
+            }
+            let pol = Policy { version: num(p, "version")? as u8, members, nodes };
+            match (d::encode_policy(&pol), d::policy_hash(&pol, u64f(i, "seq")?)) {
+                (Some(e), Some(h)) => obj(vec![("hash", hex_str(&h)), ("encoding", hex_str(&e))]),
+                _ => obj(vec![("error", json!(true))]),
+            }
+        }
+        "derived.membership" => {
+            let mut rec = Log { head: a32(i, "head")?, changes: u64f(i, "changes")?, wallets: num(i, "wallets")? as u32 };
+            for e in field(i, "events")?.as_array().ok_or_else(|| anyhow!("events"))? {
+                let pid: B32 = hex::decode(e[1].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("principal"))?;
+                let ad: [u8; 20] = hex::decode(e[2].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("address"))?;
+                match d::membership_append(&rec, num_of(&e[0])? as u8, &pid, &ad) {
+                    Some(n) => rec = n,
+                    None => return Ok(obj(vec![("error", json!(true))])),
+                }
+            }
+            obj(vec![("head", hex_str(&rec.head)), ("changes", json!(rec.changes)), ("wallets", json!(rec.wallets))])
+        }
+        "derived.approve_digest" => {
+            let a = field(i, "action")?;
+            let act = crate::exec::rec::Action { asset: a32(a, "assetId")?, amount: num(a, "amount")?, recipient_kind: num(a, "recipientKind")? as u8, recipient: a32(a, "recipient")?, memo: Some(a32(a, "memo")?) };
+            let net = if i.get("networkId").is_some_and(|x| x.is_string()) { a32(i, "networkId")? } else { NETWORK_ID };
+            obj(vec![("digest", hex_str(&d::approve_digest(&a32(i, "proposalId")?, &a32(i, "account")?, num(i, "opType")? as u16, &d::action_val(&act), u64f(i, "expiresAt")?, &net)))])
+        }
+        "derived.approval_id" => match num(i, "kind")? {
+            1 => obj(vec![("id", hex_str(&a32(i, "principal")?))]),
+            _ => {
+                let ws: Result<Vec<[u8; 20]>> = field(i, "wallets")?.as_array().ok_or_else(|| anyhow!("wallets"))?.iter().map(|w| Ok(hex::decode(w.as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("wallet"))?)).collect();
+                match d::tdh_cid(&ws?) {
+                    Some(c) => obj(vec![("id", hex_str(&c))]),
+                    None => obj(vec![("error", json!(true))]),
+                }
+            }
+        },
+        "derived.policy_seq" => match d::policy_view_seq(u64f(i, "record_seq")?, field(i, "settled")?.as_bool().unwrap_or(false)) {
+            Some(s) => obj(vec![("seq", json!(s))]),
+            None => obj(vec![("error", json!(true))]),
+        },
+        "derived.ed25519_enrollable" => obj(vec![("enrollable", json!(crate::ed25519_check::enrollable(&hx(i, "pk")?)))]),
+        "derived.ed25519_s_canonical" => obj(vec![("s_canonical", json!(crate::ed25519_check::s_canonical(&hx(i, "sig")?)))]),
+        "derived.payout_check" => {
+            use crate::exec::check::{check_op, Hdr};
+            use crate::exec::{Body, Rules};
+            use crate::opschema::Val;
+            let mut rules = Rules::op_vector_model();
+            rules.max_payout_recipients = num(i, "max")? as usize;
+            let mut rs = vec![];
+            for r in field(i, "recipients")?.as_array().ok_or_else(|| anyhow!("recipients"))? {
+                rs.push(Val::Struct(vec![
+                    ("kind".into(), Val::Uint(num_of(&r[0])?)),
+                    ("id".into(), Val::BytesN(hex::decode(r[1].as_str().unwrap_or(""))?)),
+                    ("bps".into(), Val::Uint(num_of(&r[2])?)),
+                ]));
+            }
+            let body = Val::Struct(vec![("validatorKeyId".into(), Val::BytesN(vec![0; 32])), ("recipients".into(), Val::Arr(rs))]);
+            let hdr = Hdr { principal: [0x77; 32], key_id: [0; 32], auth_ref: None, not_before: 0 };
+            let r = check_op(&hdr, 0x902, &Body(&body), &rules);
+            obj(vec![("check", match r { Ok(()) => Value::Null, Err((c, dt)) => json!([format!("0x{c:x}"), format!("0x{dt:x}")]) })])
+        }
+        "rules.grant_lists" => {
+            let l = crate::exec::rules::grant_lists(num(i, "rule_version")? as u32);
+            obj(vec![
+                ("grantKinds", json!(l.grant_kinds)),
+                ("grantKeyTypes", json!(l.grant_key_types)),
+                ("grantOps", json!(l.grant_ops)),
+                ("budgetKinds", json!(l.budget_kinds)),
+                ("acceptModes", json!(l.accept_modes)),
+                ("acceptOps", json!(l.accept_ops.iter().map(|(o, v)| json!([o, v])).collect::<Vec<_>>())),
+            ])
+        }
+        other => bail!("unknown derived kind {other}"),
+    })
+}
+
 /// kind -> reason there is no Rust function to call.
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
@@ -675,6 +840,10 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "scan.bindings_call" => k_bindings_call(i),
         "scan.pace" => k_scan_pace(i),
         k if k.starts_with("release.") => k_release(k, i),
+        k if k.starts_with("queue.") => k_queue(k, i),
+        "claim.credits" => k_claim_credits(i),
+        "state.opt_bytes" => k_opt_bytes(i),
+        k if k.starts_with("derived.") || k == "rules.grant_lists" => k_derived(k, i),
         other => return Outcome::NotImpl(format!("unknown kind {other}")),
     };
     let got = match got {
