@@ -20,7 +20,7 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
 
 | Measure | Value |
 |---|---|
-| Blocks executed (37415..=38240) | 826 |
+| Blocks executed (37415..=38240) | 826 (1785 with `--to 39199`, all roots equal) |
 | `state_root` equal to the header, block by block | **826/826** |
 | Derived write set equal to the real commit, op for op | 826/826 blocks, 94,997/94,997 ops |
 | Final tries | 4,606 app leaves, 4,475 registration leaves |
@@ -91,15 +91,20 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
 ## Limits
 
 - Start is the 37414 snapshot; the archive has no state below it (R6).
-- The commit export ends at 38240, the archive's block data at 39199 (canonical chain). Past 38240 there is no commit and no input from one:
-  `--to 39199` matches every header root up to **38436** (1022 blocks in all, 196 beyond the export) and stops at **38437** (slot 42367, the last
-  slot of epoch 5295, 05:03 UTC of day 20785). The block holds two section-4 joins (accounts c8bc8b83.. and c9ceeabc..), both existing accounts; the
-  derived writes put their weights at 707,976 and 390,059 (equal to their stored weights), 0c13/0c14/0c21/0c24/0c12/0c15 as in the 37705 (retire + new
-  key) and 37874 (new key of an existing account) commits. The root still differs and no commit exists to say which write. Tried without effect:
-  weights of day 20784, skipping either or both joins, t_last of the join taken from the pre-block state / 0 / the block ms, dropping the vote credit
-  of c8's old key (it votes in this block and is retired by the join: the first such case, 37705's retired key did not vote). The incremental trie
-  roots equal the uncached ones. The cause is unknown; the first grant of the archive that retires a key that voted in the same block is the
-  prime suspect. Blocks 38438..39199 (762 more) were not reached.
+- The commit export ends at 38240, the archive's block data at 39199 (canonical chain). Past 38240 there is no commit and no input from one;
+  `--to 39199` matches every header root, 37415..=39199 (1785 blocks, peak RSS 52.8 MB, about 14 s). The three rules found past the export
+  (found by skipping single writes of the block and watching the header root; no commit was needed):
+  1. **Settlement unit of a retired key (blocks 38437, 38441..38600).** A vote seat or a proposal of a key that is not listed after the block's
+     authorization items (0c13 state 2, or retired by a section-4 grant of the same block) earns no `0912` unit weight and no proposal count.
+     Its account's `t_last` renewal (0c12/0c15), the participation bit (0c19) and the FFG weight (0c1a) are still credited. Block 38437 joins c8bc8b83..
+     (key 671557.. retired) and the key votes in the same block: the one extra `0912` put was the whole root difference; the key keeps voting and
+     proposing (38651) with state 2 until the end of the archive.
+  2. **Source test of a vote (block 38601).** A vote is credited only if its source checkpoint equals the stored justified one of its epoch
+     (current justified for a vote of the block's epoch, previous justified for the epoch before, after this block's epoch step). 38601 carries
+     the first vote with a right target and the wrong source (src 5314, expected 5315). Until then the source test never discriminated.
+  3. The vote and proposer rules are applied through `predict_sys::retired_keys` and the `listed` test in `state_predict::predict_inner`.
+  The 38438 snapshot (six families) equals the derived state after block 38438 (all 634 records), and the 0c13/0c14/0c21/0c24 puts of both
+  joins equal `spec/data/grant-38437-writeset.json` byte for byte.
 - Section 6 transactions (see above), `Rejoin` (section 4 kind 3, no commit in the window) and rule-6 behaviours are not exercised by this range.
 - The retire/removal rule is inferred from three events (two accounts that left the candidate list, one state-2 key of an account that
   stayed); an account or key that leaves the index for another reason is not modelled.

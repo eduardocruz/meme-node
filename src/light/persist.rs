@@ -2,6 +2,7 @@
 //! the chain. Everything in it is bounded: a few epochs of mixes and voters, the FFG tally window, the fork-choice window
 //! (blocks since the finalized checkpoint), the Beside accumulators (logarithmic), counters and the last failures.
 use super::refdata::RefData;
+use super::rosters::RosterFeed;
 use super::verifier::*;
 use crate::beside::ListAcc;
 use crate::consensus::fc_replay::FfgTracker;
@@ -42,6 +43,8 @@ pub struct Ckpt {
     mix: String,
     epoch_mixes: Vec<(u64, String)>,
     voters: Vec<(u64, Vec<String>)>,
+    #[serde(default)]
+    voter_gap: Vec<u64>,
     grants: Vec<(u64, String, Vec<String>, Vec<u16>)>,
     new_keys: Vec<(String, String)>,
     ffg_rec: (u8, Cp, Cp, Cp, u64, u64, u64),
@@ -63,6 +66,16 @@ pub struct Ckpt {
     /// Height of the finalized block as the node last saw it (the block may have left the window).
     #[serde(default)]
     pub fin_height: Option<u64>,
+    /// State of the roster feed (`rosters.rs`): the replay that derives day rosters from the verified blocks. None when it is off (see `rosters_off`).
+    #[serde(default)]
+    rosters: Option<serde_json::Value>,
+    #[serde(default)]
+    rosters_off: Option<String>,
+    #[serde(default)]
+    rosters_queue_len: usize,
+    /// Blocks queued while a TDH table is missing, as written next to the checkpoint (`roster-queue.jsonl`); not part of the JSON.
+    #[serde(skip)]
+    pub roster_queue: String,
 }
 
 fn cp2(c: &(u64, B32)) -> Cp {
@@ -77,7 +90,15 @@ impl LightVerifier {
         let tip = self.tip.as_ref()?;
         let r = &self.ffg.rec;
         let acc = |a: &ListAcc| (a.count, a.peaks.iter().map(h).collect());
+        let (rosters, rq) = match self.feed.to_checkpoint() {
+            Some((v, q)) => (Some(v), q),
+            None => (None, String::new()),
+        };
         Some(Ckpt {
+            rosters,
+            rosters_off: self.feed.off_reason(),
+            rosters_queue_len: rq.lines().count(),
+            roster_queue: rq,
             version: 1,
             height: tip.height,
             slot: tip.slot,
@@ -86,6 +107,7 @@ impl LightVerifier {
             mix: h(&self.mix),
             epoch_mixes: self.epoch_mixes.iter().map(|(e, m)| (*e, h(m))).collect(),
             voters: self.voters.iter().map(|(e, s)| (*e, s.iter().map(h).collect())).collect(),
+            voter_gap: self.voter_gap.iter().copied().collect(),
             grants: self.grants.iter().map(|g| (g.t, hex::encode(g.account), g.keys.iter().map(|k| h(&k.0)).collect(), g.bps.clone())).collect(),
             new_keys: self.new_keys.iter().map(|(k, v)| (h(k), hex::encode(v))).collect(),
             ffg_rec: (r.bits, cp2(&r.prev_justified), cp2(&r.cur_justified), cp2(&r.finalized), r.a, r.b, r.y),
@@ -126,6 +148,7 @@ impl LightVerifier {
         v.mix = p(&c.mix)?;
         v.epoch_mixes = c.epoch_mixes.iter().map(|(e, m)| Ok((*e, p(m)?))).collect::<Result<_>>()?;
         v.voters = c.voters.iter().map(|(e, s)| Ok((*e, s.iter().map(|x| p(x)).collect::<Result<BTreeSet<_>>>()?))).collect::<Result<_>>()?;
+        v.voter_gap = c.voter_gap.iter().copied().collect();
         v.grants = c
             .grants
             .iter()
@@ -157,6 +180,14 @@ impl LightVerifier {
             .map(|(s, hd, te, tr, ks)| Ok((VoteMsg { slot: *s, head: p(hd)?, tgt_epoch: *te, tgt_root: p(tr)? }, ks.iter().map(|x| p(x)).collect::<Result<_>>()?)))
             .collect::<Result<_>>()?;
         let (j, f) = (cp3(&c.fc_just)?, cp3(&c.fc_fin)?);
+        let a0 = v.rd.anchor_mix;
+        v.feed = match (&c.rosters, &c.rosters_off) {
+            (Some(_), _) if c.roster_queue.lines().count() != c.rosters_queue_len => RosterFeed::unavailable(a0, "roster-queue.jsonl does not match the checkpoint: resync from genesis (delete light/checkpoint.json) to derive rosters"),
+            (Some(snap), _) => RosterFeed::from_checkpoint(a0, snap, &c.roster_queue).unwrap_or_else(|e| RosterFeed::unavailable(a0, &format!("roster state in the checkpoint unreadable: {e:#}"))),
+            (None, Some(w)) => RosterFeed::unavailable(a0, w),
+            (None, None) => RosterFeed::unavailable(a0, "the checkpoint predates roster derivation: resync from genesis (delete light/checkpoint.json) to derive rosters"),
+        };
+        v.feed_ver = v.feed.version();
         v.fc.params = Params::default();
         v.fc_rebuild_at(Checkpoint { epoch: f.0, root: f.1 }, Checkpoint { epoch: j.0, root: j.1 });
         v.fc.last_tick_slot = v.fc.last_tick_slot.max(c.fc_tick.min(c.slot));

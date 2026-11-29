@@ -244,6 +244,16 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     let mut credited: Vec<(B32, u64, u64)> = vec![]; // (key, vote epoch, vote slot), in order
     let mut credited_slot: Vec<(B32, u64)> = vec![]; // (key, vote slot): the t_last renewals of this block
     let mut credits_ok = true;
+    // the source test of a vote (VOTES-APPLY, LAPSE 10): its source checkpoint must be the stored justified checkpoint of its epoch, i.e. the current
+    // justified one for a vote of this epoch and the previous justified one for a vote of the epoch before (after this block's epoch step, which
+    // runs before the votes). Block 38601 carries the first vote with a right target and a wrong source (src 5314, expected 5315): not credited.
+    let just: Option<(u64, Vec<u8>, u64, Vec<u8>)> = prior.get(&vec![0x0c, 0x1a]).filter(|p| p.len() == 149).map(|p| {
+        let mut v = p.clone();
+        if cx.parent_slot.is_some_and(|ps| slot / 8 != ps / 8) {
+            ffg_step(&mut v, &p, slot / 8, prior, &out);
+        }
+        (u64::from_be_bytes(v[5..13].try_into().unwrap()), v[13..45].to_vec(), u64::from_be_bytes(v[45..53].try_into().unwrap()), v[53..85].to_vec())
+    });
     if let Some(votes) = b.sections.iter().find(|s| s.0 == 3) {
         for it in &votes.1 {
             let v = crate::votes::parse_vote(it)?;
@@ -273,10 +283,21 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             // a vote is valid iff its target root is the stored checkpoint of its target epoch (V4)
             let mut ck = vec![0x0c, 0x18];
             ck.extend(v.tgt_epoch.to_be_bytes());
-            let valid = match prior.get(&ck).or_else(|| out_mix(&out, &ck).cloned()) {
+            let mut valid = match prior.get(&ck).or_else(|| out_mix(&out, &ck).cloned()) {
                 Some(c) => c.len() == 36 && c[4..36] == v.tgt_root,
                 None => false,
             };
+            if let Some((pj, pj_root, cj, cj_root)) = &just {
+                let cur = slot / 8;
+                let src_ok = if v.tgt_epoch == cur {
+                    v.src_epoch == *cj && v.src_root[..] == cj_root[..]
+                } else if v.tgt_epoch + 1 == cur {
+                    v.src_epoch == *pj && v.src_root[..] == pj_root[..]
+                } else {
+                    true
+                };
+                valid &= src_ok;
+            }
             for (key, m) in seats.iter().zip(&v.seats) {
                 if *m != 0 {
                     if let Ok(i) = sorted.binary_search(key) {
@@ -299,8 +320,16 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         let proposer: B32 = ctx[64..96].try_into()?;
         let dwd = &cx.dw[&day_now];
         // order inside a block: proposer first, then credited keys in vote order (V11.4); a credit belongs to the 0912 unit of the day of its vote slot
-        let mut order: Vec<(u64, B32, bool, u128)> = vec![(day_now, proposer, true, 0)];
-        for c in &credited {
+        // the settlement unit (0912) of a key is credited only while the key is listed (0c13 state 1) after the block's authorization items: a retired
+        // key keeps its seat, renewal and FFG weight but earns no unit weight and no proposal count (blocks 38437 and 38651)
+        let retired = crate::predict_sys::retired_keys(&b, prior);
+        let listed = |k: &B32| {
+            let mut ck = vec![0x0c, 0x13];
+            ck.extend(k);
+            prior.get(&ck).map_or(true, |r| r.len() != 92 || r[86] == 1) && !retired.contains(k)
+        };
+        let mut order: Vec<(u64, B32, bool, u128)> = if listed(&proposer) { vec![(day_now, proposer, true, 0)] } else { vec![] };
+        for c in credited.iter().filter(|c| listed(&c.0)) {
             let cd = crate::consensus::model::day_of_slot(c.2);
             let w = *cx.dw.get(&cd).map(|d| &d.w).unwrap_or(&dwd.w).get(&c.0).unwrap_or(&0) as u128;
             match order.iter_mut().find(|o| o.0 == cd && o.1 == c.0) {
@@ -324,6 +353,10 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             };
             cnt11.entry(*d).or_insert(c);
         }
+        cnt11.entry(day_now).or_insert(match prior.get(&k11(day_now)) {
+            Some(p) if p.len() == 24 => u32::from_be_bytes(p[20..24].try_into()?),
+            _ => 0,
+        });
         if let Some(p) = prior.get(&k11(day_now)).filter(|p| p.len() == 24) {
             sum11 = u128::from_be_bytes(p[4..20].try_into()?);
         }
