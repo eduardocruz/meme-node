@@ -1,10 +1,10 @@
 //! Settlement walk (settlement_check.py, SETTLEMENT.md): amounts, vesting, balances, 0910 cursor, key retire and account removal.
-//! Named inputs from the commit (as in the Python predictor): which accounts are removed from the walk index (the real 0914 deletes)
-//! and which keys are retired (the real 0916 deletes); the work limit L and the step charges are derived (`settle::walk_limit`, `settle::step_cost`, SETTLEMENT.md section 17).
+//! Everything is derived from the pre-state: the work limit L and the step charges (`settle::walk_limit`, `settle::step_cost`, SETTLEMENT.md section 17),
+//! which keys retire and which accounts leave the walk index ([INF], three observations: a key retires when its 0c13 record is state 2 (removed
+//! from the account's grant) or its account left the candidate list (0c12 number 0); an account is removed when its key-0 step finds no bucket left).
 use crate::hash::B32;
 use crate::predict_sys::*;
 use crate::settle as S;
-use crate::state_predict::Ctx;
 use std::collections::BTreeMap;
 
 const ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
@@ -41,24 +41,21 @@ enum St {
     K0,
 }
 
-/// Returns true when the block executes settlement work.
-pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
+/// Returns the work the walk spent when the block executes settlement work (None otherwise).
+pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
-    let Some(pre10) = prior.get(&k10).cloned() else { return false };
+    let pre10 = prior.get(&k10)?;
     let pre_idle = u32at(&pre10, 16) == 0;
     // the day being settled: the active one, or the oldest 0911 day older than the applied TDH day
     let d_t: u32 = if !pre_idle {
         u32at(&pre10, 8)
     } else {
-        match prior.range(key(0x0911, &[])..).take_while(|(k, _)| k.starts_with(&[0x09, 0x11])).map(|(k, _)| u32at(k, 2)).next() {
+        match prior.scan(&[0x09, 0x11]).first().map(|(k, _)| u32at(k, 2)) {
             Some(d) if d < applied => d,
-            _ => return false,
+            _ => return None,
         }
     };
-    let Some(real) = cx.real else { return false };
-    let gone: Vec<Vec<u8>> = real.iter().filter(|(k, v)| k.len() == 34 && k[0] == 0x09 && k[1] == 0x14 && v.is_none()).map(|(k, _)| k[2..34].to_vec()).collect();
-    let retire: Vec<(Vec<u8>, Vec<u8>)> = real.iter().filter(|(k, v)| k.len() == 66 && k[0] == 0x09 && k[1] == 0x16 && v.is_none()).map(|(k, _)| (k[2..34].to_vec(), k[34..66].to_vec())).collect();
     let unit_k = |kid: &[u8]| key(0x0912, &[&d_t.to_be_bytes(), kid]);
     let w_day: u128 = prior.get(&key(0x0911, &[&d_t.to_be_bytes()])).map(|v| u128::from_be_bytes(v[4..20].try_into().unwrap())).unwrap_or(0);
     let asset_k = {
@@ -79,7 +76,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
             .filter(|(k, _)| prior.contains_key(k))
             .map(|(k, v)| (k[6..38].try_into().unwrap(), u128::from_be_bytes(v[40..56].try_into().unwrap()), u32at(v, 36) as u128))
             .collect();
-        let issued = u128::from_be_bytes(prior[&asset_k][22..38].try_into().unwrap());
+        let issued = u128::from_be_bytes(prior.get(&asset_k).unwrap()[22..38].try_into().unwrap());
         let i = S::issuance(d_t as u64 - S::ISSUANCE_START_DAY, issued);
         let (ppool, vpool) = S::split_pool(i);
         pp = ppool;
@@ -96,77 +93,116 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         wd = rd(139);
         rv = rule_of(123);
     }
-    let idx2a: BTreeMap<u32, Vec<u8>> = prior.range(key(0x0915, &[])..).take_while(|(k, _)| k.starts_with(&[0x09, 0x15])).map(|(k, v)| (u32at(k, 2), v[4..36].to_vec())).collect();
+    let idx2a: BTreeMap<u32, Vec<u8>> = prior.scan(&[0x09, 0x15]).into_iter().map(|(k, v)| (u32at(&k, 2), v[4..36].to_vec())).collect();
     let tot = u32at(&pre10, 12);
-    let n_gone = gone.len() as u32;
     let nacc = prior.get(&key(0x0c17, &[&d_t.to_be_bytes()])).map(|v| u32at(v, 72)).unwrap_or(0);
-    let nact = if pre_idle { nacc - n_gone } else { u32at(&pre10, 16) };
     let start = if pre_idle { (0u32, 0u32) } else { (u32at(&pre10, 28), u32at(&pre10, 32)) };
-    let gone_idx: Vec<u32> = gone.iter().filter_map(|a| prior.get(&key(0x0914, &[a])).map(|v| u32at(v, 4))).collect();
-    let mut order: Vec<(u32, bool)> = vec![];
-    let mut i = start.0;
-    let bound = if pre_idle { nact } else { nact - n_gone };
-    while i < bound && idx2a.contains_key(&i) {
-        order.push((i, false));
-        if gone_idx.contains(&i) {
-            order.push((nact - 1, true));
-        }
-        i += 1;
-    }
-    let (mut work, mut n) = (S::P_BASE, 0u32);
     let limit = S::walk_limit(prior);
     let day32 = d_t;
-    let mut last: Option<(u32, bool)> = None;
-    let mut executed: Vec<(Vec<u8>, St)> = vec![];
-    let mut got: Option<(u32, u32)> = None;
-    'walk: for (idx, rep) in &order {
-        let a = idx2a[idx].clone();
-        let nk = prior.get(&key(0x0914, &[&a])).map(|v| u32at(v, 8)).unwrap_or(1);
-        let mut steps: Vec<(St, u32)> = vec![];
-        for nn in (1..nk).rev() {
-            let kid: Vec<u8> = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| e[4..36].to_vec()).unwrap_or(vec![0; 32]);
-            steps.push((St::Key(nn), S::step_cost(prior, &a, &kid, day32, nk)));
-        }
-        steps.push((St::K0, S::step_cost(prior, &a, &[0u8; 32], day32, nk)));
-        if *idx == start.0 && start.1 == 1 && !*rep {
-            steps = steps.split_off(steps.len() - 1);
-        }
-        let single = steps.len() == 1;
-        for (j, (st, cost)) in steps.iter().enumerate() {
-            if n > 0 && work >= limit {
-                let (li, lk) = last.unwrap();
-                got = Some(if lk { (li, 1) } else { (li + 1, 0) });
-                break 'walk;
-            }
-            work += if j == 0 || single { S::P_ACCT } else { 0 };
-            work += cost;
-            n += 1;
-            last = Some((*idx, matches!(st, St::Key(_))));
-            executed.push((a.clone(), *st));
-        }
+    // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
+    let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
+    let retires = |a: &[u8], kid: &[u8]| -> bool {
+        kid != [0u8; 32]
+            && (prior.get(&key(0x0c13, &[kid])).map(|r| r.len() > 86 && r[86] == 2).unwrap_or(false)
+                || prior.get(&key(0x0c12, &[a])).map(|r| r.len() == 102 && u32at(&r, 70) == 0).unwrap_or(false))
+    };
+    let acct_retires = |a: &[u8]| buckets_of(a).iter().any(|kid| retires(a, kid));
+    // every bucket retires (or none is left): the account is removed when its key-0 step runs
+    let acct_empties = |a: &[u8]| buckets_of(a).iter().all(|kid| retires(a, kid));
+    struct Plan {
+        executed: Vec<(Vec<u8>, St)>,
+        got: Option<(u32, u32)>,
+        off_done: u32,
+        work: u32,
+        nact: u32,
     }
-    // the day's walk is over: the off-roster list (091d, removed accounts) is walked from position 091f.b with the same budget, key-0 step only
-    let mut off_done = 0u32;
-    if got.is_none() {
-        if let Some(f) = prior.get(&key(0x091f, &[])) {
-            let (n_off, mut pos) = (u32at(f, 4), u32at(f, 8));
-            // off-roster walk (091d from 091f.b), key-0 step only, charged like a key-0 step; SETTLEMENT.md section 17 lists it as not exercised beyond one observation (37886: one account), hence the cap of one
-            while pos < n_off && off_done < 1 {
+    let plan = |gone: &[Vec<u8>]| -> Plan {
+        let n_gone = gone.len() as u32;
+        let nact = if pre_idle { nacc - n_gone } else { u32at(&pre10, 16) };
+        let gone_idx: Vec<u32> = gone.iter().filter_map(|a| prior.get(&key(0x0914, &[a])).map(|v| u32at(&v, 4))).collect();
+        let mut order: Vec<(u32, bool)> = vec![];
+        let mut i = start.0;
+        let bound = if pre_idle { nact } else { nact - n_gone };
+        while i < bound && idx2a.contains_key(&i) {
+            order.push((i, false));
+            if gone_idx.contains(&i) {
+                order.push((nact - 1, true));
+            }
+            i += 1;
+        }
+        let (mut work, mut n) = (S::P_BASE, 0u32);
+        let mut last: Option<(u32, bool)> = None;
+        let mut executed: Vec<(Vec<u8>, St)> = vec![];
+        let mut got: Option<(u32, u32)> = None;
+        'walk: for (idx, rep) in &order {
+            let a = idx2a[idx].clone();
+            let nk = prior.get(&key(0x0914, &[&a])).map(|v| u32at(&v, 8)).unwrap_or(1);
+            let mut steps: Vec<(St, u32)> = vec![];
+            for nn in (1..nk).rev() {
+                let kid: Vec<u8> = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| e[4..36].to_vec()).unwrap_or(vec![0; 32]);
+                steps.push((St::Key(nn), S::step_cost(prior, &a, &kid, day32, nk)));
+            }
+            steps.push((St::K0, S::step_cost(prior, &a, &[0u8; 32], day32, nk)));
+            if *idx == start.0 && start.1 == 1 && !*rep {
+                steps = steps.split_off(steps.len() - 1);
+            }
+            let single = steps.len() == 1;
+            for (j, (st, cost)) in steps.iter().enumerate() {
                 if n > 0 && work >= limit {
-                    break;
+                    let (li, lk) = last.unwrap();
+                    got = Some(if lk { (li, 1) } else { (li + 1, 0) });
+                    break 'walk;
                 }
-                let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { break };
-                if std::env::var("SETTLE_DEBUG").is_ok() { eprintln!("offroster pos {} work {}", pos, work); }
-                work += S::P_ACCT + S::step_cost(prior, &a, &[0u8; 32], day32, prior.get(&key(0x0914, &[&a])).map(|v| u32at(v, 8)).unwrap_or(1));
+                work += if j == 0 || single { S::P_ACCT } else { 0 };
+                work += cost;
                 n += 1;
-                executed.push((a, St::K0));
-                pos += 1;
-                off_done += 1;
+                last = Some((*idx, matches!(st, St::Key(_))));
+                executed.push((a.clone(), *st));
             }
         }
+        // the day's walk is over: the off-roster list (091d, removed accounts) is walked from position 091f.b with the same budget, key-0 step only
+        let mut off_done = 0u32;
+        if got.is_none() {
+            if let Some(f) = prior.get(&key(0x091f, &[])) {
+                let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
+                // off-roster walk (091d from 091f.b), key-0 step only, charged like a key-0 step; SETTLEMENT.md section 17 lists it as not exercised beyond one observation (37886: one account), hence the cap of one
+                while pos < n_off && off_done < 1 {
+                    if n > 0 && work >= limit {
+                        break;
+                    }
+                    let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { break };
+                    // a removed account has no 0914 record: its key-0 step is the ordinary dispatch (nstate 2), with the payout charge of its kept kind-4 balance
+                    work += S::P_ACCT + S::step_cost(prior, &a, &[0u8; 32], day32, 2);
+                    n += 1;
+                    executed.push((a, St::K0));
+                    pos += 1;
+                    off_done += 1;
+                }
+            }
+        }
+        Plan { executed, got, off_done, work, nact }
+    };
+    // removed accounts: those whose key-0 step runs with no bucket left (an account already off the index has no 0914 record). The removal changes the
+    // walk order (the replacement account follows), so iterate to a fixpoint.
+    let mut gone: Vec<Vec<u8>> = vec![];
+    let mut pl = plan(&gone);
+    for _ in 0..4 {
+        let mut g: Vec<Vec<u8>> = vec![];
+        for (a, st) in &pl.executed {
+            if *st == St::K0 && !g.contains(a) && prior.contains_key(&key(0x0914, &[a])) && acct_empties(a) {
+                g.push(a.clone());
+            }
+        }
+        if g == gone {
+            break;
+        }
+        gone = g;
+        pl = plan(&gone);
     }
+    let Plan { executed, got, off_done, work: walk_work, nact } = pl;
+    let n_gone = gone.len() as u32;
     if std::env::var("SETTLE_DEBUG").is_ok() {
-        eprintln!("settle day {} start {:?} nact {} got {:?} gone {} retire {}", d_t, start, nact, got, gone.len(), retire.len());
+        eprintln!("settle day {} start {:?} nact {} got {:?} gone {} work {} off {}", d_t, start, nact, got, gone.len(), walk_work, off_done);
         for (a, st) in &executed {
             eprintln!("  step {} {}", hex::encode(&a[28..]), match st { St::Key(n) => format!("key{}", n), St::K0 => "k0".into() });
         }
@@ -185,21 +221,21 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         let k16 = key(0x0916, &[a, &kid]);
         let k20 = key(0x0920, &[a, &kid]);
         let owner = bucket_id(a, &kid);
-        if retire.iter().any(|r| &r.0 == a && r.1 == kid) {
+        if retires(a, &kid) {
             // key retire: 0916/0920/0917 deleted, entries merged into the account's key-0 record, kind-3 bucket merged into key 0
             let z20 = key(0x0920, &[a, &[0u8; 32]]);
-            let old = prior.get(&k20).and_then(|v| S::parse_entries(v)).unwrap_or_default();
-            let z = prior.get(&z20).and_then(|v| S::parse_entries(v)).unwrap_or_default();
+            let old = prior.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
+            let z = prior.get(&z20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
             ov.put(z20, S::encode_entries(&merge_entries(&old, &z)));
             ov.del(k20);
             ov.del(k16);
             let pre17 = key(0x0917, &[a]);
-            if let Some((k17, _)) = prior.range(pre17.clone()..).take_while(|(k, _)| k.starts_with(&pre17)).find(|(_, v)| v[4..36] == kid[..]) {
-                ov.del(k17.clone());
+            if let Some((k17, _)) = prior.scan(&pre17).into_iter().find(|(_, v)| v[4..36] == kid[..]) {
+                ov.del(k17);
             }
             if !gone.contains(a) {
                 let k14 = key(0x0914, &[a]);
-                let mut v = prior[&k14].clone();
+                let mut v = prior.get(&k14).unwrap().clone();
                 let c = u32at(&v, 8);
                 v[8..12].copy_from_slice(&(c - 1).to_be_bytes());
                 ov.put(k14, v);
@@ -212,9 +248,9 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
             }
             continue;
         }
-        let pre16 = prior.get(&k16).cloned();
+        let pre16 = prior.get(&k16);
         if pre16.is_none() && kid == [0u8; 32] {
-            if !retire.iter().any(|r| &r.0 == a) && !gone.contains(a) {
+            if !acct_retires(a) && !gone.contains(a) {
                 continue;
             }
             ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &(d_t - 1).to_be_bytes(), &[0u8; 80]]));
@@ -224,7 +260,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
             skipped.push((a.clone(), kid.clone()));
             continue; // registered after the day closed (c = D): nothing to settle for D, the step is only charged
         }
-        let unit = prior.get(&unit_k(&kid)).cloned();
+        let unit = prior.get(&unit_k(&kid));
         let x = match &unit {
             Some(u) => {
                 let (props, ws) = (u32at(u, 36) as u128, u128::from_be_bytes(u[40..56].try_into().unwrap()));
@@ -234,7 +270,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
             None => 0,
         };
         let frm = pre16.as_ref().map(|p| u32at(p, 12) as u64 + 1).unwrap_or(d_t as u64);
-        let old = prior.get(&k20).and_then(|v| S::parse_entries(v)).unwrap_or_default();
+        let old = prior.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
         let (rel, es) = S::vest_range(&old, frm, d_t as u64);
         let es = S::add_entry(&es, d_t, x).unwrap_or(es);
         let nxt = ov.get(&key(0x0912, &[&(d_t + 1).to_be_bytes(), &kid])).is_some();
@@ -242,7 +278,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
             Some(p) => (u32at(p, 4), u32at(p, 8).max(if nxt { d_t + 1 } else { 0 })),
             None => (1, 1),
         };
-        let w2 = amt(&prior.get(&bal_key(4, &owner)).cloned());
+        let w2 = amt(&prior.get(&bal_key(4, &owner)));
         ov.put(k16, val(0x0916, &[&ha.to_be_bytes(), &hb.to_be_bytes(), &d_t.to_be_bytes(), &x.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
         ov.put(k20, S::encode_entries(&es));
         *bal2.entry(a.clone()).or_default() += rel + w2;
@@ -256,14 +292,14 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
     }
     for (a, d) in &bal2 {
         let kb = bal_key(2, a);
-        let pre = amt(&prior.get(&kb).cloned());
+        let pre = amt(&prior.get(&kb));
         if *d != 0 || prior.contains_key(&kb) {
             ov.put(kb, val(0x0901, &[&(pre + d).to_be_bytes()]));
         }
     }
     for (o, d) in &bal3 {
         let kb = bal_key(3, o);
-        let pre = amt(&prior.get(&kb).cloned()) as i128;
+        let pre = amt(&prior.get(&kb)) as i128;
         if *d != 0 {
             ov.put(kb, val(0x0901, &[&((pre + d) as u128).to_be_bytes()]));
         }
@@ -274,7 +310,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
     // key buckets: the kind-3 record of a bucket without a balance is tombstoned when its step runs (the kind-4 record is paid out above)
     for (a, st) in &executed {
         if let St::Key(nn) = st {
-            if let Some(e) = prior.get(&key(0x0917, &[a, &nn.to_be_bytes()])).filter(|e| !retire.iter().chain(skipped.iter()).any(|r| &r.0 == a && r.1[..] == e[4..36])) {
+            if let Some(e) = prior.get(&key(0x0917, &[a, &nn.to_be_bytes()])).filter(|e| !retires(a, &e[4..36]) && !skipped.iter().any(|r| &r.0 == a && r.1[..] == e[4..36])) {
                 let k = bal_key(3, &bucket_id(a, &e[4..36]));
                 if !matches!(ov.m.get(&k), Some(Some(_))) {
                     ov.del(k);
@@ -304,17 +340,17 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         k
     });
     if !executed.is_empty() {
-        let mut v = prior[&asset_k].clone();
+        let mut v = prior.get(&asset_k).unwrap().clone();
         let iss = u128::from_be_bytes(v[22..38].try_into().unwrap()) + sum_x;
         v[22..38].copy_from_slice(&iss.to_be_bytes());
         ov.put(asset_k, v);
     }
     // ---- account removal (swap-remove in the active region, then in the whole index; off-roster list 091d/091e/091f)
     for a in &gone {
-        let i0 = u32at(&prior[&key(0x0914, &[a])], 4);
+        let i0 = u32at(&prior.get(&key(0x0914, &[a])).unwrap(), 4);
         let rep = idx2a[&(nact - 1)].clone();
         let lastall = idx2a[&(tot - 1)].clone();
-        let mut v = prior[&key(0x0914, &[&rep])].clone();
+        let mut v = prior.get(&key(0x0914, &[&rep])).unwrap().clone();
         v[4..8].copy_from_slice(&i0.to_be_bytes());
         ov.put(key(0x0914, &[&rep]), v);
         ov.put(key(0x0915, &[&i0.to_be_bytes()]), val(0x0915, &[&rep]));
@@ -322,12 +358,12 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         ov.put(key(0x0915, &[&(nact - 1).to_be_bytes()]), val(0x0915, &[&lastall]));
         ov.del(key(0x0915, &[&(tot - 1).to_be_bytes()]));
         if lastall != rep {
-            let mut v = prior[&key(0x0914, &[&lastall])].clone();
+            let mut v = prior.get(&key(0x0914, &[&lastall])).unwrap().clone();
             v[4..8].copy_from_slice(&(nact - 1).to_be_bytes());
             ov.put(key(0x0914, &[&lastall]), v);
         }
         let k1f = key(0x091f, &[]);
-        let f = prior[&k1f].clone();
+        let f = prior.get(&k1f).unwrap().clone();
         let n_off = u32at(&f, 4);
         ov.put(key(0x091d, &[&n_off.to_be_bytes()]), val(0x091d, &[a]));
         ov.put(key(0x091e, &[a]), val(0x091e, &[&(n_off + 1).to_be_bytes()]));
@@ -338,7 +374,7 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
     }
     if gone.is_empty() && off_done > 0 {
         let k1f = key(0x091f, &[]);
-        let mut nf = prior[&k1f].clone();
+        let mut nf = prior.get(&k1f).unwrap().clone();
         let b = u32at(&nf, 8) + off_done;
         nf[8..12].copy_from_slice(&b.to_be_bytes());
         ov.put(k1f, nf);
@@ -386,5 +422,5 @@ pub fn settle(ov: &mut Ov, cx: &Ctx, applied: u32) -> bool {
         }
     }
     ov.put(k10, new);
-    true
+    Some(walk_work)
 }

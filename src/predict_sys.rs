@@ -3,19 +3,18 @@
 //! (0914/0915/0917/0916/0910 total, registry_check.py), identity numbering (0003/0004/0005), 0916 header at 0912 creation (V12.1) and the
 //! zeroed units of non-attesters (V12.4).
 //!
-//! Named inputs taken from the real commit (`Ctx::real`), exactly as the Python predictors take them (STATE-TRANSITION V12):
-//! the account weight written at join / by the scan pass (a TDH leaf), the scan pace (remaining count in the real 0c16), which
-//! (account, key) pairs the registration pass registers in a block (the real 0917 puts), and the identity-number address
-//! (the real 0005 key). Everything else is derived from the pre-state and the block body.
+//! Inputs still taken from the real commit (`Borrowed`, listed in docs/EXECUTOR.md): the account weight written at join / by the scan
+//! pass (a TDH leaf of the applied day) and the identity-number address (the day's identity list). The scan pace (V13.2), the settlement-index
+//! registrations (V12.5) and the key retire / account removal of the settlement walk are derived from the pre-state and the body.
 use crate::hash::B32;
-use crate::state_predict::{Ctx, Rec};
+use crate::state_predict::{Ctx, View};
 use std::collections::BTreeMap;
 
 pub type Ops = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// Overlay of the predicted ops over the pre-state.
 pub struct Ov<'a> {
-    pub prior: &'a Rec,
+    pub prior: &'a dyn View,
     pub m: Ops,
 }
 
@@ -23,7 +22,7 @@ impl<'a> Ov<'a> {
     pub fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
         match self.m.get(k) {
             Some(v) => v.clone(),
-            None => self.prior.get(k).cloned(),
+            None => self.prior.get(k),
         }
     }
     pub fn put(&mut self, k: Vec<u8>, v: Vec<u8>) {
@@ -34,7 +33,7 @@ impl<'a> Ov<'a> {
     }
     /// Live records whose key starts with `pre` (pre-state merged with the overlay), ascending.
     pub fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut r: BTreeMap<Vec<u8>, Vec<u8>> = self.prior.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut r: BTreeMap<Vec<u8>, Vec<u8>> = self.prior.scan(pre).into_iter().collect();
         for (k, v) in self.m.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)) {
             match v {
                 Some(v) => r.insert(k.clone(), v.clone()),
@@ -45,11 +44,11 @@ impl<'a> Ov<'a> {
     }
 }
 
-pub fn u32at(v: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(v[o..o + 4].try_into().unwrap())
+pub fn u32at(v: impl AsRef<[u8]>, o: usize) -> u32 {
+    u32::from_be_bytes(v.as_ref()[o..o + 4].try_into().unwrap())
 }
-pub fn u64at(v: &[u8], o: usize) -> u64 {
-    u64::from_be_bytes(v[o..o + 8].try_into().unwrap())
+pub fn u64at(v: impl AsRef<[u8]>, o: usize) -> u64 {
+    u64::from_be_bytes(v.as_ref()[o..o + 8].try_into().unwrap())
 }
 pub fn key(fam: u16, parts: &[&[u8]]) -> Vec<u8> {
     let mut k = fam.to_be_bytes().to_vec();
@@ -66,8 +65,41 @@ pub fn val(fam: u16, parts: &[&[u8]]) -> Vec<u8> {
     }
     v
 }
-pub fn real_put<'a>(cx: &'a Ctx, k: &[u8]) -> Option<&'a Vec<u8>> {
-    cx.real?.get(k)?.as_ref()
+/// The inputs of a block that are not derivable from the pre-state, the body and the header (docs/EXECUTOR.md, "inputs still borrowed").
+#[derive(Default, Debug)]
+pub struct Borrowed {
+    /// TDH leaf of the applied day for an account (`0c12` key -> u64 weight): written to 0c12 at a section-4 join and by the roster-scan pass.
+    pub weight: BTreeMap<Vec<u8>, [u8; 8]>,
+    /// The address (32-byte account word) that the identity-number step numbers in this block (from the day's identity list), if any.
+    pub ident: Option<Vec<u8>>,
+    pub used_weight: std::cell::Cell<u64>,
+    pub used_ident: std::cell::Cell<u64>,
+}
+
+impl Borrowed {
+    /// The borrowed inputs of one block, read from its real commit.
+    pub fn from_commit(real: &Ops) -> Borrowed {
+        let mut b = Borrowed::default();
+        for (k, v) in real {
+            if let Some(v) = v {
+                if k.len() == 34 && k[0] == 0x0c && k[1] == 0x12 && v.len() == 102 {
+                    b.weight.insert(k.clone(), v[74..82].try_into().unwrap());
+                }
+            }
+        }
+        let a5: Vec<&Vec<u8>> = real.keys().filter(|k| k.len() > 3 && k[0] == 0 && k[1] == 5 && k[2] == 3).collect();
+        if a5.len() == 1 {
+            b.ident = Some(a5[0][a5[0].len() - 32..].to_vec());
+        }
+        b
+    }
+    pub fn weight_of(&self, k12: &[u8]) -> Option<[u8; 8]> {
+        let w = self.weight.get(k12).copied();
+        if w.is_some() {
+            self.used_weight.set(self.used_weight.get() + 1);
+        }
+        w
+    }
 }
 
 /// Section 4 grants (V11.1), 0c16 candidate count.
@@ -127,10 +159,10 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         v21.extend(0u32.to_be_bytes());
         ov.put(key(0x0c21, &[&a32]), v21);
         ov.put(key(0x0c24, &[&a32]), val(0x0c24, &[&[1], &g.ref_number.to_be_bytes(), &g.version.to_be_bytes()]));
-        // the account weight at join (a TDH leaf of the applied day) is an input taken from the real record
-        let wt: [u8; 8] = match real_put(cx, &k12) {
-            Some(r) if r.len() == 102 => r[74..82].try_into().unwrap(),
-            _ => old.as_ref().map(|o| o[74..82].try_into().unwrap()).unwrap_or([0; 8]),
+        // the account weight at join (a TDH leaf of the applied day) is a borrowed input
+        let wt: [u8; 8] = match cx.bor.weight_of(&k12) {
+            Some(w) => w,
+            None => old.as_ref().map(|o| o[74..82].try_into().unwrap()).unwrap_or([0; 8]),
         };
         let (num, tl): (u32, [u8; 8]);
         if old.is_none() {
@@ -156,7 +188,7 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
 /// 010d binding scan and 0001 are handled in `state_predict` (0001) and here (010d). Returns the new 010d value if it is written.
 pub fn bind_scan(ov: &mut Ov, applied: u32) -> Option<Vec<u8>> {
     let k10d = key(0x010d, &[]);
-    let o = ov.prior.get(&k10d)?.clone();
+    let o = ov.prior.get(&k10d)?;
     let (mut d0, mut ph, mut stp, mut done) = (u32at(&o, 4), o[8], u64at(&o, 9), u32at(&o, 17));
     let mut pairs = o[21..].to_vec();
     if d0 == 0 && applied > done {
@@ -189,26 +221,36 @@ pub fn bind_scan(ov: &mut Ov, applied: u32) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// Work of one account of the roster scan (V13.2): `Prices+0x60 + wallets x Prices+0x68` = 12,600 + 7,400 x wallets; every candidate is an address account.
+pub const SCAN_COST: u32 = 20_000;
+/// System-step budget of a block ("systemChunkItems" work, `settle::walk_limit`).
+pub const SYSTEM_BUDGET: u32 = 2_000_000;
+
+/// Accounts the roster scan handles in a block (V13.2): `max(1, floor((2,000,000 - walk work) / 20,000))`; the first candidate of a call is always taken.
+pub fn scan_pace(walk_work: Option<u32>) -> u32 {
+    (SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0)) / SCAN_COST).max(1)
+}
+
 /// Roster-scan pass (V11.3): starts when the applied day is newer than the last scanned day and 010d is idle for it; then descending index.
-/// The pace (how many candidates are processed in this block) is an input: the remaining count of the real 0c16.
-pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_post: Option<&Vec<u8>>) {
-    let b10 = k10d_post.cloned().or_else(|| ov.prior.get(&key(0x010d, &[])).cloned());
+/// The pace is derived (V13.2): n = min(remaining, max(1, floor(B / 20,000))) with B = 2,000,000 minus the work the settlement walk spent in this block
+/// (`walk_work`, None when no walk ran).
+pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_post: Option<&Vec<u8>>, walk_work: Option<u32>) {
+    let b10 = k10d_post.cloned().or_else(|| ov.prior.get(&key(0x010d, &[])));
     let idle = b10.map(|b| u32at(&b, 4) == 0 && u32at(&b, 17) == applied).unwrap_or(false);
-    let Some(r16) = real_put(cx, &key(0x0c16, &[])) else { return };
     if f16[0] == 0 && idle && applied > f16[2] {
         f16[0] = applied;
         f16[1] = f16[3];
     }
     if f16[0] != 0 {
-        let rem_after = if u32at(r16, 4) != 0 { u32at(r16, 8) } else { 0 };
+        let n = scan_pace(walk_work);
+        let rem_after = f16[1].saturating_sub(n);
         let mut i = f16[1];
         while i > rem_after {
             i -= 1;
             let Some(o15) = ov.get(&key(0x0c15, &[&i.to_be_bytes()])) else { continue };
             let k12 = key(0x0c12, &[&o15[4..36]]);
             let Some(o12) = ov.get(&k12) else { continue };
-            let Some(rw) = real_put(cx, &k12) else { continue };
-            let wt: [u8; 8] = rw[74..82].try_into().unwrap();
+            let Some(wt) = cx.bor.weight_of(&k12) else { continue };
             let mut v = o12.clone();
             v[74..82].copy_from_slice(&wt);
             v[82..86].copy_from_slice(&f16[0].to_be_bytes());
@@ -227,16 +269,30 @@ pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_p
     }
 }
 
-/// Settlement-index registrations (registry_check.py): the (account, key) pairs are the real 0917 puts of the commit.
-pub fn registry(ov: &mut Ov, cx: &Ctx, day: u32, day_roll: bool) {
-    let Some(real) = cx.real else { return };
+/// Settlement-index registrations (STATE-TRANSITION V12.5, SETTLEMENT.md section 17, derived): a key is registered in the block that creates its first
+/// `0912` unit if the account has no `0917` entry for it yet; there is no registration pass. Units are taken in creation order (their index).
+pub fn registry(ov: &mut Ov, day: u32, day_roll: bool) {
     let k10 = key(0x0910, &[]);
-    let regs: Vec<(Vec<u8>, Vec<u8>, B32)> = real.iter().filter(|(k, v)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x17 && v.is_some()).map(|(k, v)| (k[2..34].to_vec(), k[34..38].to_vec(), v.as_ref().unwrap()[4..36].try_into().unwrap())).collect();
-    for (acct, n4, kid) in regs {
-        let n = u32::from_be_bytes(n4.clone().try_into().unwrap());
+    let mut news: Vec<(u32, Vec<u8>, B32)> = ov
+        .m
+        .iter()
+        .filter(|(k, v)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x12 && v.is_some() && !ov.prior.contains_key(k))
+        .map(|(k, v)| {
+            let v = v.as_ref().unwrap();
+            (u32at(v, 56), v[4..36].to_vec(), k[6..38].try_into().unwrap())
+        })
+        .collect();
+    news.sort_by_key(|n| n.0);
+    for (_, acct, kid) in news {
+        if ov.scan(&key(0x0917, &[&acct])).iter().any(|(_, v)| v[4..36] == kid[..]) {
+            continue;
+        }
+        let o14 = ov.get(&key(0x0914, &[&acct]));
+        let n = o14.as_ref().map(|o| u32at(o, 8)).unwrap_or(1);
+        let n4 = n.to_be_bytes();
         ov.put(key(0x0917, &[&acct, &n4]), val(0x0917, &[&kid]));
         let mut r10 = ov.get(&k10).unwrap();
-        match ov.get(&key(0x0914, &[&acct])) {
+        match o14 {
             None => {
                 let idx = u32at(&r10, 12);
                 ov.put(key(0x0914, &[&acct]), val(0x0914, &[&idx.to_be_bytes(), &(n + 1).to_be_bytes()]));
@@ -245,7 +301,7 @@ pub fn registry(ov: &mut Ov, cx: &Ctx, day: u32, day_roll: bool) {
                 ov.put(k10.clone(), r10);
             }
             Some(o14) => {
-                let mut v = o14.clone();
+                let mut v = o14;
                 v[8..12].copy_from_slice(&(n + 1).to_be_bytes());
                 ov.put(key(0x0914, &[&acct]), v);
             }
@@ -264,21 +320,23 @@ pub fn registry(ov: &mut Ov, cx: &Ctx, day: u32, day_roll: bool) {
     }
 }
 
-/// Identity numbering (0003/0004/0005): the address that gets the number is taken from the real 0005 key.
+/// Identity numbering (0003/0004/0005): the address that gets the number is the borrowed `Borrowed::ident` (the day's identity list).
 pub fn numbering(ov: &mut Ov, cx: &Ctx) {
-    let Some(real) = cx.real else { return };
-    let k3 = real.keys().find(|k| k.len() > 2 && k[0] == 0 && k[1] == 3).cloned();
-    let (Some(k3), Some(seq)) = (k3, cx.seq) else { return };
-    let a5: Vec<&Vec<u8>> = real.keys().filter(|k| k.len() > 3 && k[0] == 0 && k[1] == 5 && k[2] == 3).collect();
-    let k4 = real.keys().find(|k| k.len() > 3 && k[0] == 0 && k[1] == 4 && k[2] == 3);
-    let (Some(old3), 1, Some(k4)) = (ov.get(&k3), a5.len(), k4) else { return };
+    let (Some(acct), Some(seq)) = (cx.bor.ident.clone(), cx.seq) else { return };
+    let mut k3 = vec![0, 3, 3];
+    k3.extend([0u8; 32]);
+    let Some(old3) = ov.get(&k3) else { return };
+    cx.bor.used_ident.set(cx.bor.used_ident.get() + 1);
     let num = u64at(&old3, 4);
-    let acct = a5[0][a5[0].len() - 32..].to_vec();
     ov.put(k3, val(0x0003, &[&(num + 1).to_be_bytes()]));
-    let mut kk = vec![0, 4, 3];
-    kk.extend(&num.to_be_bytes().iter().fold(vec![0u8; k4.len() - 3 - 8], |mut a, x| { a.push(*x); a }));
-    ov.put(kk, val(0x0004, &[&acct, &seq.to_be_bytes()]));
-    ov.put(a5[0].clone(), val(0x0005, &[&num.to_be_bytes(), &seq.to_be_bytes()]));
+    let mut k4 = vec![0, 4, 3];
+    k4.extend([0u8; 32]);
+    k4.extend(num.to_be_bytes());
+    ov.put(k4, val(0x0004, &[&acct, &seq.to_be_bytes()]));
+    let mut k5 = vec![0, 5, 3];
+    k5.extend([0u8; 32]);
+    k5.extend(&acct);
+    ov.put(k5, val(0x0005, &[&num.to_be_bytes(), &seq.to_be_bytes()]));
 }
 
 /// V12.1: a new 0912 unit of a key that has a 0916 record sets the record's `b` to the unit's day (blocks that settle nothing).
@@ -287,7 +345,7 @@ pub fn unit_header(ov: &mut Ov) {
     for (k, v) in news {
         let k16 = key(0x0916, &[&v[4..36], &k[6..38]]);
         if let Some(o16) = ov.prior.get(&k16) {
-            let mut n = o16.clone();
+            let mut n = o16;
             n[8..12].copy_from_slice(&k[2..6]);
             ov.put(k16, n);
         }
@@ -301,7 +359,7 @@ pub fn zero_units(ov: &mut Ov, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
     days.sort();
     days.dedup();
     for a in days {
-        let mut signers: std::collections::BTreeSet<Vec<u8>> = ov.prior.range(key(0x0924, &[&a.to_be_bytes()])..).take_while(|(k, _)| k.starts_with(&key(0x0924, &[&a.to_be_bytes()]))).map(|(k, _)| k[6..].to_vec()).collect();
+        let mut signers: std::collections::BTreeSet<Vec<u8>> = ov.prior.scan(&key(0x0924, &[&a.to_be_bytes()])).into_iter().map(|(k, _)| k[6..].to_vec()).collect();
         for (k, v) in tdh {
             if k.len() == 38 && k[0] == 0x09 && k[1] == 0x24 && u32at(k, 2) == a && v.is_some() {
                 signers.insert(k[6..].to_vec());
@@ -351,5 +409,40 @@ pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, walk: bool) {
         ov.del(k0a);
         ov.del(key(0x0d08, &[&dk]));
         ov.put(key(0x0d0c, &[]), val(0x0d0c, &[&(nround - 1).to_be_bytes(), &lst[16..]]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// STATE-TRANSITION V13.2: n = 1,1,1,1,17,100,100 at 37882..37888 from the walk work of each block (the walk still running leaves no budget).
+    #[test]
+    fn scan_pace_matches_the_observed_blocks() {
+        for w in [2_047_900u32, 2_016_100, 2_018_300, 2_042_300] {
+            assert_eq!(scan_pace(Some(w)), 1);
+        }
+        assert_eq!(scan_pace(Some(1_653_900)), 17); // 37886: the walk ends with 1,653,900
+        assert_eq!(scan_pace(None), 100); // 37887, 37888: no walk, the whole 2,000,000
+        assert_eq!(scan_pace(Some(2_000_000)), 1); // at least the first candidate
+    }
+
+    #[test]
+    fn borrowed_reads_weights_and_the_identity_address_from_a_commit() {
+        let mut real = Ops::new();
+        let k12 = key(0x0c12, &[&[7u8; 32]]);
+        let mut v12 = vec![0x0c, 0x12, 0, 1];
+        v12.extend([0u8; 98]);
+        v12[74..82].copy_from_slice(&5u64.to_be_bytes());
+        real.insert(k12.clone(), Some(v12));
+        let mut k5 = vec![0, 5, 3];
+        k5.extend([0u8; 32]);
+        k5.extend([9u8; 32]);
+        real.insert(k5, Some(vec![0, 5, 0, 1]));
+        let b = Borrowed::from_commit(&real);
+        assert_eq!(b.weight_of(&k12), Some(5u64.to_be_bytes()));
+        assert_eq!(b.used_weight.get(), 1);
+        assert_eq!(b.ident, Some(vec![9u8; 32]));
+        assert_eq!(Borrowed::default().weight_of(&k12), None);
     }
 }
