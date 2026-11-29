@@ -216,8 +216,12 @@ the `light` object and the three heights present in `/api/status` and parsed by 
    confirmed by the voters, but have only been exercised on the archive (days 20772..20785, with the bundled rosters taken out) and on the
    queue and resume paths. The first live day past the bundle (20786 onward) is the first real test; it needs the weights of the day the chain has
    applied by then (20785, bundled, or 20786). Without a table the checks of that day stay Skips.
-   Open question: for day 20785 the archive's replay applies an empty table (no table of the day's cycle record was archived) and still
-   reproduces every root; the live feed uses the real derived 20785 table. Day 20786's root is the first place this can show up.
+   Closed (PR on `tdh-day-tables-roster`): the batch replay (`replay::derive_rosters`, `verify-all`) no longer applies an empty table for day 20785.
+   For days from 20785 it reads the per-day `tdh-account-weights[-all]-<day>.json` tables through the executor's loader
+   (`predict_sys::TdhTables::load`), the same tables the live feed is given. With them every archive root (16 of 16 days) is unchanged and the
+   day-20786 roster of the Mac chain export is derived by rule: rosterRoot equals the vote field x, the stored `0c17` record (state snapshot 41570)
+   and the roster the node served (`roster-current-20786.json`, 319 keys, 299 active). The served cycle record of 20785 omits account 83ee0458
+   (weight 29,073), which is why the earlier tables gave 318 keys.
 3. State roots: a live node has no commit source (the light verifier, unlike `docs/EXECUTOR.md`'s `execute`, does not execute blocks; the executor needs
    a snapshot of the live height, which no live peer serves yet, and borrows two TDH-derived inputs from the commit log) (executing blocks is a later phase). The state check is exercised on
    the archive snapshot and commit log only. Blocks with transactions have no results-root check until execution exists.
