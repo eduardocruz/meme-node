@@ -410,9 +410,15 @@ impl LightVerifier {
         let mut rnd_res = sig_res.clone();
         if h.height > 0 {
             match &key {
-                None => {
-                    sig_res = (Ck::Skip, "proposer key not in the key list".into());
+                // Fail closed: a non-genesis block whose proposer key is not known (bundled list, or learned from the grants of
+                // blocks this verifier already accepted) cannot be authenticated, so it is refused, never accepted unchecked.
+                None if self.rd.unkeyed_pins.contains(&header::unkeyed_pin(h, &m.root)) => {
+                    sig_res = (Ck::Skip, "proposer key published nowhere: block is one of the pinned archive blocks, signature not checkable".into());
                     rnd_res = sig_res.clone();
+                }
+                None => {
+                    sig_res = (Ck::Fail, "proposer key unknown (not in the key list, no verified grant/join of it): signature cannot be checked, block refused".into());
+                    rnd_res = (Ck::Skip, "proposer key unknown".into());
                 }
                 Some(pk) => {
                     sig_res = if bls::verify(pk, &header::proposal_msg(h.slot, &m.root), &h.signature) { (Ck::Pass, String::new()) } else { (Ck::Fail, "proposal signature".into()) };
@@ -620,7 +626,12 @@ impl LightVerifier {
             let signers: Vec<(B32, u16)> = com.iter().zip(&v.seats).filter(|(_, m)| **m != 0).map(|(k, m)| (*k, *m)).collect();
             let pks: Vec<(blst::min_pk::PublicKey, u16)> = signers.iter().filter_map(|(k, m)| self.pk(k).map(|p| (p, *m))).collect();
             if pks.len() != signers.len() {
-                self.rec(rep, "votes_bls", Ck::Skip, "a voter's public key is not in the key list");
+                // An aggregate that cannot be checked is neither a Pass nor tracked: it must not move finality or fork choice.
+                // Counted as a Skip, and the block's FFG/proposer-window checks go Skip as for a vote without a roster.
+                self.rec(rep, "votes_bls", Ck::Skip, "a voter's public key is not in the key list: vote not verified, not tracked");
+                self.vote_gap = true;
+                self.voter_gap.insert(e);
+                continue;
             } else if verify_weighted_cached(&pks, &votes::vote_msg(&v), &v.sig) {
                 self.rec(rep, "votes_bls", Ck::Pass, "");
             } else {
@@ -840,12 +851,19 @@ impl LightVerifier {
             bad = Some(("header", "wrong network id".to_string()));
         } else if !m.body_root_matches().unwrap_or(false) {
             bad = Some(("body_root", "body root mismatch or body does not parse".to_string()));
+        } else if h.height == 0 {
+            // a gossip block never is the genesis block
+            bad = Some(("header", "side block at height 0".to_string()));
         } else if let Some(pk) = self.rd.pubkeys.get(&h.proposer) {
             if !bls::verify(pk, &header::proposal_msg(h.slot, &m.root), &h.signature) {
                 bad = Some(("proposal_sig", "proposal signature".to_string()));
             } else if !bls::verify(pk, &header::randao_msg(h.slot), &h.randao_reveal) {
                 bad = Some(("randao", "randao reveal".to_string()));
             }
+        } else if !self.rd.unkeyed_pins.contains(&header::unkeyed_pin(h, &m.root)) {
+            // fail closed: an unknown proposer key is a refusal (the key may arrive with a join of a block not yet verified; the
+            // side block is dropped, not held, and is never given to fork choice unauthenticated)
+            bad = Some(("proposal_sig", "proposer key unknown: signature cannot be checked".to_string()));
         }
         if let Some((c, w)) = bad {
             self.hard_refusals += 1;

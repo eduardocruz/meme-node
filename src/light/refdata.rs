@@ -12,6 +12,9 @@ use std::path::Path;
 pub struct RefData {
     /// key id -> 48-byte public key (key id recomputed from the key, a corrupted entry is dropped).
     pub pubkeys: BTreeMap<B32, Vec<u8>>,
+    /// Pins (`header::unkeyed_pin`) of archived blocks whose proposer key is published nowhere (two genesis keys): such a block is
+    /// accepted with a counted Skip only if it is byte-for-byte one of these. Every other block of an unknown proposer is refused.
+    pub unkeyed_pins: std::collections::BTreeSet<B32>,
     pub day_rosters: BTreeMap<u64, Vec<B32>>,
     pub registry: BTreeMap<B32, Reg>,
     pub account_weights: BTreeMap<u64, BTreeMap<[u8; 20], u64>>,
@@ -70,6 +73,7 @@ impl RefData {
             genesis_w: seats.iter().map(|x| (x.key_id, x.weight)).collect(),
             spec_w,
             pubkeys,
+            unkeyed_pins: include_str!("../../testdata/consensus/archive-unkeyed-pins.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| unhex32(l.split_whitespace().next()?).ok()).collect(),
             day_rosters: rosterfit::rosters_from_text(include_str!("../../testdata/consensus/day-rosters.txt"))?
                 .into_iter()
                 .map(|(d, mut v)| {
