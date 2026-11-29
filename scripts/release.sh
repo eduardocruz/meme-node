@@ -12,6 +12,7 @@
 # human download and is attached unsigned when present). The private key is read from the file named by
 # MEME_WATCHER_KEY (mode 0600, outside any git repository); it is never copied anywhere.
 # MEME_WATCHER_MIN_VERSION: oldest installed version that may update straight to this release (default 0.1.0).
+# The release body is docs/RELEASE-NOTES.md under a one-line header (written to dist/release-notes-<version>.md).
 # See docs/WATCHER-RELEASES.md.
 set -euo pipefail
 
@@ -68,10 +69,17 @@ echo
 echo "Assets:"
 ls -l "${assets[@]}"
 
-notes="Meme Watcher $version. Install and update: docs/WATCHER-RELEASES.md. Check the signature of an installed copy with: meme-watcher update --check."
+# Release body: a one-line header plus the operator notes (docs/RELEASE-NOTES.md, the text of the spec repo's
+# spec/MEME-WATCHER-NOTES.md), written to dist/release-notes-<version>.md. Without the notes file the header alone is used.
+notes_file="$dist/release-notes-$version.md"
+{
+  echo "Meme Watcher $version. Install and update: docs/WATCHER-RELEASES.md. Check the signature of an installed copy with: meme-watcher update --check."
+  if [ -f docs/RELEASE-NOTES.md ]; then echo; cat docs/RELEASE-NOTES.md; else echo "warning: docs/RELEASE-NOTES.md not found, release body is the header only" >&2; fi
+} > "$notes_file"
 echo
+echo "Release notes: $notes_file"
 echo "Publish with the gh CLI:"
-echo "  gh release create $tag --repo $REPO --title \"Meme Watcher $version\" --notes \"$notes\" ${assets[*]}"
+echo "  gh release create $tag --repo $REPO --title \"Meme Watcher $version\" --notes-file \"$notes_file\" ${assets[*]}"
 echo "To add or replace assets on an existing release:"
 echo "  gh release upload $tag --repo $REPO --clobber ${assets[*]}"
 echo
@@ -85,7 +93,7 @@ if [ "$publish" = 1 ]; then
   if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
     gh release upload "$tag" --repo "$REPO" --clobber "${assets[@]}"
   else
-    gh release create "$tag" --repo "$REPO" --title "Meme Watcher $version" --notes "$notes" "${assets[@]}"
+    gh release create "$tag" --repo "$REPO" --title "Meme Watcher $version" --notes-file "$notes_file" "${assets[@]}"
   fi
   echo "done: https://github.com/$REPO/releases/tag/$tag"
 fi
