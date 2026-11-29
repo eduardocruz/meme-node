@@ -31,6 +31,8 @@ pub struct Opts {
     pub from: u64,
     pub to: u64,
     pub report: Option<PathBuf>,
+    /// Per-block trace as gzip TSV (docs/EXECUTOR.md, `TRACE_HEADER`): height, header and computed state_root, match flag, write-set size, per-family counts.
+    pub trace: Option<PathBuf>,
     pub verbose: bool,
     /// Do not read the real commit log at all (it is only a diagnostic now: nothing is derived from it).
     pub no_borrowed: bool,
@@ -65,6 +67,34 @@ pub struct ExecReport {
     pub peak_rss_kb: u64,
     pub disk_bytes: u64,
     pub seconds: f64,
+}
+
+pub const TRACE_HEADER: &str = "height\theader_state_root\tcomputed_state_root\tmatch\tops\tdeletes\tops_sha256\tfamilies";
+
+/// One trace row: the write set summed up as its size, the number of deletes, the SHA-256 of the ops in key order (`len(k) k len(v)|0xffffffff v`)
+/// and the count of ops per 2-byte family prefix (`0c12:3,0d03:5`, ascending).
+fn trace_row(h: u64, hdr_root: &B32, computed: &B32, ops: &[Op]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut fam: BTreeMap<String, u64> = BTreeMap::new();
+    let mut dels = 0u64;
+    for (k, v) in ops {
+        hasher.update((k.len() as u32).to_be_bytes());
+        hasher.update(k);
+        match v {
+            Some(v) => {
+                hasher.update((v.len() as u32).to_be_bytes());
+                hasher.update(v);
+            }
+            None => {
+                dels += 1;
+                hasher.update(u32::MAX.to_be_bytes());
+            }
+        }
+        *fam.entry(hex::encode(&k[..k.len().min(2)])).or_default() += 1;
+    }
+    let fams: Vec<String> = fam.iter().map(|(f, n)| format!("{f}:{n}")).collect();
+    format!("{h}\t{}\t{}\t{}\t{}\t{dels}\t{}\t{}\n", hex::encode(hdr_root), hex::encode(computed), (hdr_root == computed) as u8, ops.len(), hex::encode(hasher.finalize()), fams.join(","))
 }
 
 #[derive(Deserialize)]
@@ -287,6 +317,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
+    let mut trace = String::new();
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
@@ -347,6 +378,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             next_day_slot: nd,
             rule,
         };
+        if o.trace.is_some() {
+            trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
+        }
         rep.executed += 1;
         rep.final_app_leaves = n1;
         rep.final_reg_leaves = n2;
@@ -384,6 +418,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     rep.peak_rss_kb = peak_rss_kb().unwrap_or(0);
     rep.disk_bytes = disk.disk_bytes();
     rep.seconds = t0.elapsed().as_secs_f64();
+    if let Some(p) = &o.trace {
+        // deterministic gzip: fixed header (mtime 0, no name), fixed level
+        let mut w = flate2::GzBuilder::new().mtime(0).write(std::fs::File::create(p)?, flate2::Compression::new(9));
+        std::io::Write::write_all(&mut w, format!("{TRACE_HEADER}\n{trace}").as_bytes())?;
+        w.finish()?;
+    }
     if let Some(p) = &o.report {
         std::fs::write(p, serde_json::to_string_pretty(&rep)? + "\n")?;
     }
