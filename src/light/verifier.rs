@@ -412,10 +412,6 @@ impl LightVerifier {
             match &key {
                 // Fail closed: a non-genesis block whose proposer key is not known (bundled list, or learned from the grants of
                 // blocks this verifier already accepted) cannot be authenticated, so it is refused, never accepted unchecked.
-                None if self.rd.unkeyed_pins.contains(&header::unkeyed_pin(h, &m.root)) => {
-                    sig_res = (Ck::Skip, "proposer key published nowhere: block is one of the pinned archive blocks, signature not checkable".into());
-                    rnd_res = sig_res.clone();
-                }
                 None => {
                     sig_res = (Ck::Fail, "proposer key unknown (not in the key list, no verified grant/join of it): signature cannot be checked, block refused".into());
                     rnd_res = (Ck::Skip, "proposer key unknown".into());
@@ -895,7 +891,7 @@ impl LightVerifier {
             } else if !bls::verify(pk, &header::randao_msg(h.slot), &h.randao_reveal) {
                 bad = Some(("randao", "randao reveal".to_string()));
             }
-        } else if !self.rd.unkeyed_pins.contains(&header::unkeyed_pin(h, &m.root)) {
+        } else {
             // fail closed: an unknown proposer key is a refusal (the key may arrive with a join of a block not yet verified; the
             // side block is dropped, not held, and is never given to fork choice unauthenticated)
             bad = Some(("proposal_sig", "proposer key unknown: signature cannot be checked".to_string()));
