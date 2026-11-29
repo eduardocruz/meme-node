@@ -97,6 +97,18 @@ impl ForkMixes {
     pub fn side_blocks(&self) -> impl Iterator<Item = (&Light, &B32)> {
         self.g.by_root.iter().filter(|(r, _)| !self.canon.contains_key(*r)).map(|(_, (l, p))| (l, p))
     }
+    pub fn chain_roots(&self) -> &[B32] {
+        &self.g.chain_roots
+    }
+    pub fn canonical_rows(&self) -> &[Light] {
+        &self.g.chain
+    }
+    pub fn is_canonical(&self, root: &B32) -> bool {
+        self.canon.contains_key(root)
+    }
+    pub fn parent_of(&self, root: &B32) -> Option<B32> {
+        self.g.by_root.get(root).map(|x| x.1)
+    }
     pub fn canonical_len(&self) -> usize {
         self.after.len()
     }
