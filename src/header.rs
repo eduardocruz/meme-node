@@ -80,12 +80,6 @@ pub fn block_root(f: &Header) -> B32 {
     k(&[&t("6529.BlockRoot.v1"), &u(1u8), &f.state_root, &header_fields_hash(f)])
 }
 
-/// Pin of one block whose proposer key is unknown: binds the root, the proposer, the signature and the randao reveal (the root alone
-/// does not cover the signature).
-pub fn unkeyed_pin(f: &Header, root: &B32) -> B32 {
-    k(&[&t("6529.LightUnkeyedPin.v1"), root, &f.proposer, &f.signature, &f.randao_reveal])
-}
-
 /// Message signed by the proposer's BLS key over the block root.
 pub fn proposal_msg(slot: u64, root: &B32) -> B32 {
     k(&[&t("6529.ChainProposal.v1"), &NETWORK_ID, &u(slot), root])
