@@ -66,10 +66,10 @@
       "name": "State tree, state root, Beside, per-block transition (transfers, day roll, votes)",
       "weight": 10,
       "verified": 95,
-      "decoded": 95,
-      "pct": 95,
+      "decoded": 96,
+      "pct": 96,
       "state": "verified",
-      "line": "Verified 95%, decoded 95%. Open: closed 2026-11-28 (V13): 0c13 trailing byte = key slot, scan pace and 010d bounds derived from the work budget, block-level order; open: phase-3 body, below-37415 state"
+      "line": "Verified 95%, decoded 96%. Open: 2026-11-29: the Rust executor (meme-node #59) reproduces all 1,785 archived state roots 37415..39199 from the bodies [rust-port; 826 with commits, 959 with no commit in the archive; not re-runnable here], after two rules found at the first mismatches (V16.8 post-join key state for the 0912 credit and proposal count, V16.9 vote source checkpoint; three heights fitte"
     },
     {
       "name": "Settlement and payout at the TDH cycle",
@@ -137,11 +137,11 @@
     {
       "name": "Votes::apply checks and section 5 faults",
       "weight": 2,
-      "verified": 70,
-      "decoded": 82,
-      "pct": 77,
+      "verified": 72,
+      "decoded": 83,
+      "pct": 79,
       "state": "partial",
-      "line": "Verified 70%, decoded 82%. Open: structural rules 0x414/0x2c05/0x2c06/0x2c09 measured on all 76,298 votes, src/tgt epoch names settled; fault/slashing layout [BIN] only; rejection paths never occur on chain"
+      "line": "Verified 72%, decoded 83%. Open: source-checkpoint equality (V16.9) is credit-relevant and discriminates once (block 38601, [rust-port]); structural rules 0x414/0x2c05/0x2c06/0x2c09 measured on all 76,298 votes, src/tgt epoch names settled; fault/slashing layout [BIN] only; rejection paths never occur on chain"
     },
     {
       "name": "TDH v1.4 algorithm and commitments",
