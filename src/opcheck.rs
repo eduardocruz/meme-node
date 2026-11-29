@@ -209,9 +209,9 @@ fn is_category_name(s: &str) -> bool {
     }
     s.chars().all(|c| c.is_alphanumeric() || "&'.-_ ,!?()".contains(c))
 }
-/// `ids::category_id` (tag [INF], 0x103330a90 not decoded).
+/// `ids::category_id` 0x103330a90 (OPS-HANDLERS-DERIVED 1).
 fn category_id(name: &str) -> B32 {
-    k(&[&k(&[b"6529.CategoryId.v1"]), name.as_bytes()])
+    crate::exec::ids::category_id(name)
 }
 
 /// `Policy::check` subset: 0x18 on success else the internal error number (all map to 0x10d).
@@ -390,7 +390,8 @@ pub fn check_op(env: &Envelope, op: u16, b: &Val, r: &Rules) -> R {
             }
             let sum: u128 = rs.iter().map(|x| un(f(x, "bps"))).sum();
             if rs.len() > r.max_recipients || (!rs.is_empty() && sum != 10000) {
-                return Some((FIELD, d(2, 1)));
+                // the count / sum failures are list-level: item index 0 (detail 0x20000), spec PR 69
+                return Some((FIELD, d(2, 0)));
             }
             None
         }
@@ -531,8 +532,8 @@ fn check_grant(env: &Envelope, b: &Val, r: &Rules) -> R {
             if !word_address(grantee) {
                 return Some((FIELD, d(2, 0)));
             }
-        } else if pkv.len() != 32 {
-            // the Ed25519 point validity test (`ed25519_ok`) is not modelled: any 32-byte key is taken as valid
+        } else if pkv.len() != 32 || !crate::ed25519_check::enrollable(&pkv) {
+            // `is_enrollable_ed25519_key` 0x10333c770: canonical, on the curve, not of small order
             return Some((FIELD, d(4, 0)));
         }
     } else {
