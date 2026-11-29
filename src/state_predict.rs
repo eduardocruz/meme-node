@@ -546,12 +546,12 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     grants(b, ov, cx, slot, applied, &mut f16);
     let b10 = bind_scan(ov, applied);
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
-    let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
-    registry(ov, day, day_roll);
+    day_roll_cursor(ov, cx.parent_slot, slot);
+    registry(ov, day);
     zero_units(ov, tdh);
     let walk_work = crate::predict_settle::settle(ov, applied);
     numbering(ov, cx);
-    scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), walk_work);
+    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), walk_work);
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
         for x in f16 {
@@ -562,7 +562,8 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     let walk = walk_work.is_some();
-    tdh_clean(ov, day, applied, walk);
+    // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
+    tdh_clean(ov, day, applied, walk_work.unwrap_or(0).saturating_add(scanned * SCAN_COST));
     if !walk {
         unit_header(ov);
     }
@@ -570,7 +571,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
 /// the 0d05/0d06 tally while the day is not passed, and the daily apply (0001, 0d03, 0d08, 0d09 and the day-2 deletes).
-/// Not modelled: the clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) and 0d0c.
+/// The clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) is `predict_sys::tdh_clean` (V20.3).
 fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
     let empty = (2u16, vec![]);
     let items = b.sections.iter().find(|s| s.0 == 2).unwrap_or(&empty);
