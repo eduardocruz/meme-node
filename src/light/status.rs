@@ -36,6 +36,8 @@ pub struct Status {
     pub uptime_s: u64,
     pub blocks_per_s: f64,
     pub state_snapshot_verified: Option<bool>,
+    /// Day rosters derived from the verified blocks (`light/rosters.rs`): which days are confirmed, what TDH table is awaited.
+    pub rosters: super::rosters::FeedStatus,
 }
 
 fn proc_kb(key: &str) -> Option<u64> {
