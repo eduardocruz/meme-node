@@ -318,6 +318,12 @@ pub fn compute_bytes(raw: &[u8]) -> Result<TdhResult, TdhError> {
 
 pub fn compute(doc: &Value) -> Result<TdhResult, TdhError> {
     let inp = read_document(doc)?;
+    compute_input(&inp, &inp.raw)
+}
+
+/// The computation over a typed input, with the raw logs given separately (so a caller can hand in a prefix of one big
+/// log vector for each cycle instead of copying it); `inp.raw` is not read.
+pub fn compute_input(inp: &Input, raw: &[RawLog]) -> Result<TdhResult, TdhError> {
     let (b, t, reg) = (inp.b, inp.t, &inp.reg);
     let mut headers = inp.headers.clone();
     let bk = U256::from(b);
@@ -333,7 +339,7 @@ pub fn compute(doc: &Value) -> Result<TdhResult, TdhError> {
     let mut events: Vec<Event> = Vec::new();
 
     let mut raw_positions: HashSet<(u64, u64)> = HashSet::new();
-    for l in &inp.raw {
+    for l in raw {
         if l.removed || !sources.contains(&l.address) || l.block_number > b {
             continue;
         }
