@@ -5,10 +5,13 @@
 //! [BIN] read from the binary, [INF] inferred by the spec (or by this module), [GAP] unknown, listed in
 //! `docs/FORKCHOICE-RUST.md` and not guessed.
 //!
-//! Events (FINALITY 14.8). Implemented: 0 tick, 1 block, 2 vote, 4 window (tag-3 marks), 6 weight map.
-//! Never constructed by the 0.27.1 binary, so absent here by design: 3 (tag-2 marks) and 5 (purge). Event 7
-//! (start record) is [`Store::new`]. Marks: tag 0 (block-borne evidence) and tag 3 (hold window) exist; tag 2 cannot
-//! exist; tag 1 is only produced by `prune_with`, which is not modelled (no pruning, GAP).
+//! Events (FINALITY 14.8). Implemented: 0 tick, 1 block, 2 vote, 4 window (tag-3 marks), 6 weight map, 7 start record
+//! ([`Store::install_start`], the gate of FINALITY 15.10.1; [`Store::new`] is the engine's base block).
+//! Never constructed by the 0.27.1 binary, so absent here by design: 3 (tag-2 marks) and 5 (purge). Marks: tag 0
+//! (block-borne evidence), tag 3 (hold window) and tag 1 (written only by `prune_with`, FINALITY 15.10.5); tag 2 cannot exist.
+//! FINALITY 15.10 (pass 6): block gate with refusal codes 1 to 5 ([`Refusal`]), vote result codes `(al, dl)`
+//! ([`VoteClass`]), the parking buffer of `Choice::offer` ([`Choice`], cap 1,024, re-offered on a slot change),
+//! `prune_with` and the `Core::steps` call order ([`Core`]).
 //! The guard flag (+0x341) is constant off in 0.27.1 (13.4), so `guard_allows` is always true and absent.
 //! Checkpoints (FINALITY 15.9): only [`Store::update`] writes the justified/finalized checkpoints, both only on a strictly
 //! greater epoch; callers are `add` (realized pair always, unrealized pair for a block of an earlier epoch), the epoch
@@ -19,7 +22,7 @@
 
 use super::finality::Checkpoint;
 use crate::hash::B32;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Rule values [BIN] (DUTIES 7.2): all rules inherit the genesis TLV and `Rules::v1` defaults.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +55,8 @@ impl Params {
 pub enum Mark {
     /// tag 0: block-borne equivocation evidence, payload = block root.
     Block(B32),
+    /// tag 1: absorbing; written only by `prune_with` for every tag-1 or tag-3 mark it finds (15.10.5); payload kept.
+    Pruned(u64),
     /// tag 3: hold-window mark from event 4, payload = the u64 of the hold item (meaning [INF], not interpreted).
     Window(u64),
 }
@@ -102,30 +107,87 @@ pub enum Event {
     Tick { now_ms: u64 },
     /// 1: new block.
     Block(Box<NewBlock>),
-    /// 2: vote for a key list. `own`: the node's own vote (may target epoch current-1 only if not own, 13.2).
-    Vote { keys: Vec<B32>, vote: VoteMsg, own: bool },
+    /// 2: vote for a key list. `from_block` is the `f` flag of `Store::vote` (FINALITY 15.10.3): the vote was carried by a
+    /// block (1) or came from gossip (0). Only a gossip vote is bound to the current epoch or current-1.
+    Vote { keys: Vec<B32>, vote: VoteMsg, from_block: bool },
     /// 4: tag-3 marks for a key list.
     Window { keys: Vec<B32>, x: u64 },
     /// 6: weight map for the justified checkpoint.
     Weights(WeightMap),
+    /// 7: the 9-word start record; accepted once and only while the tree holds at most one block (15.10.1).
+    Start(Box<StartRecord>),
+}
+
+/// The start (release) record of event 7, `Store+0x58..+0xa8` (FINALITY 15.10.1). Only the words the gates read are
+/// modelled: the release root (words 0..3, compared in refusal code 5), the floor slot (word 5, `Store+0x88`) and the set
+/// of keys a block below the floor may hang from (`Store+0x90`). Word 4 and the exact content of the set are [INF].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartRecord {
+    pub release_root: B32,
+    pub floor_slot: u64,
+    /// Keys (the `NewBlock+0x30` link of a block) accepted below the floor.
+    pub pre_floor: BTreeSet<B32>,
+}
+
+/// Block-gate refusal codes of `Store::refuse` (FINALITY 15.10.2), in the order of the checks [BIN].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// 1: tree empty, or the key (the parent link, `NewBlock+0x30`) is not in the tree.
+    UnknownParent = 1,
+    /// 2: `block.slot <= parent.slot`.
+    SlotNotAfterParent = 2,
+    /// 3: `block.slot > slot_at(store clock)`.
+    FutureSlot = 3,
+    /// 4: the block's ancestor at the first slot of the finalized epoch is not the finalized root.
+    NotOnFinalized = 4,
+    /// 5: start record installed, finalized block slot below the floor, and the block fails the floor test.
+    StartRecord = 5,
+}
+impl Refusal {
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// What `Store::refuse` appends (FINALITY 15.10.2): the `Refused{root, code}` effect and, for code 4 only, the block's
+/// own finalized checkpoint when it is at least as new as the store's and has another root (a fetch request [INF]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusalRecord {
+    pub root: B32,
+    pub code: Refusal,
+    pub fetch: Option<Checkpoint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject {
-    /// code 2 [BIN]: target epoch is neither the current epoch nor (for non-own votes) current-1.
+    /// vote result (2, 0) [BIN 15.10.3]: target epoch is neither the current epoch nor current-1, and the vote is gossip.
     TargetEpoch,
-    /// [BIN, 13.2] head block slot is above the vote slot (numeric code GAP).
-    HeadAfterVote,
-    /// [BIN, 13.2] target root is not the head's ancestor at the first slot of the target epoch (code GAP).
+    /// (2, 1): the target block's slot is above the vote slot.
+    TargetAfterVote,
+    /// (2, 2): the target root is not the head's ancestor at the first slot of the target epoch.
     TargetNotAncestor,
-    /// A block whose parent is not in the tree (the binary parks it; parking is not modelled, GAP).
-    UnknownParent,
-    /// A block already in the tree.
+    /// block-borne vote result (2, 3): a vote of the current or a later slot is not applied yet and is not parked.
+    VoteSlotNotPast,
+    /// Block gate refusal, codes 1 to 5; the refusal drops the block (15.10.2).
+    Refused(Refusal),
+    /// Error effect "a block root of zero" (event 1 with an all-zero key; also an all-zero anchor).
+    ZeroBlockRoot,
+    /// Error effect "a release checkpoint after blocks were added" (event 7 gate, 15.10.1).
+    ReleaseAfterBlocks,
+    /// A block already in the tree (after the gate; not a gate code).
     Duplicate,
     /// "a roster with 0 slots an epoch" [BIN]
     ZeroSlotsPerEpoch,
     /// Event 6 whose epoch differs from the store's justified epoch: map dropped [BIN 14.8].
     WeightsEpoch,
+}
+
+/// `Store::vote` result `(al, dl)` (FINALITY 15.10.3): al 0 applied, 1 block-borne vote of an unknown block, 2 dropped,
+/// 3 park (gossip only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoteClass {
+    pub al: u8,
+    pub dl: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +208,8 @@ struct Info {
     justified: Checkpoint,
     /// BlockInfo +0x80 (C3): unrealized justified checkpoint.
     unrealized: Checkpoint,
+    /// BlockInfo +0xa8 (C4): unrealized finalized checkpoint (needed to re-derive `Store+0x260` after a prune).
+    unrealized_finalized: Checkpoint,
 }
 
 pub struct Store {
@@ -161,12 +225,17 @@ pub struct Store {
     unreal_finalized: Checkpoint,
     blocks: HashMap<B32, Info>,
     children: HashMap<B32, Vec<B32>>,
-    /// key -> (vote slot, head): one entry per key, replaced only by a strictly greater slot (13.2).
-    latest: BTreeMap<B32, (u64, B32)>,
+    /// key -> (vote slot, head, target epoch): one entry per key, replaced only by a vote of a strictly greater target
+    /// epoch (15.10.3; 13.2 had "strictly greater slot", ambiguous pin, see docs/FORKCHOICE-RUST.md).
+    latest: BTreeMap<B32, (u64, B32, u64)>,
     marks: BTreeMap<B32, BTreeSet<Mark>>,
     weights: Option<WeightMap>,
     /// (boost root, boost is from a backup block) = Store+0x288 / +0x342.
     boost: Option<(B32, bool)>,
+    /// `Store+0x58 == 1` and words `+0x60..+0xa8` (event 7, FINALITY 15.10.1); None = tag 0, no record installed.
+    start: Option<StartRecord>,
+    /// The last refusal made by the block gate (the effect `Store::refuse` appends); taken by [`Core`].
+    last_refusal: Option<RefusalRecord>,
 }
 
 fn cp_key(c: &Checkpoint) -> (u64, B32) {
@@ -174,19 +243,43 @@ fn cp_key(c: &Checkpoint) -> (u64, B32) {
 }
 
 impl Store {
-    /// Event 7 / `Store::new`: the anchor block is the justified and finalized checkpoint of epoch 0.
-    /// An all-zero root is refused (tag 2 error, 13.4).
+    /// `Store::new`: the engine's base block (the restart base block, `Engine::restart::base_block`) is the justified and
+    /// finalized checkpoint of epoch 0 and the single block of the tree. An all-zero root is refused ("a block root of
+    /// zero"). The start record (event 7) is a separate step: [`Store::install_start`].
     pub fn new(p: Params, anchor_root: B32, anchor_slot: u64) -> Result<Store, Reject> {
         if p.slots_per_epoch == 0 {
             return Err(Reject::ZeroSlotsPerEpoch);
         }
         if anchor_root == [0; 32] {
-            return Err(Reject::UnknownParent);
+            return Err(Reject::ZeroBlockRoot);
         }
         let cp = Checkpoint { epoch: 0, root: anchor_root };
         let mut blocks = HashMap::new();
-        blocks.insert(anchor_root, Info { slot: anchor_slot, parent: [0; 32], justified: cp, unrealized: cp });
-        Ok(Store { p, clock_ms: p.genesis_ms, justified: cp, finalized: cp, anchor: cp, unreal_justified: cp, unreal_finalized: cp, blocks, children: HashMap::new(), latest: BTreeMap::new(), marks: BTreeMap::new(), weights: None, boost: None })
+        blocks.insert(anchor_root, Info { slot: anchor_slot, parent: [0; 32], justified: cp, unrealized: cp, unrealized_finalized: cp });
+        Ok(Store { p, clock_ms: p.genesis_ms, justified: cp, finalized: cp, anchor: cp, unreal_justified: cp, unreal_finalized: cp, blocks, children: HashMap::new(), latest: BTreeMap::new(), marks: BTreeMap::new(), weights: None, boost: None, start: None, last_refusal: None })
+    }
+
+    /// Event 7 arm (0x102c24e7e, FINALITY 15.10.1 [BIN]): the start record is accepted iff none was installed
+    /// (`Store+0x58 == 0`) and the tree holds at most one block (`Store+0x2b8 <= 1`). On accept `Store+0x58 := 1` and the
+    /// words are kept; otherwise the step emits the Error effect "a release checkpoint after blocks were added" and the
+    /// store is unchanged (a second record or a record after two blocks is an error, not a silent ignore).
+    pub fn install_start(&mut self, rec: StartRecord) -> Outcome {
+        if self.start.is_some() || self.blocks.len() > 1 {
+            return Outcome::Rejected(Reject::ReleaseAfterBlocks);
+        }
+        self.start = Some(rec);
+        Outcome::Applied
+    }
+    /// `Store+0x58 == 1`.
+    pub fn start_installed(&self) -> bool {
+        self.start.is_some()
+    }
+    /// Take the effect appended by the last block refusal (`Store::refuse`, 15.10.2).
+    pub fn take_refusal(&mut self) -> Option<RefusalRecord> {
+        self.last_refusal.take()
+    }
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
     }
 
     pub fn justified(&self) -> Checkpoint {
@@ -222,7 +315,7 @@ impl Store {
         self.marks.get(k)
     }
     pub fn latest_vote(&self, k: &B32) -> Option<(u64, B32)> {
-        self.latest.get(k).copied()
+        self.latest.get(k).map(|(s, h, _)| (*s, *h))
     }
     fn cur_slot(&self) -> u64 {
         self.p.slot_at(self.clock_ms)
@@ -254,12 +347,13 @@ impl Store {
                 Outcome::Applied
             }
             Event::Block(b) => self.add_block(*b),
-            Event::Vote { keys, vote, own } => self.vote(&keys, &vote, own),
+            Event::Vote { keys, vote, from_block } => self.offer_vote(&keys, &vote, from_block).0,
             Event::Window { keys, x } => {
                 self.mark(&keys, Mark::Window(x));
                 Outcome::Applied
             }
             Event::Weights(w) => self.install_weights(w),
+            Event::Start(r) => self.install_start(*r),
         }
     }
 
@@ -286,10 +380,18 @@ impl Store {
         self.invalidate_weights();
     }
 
+    /// `add_mark` (14.2, 15.10.5): tags 0 and 3 are plain set inserts; a set that holds the tag-1 mark refuses every further
+    /// insert; inserting tag 1 replaces the set. Tag 2 cannot occur (14.8).
     fn mark(&mut self, keys: &[B32], m: Mark) {
         for k in keys {
-            // add_mark rules (14.2): tag 0 and tag 3 are plain set inserts; tag 1 (absorbing) and tag 2 do not occur.
-            self.marks.entry(*k).or_default().insert(m);
+            let set = self.marks.entry(*k).or_default();
+            if set.iter().any(|x| matches!(x, Mark::Pruned(_))) {
+                continue;
+            }
+            if matches!(m, Mark::Pruned(_)) {
+                set.clear();
+            }
+            set.insert(m);
         }
     }
 
@@ -311,14 +413,64 @@ impl Store {
         Outcome::Applied
     }
 
+    /// Ancestor of `b` at `slot` as the gate computes it: [`Store::ancestor_at`], except that a walk that reaches the root
+    /// of the tree (its parent is not in the tree) ends there, so that a base block above `slot` is its own ancestor [INF].
+    fn gate_ancestor(&self, b: &B32, slot: u64) -> Option<B32> {
+        let mut cur = *b;
+        loop {
+            let i = self.blocks.get(&cur)?;
+            if i.slot <= slot || !self.blocks.contains_key(&i.parent) {
+                return Some(cur);
+            }
+            cur = i.parent;
+        }
+    }
+
+    /// The block gate of the event-1 arm (0x102c24edf..0x102c26ace, FINALITY 15.10.2 [BIN]): `Store::add` itself never
+    /// refuses. The key is the parent link of the block (`NewBlock+0x30`, name [INF]). Order of the checks: zero key
+    /// (Error), 1 unknown key, 2 slot not above the key's slot, 3 slot above the store clock's slot, 4 ancestor at the
+    /// first slot of the finalized epoch is not the finalized root, 5 the start-record floor.
+    pub fn gate_block(&self, b: &NewBlock) -> Result<(), Reject> {
+        if b.parent == [0; 32] {
+            return Err(Reject::ZeroBlockRoot);
+        }
+        let refuse = |c| Err(Reject::Refused(c));
+        let Some(parent) = self.blocks.get(&b.parent) else { return refuse(Refusal::UnknownParent) };
+        if b.slot <= parent.slot {
+            return refuse(Refusal::SlotNotAfterParent);
+        }
+        if b.slot > self.cur_slot() {
+            return refuse(Refusal::FutureSlot);
+        }
+        if self.gate_ancestor(&b.parent, self.finalized.epoch * self.p.slots_per_epoch) != Some(self.finalized.root) {
+            return refuse(Refusal::NotOnFinalized);
+        }
+        if let Some(r) = &self.start {
+            let fin_slot = self.blocks.get(&self.finalized.root).map_or(0, |i| i.slot);
+            if fin_slot < r.floor_slot {
+                let ok = if b.slot < r.floor_slot { r.pre_floor.contains(&b.parent) } else { self.gate_ancestor(&b.parent, r.floor_slot) == Some(r.release_root) };
+                if !ok {
+                    return refuse(Refusal::StartRecord);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn add_block(&mut self, b: NewBlock) -> Outcome {
+        if let Err(e) = self.gate_block(&b) {
+            if let Reject::Refused(code) = e {
+                // `Store::refuse`: the effect Refused{root, code}; code 4 also carries the block's own finalized pair when it
+                // is at least as new as the store's and has another root (15.10.2).
+                let fetch = (code == Refusal::NotOnFinalized && b.finalized.epoch >= self.finalized.epoch && b.finalized.root != self.finalized.root).then_some(b.finalized);
+                self.last_refusal = Some(RefusalRecord { root: b.root, code, fetch });
+            }
+            return Outcome::Rejected(e);
+        }
         if self.blocks.contains_key(&b.root) {
             return Outcome::Rejected(Reject::Duplicate);
         }
-        if !self.blocks.contains_key(&b.parent) {
-            return Outcome::Rejected(Reject::UnknownParent);
-        }
-        self.blocks.insert(b.root, Info { slot: b.slot, parent: b.parent, justified: b.justified, unrealized: b.unrealized_justified });
+        self.blocks.insert(b.root, Info { slot: b.slot, parent: b.parent, justified: b.justified, unrealized: b.unrealized_justified, unrealized_finalized: b.unrealized_finalized });
         self.children.entry(b.parent).or_default().push(b.root);
         for keys in &b.evidence {
             self.mark(keys, Mark::Block(b.root));
@@ -381,6 +533,7 @@ impl Store {
             if !self.on_finalized_chain(&self.justified.root) {
                 self.justified = self.best_justified(self.finalized);
             }
+            self.prune_with(self.finalized.root);
         }
         if justified.epoch > self.justified.epoch && self.blocks.contains_key(&justified.root) && self.on_finalized_chain(&justified.root) {
             self.justified = justified;
@@ -421,44 +574,116 @@ impl Store {
         out
     }
 
-    /// Event 2: admission (13.2) then the latest-vote replace rule.
-    fn vote(&mut self, keys: &[B32], v: &VoteMsg, own: bool) -> Outcome {
+    /// `Store::vote(vote, f, clock) -> (al, dl)` classification (FINALITY 15.10.3 [BIN], the checks in this order); a
+    /// zero target root means epoch 0 and the store's justified root. Pure: nothing is stored.
+    pub fn classify_vote(&self, v: &VoteMsg, from_block: bool) -> VoteClass {
+        let (te, troot) = if v.tgt_root == [0; 32] { (0, self.justified.root) } else { (v.tgt_epoch, v.tgt_root) };
         let cur = self.cur_epoch();
-        if !(v.tgt_epoch == cur || (!own && v.tgt_epoch + 1 == cur)) {
-            return Outcome::Rejected(Reject::TargetEpoch);
+        if !(te == cur || from_block || te + 1 == cur) {
+            return VoteClass { al: 2, dl: 0 };
         }
-        let Some(h) = self.blocks.get(&v.head) else { return Outcome::Wait };
-        if h.slot > v.slot {
-            return Outcome::Rejected(Reject::HeadAfterVote);
+        let (Some(_), Some(t)) = (self.blocks.get(&v.head), self.blocks.get(&troot)) else {
+            return VoteClass { al: if from_block { 1 } else { 3 }, dl: 0 };
+        };
+        if t.slot > v.slot {
+            return VoteClass { al: 2, dl: 1 };
         }
-        let first = v.tgt_epoch * self.p.slots_per_epoch;
-        if self.ancestor_at(&v.head, first) != Some(v.tgt_root) {
-            return Outcome::Rejected(Reject::TargetNotAncestor);
+        if self.ancestor_at(&v.head, te * self.p.slots_per_epoch) != Some(troot) {
+            return VoteClass { al: 2, dl: 2 };
         }
         if v.slot >= self.cur_slot() {
-            return Outcome::Wait;
+            return if from_block { VoteClass { al: 2, dl: 3 } } else { VoteClass { al: 3, dl: 1 } };
         }
-        let mut changed = false;
-        for k in keys {
-            if self.marks.contains_key(k) {
-                continue;
-            }
-            match self.latest.get(k) {
-                Some((s, _)) if v.slot <= *s => {} // strict: equal slot ignored, first seen wins
-                _ => {
-                    self.latest.insert(*k, (v.slot, v.head));
-                    changed = true;
+        VoteClass { al: 0, dl: 0 }
+    }
+
+    /// Event 2: classify, then (al 0) the per-key rule: a key with any mark, or whose latest message has a target epoch
+    /// not below the vote's, is skipped; otherwise its latest message is replaced (`move_own` shifts the weight).
+    /// Returns the outcome and the `(al, dl)` pair ([`Choice::offer`] parks al 3).
+    pub fn offer_vote(&mut self, keys: &[B32], v: &VoteMsg, from_block: bool) -> (Outcome, VoteClass) {
+        let c = self.classify_vote(v, from_block);
+        let out = match (c.al, c.dl) {
+            (0, _) => {
+                let te = if v.tgt_root == [0; 32] { 0 } else { v.tgt_epoch };
+                let mut changed = false;
+                for k in keys {
+                    if self.marks.contains_key(k) {
+                        continue;
+                    }
+                    match self.latest.get(k) {
+                        Some((_, _, e)) if *e >= te => {}
+                        _ => {
+                            self.latest.insert(*k, (v.slot, v.head, te));
+                            changed = true;
+                        }
+                    }
                 }
+                if changed { Outcome::Applied } else { Outcome::Ignored }
+            }
+            (1, _) | (3, _) => Outcome::Wait,
+            (_, 0) => Outcome::Rejected(Reject::TargetEpoch),
+            (_, 1) => Outcome::Rejected(Reject::TargetAfterVote),
+            (_, 2) => Outcome::Rejected(Reject::TargetNotAncestor),
+            _ => Outcome::Rejected(Reject::VoteSlotNotPast),
+        };
+        (out, c)
+    }
+
+    /// `prune_with(finalized_root)` (0x102c27730, FINALITY 15.10.4 and 15.10.5), run whenever the finalized checkpoint
+    /// moves: the tree keeps the finalized root and its descendants [INF keep rule], `Store+0x238/+0x260` are re-derived
+    /// from the kept blocks, the weight map is revalidated, and the marks are rebuilt: every tag-1 or tag-3 mark becomes
+    /// the absorbing tag-1 mark (payload kept), a tag-0 mark survives only while its block root is kept (and is then
+    /// re-added unchanged), the rest is dropped. Votes stay in the latest-message map. Tag 2 does not exist.
+    pub fn prune_with(&mut self, finalized_root: B32) {
+        if !self.blocks.contains_key(&finalized_root) {
+            return;
+        }
+        let mut keep: HashSet<B32> = HashSet::new();
+        let mut stack = vec![finalized_root];
+        while let Some(r) = stack.pop() {
+            if keep.insert(r) {
+                stack.extend(self.children.get(&r).into_iter().flatten().copied());
             }
         }
-        if changed { Outcome::Applied } else { Outcome::Ignored }
+        self.blocks.retain(|r, _| keep.contains(r));
+        self.children.retain(|r, _| keep.contains(r));
+        let mut ordered: Vec<(u64, B32)> = self.blocks.iter().map(|(r, i)| (i.slot, *r)).collect();
+        ordered.sort();
+        let (mut uj, mut uf) = (self.anchor, self.anchor);
+        for (_, r) in &ordered {
+            let i = &self.blocks[r];
+            if i.unrealized.epoch > uj.epoch {
+                uj = i.unrealized;
+            }
+            if i.unrealized_finalized.epoch > uf.epoch {
+                uf = i.unrealized_finalized;
+            }
+        }
+        (self.unreal_justified, self.unreal_finalized) = (uj, uf);
+        let old = std::mem::take(&mut self.marks);
+        for (k, set) in old {
+            let mut out: BTreeSet<Mark> = BTreeSet::new();
+            let tag1 = set.iter().find_map(|m| match m {
+                Mark::Pruned(x) | Mark::Window(x) => Some(*x),
+                _ => None,
+            });
+            if let Some(x) = tag1 {
+                out.insert(Mark::Pruned(x));
+            } else {
+                out.extend(set.iter().filter(|m| matches!(m, Mark::Block(r) if keep.contains(r))).copied());
+            }
+            if !out.is_empty() {
+                self.marks.insert(k, out);
+            }
+        }
+        self.invalidate_weights();
     }
 
     /// `own_weights` (13.1.3): head root -> summed weight; skips marked keys, keys without a weight entry and votes
     /// whose head is not in the tree.
     fn own_weights(&self, w: &WeightMap) -> HashMap<B32, u128> {
         let mut m: HashMap<B32, u128> = HashMap::new();
-        for (k, (_, head)) in &self.latest {
+        for (k, (_, head, _)) in &self.latest {
             if self.marks.contains_key(k) || !self.blocks.contains_key(head) {
                 continue;
             }
@@ -538,6 +763,209 @@ impl Store {
     }
 }
 
+/// Parking limit of `Choice::offer`: `len < 0x400` appends, at 1,024 the vote is dropped and a saturating counter
+/// (`Choice+0x110`) is bumped (FINALITY 15.10.3 [BIN]).
+pub const HOLD_LIMIT: usize = 0x400;
+
+/// One parked vote (`Choice+0x368..0x378`, 0xb8-byte entry): the keys, the vote and the `dl` detail byte.
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub keys: Vec<B32>,
+    pub vote: VoteMsg,
+    pub detail: u8,
+}
+
+/// The engine's wrapper of the store (`Choice`, FINALITY 15.10.3): `Choice::offer` keeps only the votes the store parks
+/// (`al == 3`: gossip votes of an unknown block, `dl` 0, or of the current/a later slot, `dl` 1), in arrival order, at
+/// most [`HOLD_LIMIT`]; every other result (applied, ignored, dropped, block-borne) is not kept.
+pub struct Choice {
+    pub store: Store,
+    held: Vec<Held>,
+    dropped: u64,
+    /// `Choice+0x3e0`: the store slot seen by the last re-offer.
+    slot: u64,
+}
+
+impl Choice {
+    pub fn new(store: Store) -> Choice {
+        let slot = store.cur_slot();
+        Choice { store, held: Vec::new(), dropped: 0, slot }
+    }
+    pub fn held(&self) -> &[Held] {
+        &self.held
+    }
+    /// Votes dropped because the buffer was full (`Choice+0x110`, saturating).
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+    /// Event 2 through `Choice::offer`.
+    pub fn offer(&mut self, keys: &[B32], vote: &VoteMsg, from_block: bool) -> (Outcome, VoteClass) {
+        let (out, c) = self.store.offer_vote(keys, vote, from_block);
+        if c.al == 3 {
+            if self.held.len() < HOLD_LIMIT {
+                self.held.push(Held { keys: keys.to_vec(), vote: *vote, detail: c.dl });
+            } else {
+                self.dropped = self.dropped.saturating_add(1);
+            }
+        }
+        (out, c)
+    }
+    /// Any other event goes straight to the store; a vote goes through [`Choice::offer`] as a gossip vote.
+    pub fn step(&mut self, ev: Event) -> Outcome {
+        match ev {
+            Event::Vote { keys, vote, from_block } => self.offer(&keys, &vote, from_block).0,
+            other => self.store.apply(other),
+        }
+    }
+    /// The re-offer of `Core::steps` (FINALITY 15.10.3): when the store's slot differs from `Choice+0x3e0` the field is
+    /// updated, the held vector is taken and split stably; the ready votes are offered again, in vector order, the others
+    /// are put back in their old order. The `partition` predicate was not decoded [INF]: a vote is ready when it can no
+    /// longer park for the reason it parked (`dl` 1: its slot is now in the past; `dl` 0: its head and target blocks are
+    /// now in the tree). A ready vote that parks again is appended behind the ones that stayed.
+    pub fn reoffer(&mut self) -> Vec<(Outcome, VoteClass)> {
+        let now = self.store.cur_slot();
+        if now == self.slot {
+            return Vec::new();
+        }
+        self.slot = now;
+        let (ready, rest): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(|h| {
+            if h.detail == 1 {
+                h.vote.slot < now
+            } else {
+                let troot = if h.vote.tgt_root == [0; 32] { self.store.justified.root } else { h.vote.tgt_root };
+                self.store.has_block(&h.vote.head) && self.store.has_block(&troot)
+            }
+        });
+        self.held = rest;
+        ready.iter().map(|h| self.offer(&h.keys, &h.vote, false)).collect()
+    }
+}
+
+/// The six calls of `Core::steps`, in call order (FINALITY 15.10.6). The event-6 queue (`Core+0xea0`) is FIFO and de-duplicated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// (1) `Choice::step(event 0, now)` and `Choice::take`.
+    Tick,
+    /// (2) re-offer of the held votes, only when the store's slot changed.
+    HeldVotes,
+    /// (3) `Choice::window` (events 4) when `ScheduleClock::window_first_day` changed.
+    Window,
+    /// (4) `Core::follow`: the Finalization results fill the event-6 queue.
+    Follow,
+    /// (5) the block round `Core::work`: events 1 for the queued blocks, then events 2 for the votes.
+    BlockRound,
+    /// (6) the event-6 loop: the queue is drained front to back.
+    WeightQueue,
+}
+
+/// A vote of the block round: carried by a block (`from_block`, the `f` flag) or from the gossip inbox.
+#[derive(Clone, Debug)]
+pub struct VoteIn {
+    pub keys: Vec<B32>,
+    pub vote: VoteMsg,
+    pub from_block: bool,
+}
+
+/// Inputs of one `Core::steps` call.
+#[derive(Clone, Debug, Default)]
+pub struct StepIn {
+    pub now_ms: u64,
+    /// Hold items of events 4, present only when the window's first day changed.
+    pub window: Vec<(Vec<B32>, u64)>,
+    /// Checkpoints of the Finalization results `Core::follow` reads (every checkpoint of the vector).
+    pub follow: Vec<Checkpoint>,
+    pub blocks: Vec<NewBlock>,
+    pub votes: Vec<VoteIn>,
+}
+
+/// What a `Core::steps` call did.
+#[derive(Clone, Debug, Default)]
+pub struct StepOut {
+    /// The phases that ran, in order.
+    pub phases: Vec<Phase>,
+    pub reoffered: Vec<(Outcome, VoteClass)>,
+    pub blocks: Vec<Outcome>,
+    pub votes: Vec<Outcome>,
+    pub weights: Vec<Outcome>,
+}
+
+/// Core of the engine as far as fork choice goes (`Core::steps`, FINALITY 15.10.6): one pass runs (1) tick, (2) held
+/// votes, (3) window, (4) follow, (5) block round, (6) event-6 queue, in this order. A refusal (`Core::refuse`,
+/// 0x102af7960) only records itself: a saturating counter (`Core+0x1288`) and a ring of 16 records, oldest dropped.
+pub struct Core {
+    pub choice: Choice,
+    queue: VecDeque<Checkpoint>,
+    refused_total: u64,
+    refusals: VecDeque<RefusalRecord>,
+}
+
+pub const REFUSAL_RING: usize = 16;
+
+impl Core {
+    pub fn new(store: Store) -> Core {
+        Core { choice: Choice::new(store), queue: VecDeque::new(), refused_total: 0, refusals: VecDeque::new() }
+    }
+    pub fn store(&self) -> &Store {
+        &self.choice.store
+    }
+    pub fn queue_len(&self) -> usize {
+        self.queue.len()
+    }
+    pub fn refused_total(&self) -> u64 {
+        self.refused_total
+    }
+    pub fn refusals(&self) -> &VecDeque<RefusalRecord> {
+        &self.refusals
+    }
+    fn refuse(&mut self) {
+        if let Some(r) = self.choice.store.take_refusal() {
+            self.refused_total = self.refused_total.saturating_add(1);
+            if self.refusals.len() == REFUSAL_RING {
+                self.refusals.pop_front();
+            }
+            self.refusals.push_back(r);
+        }
+    }
+    /// One `Core::steps` pass. `build` makes the event-6 weight map of a queued checkpoint (14.7).
+    pub fn steps(&mut self, inp: StepIn, build: &dyn Fn(&Checkpoint) -> WeightMap) -> StepOut {
+        let mut out = StepOut::default();
+        // (1) tick
+        self.choice.step(Event::Tick { now_ms: inp.now_ms });
+        out.phases.push(Phase::Tick);
+        // (2) held votes, when the slot changed
+        out.reoffered = self.choice.reoffer();
+        out.phases.push(Phase::HeldVotes);
+        // (3) window
+        for (keys, x) in inp.window {
+            self.choice.step(Event::Window { keys, x });
+        }
+        out.phases.push(Phase::Window);
+        // (4) follow: FIFO, de-duplicated
+        for c in inp.follow {
+            if !self.queue.contains(&c) {
+                self.queue.push_back(c);
+            }
+        }
+        out.phases.push(Phase::Follow);
+        // (5) block round: events 1, then events 2
+        for b in inp.blocks {
+            let o = self.choice.step(Event::Block(Box::new(b)));
+            self.refuse();
+            out.blocks.push(o);
+        }
+        for v in inp.votes {
+            out.votes.push(self.choice.offer(&v.keys, &v.vote, v.from_block).0);
+        }
+        out.phases.push(Phase::BlockRound);
+        // (6) event-6 queue
+        while let Some(c) = self.queue.pop_front() {
+            out.weights.push(self.choice.step(Event::Weights(build(&c))));
+        }
+        out.phases.push(Phase::WeightQueue);
+        out
+    }
+}
+
 /// Event-6 map for a checkpoint (FINALITY 14.7): the weights are `roster_of(day_of(epoch_start(epoch)))`, the UTC day
 /// of the FIRST SLOT OF THE CHECKPOINT'S EPOCH, not the day of any vote's slot. `roster_of_day` returns that day's
 /// key -> weight (inactive keys at weight 0 or absent [INF]); `day_of_slot` maps a slot to the chain day.
@@ -582,6 +1010,7 @@ mod tests {
     fn tag_zero_head_is_the_checkpoint() {
         let p = Params::default();
         let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(1) });
         st.apply(Event::Block(Box::new(blk(2, 1, 1))));
         assert!(!st.weights_installed());
         assert_eq!(st.head(), id(1));
@@ -595,47 +1024,70 @@ mod tests {
         let mut st = Store::new(Params::default(), id(1), 0).unwrap();
         assert_eq!(st.apply(Event::Weights(wm(3, &[]))), Outcome::Rejected(Reject::WeightsEpoch));
         assert!(!st.weights_installed());
-        assert!(Store::new(Params::default(), [0; 32], 0).is_err());
+        assert_eq!(Store::new(Params::default(), [0; 32], 0).err(), Some(Reject::ZeroBlockRoot));
     }
 
+    /// FINALITY 15.10.3 (0,0): per key, the stored message is replaced only by a vote of a strictly greater TARGET EPOCH
+    /// (a later slot of the same epoch does not move it; first seen wins within an epoch).
     #[test]
-    fn latest_vote_strictly_by_slot_first_seen_wins() {
-        let mut st = store_at(5, &[(10, 5), (11, 1)]);
+    fn latest_vote_strictly_by_target_epoch_first_seen_wins() {
+        let mut st = store_at(20, &[(10, 5), (11, 1)]); // epoch 2
         st.apply(Event::Block(Box::new(blk(2, 1, 1))));
         st.apply(Event::Block(Box::new(blk(3, 1, 1))));
         let k = vec![id(10)];
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vote(2, 2, 0), own: false }), Outcome::Applied);
-        // same slot, other head: ignored
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vote(2, 3, 0), own: false }), Outcome::Ignored);
+        let v = |slot, head: u8, e| VoteMsg { slot, head: id(head), tgt_epoch: e, tgt_root: id(head) };
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: v(10, 2, 1), from_block: false }), Outcome::Applied);
         assert_eq!(st.head(), id(2));
-        // greater slot moves the weight
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vote(3, 3, 0), own: false }), Outcome::Applied);
+        // same epoch, other head, even a later slot: ignored
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: v(12, 3, 1), from_block: false }), Outcome::Ignored);
+        assert_eq!(st.head(), id(2));
+        // greater target epoch moves the weight
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: v(17, 3, 2), from_block: false }), Outcome::Applied);
         assert_eq!(st.head(), id(3));
-        // older slot ignored
-        assert_eq!(st.apply(Event::Vote { keys: k, vote: vote(2, 2, 0), own: false }), Outcome::Ignored);
+        assert_eq!(st.latest_vote(&id(10)), Some((17, id(3))));
+        // older epoch ignored
+        assert_eq!(st.apply(Event::Vote { keys: k, vote: v(18, 2, 1), from_block: false }), Outcome::Ignored);
         assert_eq!(st.head(), id(3));
     }
 
+    /// FINALITY 15.10.3: every `Store::vote` result `(al, dl)`, in the order of the checks.
     #[test]
-    fn admission_rules() {
-        let mut st = store_at(20, &[(10, 5)]); // current epoch 2
+    fn vote_result_table() {
+        let mut st = store_at(20, &[(10, 5)]); // current epoch 2, slot 20
         st.apply(Event::Block(Box::new(blk(2, 1, 3))));
         let k = vec![id(10)];
-        // target epoch 0 is current-2: code 2
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vote(4, 2, 0), own: false }), Outcome::Rejected(Reject::TargetEpoch));
-        // unknown head waits
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vote(19, 9, 2), own: false }), Outcome::Wait);
-        // head slot above vote slot
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: VoteMsg { slot: 2, head: id(2), tgt_epoch: 2, tgt_root: id(1) }, own: false }), Outcome::Rejected(Reject::HeadAfterVote));
-        // wrong target root
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: VoteMsg { slot: 19, head: id(2), tgt_epoch: 2, tgt_root: id(7) }, own: false }), Outcome::Rejected(Reject::TargetNotAncestor));
-        // vote from the current slot waits
-        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: VoteMsg { slot: 20, head: id(2), tgt_epoch: 2, tgt_root: id(2) }, own: false }), Outcome::Wait);
-        // own votes may not use current-1
+        let vm = |slot, head: u8, e, root: u8| VoteMsg { slot, head: id(head), tgt_epoch: e, tgt_root: id(root) };
+        let c = |st: &Store, m: VoteMsg, f| st.classify_vote(&m, f);
+        let r = |al, dl| VoteClass { al, dl };
+        // (2,0): target epoch 0 is current-2: gossip is dropped, a block-borne vote passes the epoch test
+        assert_eq!(c(&st, vm(4, 2, 0, 1), false), r(2, 0));
+        assert_eq!(c(&st, vm(4, 2, 0, 1), true), r(0, 0));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(4, 2, 0, 1), from_block: false }), Outcome::Rejected(Reject::TargetEpoch));
+        // unknown head or unknown target: gossip (3,0) parks, block-borne (1,0)
+        assert_eq!(c(&st, vm(19, 9, 2, 1), false), r(3, 0));
+        assert_eq!(c(&st, vm(19, 9, 2, 1), true), r(1, 0));
+        assert_eq!(c(&st, vm(19, 2, 2, 9), false), r(3, 0));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(19, 9, 2, 1), from_block: false }), Outcome::Wait);
+        // (2,1): the target block's slot (3) is above the vote slot
+        assert_eq!(c(&st, vm(2, 2, 2, 2), false), r(2, 1));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(2, 2, 2, 2), from_block: false }), Outcome::Rejected(Reject::TargetAfterVote));
+        // (2,2): the target (anchor) is not the head's ancestor at the first slot of epoch 2
+        assert_eq!(c(&st, vm(19, 2, 2, 1), false), r(2, 2));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(19, 2, 2, 1), from_block: true }), Outcome::Rejected(Reject::TargetNotAncestor));
+        // a vote of the current slot: gossip (3,1) parks, block-borne (2,3) is dropped
+        assert_eq!(c(&st, vm(20, 2, 2, 2), false), r(3, 1));
+        assert_eq!(c(&st, vm(20, 2, 2, 2), true), r(2, 3));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(20, 2, 2, 2), from_block: true }), Outcome::Rejected(Reject::VoteSlotNotPast));
+        assert_eq!(st.apply(Event::Vote { keys: k.clone(), vote: vm(20, 2, 2, 2), from_block: false }), Outcome::Wait);
+        // (0,0)
+        assert_eq!(c(&st, vm(19, 2, 2, 2), false), r(0, 0));
+        // epoch current-1 is fine for gossip
         let mut st2 = store_at(10, &[(10, 5)]); // epoch 1
         st2.apply(Event::Block(Box::new(blk(2, 1, 3))));
-        assert_eq!(st2.apply(Event::Vote { keys: k.clone(), vote: vote(9, 2, 0), own: true }), Outcome::Rejected(Reject::TargetEpoch));
-        assert_eq!(st2.apply(Event::Vote { keys: k, vote: vote(9, 2, 0), own: false }), Outcome::Applied);
+        assert_eq!(st2.apply(Event::Vote { keys: k, vote: vote(9, 2, 0), from_block: false }), Outcome::Applied);
+        // a zero target root means epoch 0 and the store's justified root
+        let z = VoteMsg { slot: 9, head: id(2), tgt_epoch: 7, tgt_root: [0; 32] };
+        assert_eq!(st2.classify_vote(&z, false), r(0, 0)); // anchor = justified, ancestor at slot 0
     }
 
     #[test]
@@ -644,13 +1096,13 @@ mod tests {
         st.apply(Event::Block(Box::new(blk(2, 1, 1))));
         st.apply(Event::Block(Box::new(blk(9, 1, 1))));
         assert_eq!(st.head(), id(9)); // 0 : 0, greater root
-        st.apply(Event::Vote { keys: vec![id(10)], vote: vote(2, 2, 0), own: false });
+        st.apply(Event::Vote { keys: vec![id(10)], vote: vote(2, 2, 0), from_block: false });
         assert_eq!(st.head(), id(2));
-        st.apply(Event::Vote { keys: vec![id(11)], vote: vote(2, 9, 0), own: false });
+        st.apply(Event::Vote { keys: vec![id(11)], vote: vote(2, 9, 0), from_block: false });
         assert_eq!(st.head(), id(9)); // 5 : 5 tie
         // a descendant's weight counts for its ancestor
         st.apply(Event::Block(Box::new(blk(3, 2, 2))));
-        st.apply(Event::Vote { keys: vec![id(12)], vote: vote(3, 3, 0), own: false });
+        st.apply(Event::Vote { keys: vec![id(12)], vote: vote(3, 3, 0), from_block: false });
         assert_eq!(st.head(), id(3)); // subtree(2) = 5 + 1 beats 5
     }
 
@@ -659,14 +1111,14 @@ mod tests {
         let mut st = store_at(5, &[(10, 5), (11, 4)]);
         st.apply(Event::Block(Box::new(blk(2, 1, 1))));
         st.apply(Event::Block(Box::new(blk(3, 1, 1))));
-        st.apply(Event::Vote { keys: vec![id(10)], vote: vote(2, 2, 0), own: false });
-        st.apply(Event::Vote { keys: vec![id(11)], vote: vote(2, 3, 0), own: false });
+        st.apply(Event::Vote { keys: vec![id(10)], vote: vote(2, 2, 0), from_block: false });
+        st.apply(Event::Vote { keys: vec![id(11)], vote: vote(2, 3, 0), from_block: false });
         assert_eq!(st.head(), id(2));
         st.apply(Event::Window { keys: vec![id(10)], x: 7 });
         assert_eq!(st.head(), id(3));
         assert!(st.marks_of(&id(10)).is_some());
         // marked keys' later votes are skipped
-        assert_eq!(st.apply(Event::Vote { keys: vec![id(10)], vote: vote(3, 2, 0), own: false }), Outcome::Ignored);
+        assert_eq!(st.apply(Event::Vote { keys: vec![id(10)], vote: vote(3, 2, 0), from_block: false }), Outcome::Ignored);
         // block-borne evidence marks too
         let mut b = blk(4, 1, 2);
         b.evidence = vec![vec![id(11)]];
@@ -817,8 +1269,8 @@ mod tests {
             // votes of slot slot_now - 1, which is inside day D+1 in both runs; target = checkpoint of epoch ep
             let v = |head| VoteMsg { slot: slot_now - 1, head: id(head), tgt_epoch: ep, tgt_root: id(2) };
             assert!(day_of(slot_now - 1) == 20771);
-            assert_eq!(st.apply(Event::Vote { keys: vec![id(10)], vote: v(3), own: false }), Outcome::Applied);
-            assert_eq!(st.apply(Event::Vote { keys: vec![id(11)], vote: v(4), own: false }), Outcome::Applied);
+            assert_eq!(st.apply(Event::Vote { keys: vec![id(10)], vote: v(3), from_block: false }), Outcome::Applied);
+            assert_eq!(st.apply(Event::Vote { keys: vec![id(11)], vote: v(4), from_block: false }), Outcome::Applied);
             st.head()
         };
         fn cp_at(e: u64) -> Checkpoint {
@@ -896,10 +1348,11 @@ mod tests {
         assert_eq!(st.finalized(), cp(1, 2));
         st.update(Checkpoint { epoch: 0, root: [0; 32] }, Checkpoint { epoch: 0, root: [0; 32] });
         assert_eq!((st.justified(), st.finalized()), (cp(4, 4), cp(1, 2)));
-        // a justified candidate off the finalized chain is refused
+        // the finalized move pruned everything off the finalized root's subtree: a block hanging from the old anchor is
+        // refused (code 1, its parent is gone), and a candidate naming a block that is not in the tree is ignored
         let mut side = blk(6, 1, 3);
         side.justified = cp(0, 1);
-        st.apply(Event::Block(Box::new(side)));
+        assert_eq!(st.apply(Event::Block(Box::new(side))), Outcome::Rejected(Reject::Refused(Refusal::UnknownParent)));
         st.update(cp(6, 6), cp(0, 1));
         assert_eq!(st.justified(), cp(4, 4));
     }
@@ -969,7 +1422,7 @@ mod tests {
                 if let Some(k) = v {
                     let vm = VoteMsg { slot: 81, head: id(*r), tgt_epoch: 10, tgt_root: id(*r) };
                     let _ = slot;
-                    assert_eq!(st.apply(Event::Vote { keys: vec![id(*k)], vote: vm, own: false }), Outcome::Applied);
+                    assert_eq!(st.apply(Event::Vote { keys: vec![id(*k)], vote: vm, from_block: false }), Outcome::Applied);
                 }
             }
             st.head()
@@ -987,11 +1440,356 @@ mod tests {
             for (r, par, s) in [(2u8, 1u8, 1u64), (3, 1, 2), (4, 2, 3)] {
                 st.apply(Event::Block(Box::new(blk(r, par, s))));
             }
-            st.apply(Event::Vote { keys: vec![id(10), id(12)], vote: vote(3, 4, 0), own: false });
-            st.apply(Event::Vote { keys: vec![id(11)], vote: vote(3, 3, 0), own: false });
+            st.apply(Event::Vote { keys: vec![id(10), id(12)], vote: vote(3, 4, 0), from_block: false });
+            st.apply(Event::Vote { keys: vec![id(11)], vote: vote(3, 3, 0), from_block: false });
             st.head()
         };
         assert_eq!(run(), run());
         assert_eq!(run(), id(4));
+    }
+
+    // ---- FINALITY 15.10 (pass 6) ----------------------------------------------------------------------------------
+
+    fn tick(st: &mut Store, slot: u64) {
+        st.apply(Event::Tick { now_ms: Params::default().slot_start_ms(slot) });
+    }
+    fn start_rec(release: u8, floor: u64, pre: &[u8]) -> StartRecord {
+        StartRecord { release_root: id(release), floor_slot: floor, pre_floor: pre.iter().map(|b| id(*b)).collect() }
+    }
+
+    /// 15.10.1: the start record is accepted once, only while the tree holds at most one block; else an Error effect and
+    /// no change.
+    #[test]
+    fn start_record_gate_accepts_once_and_only_on_a_tree_of_at_most_one_block() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        assert!(!st.start_installed());
+        assert_eq!(st.apply(Event::Start(Box::new(start_rec(1, 0, &[])))), Outcome::Applied);
+        assert!(st.start_installed());
+        // a second record is an error, not a silent ignore; the first one is kept
+        assert_eq!(st.apply(Event::Start(Box::new(start_rec(2, 9, &[])))), Outcome::Rejected(Reject::ReleaseAfterBlocks));
+        assert_eq!(st.start.as_ref().unwrap().floor_slot, 0);
+        // a record after a second block: error, nothing installed
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 3);
+        assert_eq!(st.apply(Event::Block(Box::new(blk(2, 1, 1)))), Outcome::Applied);
+        assert_eq!(st.block_count(), 2);
+        assert_eq!(st.apply(Event::Start(Box::new(start_rec(1, 0, &[])))), Outcome::Rejected(Reject::ReleaseAfterBlocks));
+        assert!(!st.start_installed());
+    }
+
+    /// 15.10.2: codes 1 to 3 and the zero-key Error, in the order of the checks; a refusal drops the block and leaves the
+    /// tree untouched; `Store::refuse` records Refused{root, code}.
+    #[test]
+    fn block_gate_codes_one_to_three_and_zero_key() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 10);
+        assert_eq!(st.apply(Event::Block(Box::new(blk(2, 1, 3)))), Outcome::Applied);
+        assert_eq!(st.apply(Event::Block(Box::new(blk(3, 2, 5)))), Outcome::Applied);
+        let n = st.block_count();
+        let try_ = |st: &mut Store, b: NewBlock| (st.apply(Event::Block(Box::new(b))), st.take_refusal());
+        // all-zero key: an Error effect, not a refusal
+        let mut z = blk(9, 1, 4);
+        z.parent = [0; 32];
+        assert_eq!(try_(&mut st, z), (Outcome::Rejected(Reject::ZeroBlockRoot), None));
+        // 1: key not in the tree (also wins over a future slot)
+        let (o, r) = try_(&mut st, blk(9, 7, 4));
+        assert_eq!(o, Outcome::Rejected(Reject::Refused(Refusal::UnknownParent)));
+        assert_eq!(r, Some(RefusalRecord { root: id(9), code: Refusal::UnknownParent, fetch: None }));
+        assert_eq!(try_(&mut st, blk(9, 7, 99)).0, Outcome::Rejected(Reject::Refused(Refusal::UnknownParent)));
+        // 2: slot not above the key's slot (equal and below)
+        assert_eq!(try_(&mut st, blk(9, 3, 5)).0, Outcome::Rejected(Reject::Refused(Refusal::SlotNotAfterParent)));
+        assert_eq!(try_(&mut st, blk(9, 3, 4)).0, Outcome::Rejected(Reject::Refused(Refusal::SlotNotAfterParent)));
+        // 3: slot above the store clock's slot (10); slot 10 itself passes
+        assert_eq!(try_(&mut st, blk(9, 3, 11)).0, Outcome::Rejected(Reject::Refused(Refusal::FutureSlot)));
+        assert_eq!(try_(&mut st, blk(9, 3, 10)).0, Outcome::Applied);
+        assert_eq!(st.block_count(), n + 1); // only the accepted block entered the tree
+        assert_eq!(Refusal::UnknownParent.code(), 1);
+        assert_eq!([Refusal::SlotNotAfterParent, Refusal::FutureSlot, Refusal::NotOnFinalized, Refusal::StartRecord].map(Refusal::code), [2, 3, 4, 5]);
+    }
+
+    /// 15.10.2 code 4: the block's ancestor at the first slot of the finalized epoch must be the finalized root; the
+    /// refusal carries the block's own finalized pair only when that pair is at least as new and has another root.
+    #[test]
+    fn block_gate_code_four_and_the_fetch_effect() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 20);
+        st.apply(Event::Block(Box::new(blk(2, 1, 8))));
+        st.apply(Event::Block(Box::new(blk(3, 1, 9))));
+        st.finalized = cp(1, 2); // set directly: `update` would prune block 3 and the anchor away
+        let mut b = blk(4, 3, 10);
+        b.finalized = cp(1, 7);
+        assert_eq!(st.apply(Event::Block(Box::new(b))), Outcome::Rejected(Reject::Refused(Refusal::NotOnFinalized)));
+        assert_eq!(st.take_refusal(), Some(RefusalRecord { root: id(4), code: Refusal::NotOnFinalized, fetch: Some(cp(1, 7)) }));
+        // an older finalized epoch of its own, or the same root: no fetch request
+        let mut b = blk(5, 3, 10);
+        b.finalized = cp(0, 1);
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.take_refusal().unwrap().fetch, None);
+        let mut b = blk(6, 1, 10); // a child of the old anchor is off the finalized chain too
+        b.finalized = cp(1, 2);
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.take_refusal(), Some(RefusalRecord { root: id(6), code: Refusal::NotOnFinalized, fetch: None }));
+        // a block on the finalized chain passes
+        assert_eq!(st.apply(Event::Block(Box::new(blk(7, 2, 10)))), Outcome::Applied);
+        assert!(st.take_refusal().is_none());
+    }
+
+    /// 15.10.2 code 5: with a start record and a finalized block below the floor, a block below the floor needs its key in
+    /// the pre-floor map, a block at or above it needs the release root as its ancestor at the floor; a finalized block at
+    /// or above the floor (or floor 0) switches the test off.
+    #[test]
+    fn block_gate_code_five_start_record_floor() {
+        let p = Params::default();
+        let new = |anchor_slot: u64, floor: u64| {
+            let mut st = Store::new(p, id(1), anchor_slot).unwrap();
+            assert_eq!(st.apply(Event::Start(Box::new(start_rec(2, floor, &[1])))), Outcome::Applied);
+            tick(&mut st, 40);
+            st
+        };
+        let five = Outcome::Rejected(Reject::Refused(Refusal::StartRecord));
+        let add = |st: &mut Store, r: u8, par: u8, slot: u64| st.apply(Event::Block(Box::new(blk(r, par, slot))));
+        let mut st = new(0, 10); // the finalized block (the anchor, slot 0) is below the floor 10: the gate is on
+        assert_eq!(add(&mut st, 2, 1, 8), Outcome::Applied); // below the floor, key 1 is in the map
+        assert_eq!(add(&mut st, 5, 1, 9), Outcome::Applied);
+        assert_eq!(add(&mut st, 6, 2, 9), five); // below the floor, key 2 is not in the map
+        assert_eq!(add(&mut st, 7, 2, 12), Outcome::Applied); // above: the ancestor at slot 10 is block 2 = release root
+        assert_eq!(add(&mut st, 8, 5, 12), five); // the ancestor at the floor is block 5, not the release root
+        assert_eq!(add(&mut st, 9, 7, 13), Outcome::Applied); // a descendant keeps the ancestor
+        assert_eq!(add(&mut st, 10, 2, 10), Outcome::Applied); // slot == floor: the key itself (block 2) is compared
+        assert_eq!(add(&mut st, 11, 5, 10), five); // slot == floor, the key (block 5) is not the release root
+        assert_eq!(st.take_refusal().unwrap().code, Refusal::StartRecord);
+        // a finalized block at or above the floor (the base block at slot 20): no code 5
+        let mut st = new(20, 10);
+        st.start.as_mut().unwrap().pre_floor.clear();
+        assert_eq!(add(&mut st, 6, 1, 21), Outcome::Applied);
+        // floor 0 is never above the finalized slot
+        let mut st = new(0, 0);
+        st.start.as_mut().unwrap().pre_floor.clear();
+        assert_eq!(add(&mut st, 6, 1, 9), Outcome::Applied);
+        // floor above the finalized slot: on again, key 1 in the map passes, without it code 5
+        let mut st = new(20, 30);
+        assert_eq!(add(&mut st, 6, 1, 21), Outcome::Applied);
+        let mut st = new(20, 30);
+        st.start.as_mut().unwrap().pre_floor.clear();
+        assert_eq!(add(&mut st, 6, 1, 21), five);
+    }
+
+    /// 15.10.3: only gossip votes with result al 3 are parked, in arrival order, at most 1,024; the 1,025th and later are
+    /// dropped and counted; applied, ignored, dropped and block-borne results are never kept.
+    #[test]
+    fn choice_parks_only_al3_and_caps_at_1024() {
+        let mut st = store_at(20, &[(10, 5)]);
+        st.apply(Event::Block(Box::new(blk(2, 1, 3))));
+        let mut ch = Choice::new(st);
+        let k = vec![id(10)];
+        let vm = |slot, head: u8, e, root: u8| VoteMsg { slot, head: id(head), tgt_epoch: e, tgt_root: id(root) };
+        // applied (0,0), ignored, dropped (2,0)/(2,1)/(2,2) and block-borne (1,0)/(2,3): nothing is kept
+        assert_eq!(ch.offer(&k, &vm(19, 2, 2, 2), false).0, Outcome::Applied);
+        assert_eq!(ch.offer(&k, &vm(19, 2, 2, 2), false).0, Outcome::Ignored);
+        assert_eq!(ch.offer(&k, &vm(4, 2, 0, 1), false).1, VoteClass { al: 2, dl: 0 });
+        assert_eq!(ch.offer(&k, &vm(2, 2, 2, 2), false).1, VoteClass { al: 2, dl: 1 });
+        assert_eq!(ch.offer(&k, &vm(19, 2, 2, 1), false).1, VoteClass { al: 2, dl: 2 });
+        assert_eq!(ch.offer(&k, &vm(19, 9, 2, 1), true).1, VoteClass { al: 1, dl: 0 });
+        assert_eq!(ch.offer(&k, &vm(20, 2, 2, 2), true).1, VoteClass { al: 2, dl: 3 });
+        assert!(ch.held().is_empty());
+        // gossip: unknown head (3,0) and a vote of the current slot (3,1) are kept in arrival order
+        assert_eq!(ch.offer(&k, &vm(19, 9, 2, 1), false).1, VoteClass { al: 3, dl: 0 });
+        assert_eq!(ch.offer(&k, &vm(20, 2, 2, 2), false).1, VoteClass { al: 3, dl: 1 });
+        assert_eq!(ch.held().iter().map(|h| h.detail).collect::<Vec<_>>(), vec![0, 1]);
+        // fill to the cap: exactly 0x400 are kept, the rest bump the counter
+        for i in 0..1100u64 {
+            ch.offer(&[id(11)], &vm(19 - (i % 3), 9, 2, 1), false);
+        }
+        assert_eq!(ch.held().len(), HOLD_LIMIT);
+        assert_eq!(HOLD_LIMIT, 1024);
+        assert_eq!(ch.dropped(), 2 + 1100 - 1024);
+    }
+
+    /// 15.10.3: when the slot changes the held votes are taken, split stably, the ready ones offered again in vector order
+    /// and the rest put back in their old order.
+    #[test]
+    fn held_votes_are_reoffered_when_the_slot_changes() {
+        let mut st = store_at(20, &[(10, 5), (11, 5), (12, 5)]);
+        st.apply(Event::Block(Box::new(blk(2, 1, 3))));
+        let mut ch = Choice::new(st);
+        let vm = |slot, head: u8, root: u8| VoteMsg { slot, head: id(head), tgt_epoch: 2, tgt_root: id(root) };
+        ch.offer(&[id(10)], &vm(19, 9, 9), false); // head and target unknown: dl 0
+        ch.offer(&[id(11)], &vm(20, 2, 2), false); // current slot: dl 1
+        ch.offer(&[id(12)], &vm(19, 8, 8), false); // dl 0, stays unknown
+        assert_eq!(ch.held().iter().map(|h| h.detail).collect::<Vec<_>>(), vec![0, 1, 0]);
+        // no slot change: nothing happens
+        assert!(ch.reoffer().is_empty());
+        assert_eq!(ch.held().len(), 3);
+        // slot 21: the slot-20 vote can be applied; the two unknown-block votes stay, in their old order
+        tick(&mut ch.store, 21);
+        let re = ch.reoffer();
+        assert_eq!(re.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied]);
+        assert_eq!(ch.held().iter().map(|h| h.vote.head).collect::<Vec<_>>(), vec![id(9), id(8)]);
+        assert_eq!(ch.store.latest_vote(&id(11)), Some((20, id(2))));
+        // block 9 arrives: at the next slot change that vote is ready and applies; block 8 never came
+        assert_eq!(ch.step(Event::Block(Box::new(blk(9, 2, 4)))), Outcome::Applied);
+        assert_eq!(ch.reoffer().len(), 0); // same slot: nothing yet
+        tick(&mut ch.store, 22);
+        let re = ch.reoffer();
+        assert_eq!(re.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied]);
+        assert_eq!(ch.held().iter().map(|h| h.vote.head).collect::<Vec<_>>(), vec![id(8)]);
+    }
+
+    /// 15.10.4 / 15.10.5: `prune_with` runs when the finalized checkpoint moves: it keeps the finalized root's subtree,
+    /// turns every tag-1 or tag-3 mark into the absorbing tag-1 mark, keeps tag-0 marks of kept block roots and drops
+    /// those of dropped ones; a tag-1 set refuses further inserts; votes survive.
+    #[test]
+    fn prune_with_converts_marks_to_tag_one() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 20);
+        st.apply(Event::Weights(wm(0, &[(10, 5), (11, 5), (12, 5), (13, 1), (14, 5)])));
+        st.apply(Event::Block(Box::new(blk(2, 1, 8))));
+        let mut b3 = blk(3, 1, 9);
+        b3.evidence = vec![vec![id(11), id(13)]]; // tag 0 with the root of a block that will be dropped
+        st.apply(Event::Block(Box::new(b3)));
+        let mut b4 = blk(4, 2, 10);
+        b4.evidence = vec![vec![id(12)]]; // tag 0 with the root of a kept block
+        st.apply(Event::Block(Box::new(b4)));
+        st.apply(Event::Window { keys: vec![id(10), id(13)], x: 7 }); // tag 3
+        assert_eq!(st.marks_of(&id(10)).unwrap().iter().copied().collect::<Vec<_>>(), vec![Mark::Window(7)]);
+        assert_eq!(st.marks_of(&id(13)).unwrap().len(), 2); // Block(3) and Window(7)
+        let v = VoteMsg { slot: 19, head: id(4), tgt_epoch: 1, tgt_root: id(2) };
+        assert_eq!(st.apply(Event::Vote { keys: vec![id(14)], vote: v, from_block: false }), Outcome::Applied);
+        assert_eq!(st.head(), id(4));
+        // finalize block 2: the finalized move calls `prune_with`
+        st.update(cp(0, 1), cp(1, 2));
+        assert!(st.has_block(&id(2)) && st.has_block(&id(4)));
+        assert!(!st.has_block(&id(3)) && !st.has_block(&id(1)));
+        assert_eq!(st.marks_of(&id(10)).unwrap().iter().copied().collect::<Vec<_>>(), vec![Mark::Pruned(7)]); // tag 3 -> tag 1
+        assert_eq!(st.marks_of(&id(13)).unwrap().iter().copied().collect::<Vec<_>>(), vec![Mark::Pruned(7)]); // tag 3 wins over tag 0
+        assert_eq!(st.marks_of(&id(11)), None); // tag 0 of a dropped block root goes with it
+        assert_eq!(st.marks_of(&id(12)).unwrap().iter().copied().collect::<Vec<_>>(), vec![Mark::Block(id(4))]); // kept
+        // the justified checkpoint followed the finalized move, the old map is stale (tag 0), the vote survived the prune
+        assert_eq!(st.justified(), cp(1, 2));
+        assert!(!st.weights_installed());
+        assert_eq!(st.head(), id(2));
+        assert_eq!(st.latest_vote(&id(14)), Some((19, id(4))));
+        st.apply(Event::Weights(wm(1, &[(10, 5), (11, 5), (12, 5), (13, 1), (14, 5)])));
+        assert_eq!(st.head(), id(4));
+        // tag 1 is absorbing: later inserts are refused; a tag-0 set still takes inserts
+        st.apply(Event::Window { keys: vec![id(10)], x: 9 });
+        assert_eq!(st.marks_of(&id(10)).unwrap().len(), 1);
+        st.apply(Event::Window { keys: vec![id(12)], x: 9 });
+        assert_eq!(st.marks_of(&id(12)).unwrap().len(), 2);
+        // a second prune turns the remaining tag 3 into tag 1 as well (the tag-0 mark goes with it)
+        st.prune_with(id(2));
+        assert_eq!(st.marks_of(&id(12)).unwrap().iter().copied().collect::<Vec<_>>(), vec![Mark::Pruned(9)]);
+        // pruning an unknown root changes nothing
+        let n = st.block_count();
+        st.prune_with(id(77));
+        assert_eq!(st.block_count(), n);
+    }
+
+    /// 15.10.4: after a prune the unrealized pair is re-derived from the kept blocks only.
+    #[test]
+    fn prune_with_rederives_the_unrealized_pair() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        tick(&mut st, 20); // epoch 2: blocks of slots 16..=18 are current-epoch blocks, their unrealized pair is only remembered
+        st.apply(Event::Block(Box::new(blk(2, 1, 16))));
+        let mut side = blk(3, 1, 17);
+        side.unrealized_justified = cp(1, 3);
+        side.unrealized_finalized = cp(1, 3);
+        st.apply(Event::Block(Box::new(side)));
+        let mut kept = blk(4, 2, 18);
+        kept.unrealized_justified = cp(1, 2);
+        st.apply(Event::Block(Box::new(kept)));
+        assert_eq!(st.unrealized(), (cp(1, 3), cp(1, 3)));
+        st.update(cp(0, 1), cp(1, 2)); // prune: block 3 goes
+        assert_eq!(st.unrealized(), (cp(1, 2), cp(0, 1)));
+    }
+
+    fn core_at(slot: u64) -> Core {
+        let mut st = Store::new(Params::default(), id(1), 0).unwrap();
+        tick(&mut st, slot);
+        Core::new(st)
+    }
+    fn build(c: &Checkpoint) -> WeightMap {
+        wm(c.epoch, &[(10, 5), (11, 5)])
+    }
+    fn at(slot: u64) -> u64 {
+        Params::default().slot_start_ms(slot)
+    }
+
+    /// 15.10.6: the six calls of `Core::steps`, in order, and what each order implies.
+    #[test]
+    fn core_steps_call_order() {
+        // (1) tick first: a block of the slot the tick enters is not from the future
+        let mut core = core_at(0);
+        let out = core.steps(StepIn { now_ms: at(3), blocks: vec![blk(2, 1, 3)], ..Default::default() }, &build);
+        assert_eq!(out.blocks, vec![Outcome::Applied]);
+        assert_eq!(out.phases, vec![Phase::Tick, Phase::HeldVotes, Phase::Window, Phase::Follow, Phase::BlockRound, Phase::WeightQueue]);
+        // (6) event 6 after the block round: the queued map is for epoch 1, which only this call's block makes justified
+        let mut core = core_at(0);
+        let mut b3 = blk(3, 2, 17);
+        b3.justified = cp(1, 2);
+        b3.unrealized_justified = cp(1, 2);
+        let out = core.steps(StepIn { now_ms: at(17), follow: vec![cp(1, 2)], blocks: vec![blk(2, 1, 8), b3], ..Default::default() }, &build);
+        assert_eq!(out.weights, vec![Outcome::Applied]);
+        assert!(core.store().weights_installed());
+        assert_eq!(core.store().head(), id(3));
+        assert_eq!(core.queue_len(), 0);
+        // the same follow entry without that block is refused and not retried
+        let mut core = core_at(0);
+        assert_eq!(core.steps(StepIn { now_ms: at(17), follow: vec![cp(1, 2)], ..Default::default() }, &build).weights, vec![Outcome::Rejected(Reject::WeightsEpoch)]);
+        assert_eq!(core.queue_len(), 0);
+        // (4) follow: FIFO and de-duplicated
+        let mut core = core_at(0);
+        let out = core.steps(StepIn { now_ms: at(1), follow: vec![cp(0, 1), cp(1, 2), cp(0, 1)], ..Default::default() }, &build);
+        assert_eq!(out.weights, vec![Outcome::Applied, Outcome::Rejected(Reject::WeightsEpoch)]);
+    }
+
+    /// 15.10.6 (2) before (5): the held votes are re-offered before this call's block round, so a block that arrives in the
+    /// same call serves the vote only at the next call; (3) before (5): a mark set by the window applies to the votes of
+    /// the same call.
+    #[test]
+    fn core_steps_held_votes_and_window_come_before_the_block_round() {
+        let mut core = core_at(20);
+        core.choice.step(Event::Weights(wm(0, &[(10, 5), (11, 5)])));
+        core.choice.step(Event::Block(Box::new(blk(2, 1, 3))));
+        let vote = |slot, head: u8| VoteIn { keys: vec![id(10)], vote: VoteMsg { slot, head: id(head), tgt_epoch: 2, tgt_root: id(head) }, from_block: false };
+        // call at slot 20: the gossip vote names block 9, unknown: parked
+        let out = core.steps(StepIn { now_ms: at(20), votes: vec![vote(19, 9)], ..Default::default() }, &build);
+        assert_eq!(out.votes, vec![Outcome::Wait]);
+        assert_eq!(core.choice.held().len(), 1);
+        // call at slot 21 brings block 9: the re-offer ran before the block round, so the vote is still held
+        let out = core.steps(StepIn { now_ms: at(21), blocks: vec![blk(9, 2, 4)], ..Default::default() }, &build);
+        assert!(out.reoffered.is_empty());
+        assert_eq!(core.choice.held().len(), 1);
+        // call at slot 22: now it is ready
+        let out = core.steps(StepIn { now_ms: at(22), ..Default::default() }, &build);
+        assert_eq!(out.reoffered.iter().map(|x| x.0).collect::<Vec<_>>(), vec![Outcome::Applied]);
+        assert!(core.choice.held().is_empty());
+        // window: key 11 is marked by this call's window item before the block round's vote of key 11 is offered
+        let carried = VoteIn { keys: vec![id(11)], vote: VoteMsg { slot: 22, head: id(9), tgt_epoch: 2, tgt_root: id(9) }, from_block: true };
+        let out = core.steps(StepIn { now_ms: at(23), window: vec![(vec![id(11)], 3)], votes: vec![carried], ..Default::default() }, &build);
+        assert_eq!(out.votes, vec![Outcome::Ignored]);
+        assert!(core.store().marks_of(&id(11)).is_some());
+    }
+
+    /// `Core::refuse`: a saturating counter and a ring of 16 records, the oldest dropped.
+    #[test]
+    fn core_records_refusals_in_a_ring_of_sixteen() {
+        let mut core = core_at(5);
+        let blocks: Vec<NewBlock> = (0..20u8).map(|i| blk(100 + i, 77, 3)).collect(); // unknown parent: code 1
+        let out = core.steps(StepIn { now_ms: at(5), blocks, ..Default::default() }, &build);
+        assert!(out.blocks.iter().all(|o| *o == Outcome::Rejected(Reject::Refused(Refusal::UnknownParent))));
+        assert_eq!(core.refused_total(), 20);
+        assert_eq!(core.refusals().len(), REFUSAL_RING);
+        assert_eq!(core.refusals().front().unwrap().root, id(104));
+        assert_eq!(core.refusals().back().unwrap().root, id(119));
+        // an accepted block records nothing
+        let out = core.steps(StepIn { now_ms: at(5), blocks: vec![blk(2, 1, 4)], ..Default::default() }, &build);
+        assert_eq!(out.blocks, vec![Outcome::Applied]);
+        assert_eq!(core.refused_total(), 20);
     }
 }
