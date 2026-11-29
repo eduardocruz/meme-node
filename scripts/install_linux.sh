@@ -9,6 +9,8 @@
 #   --user       (default when not root) binary ~/.local/bin, unit ~/.config/systemd/user, state ~/.local/state/meme-watcher
 #   --binary PATH  the meme-watcher binary to install (default: next to this script, or ../target/release/meme-watcher)
 #   --socks ADDR   Tor SOCKS5 address of the follower's own Tor (e.g. 127.0.0.1:9050), written to <state>/watcher.env (0600)
+#   --release-repo OWNER/NAME  where self-update looks for signed releases (written to <state>/watcher.env as MEME_WATCHER_RELEASE_REPO;
+#                  default: compiled into the binary). Releases must still verify against the embedded release keys.
 #   --peers FILE   dial list, copied to <state>/peers.txt (0600)
 #   --update     do not reinstall: run `meme-watcher update` (signed release, verified) as the service user, then restart
 #   --uninstall  stop and remove the unit and binary; the state directory and the user are kept (remove by hand to purge)
@@ -21,25 +23,27 @@
 # may write besides its state (see deploy/*.service).
 set -euo pipefail
 
-mode=""; bin=""; enable=1; dry=0; root=""; action=install; socks=""; peers=""
+mode=""; bin=""; enable=1; dry=0; root=""; action=install; socks=""; peers=""; relrepo=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) mode=user ;;
     --system) mode=system ;;
     --binary) bin="${2:?--binary needs a path}"; shift ;;
     --socks) socks="${2:?--socks needs host:port}"; shift ;;
+    --release-repo) relrepo="${2:?--release-repo needs owner/name}"; shift ;;
     --peers) peers="${2:?--peers needs a file}"; shift ;;
     --update) action=update ;;
     --uninstall) action=uninstall ;;
     --no-enable) enable=0 ;;
     --dry-run) dry=1 ;;
     --root) root="${2:?--root needs a directory}"; mode=system; enable=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 [ -n "$mode" ] || { if [ "$(id -u)" -eq 0 ]; then mode=system; else mode=user; fi; }
+[ -z "$relrepo" ] || [[ "$relrepo" =~ ^[0-9A-Za-z._-]+/[0-9A-Za-z._-]+$ ]] || { echo "--release-repo must look like owner/name" >&2; exit 2; }
 [ -z "$socks" ] || [[ "$socks" =~ ^[0-9A-Za-z._:-]+:[0-9]+$ ]] || { echo "--socks must look like 127.0.0.1:9050" >&2; exit 2; }
 
 # Run a command, or only print it with --dry-run.
@@ -66,9 +70,13 @@ target_bin="$bindir/meme-watcher"
 
 # The home the service uses is its state dir; the CLI must be pointed at the same one (the unit gets it from systemd).
 run_cli() { # args...
+  local renv=""
+  # The service reads watcher.env via systemd; a hand-run CLI does not, so pass the release repo on from it.
+  if [ -r "$state/watcher.env" ]; then renv="$(sed -n 's/^MEME_WATCHER_RELEASE_REPO=//p' "$state/watcher.env" | tail -1)"; fi
+  [ -z "${MEME_WATCHER_RELEASE_REPO:-}" ] && [ -n "$renv" ] && export MEME_WATCHER_RELEASE_REPO="$renv"
   if [ "$mode" = system ]; then
-    if command -v runuser >/dev/null; then x runuser -u meme-watcher -- env MEME_WATCHER_HOME=/var/lib/meme-watcher /var/lib/meme-watcher/bin/meme-watcher "$@"
-    else x sudo -u meme-watcher env MEME_WATCHER_HOME=/var/lib/meme-watcher /var/lib/meme-watcher/bin/meme-watcher "$@"; fi
+    if command -v runuser >/dev/null; then x runuser -u meme-watcher -- env ${MEME_WATCHER_RELEASE_REPO:+MEME_WATCHER_RELEASE_REPO="$MEME_WATCHER_RELEASE_REPO"} MEME_WATCHER_HOME=/var/lib/meme-watcher /var/lib/meme-watcher/bin/meme-watcher "$@"
+    else x sudo -u meme-watcher env ${MEME_WATCHER_RELEASE_REPO:+MEME_WATCHER_RELEASE_REPO="$MEME_WATCHER_RELEASE_REPO"} MEME_WATCHER_HOME=/var/lib/meme-watcher /var/lib/meme-watcher/bin/meme-watcher "$@"; fi
   else x env MEME_WATCHER_HOME="$state" "$target_bin" "$@"; fi
 }
 
@@ -120,9 +128,12 @@ chown_if_real meme-watcher:meme-watcher "$target_bin"
 put "$unit_src_dir/$unit_file" "$unitdir/$unit_name" 0644
 
 # Optional follower configuration, kept in the state dir (0600, readable only by the service user).
-if [ -n "$socks" ]; then
-  if [ "$dry" = 1 ]; then echo "DRY: write $state/watcher.env (MEME_WATCHER_SOCKS=$socks)"
-  else umask 077; printf 'MEME_WATCHER_SOCKS=%s\n' "$socks" > "$state/watcher.env"; chown_if_real meme-watcher:meme-watcher "$state/watcher.env"; echo "wrote $state/watcher.env"; fi
+if [ -n "$socks" ] || [ -n "$relrepo" ]; then
+  envtxt=""
+  [ -z "$socks" ] || envtxt+="MEME_WATCHER_SOCKS=$socks"$'\n'
+  [ -z "$relrepo" ] || envtxt+="MEME_WATCHER_RELEASE_REPO=$relrepo"$'\n'
+  if [ "$dry" = 1 ]; then echo "DRY: write $state/watcher.env (${envtxt//$'\n'/ })"
+  else umask 077; printf '%s' "$envtxt" > "$state/watcher.env"; chown_if_real meme-watcher:meme-watcher "$state/watcher.env"; echo "wrote $state/watcher.env"; fi
 fi
 if [ -n "$peers" ]; then
   [ -f "$peers" ] || { echo "peers file not found: $peers" >&2; exit 1; }
