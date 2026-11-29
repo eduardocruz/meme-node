@@ -31,6 +31,15 @@ Current result on the full archive (38 ids): every Rust check passes except T4 (
 
 New block-level code lives in `src/verify_all.rs`: B1 to B8 over the whole archive (headers, body roots, section 1, rule at slot and canonical parent links, section limits from the schedule file, results root with the per-tx RU search, tx rules, section 4 grant signatures, per-key PoP and rejoin BLS). The rest reuses the existing modules (`bls_sweep`, `consensus::rosterfit` for S4/C2/C5-C7, `consensus::report` for C8/C9, `votes_check`, `state`, `state_predict`, `settle`, `roster_derive`, `tdh::vectors`). State files not found under `--sf` fall back to `<data>/state-full`, then `testdata/state-full`.
 
+## Block executor (`meme-node execute`)
+
+```sh
+cargo run --release -- execute --data /path/to/spec/data --state-dir /tmp/exec-state --from 37414 --to 38240
+MEME_DATA=/path/to/spec/data cargo test --release --test execute
+```
+
+Loads the 37414 snapshot into the on-disk state and re-executes blocks 37415..=38240: each block's writes are derived (RANDAO, checkpoints, fee market, votes, FFG epoch step, TDH attests and daily apply, grants, roster fix and lapse, roster scan, settlement and registrations), applied to the store, and the incrementally computed `StateCommitment` is compared with the header's `state_root`. 826/826 roots match, the derived write sets equal the real commits op for op, peak RSS about 53 MB. Two inputs are still read from the real commit (the TDH account weight leaves and the identity-number address). See `docs/EXECUTOR.md`.
+
 ## Dashboard
 
 ```sh

@@ -404,7 +404,9 @@ struct Tdh {
 }
 impl Tdh {
     fn new(archive: &Path, sf: &Path) -> Result<Tdh> {
-        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(archive.join("tdh-account-weights-20764-20779.json"))?)?;
+        // the spec archive renamed this file when it grew from day 20779 to 20784: take whichever is there
+        let wfile = ["tdh-account-weights-20764-20784.json", "tdh-account-weights-20764-20779.json"].iter().map(|n| archive.join(n)).find(|p| p.exists()).ok_or_else(|| anyhow!("tdh-account-weights-20764-*.json not found in {}", archive.display()))?;
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(wfile)?)?;
         let mut compact = HashMap::new();
         for (d, m) in j.as_object().ok_or_else(|| anyhow!("compact weights not an object"))? {
             let mut mm = HashMap::new();
