@@ -12,7 +12,8 @@ use crate::hash::{be, unhex, unhex32, B32, NETWORK_ID};
 use crate::header::{block_root, parse_header, Header};
 use crate::predict_sys::{Ops, TdhTables};
 use crate::state::{commitment, listacc_root, parse_schedule, schedule_root, Words, GENESIS_MS, SLOT_MS};
-use crate::state_predict::{derive_roster_next, predict, Ctx, DayW, View};
+use crate::state_predict::{derive_roster_next, predict_tx, Ctx, DayW, View};
+use crate::tx_exec::{InvalidTx, TxReport, Unsupported};
 use crate::statestore::{Op, StateStore};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,9 @@ pub struct ExecReport {
     /// Blocks whose predicted write set equals the real commit op for op (a diagnostic; roots are the verdict).
     pub writes_equal: u64,
     pub ops_applied: u64,
+    /// Blocks with section-6 transactions that were executed, and the transactions in them (`tx_exec`).
+    pub tx_blocks: u64,
+    pub txs: u64,
     pub first_divergence: Option<Divergence>,
     /// Days that have a TDH weights table (spec/data `tdh-account-weights[-all]-<day>.json`).
     pub tdh_days: Vec<u32>,
@@ -148,6 +152,24 @@ pub fn missing_tdh_day(body: &Body, tables: &TdhTables) -> Option<u32> {
     daily_items(body).into_iter().map(|d| d.0).find(|d| !tables.has_day(*d))
 }
 
+/// The executed transactions against the header: resources used (bytes, RU) and the results root f10. A block without transactions must
+/// carry the empty results root and zero use; the check on those is the state root itself, so only blocks with transactions are compared.
+fn tx_header_check(h: u64, hdr: &Header, r: Option<&TxReport>) -> Option<Divergence> {
+    let r = r?;
+    let used = |id: u8| hdr.resources.iter().find(|x| x.0 == id).map(|x| x.1);
+    let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: "the header's resources/results root disagree with the executed transactions (tx_exec)".into() });
+    if used(1) != Some(r.used_bytes) {
+        return bad("bytes used", r.used_bytes.to_string(), format!("{:?}", used(1)));
+    }
+    if used(2) != Some(r.used_ru) {
+        return bad("RU used", r.used_ru.to_string(), format!("{:?}", used(2)));
+    }
+    if hdr.results_root != r.results_root {
+        return bad("results root", hex::encode(r.results_root), hex::encode(hdr.results_root));
+    }
+    None
+}
+
 pub const TRACE_HEADER: &str = "height\theader_state_root\tcomputed_state_root\tmatch\tops\tdeletes\tops_sha256\tfamilies";
 
 /// One trace row: the write set summed up as its size, the number of deletes, the SHA-256 of the ops in key order (`len(k) k len(v)|0xffffffff v`)
@@ -232,6 +254,7 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
     let dir = data.join("bodies-all");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
     files.sort_by_key(|p| chunk_start(p));
+    extend_canonical(&mut canon, &files, &text, to)?;
     let (mut th, mut td, mut b32) = (ListAcc::default(), ListAcc::default(), [0u8; 32]);
     let mut keep: BTreeMap<u64, Canon> = BTreeMap::new();
     for f in files {
@@ -266,6 +289,48 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
         bail!("canonical blocks 1..={snapshot} not all found in the body chunks: TxHistory holds {}", th.count);
     }
     Ok((th, td, b32, keep))
+}
+
+/// `canonical-chain.txt` ends at the archive's tip (39199). For the chunks past it (a fresh chain export, blocks with their fork siblings) the canonical
+/// chain is the parent walk from the highest block (at most `to`) down to the last listed root; it is used only if the walk reaches that root, so a
+/// chunk that does not continue the archive adds nothing (and the follower then reports `no data`).
+fn extend_canonical(canon: &mut HashMap<B32, u64>, files: &[PathBuf], text: &str, to: u64) -> Result<()> {
+    use std::io::Read;
+    let Some((last_h, last_root)) = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| {
+        let p: Vec<&str> = l.split_whitespace().collect();
+        Some((p.first()?.parse::<u64>().ok()?, unhex32(p.get(2)?).ok()?))
+    }).max_by_key(|x| x.0) else { return Ok(()) };
+    if to <= last_h {
+        return Ok(());
+    }
+    let mut blocks: HashMap<B32, (u64, B32)> = HashMap::new();
+    for f in files.iter().filter(|f| chunk_start(f) > last_h) {
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(f)?).read_to_string(&mut s).with_context(|| format!("reading {}", f.display()))?;
+        for l in s.lines().filter(|l| !l.trim().is_empty()) {
+            let d: Line = serde_json::from_str(l)?;
+            if d.height <= last_h || d.height > to || d.body.is_empty() {
+                continue;
+            }
+            if let Ok(hdr) = parse_header(&unhex(&d.header)?) {
+                blocks.insert(block_root(&hdr), (d.height, hdr.parent));
+            }
+        }
+    }
+    let mut tips: Vec<&B32> = blocks.iter().filter(|(_, v)| v.0 == blocks.values().map(|x| x.0).max().unwrap_or(0)).map(|(k, _)| k).collect();
+    tips.sort();
+    for tip in tips {
+        let (mut cur, mut walk) = (*tip, vec![]);
+        while let Some((h, parent)) = blocks.get(&cur) {
+            walk.push((cur, *h));
+            cur = *parent;
+        }
+        if cur == last_root && walk.last().map(|w| w.1) == Some(last_h + 1) {
+            canon.extend(walk);
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
@@ -407,11 +472,6 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         };
         let hdr: Header = parse_header(&c.header)?;
         let body = parse_body(&c.body)?;
-        if body.sections.iter().any(|s| s.0 == crate::body::SECTION_TXS && !s.1.is_empty()) {
-            // the 25 op handlers of src/exec need the envelope effects (fee debit, nonce, auth) and a map-backed store; no archived block in the range has a tx
-            rep.first_divergence = Some(Divergence { height: h, kind: "unsupported: block with transactions".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "section 6 is not executed by this follower yet".into() });
-            break;
-        }
         if let Some(day) = missing_tdh_day(&body, &tdh) {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: TDH weights of day {day}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h} applies the day-{day} TDH item and spec/data has no tdh-account-weights[-all]-{day}.json (tables loaded: {:?})", tdh.days()) });
             break;
@@ -421,11 +481,28 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 rep.derived_item_checks.push(DerivedItemCheck { height: h, day, equal: d.as_slice() == item });
             }
         }
-        let ops: Vec<Op> = {
+        let predicted = {
             let view = DiskView(&disk);
             let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h) };
-            predict(&c.body, &view, &cx).with_context(|| format!("block {h}"))?
+            predict_tx(&c.body, &view, &cx)
         };
+        let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
+            Ok(x) => x,
+            // a transaction the spec does not define (or one that makes the block invalid) stops the run with a named reason, not an error
+            Err(e) => match e.chain().find_map(|c| c.downcast_ref::<Unsupported>().map(|u| u.to_string()).or_else(|| c.downcast_ref::<InvalidTx>().map(|u| u.to_string()))) {
+                Some(kind) => {
+                    rep.first_divergence = Some(Divergence { height: h, kind, family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h}: section 6 (see docs/EXECUTOR.md, Transactions)") });
+                    break;
+                }
+                None => return Err(e.context(format!("block {h}"))),
+            },
+        };
+        if let Some(d) = tx_header_check(h, &hdr, txr.as_ref()) {
+            rep.first_divergence = Some(d);
+            break;
+        }
+        rep.tx_blocks += txr.is_some() as u64;
+        rep.txs += txr.as_ref().map_or(0, |r| r.results.len() as u64);
         let writes_equal = real.get(&h).map(|r| diff_writes(h, &ops, r).is_none()).unwrap_or(false);
         rep.writes_equal += writes_equal as u64;
         rep.ops_applied += ops.len() as u64;

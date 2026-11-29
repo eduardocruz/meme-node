@@ -22,7 +22,7 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
 
 | Measure | Value |
 |---|---|
-| Blocks executed (37415..=38240) | 826 (1785 with `--to 39199`, all roots equal) |
+| Blocks executed (37415..=38240) | 826 (1785 with `--to 39199`, all roots equal; 2182 with the 2026-11-29 export, to 39596) |
 | `state_root` equal to the header, block by block | **826/826** |
 | Derived write set equal to the real commit, op for op | 826/826 blocks, 94,997/94,997 ops |
 | Final tries | 4,606 app leaves, 4,475 registration leaves |
@@ -49,10 +49,47 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
 5. On a mismatch the first differing write against the real commit (key order) is reported with its family; if the writes equal the real
    commit, the divergence is reported as a non-trie word (Beside, roster root, schedule, rule).
 
-Transactions (body section 6) are not executed: a block with a transaction stops the run with `unsupported: block with transactions`. The 25
-op handlers of `src/exec` need the envelope effects (fee debit, nonce, `tx::prove` marker, signature work, auth; OPS-GAPS.md) and a map-backed
-store, and no block of the archive range holds a transaction (checked: 0 of 826 have section 6), so the state of every block is explained
-without them. This is the one part of "ops via src/exec" that is not wired.
+## Transactions (body section 6, `src/tx_exec.rs`)
+
+Blocks past the archive carry transactions (the first is 39596, spec PR #94, STATE-TRANSITION V17). `tx_exec::execute_txs` runs after the system
+steps, over the same overlay, and implements only what the spec defines end to end: **0x901 BALANCE_TRANSFER** from a bare secp256k1 wallet
+(principal 0, fee mode 3, no auth/eth ref/sponsor, one 65-byte signature) to an address word (recipient kind 2), native asset, success path.
+Per tx, in the order of V17.4: checks (signature recovers the key id, `notBefore <= slot start <= expiresAt`, nonce equals the stored `0202`
+next, maxFee covers the base fee, payer balance covers the fee; a violation is `invalid block: ..`), envelope (`0202` = nonce + 1, `0904`
+marker when the signer has none), handler (credit the recipient's `0901 02` first, number a new address with `0003/0004/0005` kind 3 at the
+block height, then debit the sender), RU = 90,000 + 55,300 + 50 x the bytes of new records, fee = bytes x p1 + RU x p2 from the pre-state `0a05`
+prices, fee debit from the sender, FEE_POOL (`0901 0b`) credit, `0a07.unassigned` += fee, result leaf `(txId, 0, 0, fee, RU)`. At block end
+the unassigned fees move into the block's own `0a06` share (`amount`, `unassigned` back to 0) and `0a05` is updated from the bytes and RU
+used (decrease branch with divisor 8, `T = min(max, target x elapsed)`; an increase is refused).
+
+The executor checks the tally against the header: resource 1 and 2 `used` and the results root (f10); a difference stops the run as
+`tx results: ..`. Everything else is a clean stop with a named reason, never a panic and never a guess: `unsupported: op 0x101
+IDENTITY_CREATE` (any other op), `unsupported: BALANCE_TRANSFER of a principal-bound tx`, other envelope/key/fee modes, a recipient of kind 1
+or one bound to a principal, and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
+
+| Block | Result |
+|---|---|
+| 39596 (one 342-byte transfer, nonce 2, new recipient) | RU 167,950, fee 3,234,400,000,000,000, results root = f10, **state root = f8** (vector `tx_live_39596.json`; the write families of the trace row are `0003:1 0004:1 0005:1 0202:1 0901:3` plus the block-level ones) |
+
+The credit side of V17.5 was decided by the state root of 39596: of the eight combinations of (FEE_POOL credit, `0a07.unassigned` += fee, fee
+added to the block's `0a06.amount`) only "FEE_POOL credit + `0a06.amount` += fee, `unassigned` left at 0" (candidate (b) of V17.5, equivalent to
+`pool_add` followed by the block-end assignment of `unassigned` to the block's share) reproduces f8. This is a root match without a commit:
+no state log exists for height 39596 (the 2026-11-29 export has `state-log-commits-41571-42366` and the 41570 snapshot of six families only), so the
+individual writes of 39596 (the numbering number, the exact balances) are checked through the root, not against real commit bytes.
+
+**First divergence after it: block 39597** (no transaction; `state_root` differs, no commit to diagnose with). The likely cause is the block-end payout
+of the 39596 share (`awards::block_end` / `fees::shares_at_block_end`: pro rata to the slot's committee, `paid`, a FEE_POOL debit and kind-4 key-bucket
+credits), which is not decoded. Twelve variants were tried against f8 of 39597 (older shares paid at block end, holder = key bucket or account word,
+per-seat or per-key floors, full or active weights, `paid` = sum or amount) and none matches, so it stays open. To decide it the next Mac export must
+include the state logs `state-*.log` commits for heights 39590..39610 (families `0901`, `0202`, `0003`-`0005`, `0a06`, `0a07`; ideally 0901 across
+the whole range 39596..~39620 and the 0912/0c12 families untouched), plus a snapshot at or before 39596.
+
+## Canonical chain past the archive
+
+`canonical-chain.txt` ends at 39199. For bodies chunks that start after its last height (the export's `bodies-39200-42391`, fork siblings
+included) `execute::extend_canonical` derives the canonical chain by the parent walk from the highest block (at most `--to`) and uses it only if the
+walk lands on the last listed root. The 2026-11-29 export branch's own `canonical-chain.txt` is stale (ends at 37826), so use main's file with the
+export's bodies; the walk over the 3,203 records gives 39200..42391 uniquely.
 
 ## Inputs derived in this change (formerly read from the real commit)
 
@@ -116,7 +153,7 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
   3. The vote and proposer rules are applied through `predict_sys::retired_keys` and the `listed` test in `state_predict::predict_inner`.
   The 38438 snapshot (six families) equals the derived state after block 38438 (all 634 records), and the 0c13/0c14/0c21/0c24 puts of both
   joins equal `spec/data/grant-38437-writeset.json` byte for byte.
-- Section 6 transactions (see above), `Rejoin` (section 4 kind 3, no commit in the window) and rule-6 behaviours are not exercised by this range.
+- Section 6: only the 0x901 success path (see Transactions); `Rejoin` (section 4 kind 3, no commit in the window) and rule-6 behaviours are not exercised by this range.
 - The retire/removal rule is inferred from three events (two accounts that left the candidate list, one state-2 key of an account that
   stayed); an account or key that leaves the index for another reason is not modelled.
 - The pre-state of a retire test is read at the start of the block, so a lapse sweep and a retire of the same account in one block would be

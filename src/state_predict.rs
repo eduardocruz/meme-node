@@ -124,11 +124,17 @@ pub struct Ctx<'a> {
 }
 
 pub fn predict(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+    Ok(predict_tx(body, prior, cx)?.0)
+}
+
+/// `predict` plus the tally of the block's section-6 transactions (`tx_exec`), when it has any: bytes and RU used and the results root, which
+/// the caller compares with the header (resources, f10). A tx outside what the spec defines is an `tx_exec::Unsupported` error.
+pub fn predict_tx(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<(Vec<(Vec<u8>, Option<Vec<u8>>)>, Option<crate::tx_exec::TxReport>)> {
     let rosters = cx.rosters;
     predict_inner(body, prior, rosters, cx)
 }
 
-fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>>, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>>, cx: &Ctx) -> Result<(Vec<(Vec<u8>, Option<Vec<u8>>)>, Option<crate::tx_exec::TxReport>)> {
     let b = parse_body(body)?;
     let ctx = &b.sections.iter().find(|s| s.0 == 1).ok_or_else(|| anyhow!("no section 1"))?.1[0];
     if ctx.len() != 128 {
@@ -162,7 +168,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     }
     // 0a05 fee market: tx-less blocks use nothing, so the price decays by floor(price/8) and is floored at the minimum
     // (bytes 1.6e12, RU 1.6e10; PROPOSER/STATE-TRANSITION section 3). Blocks with txs need the target and are not predicted.
-    if !b.sections.iter().any(|s| s.0 == 6) {
+    if !b.sections.iter().any(|s| s.0 == crate::body::SECTION_TXS && !s.1.is_empty()) {
         for (kind, min) in [(1u8, 1_600_000_000_000u128), (2u8, 16_000_000_000u128)] {
             let key = vec![0x0a, 0x05, kind];
             if let Some(p) = prior.get(&key) {
@@ -234,7 +240,8 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             let mut v7 = vec![0x0a, 0x07, 0, 1];
             v7.extend(head.to_be_bytes());
             v7.extend(slot.to_be_bytes());
-            v7.extend(0u128.to_be_bytes());
+            // unassigned fees (0a07 third word) are carried: only a transaction fee adds to it (tx_exec), none leaves it in the archive's blocks
+            v7.extend(prior.get(&[0x0a, 0x07]).filter(|p| p.len() == 36).map(|p| p[20..36].to_vec()).unwrap_or_else(|| vec![0u8; 16]));
             out.push((vec![0x0a, 0x07], Some(v7)));
         }
     }
@@ -259,17 +266,17 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             let v = crate::votes::parse_vote(it)?;
             let e = v.slot / 8;
             let day = crate::consensus::model::day_of_slot(v.slot);
-            let Some(ids) = rosters.get(&day) else { return Ok(out_without_participation(out)) };
+            let Some(ids) = rosters.get(&day) else { return Ok((out_without_participation(out), None)) };
             let mut sorted = ids.clone();
             sorted.sort();
             let mut mk = vec![0x0c, 0x11];
             mk.extend(e.saturating_sub(2).to_be_bytes());
-            let Some(mixrec) = prior.get(&mk).or_else(|| out_mix(&out, &mk).cloned()) else { return Ok(out_without_participation(out)) };
+            let Some(mixrec) = prior.get(&mk).or_else(|| out_mix(&out, &mk).cloned()) else { return Ok((out_without_participation(out), None)) };
             let mix: B32 = mixrec[4..36].try_into()?;
             let com = crate::consensus::committees::construct(&sorted, e, &mix, &crate::hash::NETWORK_ID);
-            let Some(seats) = com.get((v.slot % 8) as usize).and_then(|x| x.first()) else { return Ok(out_without_participation(out)) };
+            let Some(seats) = com.get((v.slot % 8) as usize).and_then(|x| x.first()) else { return Ok((out_without_participation(out), None)) };
             if seats.len() != v.seats.len() {
-                return Ok(out_without_participation(out));
+                return Ok((out_without_participation(out), None));
             }
             let nbytes = (sorted.len() + 7) / 8;
             let entry = bm.entry(e).or_insert_with(|| {
@@ -535,7 +542,14 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     }
     let mut ov = crate::predict_sys::Ov { prior, m };
     sys_items(&b, &mut ov, cx, slot, &tdh);
-    Ok(ov.m.into_iter().collect())
+    let txs = b.sections.iter().find(|s| s.0 == crate::body::SECTION_TXS).map(|s| s.1.as_slice()).unwrap_or(&[]);
+    let report = if txs.is_empty() {
+        None
+    } else {
+        let height = cx.seq.ok_or_else(|| anyhow!("transactions need the block height"))?;
+        Some(crate::tx_exec::execute_txs(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot)?)
+    };
+    Ok((ov.m.into_iter().collect(), report))
 }
 
 fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
@@ -814,6 +828,12 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
 
 /// Sum of the weights of the committee seated for `slot` (day roster, mix of epoch-2); None when roster, weights or mix are unknown.
 fn slot_amount(slot: u64, prior: &dyn View, out: &[(Vec<u8>, Option<Vec<u8>>)], cx: &Ctx) -> Option<u128> {
+    let (c, dwd) = slot_committee(slot, prior, out, cx)?;
+    Some(c.iter().map(|k| *dwd.w.get(k).unwrap_or(&0) as u128).sum())
+}
+
+/// The first committee seated for `slot` (key per seat) and the key weights of the slot's day.
+pub fn slot_committee<'a>(slot: u64, prior: &dyn View, out: &[(Vec<u8>, Option<Vec<u8>>)], cx: &'a Ctx) -> Option<(Vec<B32>, &'a DayW)> {
     let day = crate::consensus::model::day_of_slot(slot);
     let ids = cx.rosters.get(&day)?;
     let dwd = cx.dw.get(&day)?;
@@ -826,7 +846,7 @@ fn slot_amount(slot: u64, prior: &dyn View, out: &[(Vec<u8>, Option<Vec<u8>>)], 
     sorted.sort();
     let com = crate::consensus::committees::construct(&sorted, eb, &mix, &crate::hash::NETWORK_ID);
     let c = com.get((slot % 8) as usize).and_then(|x| x.first())?;
-    Some(c.iter().map(|k| *dwd.w.get(k).unwrap_or(&0) as u128).sum())
+    Some((c.clone(), dwd))
 }
 
 fn body_slot(body: &[u8]) -> Option<u64> {
