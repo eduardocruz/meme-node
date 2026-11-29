@@ -27,8 +27,8 @@ use std::path::Path;
 /// The step for `T = Y + 7` runs in the first block whose epoch is greater than T, before that block's votes count.
 pub struct FfgTracker {
     pub rec: ffg::Record,
-    tally: BTreeMap<u64, (BTreeSet<B32>, u64)>,
-    chain: Vec<(u64, B32)>,
+    pub tally: BTreeMap<u64, (BTreeSet<B32>, u64)>,
+    pub chain: Vec<(u64, B32)>,
     /// Record at the end of the block that ran each step (its votes included, as committed), by the new Y.
     pub after_step: BTreeMap<u64, ffg::Record>,
     /// Every record version in write order: pushed in each block where Y, A or B changed or a step ran.
@@ -93,6 +93,17 @@ impl FfgTracker {
         }
         if stepped || (self.rec.y, self.rec.a, self.rec.b) != before {
             self.versions.push(self.rec.clone());
+        }
+    }
+
+    /// Bound the checkpoint-root table (light mode): `cp_root(e)` is only asked for target epochs `e >= Y + 5 - 12 .. `
+    /// (votes older than `Y + 7 - 12` are skipped) and for `T - 1 ..= T + 1` at a step, so entries before the last block
+    /// at or below slot `(Y - 8) * 8` are never read again. Keeps that last block as the floor. Results are unchanged.
+    pub fn prune_chain(&mut self) {
+        let floor_slot = self.rec.y.saturating_sub(8) * 8;
+        let i = self.chain.partition_point(|(s, _)| *s <= floor_slot).saturating_sub(1);
+        if i > 0 {
+            self.chain.drain(..i);
         }
     }
 }

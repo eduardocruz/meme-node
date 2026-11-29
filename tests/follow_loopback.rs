@@ -106,6 +106,8 @@ struct MockCfg {
     /// Blocks revealed at the first status request, then +`step` per further request.
     first: usize,
     step: usize,
+    /// Status field E carries the head's slot (as on mainnet, where slots have gaps) instead of its height.
+    slots: bool,
     /// Serve this height with its last byte flipped.
     tamper: Option<u64>,
     publish_gossip: bool,
@@ -158,7 +160,7 @@ async fn start_mock(cfg: MockCfg, log: Arc<Mutex<MockLog>>) -> (SocketAddr, Peer
                         if status_calls > 1 { revealed = (revealed + cfg.step).min(cfg.chain.len()); }
                         log.lock().unwrap().requests.push("status".into());
                         let head = BlockMessage::parse(&cfg.chain[revealed - 1]).unwrap();
-                        let st = Status { a: 0, b: [7; 32], c: 0, d: head.root, e: head.header.height, f: 0 };
+                        let st = Status { a: 0, b: [7; 32], c: 0, d: head.root, e: if cfg.slots { head.header.slot } else { head.header.height }, f: 0 };
                         let _ = swarm.behaviour_mut().status.send_response(channel, status::encode_response(&st));
                     }
                     SwarmEvent::Behaviour(MockEvent::Blocks(request_response::Event::Message { message: Message::Request { request, channel, .. }, .. })) => {
@@ -236,7 +238,7 @@ fn assert_redacted(log: &str, onion_host: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn follows_a_growing_chain_end_to_end() {
     let chain = dump_blocks();
-    let mut r = rig("follow", MockCfg { chain, first: 11, step: 5, tamper: None, publish_gossip: false }, Stage::Follow).await;
+    let mut r = rig("follow", MockCfg { chain, first: 11, step: 5, tamper: None, publish_gossip: false, slots: false }, Stage::Follow).await;
     r.cfg.poll_secs = 1;
     r.cfg.max_polls = Some(3);
     let sum: Summary = tokio::time::timeout(Duration::from_secs(120), run(r.cfg.clone())).await.expect("follow run timed out").unwrap();
@@ -280,7 +282,7 @@ async fn follows_a_growing_chain_end_to_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn identify_and_status_stages_stop_early() {
     let chain = dump_blocks();
-    let mut r = rig("identify", MockCfg { chain: chain.clone(), first: 11, step: 5, tamper: None, publish_gossip: false }, Stage::Identify).await;
+    let mut r = rig("identify", MockCfg { chain: chain.clone(), first: 11, step: 5, tamper: None, publish_gossip: false, slots: false }, Stage::Identify).await;
     let s = tokio::time::timeout(Duration::from_secs(60), run(r.cfg.clone())).await.unwrap().unwrap();
     assert_eq!((s.head, s.verified), (None, 0));
     assert!(r.mock.lock().unwrap().requests.is_empty(), "identify stage sends no request");
@@ -295,7 +297,7 @@ async fn identify_and_status_stages_stop_early() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bad_block_is_rejected_and_not_stored() {
     let chain = dump_blocks();
-    let mut r = rig("tamper", MockCfg { chain, first: 21, step: 0, tamper: Some(35175), publish_gossip: false }, Stage::Blocks).await;
+    let mut r = rig("tamper", MockCfg { chain, first: 21, step: 0, tamper: Some(35175), publish_gossip: false, slots: false }, Stage::Blocks).await;
     r.cfg.start_height = Some(35170);
     let s = tokio::time::timeout(Duration::from_secs(60), run(r.cfg.clone())).await.unwrap().unwrap();
     // 35170..35174 verified; 35175 fails its body root; the blocks after it are dropped with it.
@@ -308,7 +310,7 @@ async fn bad_block_is_rejected_and_not_stored() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocks_without_keys_are_kept_apart_as_unsigned() {
     let chain = dump_blocks();
-    let mut r = rig("nokeys", MockCfg { chain, first: 21, step: 0, tamper: None, publish_gossip: false }, Stage::Blocks).await;
+    let mut r = rig("nokeys", MockCfg { chain, first: 21, step: 0, tamper: None, publish_gossip: false, slots: false }, Stage::Blocks).await;
     r.cfg.pubkeys = None;
     r.cfg.start_height = Some(35170);
     r.cfg.count = 4;
@@ -322,7 +324,7 @@ async fn blocks_without_keys_are_kept_apart_as_unsigned() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gossip_is_logged_and_ignored_and_never_published() {
     let chain = dump_blocks();
-    let mut r = rig("gossip", MockCfg { chain, first: 21, step: 0, tamper: None, publish_gossip: true }, Stage::Follow).await;
+    let mut r = rig("gossip", MockCfg { chain, first: 21, step: 0, tamper: None, publish_gossip: true, slots: false }, Stage::Follow).await;
     r.cfg.gossip = true;
     r.cfg.poll_secs = 8;
     r.cfg.max_polls = Some(1);
@@ -369,4 +371,40 @@ async fn refuses_unsafe_configuration_before_any_socket() {
     assert!(run(c).await.is_err());
     // Nothing was created for the refused data dirs.
     assert!(!Path::new("/x/keys").exists());
+}
+
+/// Meme Watcher (light mode) through the real client stack: the archive's first blocks from genesis are pulled, verified by
+/// the light verifier, a checkpoint is written, and a second run resumes from it without refetching. Needs MEME_DATA.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn light_mode_follows_verifies_and_resumes() {
+    let Some(d) = std::env::var("MEME_DATA").ok().map(PathBuf::from).filter(|p| p.join("canonical-chain.txt").exists()) else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let mut chain = Vec::new();
+    meme_node::light::archive::for_each_canonical_until(&d, 120, |_, raw| {
+        chain.push(raw);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(chain.len(), 120);
+    let mut r = rig("light", MockCfg { chain, first: 70, step: 50, tamper: None, publish_gossip: false, slots: true }, Stage::Follow).await;
+    r.cfg.light = Some(meme_node::light::NodeCfg { checkpoint_every: 16, ..Default::default() });
+    r.cfg.poll_secs = 1;
+    r.cfg.max_polls = Some(3);
+    r.cfg.catchup_pace = Duration::from_millis(50);
+    let sum = tokio::time::timeout(Duration::from_secs(180), run(r.cfg.clone())).await.expect("light run timed out").unwrap();
+    assert_eq!((sum.verified, sum.rejected, sum.top), (120, 0, Some(119)), "{sum:?}");
+    let light = std::fs::canonicalize(&r.data).unwrap().join("light");
+    let st: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(light.join("status.json")).unwrap()).unwrap();
+    assert_eq!(st["height"], 119);
+    assert_eq!(st["hard_refusals"], 0);
+    assert_eq!(st["verify_failures"], 0, "{st}");
+    assert!(light.join("checkpoint.json").exists() && light.join("headers.log").exists());
+    // second run: resumes at 119, nothing new from the mock beyond the head
+    let again = run(r.cfg.clone()).await.unwrap();
+    assert_eq!((again.verified, again.top), (0, Some(119)), "{again:?}");
+    let log = session_log(&r.data);
+    assert!(log.contains("resumed from checkpoint at height 119"), "{log}");
+    assert_redacted(&log, FAKE_ONION);
 }

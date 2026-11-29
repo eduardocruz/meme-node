@@ -57,3 +57,7 @@ path = "src/bin/meme-watcher.rs"
 name = "meme-watcher-tray"
 path = "src/bin/meme_watcher_tray.rs"
 required-features = ["tray"]
+
+[[example]]
+name = "loopback_archive_peer"
+required-features = ["live"]
