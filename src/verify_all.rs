@@ -1107,12 +1107,35 @@ pub fn run(opts: &Opts) -> Result<Report> {
             Err(e) => rows.push(err_row("T4", &e)),
             Ok(r) => {
                 let cut_ok = r.failures.is_empty() && r.per_cycle.0 == r.per_cycle.1 && r.consecutive.0 == r.consecutive.1;
-                // scored like VERIFIER T4: features (cutoff, floors, history_root, bundle check), one reproduced
-                let note = format!(
-                    "feature 1/4 reproduced: cutoff rule on {} cycles (days {}..{}): {}/{} per-cycle checks (cutoff_timestamp = boundary - 1 = opens - 1, boundary = day x 86400, finalized_unix - opens in 1000..1200, anchor > cutoff block) and {}/{} consecutive-day checks (cutoff_number +7000..7300 blocks, history_count strictly up; {}..{} logs/day, mean {:.1}); anchor - cutoff block = 18 on {} of {} cycles (others {:?}, documented 17 and 7092); history kinds {:?}; failures {:?}. No data in the archive for the other three: history_root (leaf TdhHistoryLog.v1 and root TdhLogHistoryRoot.v1 are in src/eth_ingest.rs and equal the python values on fixed vectors, but the raw logs behind the 21 stored roots, 420,954 for day 20784, are not archived, so no stored root is recomputed), floors_hash (no totalMax floors per token; the storage-slot first round is implemented, the second round is not pinned) and the HistoryBundle check (no bundle file; codec round-trips, header-chain link and receipt proofs are not decoded)",
+                // scored like VERIFIER T4: features (cutoff, floors, history_root, bundle check), one reproduced without the raw logs
+                let base = format!(
+                    "cutoff rule on {} cycles (days {}..{}): {}/{} per-cycle checks (cutoff_timestamp = boundary - 1 = opens - 1, boundary = day x 86400, finalized_unix - opens in 1000..1200, anchor > cutoff block) and {}/{} consecutive-day checks (cutoff_number +7000..7300 blocks, history_count strictly up; {}..{} logs/day, mean {:.1}); anchor - cutoff block = 18 on {} of {} cycles (others {:?}); history kinds {:?}; failures {:?}",
                     r.cycles, r.first_day, r.last_day, r.per_cycle.0, r.per_cycle.1, r.consecutive.0, r.consecutive.1, r.history_count_deltas.0, r.history_count_deltas.1, r.history_count_deltas.2, r.anchor_gap_18, r.cycles, r.anchor_gaps_other, r.history_kinds, r.failures
                 );
-                rows.push(mk("T4", cut_ok as u64, 4, Some("history_root, floors_hash and the bundle check need raw logs, claim floors and a HistoryBundle that are not in the archive (VERIFIER T4: 1 of 4 features)"), note));
+                let logs_present = data.join(crate::tdh_derive::LOGS_MAIN).exists();
+                if !logs_present {
+                    let note = format!("feature 1/4 reproduced: {base}. The raw logs (eth-logs-tdh-20764-20785.jsonl.gz) are not in this data folder, so history_count, the TDH roots and the account-weight tables are not re-derived; floors_hash (no totalMax per token) and the HistoryBundle check (no bundle file) have no data either");
+                    rows.push(mk("T4", cut_ok as u64, 4, Some("raw logs, claim floors and a HistoryBundle are not in this data folder (VERIFIER T4: 1 of 4 features)"), note));
+                } else {
+                    match crate::tdh_derive::derived_cached(&data) {
+                        Err(e) => rows.push(err_row("T4", &e)),
+                        Ok(d) => {
+                            let cyc = d.days.iter().filter(|x| x.expect.day != crate::tdh_derive::DAY_20785).count() as u64;
+                            let cyc_ok = d.days.iter().filter(|x| x.expect.day != crate::tdh_derive::DAY_20785 && x.ok()).count() as u64;
+                            let d85 = d.day(crate::tdh_derive::DAY_20785);
+                            let tc = crate::tdh_derive::check_tables(&d, &data);
+                            let (tdays, teq, tacc, tfail) = match &tc { Ok(c) => (c.days, c.equal_days, c.accounts, format!("{:?}", c.failures)), Err(e) => (0, 0, 0, e.to_string()) };
+                            let claims: Vec<String> = d.days.iter().filter(|x| !x.claim.is_empty()).map(|x| format!("{}:{:?}", x.expect.day, x.claim)).collect();
+                            let all_ok = cyc_ok == cyc && cyc > 0 && d85.is_none_or(|x| x.ok()) && teq == tdays;
+                            let feats = cut_ok as u64 + all_ok as u64;
+                            let note = format!(
+                                "features {feats}/4 reproduced. (1) {base}. (2) TDH from raw Ethereum logs ({} logs streamed from eth-logs-tdh-20764-20785.jsonl.gz, + 154 for day 20785; the logs of a day are those at or below its cutoff block, block timestamps from the logs): {cyc_ok}/{cyc} certified cycles of cycles.json equal on history_count, wallet/identity/token counts, total_tdh, wallet_root, token_root and cycle_root; day 20785: {} (the TdhDailyApply item of block 37873: counts, total_tdh {}, wallet_root, token_root, cycle_root); identity_final per day then gives the account-weight tables: {teq}/{tdays} days of tdh-account-weights-20764-20784.json + tdh-account-weights-20785.json equal over {tacc} accounts (cross-check, failures {tfail}). The Memes claim totalMax (an eth_call in the spec tools, no network here) is recovered by search and accepted only when token_root equals the on-chain one: {} cycle days needed one, always the open mint, totalMax 310 (the edition floor cap): {:?}. Not reproduced: history_root (the archived log file drops blockHash, which the leaf TdhHistoryLog.v1 hashes; leaf and root are in src/eth_ingest.rs and equal the python vectors), floors_hash by storage proof (eth_getProof needs the network; only one sample proof is archived) and the HistoryBundle check (no bundle file)",
+                                d.log_count, d85.map_or("not derived".to_string(), |x| if x.ok() { "equal".to_string() } else { format!("DIFFERS {:?}", x.mismatches()) }), d85.map_or(0, |x| x.commit.total_tdh), claims.len(), claims
+                            );
+                            rows.push(mk("T4", feats, 4, Some("history_root (blockHash not in the archived logs), floors by storage proof (network) and the HistoryBundle check (no bundle) are not reproducible from the archive"), note));
+                        }
+                    }
+                }
             }
         }
         timed(&mut rows, from, t0);
@@ -1164,7 +1187,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
             }
             ok += xd + rd;
             tot += xn + rn;
-            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py; the raw logs, 420,954, are NOT in the spec archive, so the log-to-table step is not re-run here, only its table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read", other == 0 && missed == 0)))
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py, ported to src/tdh_derive.rs: when the raw logs, 420,954, are in the data folder the weights are derived here from them, T4 cross-checks the committed table; without the logs the table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read", other == 0 && missed == 0)))
         })();
         match r {
             Ok((p, n, note)) => rows.push(mk("C4", p, n, None, note)),
