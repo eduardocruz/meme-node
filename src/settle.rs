@@ -153,7 +153,7 @@ pub const P_PAY: u32 = 3_700 + 11_100; // +0x148 + +0x168 pay_out, when release 
 pub const P_FOLD: u32 = 2 * 5_700; // fold_bucket path of a no-unit key, vest flag set
 
 /// L for a block whose pre-state is `rec`: system budget minus the work the sweep spent before the settlement (0 without the `0c22` marker).
-pub fn walk_limit(rec: &BTreeMap<Vec<u8>, Vec<u8>>) -> u32 {
+pub fn walk_limit(_rec: &dyn crate::state_predict::View) -> u32 {
     let total = (SYSTEM_WORK_BPS * RU_MAX_PER_BLOCK / 10_000) as u32;
     // lapse::sweep returns before charging while the 0c22 marker is absent (true for every block of the data); sweep work with a marker is not modelled
     total
@@ -170,19 +170,19 @@ fn key_unit(hdr: Option<(u32, u32)>, day: u32) -> (u8, bool) {
 
 /// Work of one step (without the per-account `P_ACCT`) of account `a`, bucket `kid` (zero = key 0) on `day`, from the pre-state `rec`.
 /// `nstate` = 0914 key count (1 = no key buckets).
-pub fn step_cost(rec: &BTreeMap<Vec<u8>, Vec<u8>>, a: &[u8], kid: &[u8], day: u32, nstate: u32) -> u32 {
+pub fn step_cost(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day: u32, nstate: u32) -> u32 {
     let be32 = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
     let mut k16 = vec![0x09, 0x16];
     k16.extend(a);
     k16.extend(kid);
-    let hdr = rec.get(&k16).map(|r| (be32(r, 8), be32(r, 12)));
+    let hdr = rec.get(&k16).map(|r| (be32(&r, 8), be32(&r, 12)));
     // settle_bucket pays the release (vest_range of the pre-state 0920 up to the day) + the kind-4 balance of the bucket owner; pay_out is charged only when non-zero
     let pay = || -> bool {
-        let frm = rec.get(&k16).map(|r| be32(r, 12) as u64 + 1).unwrap_or(day as u64);
+        let frm = rec.get(&k16).map(|r| be32(&r, 12) as u64 + 1).unwrap_or(day as u64);
         let mut k20 = vec![0x09, 0x20];
         k20.extend(a);
         k20.extend(kid);
-        let rel = rec.get(&k20).and_then(|v| parse_entries(v)).map(|e| vest_range(&e, frm, day as u64).0).unwrap_or(0);
+        let rel = rec.get(&k20).and_then(|v| parse_entries(&v)).map(|e| vest_range(&e, frm, day as u64).0).unwrap_or(0);
         let owner: Vec<u8> = if kid == [0u8; 32] { a.to_vec() } else { crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), a, kid]).to_vec() };
         let mut k4 = vec![0x09, 0x01, 4];
         k4.extend(owner);
