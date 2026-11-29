@@ -141,7 +141,7 @@ pub fn remove(ex: &mut Exec, b: &Body) -> R {
     let p = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
     if p.wallets < 2 { return fail(0x2110, 0); }
     unlist(ex, &pid, &w)?;
-    log_append(ex, 2);
+    log_append(ex, 2, &pid, &w)?;
     ex.put(key(0x0114, &[&w]), LeftAt { left_ms: now, from: pid }.enc());
     if w == p.anchor {
         let (new, n) = lowest_bound(ex, &pid).ok_or(Res::State("lowest_bound of an empty identity"))?;

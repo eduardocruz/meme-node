@@ -56,13 +56,41 @@ pub struct Rules {
     pub op_flags: Vec<(u16, u8)>,
 }
 
+/// The Rules lists consumed by op 0x301 (OPS-HANDLERS-DERIVED 5, `tools/rules_lists.py`, evidence golden): identical at rules 1-7
+/// except the registry (`acceptOps`, Rules+0x230).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrantLists {
+    /// +0x2a8 (u8)
+    pub grant_kinds: Vec<u8>,
+    /// +0x2c0 (u8)
+    pub grant_key_types: Vec<u8>,
+    /// +0x2d8 (u8)
+    pub accept_modes: Vec<u8>,
+    /// +0x2f0 (u16)
+    pub grant_ops: Vec<u16>,
+    /// +0x308 (u8)
+    pub budget_kinds: Vec<u8>,
+    /// +0x230 (u16 op, u16 version)
+    pub accept_ops: Vec<(u16, u16)>,
+}
+
+/// `Rules::with_later_ops` 0x1033118c0 + `rule_version_1` / `rule_version_6` for rule version `v` (1..=7; anything else is treated as 7).
+pub fn grant_lists(v: u32) -> GrantLists {
+    let accept_ops: Vec<(u16, u16)> = if v <= 5 {
+        vec![(0x901, 1)]
+    } else {
+        [0x901u16, 0x101, 0x102, 0x103, 0x201, 0x301, 0x303, 0x701, 0x10f, 0x110, 0x120, 0x121, 0x904, 0x905].iter().map(|o| (*o, 1)).collect()
+    };
+    GrantLists { grant_kinds: vec![1], grant_key_types: vec![1, 2], accept_modes: vec![1], grant_ops: vec![0x102, 0x701], budget_kinds: vec![1, 2, 4], accept_ops }
+}
+
 pub const NATIVE_ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
 impl Rules {
-    /// Chain values for rule version `v` where the binary fixes them; the 0x301 lists the spec leaves open use the permissive
-    /// vector-model values (OPS-GAPS.md: the contents of Rules+0x2a8/0x2c0/0x2f0/0x308/0x2d8/0x230 are not extracted).
+    /// Chain values for rule version `v`, including the 0x301 grant lists of OPS-HANDLERS-DERIVED 5.
     pub fn chain(v: u32) -> Rules {
         let r6 = v >= 6;
+        let gl = grant_lists(v);
         Rules {
             version: v,
             asset: unhex32(NATIVE_ASSET).unwrap(),
@@ -92,17 +120,17 @@ impl Rules {
             work_selector: if r6 { 2 } else { 0 },
             max_cosigners: if r6 { 0 } else { 15 },
             max_validity_ms: 86_400_000,
-            grant_kinds: vec![1, 2],
-            grant_key_types: vec![1, 2],
-            grant_ops: vec![0x102, 0x103, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905],
+            grant_kinds: gl.grant_kinds,
+            grant_key_types: gl.grant_key_types,
+            grant_ops: gl.grant_ops,
             grant_flags_mask: 0,
             scopes_allowed: false,
-            budget_kinds: vec![1, 2, 3, 4],
+            budget_kinds: gl.budget_kinds,
             zero_asset_ok: false,
             key_single_budget: true,
             key_rating_budget: true,
-            accept_modes: vec![1, 2],
-            accept_ops: vec![(0x302, 1)],
+            accept_modes: gl.accept_modes,
+            accept_ops: gl.accept_ops,
             cutoff_ops: vec![],
             op_flags: vec![],
         }
@@ -111,6 +139,12 @@ impl Rules {
     /// Op::check model leaves `+0x430/+0x431` off and allows scopes and every flag).
     pub fn op_vector_model() -> Rules {
         let mut r = Rules::chain(5);
+        // the python Op::check model's permissive 0x301 lists (the 48 `model` vectors were written against them)
+        r.grant_kinds = vec![1, 2];
+        r.grant_ops = vec![0x102, 0x103, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905];
+        r.budget_kinds = vec![1, 2, 3, 4];
+        r.accept_modes = vec![1, 2];
+        r.accept_ops = vec![(0x302, 1)];
         r.max_rating = 100;
         r.max_transfer = 10u128.pow(30);
         r.recipient_kinds = vec![1, 2];

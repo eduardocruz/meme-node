@@ -2,12 +2,9 @@
 //! membership log. OPS-HANDLERS-1xx sections 4, 9d, 9f, 9g; 4xx-9xx 9.4. [BIN] unless tagged.
 use super::rec::*;
 use super::{Exec, Res, R};
-use crate::hash::{k, B32};
+use crate::hash::B32;
 
-/// `ids::object_id(txId, index, opType)` (DerivedId.v1). MODEL: the preimage is not defined in the spec (AUDIT.md lists it as missing).
-pub fn object_id(tx_id: &B32, index: u32, op: u16) -> B32 {
-    k(&[&k(&[b"6529.DerivedId.v1"]), tx_id, &index.to_be_bytes(), &op.to_be_bytes()])
-}
+pub use super::ids::object_id;
 
 /// `numbers::assign(kind, scope, id)`: writes 0004 NumberToId, 0005 IdToNumber and the 0003 counter (`next`, first number 1) [BIN;
 /// first number 1 and counter = last + 1 verified on the exported kind 2 and 3 records].
@@ -50,13 +47,15 @@ pub fn rejoin_waits(ex: &Exec, a: &Addr, principal: &B32, now: u64, wait: u64) -
     }
 }
 
-/// `MembershipLog::append`: head hash chain (formula not decoded: the head is kept), changes + 1, wallets +-1 [INF].
-pub fn log_append(ex: &mut Exec, kind: u8) {
-    let mut l = ex.get(&key(0x0117, &[])).and_then(|v| Log::dec(v)).unwrap_or_default();
-    l.changes += 1;
-    if kind == 1 { l.wallets += 1 } else { l.wallets = l.wallets.saturating_sub(1) }
-    ex.note("MembershipLog head hash formula not decoded (head kept)");
-    ex.put(key(0x0117, &[]), l.enc());
+/// `MembershipLog::append` 0x103287b30 (OPS-HANDLERS-DERIVED 3): head' = K(T(MembershipChange.v1) || head || U(kind) || principalId ||
+/// word(address)), changes + 1, wallets +-1; an overflow or an unknown kind is `None` (no write) and the caller errors. The genesis
+/// record (all-zero head, 0 changes, 0 wallets, used when 0117 is absent) is [INF].
+pub fn log_append(ex: &mut Exec, kind: u8, principal: &B32, a: &Addr) -> R {
+    let l = ex.get(&key(0x0117, &[])).and_then(|v| Log::dec(v)).unwrap_or_default();
+    let n = super::ids::membership_append(&l, kind, principal, a).ok_or(Res::Internal("MembershipLog::append overflow or unknown kind"))?;
+    ex.note("MembershipLog genesis record (all-zero head) is [INF]");
+    ex.put(key(0x0117, &[]), n.enc());
+    Ok(())
 }
 
 /// `membership::bind` 0x103214d20 = `bindings::list` + clear LeftAt + `log_append(1)`.
@@ -71,8 +70,7 @@ pub fn bind(ex: &mut Exec, a: &Addr, principal: &B32, via: u8, cid: B32, bound_c
     p.wallets += 1;
     ex.put_principal(principal, &p);
     ex.del(&key(0x0114, &[a]));
-    log_append(ex, 1);
-    Ok(())
+    log_append(ex, 1, principal, a)
 }
 
 /// `bindings::unlist`: remove 0102, 0103, 010a (re-indexing the BoundAt slots), wallets - 1.
