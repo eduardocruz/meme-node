@@ -408,6 +408,215 @@ fn k_dayroll_called(i: &Value) -> Result<Value> {
 fn k_dayroll_eligible(i: &Value) -> Result<Value> {
     Ok(obj(vec![("eligible", json!(u64f(i, "b")? < u64f(i, "day")? || u64f(i, "a")? < u64f(i, "applied")?))]))
 }
+
+// ------------------------------------------------------------------ round finish and off-roster registration (STATE-TRANSITION V21, `round_finish.json`)
+/// A map-backed pre-state for the `rf.*` kinds.
+struct MapView(BTreeMap<Vec<u8>, Vec<u8>>);
+impl crate::state_predict::View for MapView {
+    fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+        self.0.get(k).cloned()
+    }
+    fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.0.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+/// The vectors name accounts "a0", "A6": a 32-byte word is the name right-padded with zeros.
+fn rf_word(n: &str) -> Vec<u8> {
+    let mut w = n.as_bytes().to_vec();
+    w.resize(32, 0);
+    w
+}
+fn rf_name(w: &[u8]) -> String {
+    String::from_utf8_lossy(&w[..w.iter().rposition(|b| *b != 0).map_or(0, |p| p + 1)]).to_string()
+}
+fn rf_walk(i: &Value) -> Result<[u32; 3]> {
+    let a = field(i, "walk")?.as_array().ok_or_else(|| anyhow!("walk"))?;
+    Ok([num_of(&a[0])? as u32, num_of(&a[1])? as u32, num_of(&a[2])? as u32])
+}
+/// The off-roster list, its place records and the walk triple as a pre-state.
+fn rf_offroster_state(i: &Value) -> Result<MapView> {
+    use crate::predict_sys::{key, val};
+    let mut m = BTreeMap::new();
+    if let Some(l) = i.get("list").and_then(|l| l.as_array()) {
+        for (j, a) in l.iter().enumerate() {
+            let w = rf_word(a.as_str().unwrap_or(""));
+            m.insert(key(0x091d, &[&(j as u32).to_be_bytes()]), val(0x091d, &[&w]));
+            m.insert(key(0x091e, &[&w]), val(0x091e, &[&(j as u32 + 1).to_be_bytes()]));
+        }
+    }
+    if i.get("walk").is_some() {
+        let w = rf_walk(i)?;
+        m.insert(key(0x091f, &[]), val(0x091f, &[&w[0].to_be_bytes(), &w[1].to_be_bytes(), &w[2].to_be_bytes()]));
+    }
+    Ok(MapView(m))
+}
+/// One write in the vectors' notation: `put 091d[4] = a4`, `put 091e[a4] = 5`, `put 091f = (5, 4, 0)`, `del 091d[6]`.
+fn rf_fmt(k: &[u8], v: &Option<Vec<u8>>) -> String {
+    let fam = hex::encode(&k[..2]);
+    let u = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+    let kd = match fam.as_str() {
+        "091d" | "0915" => format!("[{}]", u(&k[2..])),
+        "091e" | "0914" => format!("[{}]", rf_name(&k[2..34])),
+        "0917" => format!("[{}|{}]", rf_name(&k[2..34]), u(&k[34..])),
+        "0916" => format!("[{}|{}]", rf_name(&k[2..34]), rf_name(&k[34..66])),
+        _ => String::new(),
+    };
+    let Some(v) = v else { return format!("del {fam}{kd}") };
+    let vd = match fam.as_str() {
+        "091d" | "0915" | "0917" => rf_name(&v[4..36]),
+        "091e" => u(&v[4..]).to_string(),
+        "091f" => format!("({}, {}, {})", u(&v[4..]), u(&v[8..]), u(&v[12..])),
+        "0914" => format!("({}, {})", u(&v[4..]), u(&v[8..])),
+        "0916" => format!("({}, {}, {})", u(&v[4..]), u(&v[8..]), u(&v[12..])),
+        _ => String::new(),
+    };
+    format!("put {fam}{kd} = {vd}")
+}
+/// The list and the walk of an overlay after a step.
+fn rf_after(ov: &crate::predict_sys::Ov) -> (Vec<Value>, [u32; 3]) {
+    use crate::predict_sys::{key, u32at};
+    let w = ov.get(&key(0x091f, &[])).map_or([0, 0, 0], |f| [u32at(&f, 4), u32at(&f, 8), u32at(&f, 12)]);
+    let l = (0..w[0]).map(|j| json!(ov.get(&key(0x091d, &[&j.to_be_bytes()])).map(|v| rf_name(&v[4..36])).unwrap_or_default())).collect();
+    (l, w)
+}
+fn k_rf_walk_remove(i: &Value) -> Result<Value> {
+    Ok(match crate::predict_sys::walk_remove(u64f(i, "count")? as u32, u64f(i, "next")? as u32, u64f(i, "left")? as u32, u64f(i, "slot")? as u32) {
+        None => obj(vec![("error", json!(true))]),
+        Some((w, m1, m2)) => obj(vec![("error", json!(false)), ("walk", json!([w.0, w.1, w.2])), ("move1", json!(m1.map(|m| [m.0, m.1]))), ("move2", json!(m2.map(|m| [m.0, m.1])))]),
+    })
+}
+fn k_rf_offroster(i: &Value) -> Result<Value> {
+    use crate::predict_sys::{key, off_roster_remove, val, Ov};
+    let pre = rf_offroster_state(i)?;
+    let mut ov = Ov { prior: &pre, m: BTreeMap::new() };
+    let acct = rf_word(st(i, "acct")?);
+    let ops: Vec<String> = if st(i, "op")? == "remove" {
+        match off_roster_remove(&mut ov, &acct) {
+            None => return Ok(obj(vec![("error", json!(true))])),
+            Some(log) => log.iter().map(|(k, v)| rf_fmt(k, v)).collect(),
+        }
+    } else if ov.get(&key(0x091e, &[&acct])).is_some() {
+        vec![]
+    } else {
+        // off_roster::push 0x103168310: put_place(count, acct), 091f = (count + 1, next, left)
+        let w = rf_walk(i)?;
+        let log = vec![
+            (key(0x091d, &[&w[0].to_be_bytes()]), Some(val(0x091d, &[&acct]))),
+            (key(0x091e, &[&acct]), Some(val(0x091e, &[&(w[0] + 1).to_be_bytes()]))),
+            (key(0x091f, &[]), Some(val(0x091f, &[&(w[0] + 1).to_be_bytes(), &w[1].to_be_bytes(), &w[2].to_be_bytes()]))),
+        ];
+        for (k, v) in &log {
+            ov.put(k.clone(), v.clone().unwrap());
+        }
+        log.iter().map(|(k, v)| rf_fmt(k, v)).collect()
+    };
+    let (l, w) = rf_after(&ov);
+    Ok(obj(vec![("error", json!(false)), ("ops", json!(ops)), ("list", Value::Array(l)), ("walk", json!(w))]))
+}
+fn k_rf_register(i: &Value) -> Result<Value> {
+    use crate::predict_sys::{key, off_roster_remove, registry, u32at, val, Ov};
+    let mut pre = rf_offroster_state(i)?;
+    let (acct, kid, day) = (rf_word(st(i, "acct")?), rf_word(st(i, "key")?), u64f(i, "day")? as u32);
+    let total = u64f(i, "total")? as u32;
+    let mut r10 = val(0x0910, &[&[0u8; 8]]);
+    r10.extend(total.to_be_bytes());
+    r10.extend([0u8; 16]);
+    pre.0.insert(key(0x0910, &[]), r10);
+    if field(i, "has_0914")?.as_bool().unwrap_or(false) {
+        pre.0.insert(key(0x0914, &[&acct]), val(0x0914, &[&(u64f(i, "idx")? as u32).to_be_bytes(), &(u64f(i, "buckets")? as u32).to_be_bytes()]));
+    }
+    if i.get("under_way").and_then(|b| b.as_bool()).unwrap_or(false) {
+        pre.0.insert(key(0x091a, &[]), val(0x091a, &[&[0u8; 8]]));
+    }
+    let mut ov = Ov { prior: &pre, m: BTreeMap::new() };
+    // the first unit of the key: a 0912 record of the account (unit index 0 at +56)
+    let mut u = val(0x0912, &[&acct]);
+    u.resize(60, 0);
+    ov.put(key(0x0912, &[&[0u8; 4], &kid]), u);
+    registry(&mut ov, day);
+    let off_touched = ov.m.keys().any(|k| k[0] == 0x09 && (0x1d..=0x1f).contains(&k[1]));
+    // spec order: the off-roster step (move order of `off_roster::remove`, not key order), then 0915, 0917, 0914, 0916, 0910
+    let mut ops: Vec<String> = vec![];
+    if off_touched {
+        let mut o2 = Ov { prior: &pre, m: BTreeMap::new() };
+        for (k, v) in off_roster_remove(&mut o2, &acct).unwrap_or_default() {
+            ops.push(rf_fmt(&k, &v));
+        }
+    }
+    for f in [0x0915u16, 0x0917, 0x0914, 0x0916, 0x0910] {
+        for (k, v) in ov.m.iter().filter(|(k, _)| k[..2] == f.to_be_bytes()) {
+            ops.push(if f == 0x0910 { format!("put 0910[total] = {}", u32at(v.as_ref().unwrap(), 12)) } else { rf_fmt(k, v) });
+        }
+    }
+    let idx = ov.get(&key(0x0914, &[&acct])).map(|v| u32at(&v, 4)).unwrap_or(0);
+    let (l, w) = rf_after(&ov);
+    Ok(obj(vec![
+        ("ops", json!(ops)),
+        ("total", json!(u32at(ov.get(&key(0x0910, &[])).unwrap(), 12))),
+        ("idx", json!(idx)),
+        ("list", Value::Array(l)),
+        ("walk", json!(w)),
+    ]))
+}
+/// `rf.clean`: one call of `attest::clean` (`predict_sys::tdh_clean`) over the rounds of the vector.
+fn k_rf_clean(i: &Value) -> Result<Value> {
+    use crate::predict_sys::{key, tdh_clean, u32at, val, Ov, SYSTEM_BUDGET};
+    let (applied, day) = (u64f(i, "applied")? as u32, u64f(i, "day")? as u32);
+    let budget = match i.get("budget") {
+        Some(b) => num_of(b)?.min(u32::MAX as u128) as u32,
+        None => SYSTEM_BUDGET,
+    };
+    let rounds = field(i, "rounds")?.as_array().ok_or_else(|| anyhow!("rounds"))?;
+    let mut m = BTreeMap::new();
+    let mut lst = val(0x0d0c, &[&(rounds.len() as u32).to_be_bytes()]);
+    for r in rounds {
+        let (a, b) = ((u64f(r, "a")? as u32).to_be_bytes(), (u64f(r, "b")? as u32).to_be_bytes());
+        lst.extend(a);
+        lst.extend(b);
+        let es = field(r, "entries")?.as_array().ok_or_else(|| anyhow!("entries"))?;
+        m.insert(key(0x0d0a, &[&a, &b]), val(0x0d0a, &[&(es.len() as u32).to_be_bytes()]));
+        for (q, e) in es.iter().enumerate() {
+            let h = |j: usize| -> Result<Vec<u8>> { Ok(hex::decode(e[j].as_str().ok_or_else(|| anyhow!("entry"))?)?) };
+            m.insert(key(0x0d0b, &[&a, &b, &(q as u32).to_be_bytes()]), val(0x0d0b, &[&h(0)?]));
+            m.insert(key(0x0d07, &[&a, &b, &h(0)?]), val(0x0d07, &[&h(1)?, &h(2)?]));
+        }
+    }
+    m.insert(key(0x0d0c, &[]), lst);
+    let pre = MapView(m);
+    let mut ov = Ov { prior: &pre, m: BTreeMap::new() };
+    let (spent, done) = tdh_clean(&mut ov, day, applied, SYSTEM_BUDGET - budget.min(SYSTEM_BUDGET));
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for (k, v) in &ov.m {
+        *counts.entry(format!("{} {}", if v.is_some() { "put" } else { "del" }, hex::encode(&k[..2]))).or_default() += 1;
+    }
+    let list_after: Vec<Value> = match ov.get(&key(0x0d0c, &[])) {
+        Some(l) => (0..u32at(&l, 4) as usize).map(|j| json!([u32at(&l, 8 + 8 * j), u32at(&l, 12 + 8 * j)])).collect(),
+        None => vec![],
+    };
+    // the round-level writes in emission order: per round entered 0d0a (put idx / del) and 0d08 (del, finished rounds), then 0d0c once
+    let mut head = vec![];
+    for (a, b, _, fin) in &done {
+        let (ab, bb) = (a.to_be_bytes(), b.to_be_bytes());
+        match ov.m.get(&key(0x0d0a, &[&ab, &bb])) {
+            Some(Some(v)) => head.push(format!("put 0d0a[{a}|{b}] = {}", u32at(v, 4))),
+            Some(None) => head.push(format!("del 0d0a[{a}|{b}]")),
+            None => {}
+        }
+        if *fin {
+            head.push(format!("del 0d08[{a}|{b}]"));
+        }
+    }
+    if ov.m.get(&key(0x0d0c, &[])).is_some_and(|v| v.is_some()) {
+        head.push(format!("put 0d0c = [{}]", list_after.iter().map(|p| format!("({},{})", p[0], p[1])).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(obj(vec![
+        ("counts", json!(counts)),
+        ("list_after", Value::Array(list_after)),
+        ("spent", json!(spent)),
+        ("done", json!(done.iter().map(|d| json!([d.0, d.1, d.2, d.3])).collect::<Vec<_>>())),
+        ("ops_head", json!(head)),
+    ]))
+}
 fn k_fee_pool_split(i: &Value) -> Result<Value> {
     let flag = field(i, "routing_word_nonzero")?.as_bool().ok_or_else(|| anyhow!("routing_word_nonzero"))?;
     let (p, k) = crate::fee_payout::pool_split(num(i, "base")?, num(i, "tip")?, flag);
@@ -903,6 +1112,10 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "dayroll.called" => k_dayroll_called(i),
         "dayroll.clean_eligible" => k_dayroll_eligible(i),
         "dayroll.clean_chunks" => k_dayroll_clean_chunks(i),
+        "rf.walk_remove" => k_rf_walk_remove(i),
+        "rf.offroster" => k_rf_offroster(i),
+        "rf.register" => k_rf_register(i),
+        "rf.clean" => k_rf_clean(i),
         "net.chain_tag" => k_chain_tag(i),
         "net.tdh_network_id" => k_tdh_net(i),
         "net.topics" => k_topics(i),
