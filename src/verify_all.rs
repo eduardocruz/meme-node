@@ -245,6 +245,8 @@ fn schedule(data: &Path, state: &Path) -> Result<Vec<crate::state::SchedEntry>> 
 
 // ---------------------------------------------------------------------------------------------- B1..B8
 
+/// Last chain day of the original archive (the stored 0c17 records, the TDH weight tables and the C4 expectations stop here).
+const ARCHIVE_LAST_DAY: u32 = 20785;
 const GENESIS_MS: u64 = 1_794_571_200_000;
 const NATIVE: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
@@ -1008,6 +1010,9 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let sub: Vec<data::RawBlock> = corpus
                 .iter()
                 .filter(|b| b.parsed.as_ref().is_some_and(|p| p.sections.iter().any(|s| s.0 == 2)))
+                // the archive's days only: the committed TDH tables and cycle headers stop at day 20784, so the blocks of the Mac chain export
+                // (day 20786 on) have no roster by rule (it comes out empty) and no stored cycle header to compare with
+                .filter(|b| crate::consensus::model::day_of_slot(b.slot) <= ARCHIVE_LAST_DAY as u64)
                 .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
                 .collect();
             let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
@@ -1215,7 +1220,15 @@ pub fn run(opts: &Opts) -> Result<Report> {
             ok += (other == 0 && missed == 0) as u64;
             // every day 20770..20785: rosterRoot of the rule-derived roster == the vote field x its voters name, and == the stored 0c17 record where one exists
             let (mut xd, mut xn, mut rd, mut rn) = (0u64, 0u64, 0u64, 0u64);
+            // Days after the archive (the Mac chain export reaches day 20786 and beyond) are reported, not scored: the committed TDH weight
+            // tables stop at day 20784, so the roster of a later day cannot be derived (a day with no table comes out empty) and no 0c17 record is stored.
+            let (mut beyond, mut beyond_x) = (0u64, 0u64);
             for d in derived.iter() {
+                if d.day > ARCHIVE_LAST_DAY {
+                    beyond += 1;
+                    beyond_x += (d.x_match == Some(true)) as u64;
+                    continue;
+                }
                 if let Some(m) = d.x_match {
                     xn += 1;
                     xd += m as u64;
@@ -1227,7 +1240,8 @@ pub fn run(opts: &Opts) -> Result<Report> {
             }
             ok += xd + rd;
             tot += xn + rn;
-            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py, ported to src/tdh_derive.rs: when the raw logs, 420,954, are in the data folder the weights are derived here from them, T4 cross-checks the committed table; without the logs the table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read", other == 0 && missed == 0)))
+            let beyond_note = if beyond > 0 { format!("; after the archive (not scored, no TDH table): {beyond} later days of the export, {beyond_x} with a matching vote field x") } else { String::new() };
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py, ported to src/tdh_derive.rs: when the raw logs, 420,954, are in the data folder the weights are derived here from them, T4 cross-checks the committed table; without the logs the table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read{beyond_note}", other == 0 && missed == 0)))
         })();
         match r {
             Ok((p, n, note)) => rows.push(mk("C4", p, n, None, note)),
