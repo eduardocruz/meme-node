@@ -1,0 +1,495 @@
+{
+ "area": "day-roll",
+ "doc": "STATE-TRANSITION.md V19",
+ "regenerate": "python3 conformance/gen_day_roll.py",
+ "source_tools": [
+  "tools/day_roll.py"
+ ],
+ "evidence_legend": {
+  "data": "archived state commits 37415..38240 (day roll 37838, clean chunks 37838..37844 and 37874..37877)",
+  "derived": "derived from the archived bodies (round state at 40671), no commit exists",
+  "bin": "read from the binary, no data case",
+  "model": "binary-read rule on constructed inputs"
+ },
+ "count": 22,
+ "vectors": [
+  {
+   "name": "block 37838 (first of day 20785): n_c 285 -> 286 = total, n_b stays",
+   "kind": "dayroll.cursor",
+   "evidence": "data",
+   "input": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 286,
+     "n_a": 0,
+     "n_b": 285,
+     "n_c": 285,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20784,
+    "day": 20785
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 286,
+     "n_a": 0,
+     "n_b": 285,
+     "n_c": 286,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "40672 shape (idle cursor after day 20784's walk, total = 286 + joins): n_b := old n_c, n_c := total",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 289,
+     "n_a": 0,
+     "n_b": 283,
+     "n_c": 283,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20785,
+    "day": 20786
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 289,
+     "n_a": 0,
+     "n_b": 283,
+     "n_c": 289,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "n_b := old n_c (not total) when exactly one day passed",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 280,
+     "n_c": 290,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20784,
+    "day": 20785
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 290,
+     "n_c": 300,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "two days passed (prev + 1 != day): n_b := total",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 280,
+     "n_c": 290,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20783,
+    "day": 20785
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 300,
+     "n_c": 300,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "no parent (mode 0): n_b := total, n_c := total",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 0,
+     "to_day": 0,
+     "total": 5,
+     "n_a": 0,
+     "n_b": 1,
+     "n_c": 2,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 0,
+    "prev_day": 0,
+    "day": 20770
+   },
+   "expected": {
+    "rec": {
+     "from_day": 0,
+     "to_day": 0,
+     "total": 5,
+     "n_a": 0,
+     "n_b": 5,
+     "n_c": 5,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "nothing changes: record not written",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 286,
+     "n_a": 0,
+     "n_b": 286,
+     "n_c": 286,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20785,
+    "day": 20786
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 286,
+     "n_a": 0,
+     "n_b": 286,
+     "n_c": 286,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": false
+   }
+  },
+  {
+   "name": "day <= prev: no change",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 289,
+     "n_a": 0,
+     "n_b": 283,
+     "n_c": 283,
+     "idx": 0,
+     "flag": 0
+    },
+    "mode": 1,
+    "prev_day": 20786,
+    "day": 20786
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 289,
+     "n_a": 0,
+     "n_b": 283,
+     "n_c": 283,
+     "idx": 0,
+     "flag": 0
+    },
+    "changed": false
+   }
+  },
+  {
+   "name": "a walk is open (idx, flag set): the roll touches only n_b and n_c",
+   "kind": "dayroll.cursor",
+   "evidence": "model",
+   "input": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 20784,
+     "total": 289,
+     "n_a": 286,
+     "n_b": 286,
+     "n_c": 286,
+     "idx": 21,
+     "flag": 1
+    },
+    "mode": 1,
+    "prev_day": 20784,
+    "day": 20785
+   },
+   "expected": {
+    "rec": {
+     "from_day": 20783,
+     "to_day": 20784,
+     "total": 289,
+     "n_a": 286,
+     "n_b": 286,
+     "n_c": 289,
+     "idx": 21,
+     "flag": 1
+    },
+    "changed": true
+   }
+  },
+  {
+   "name": "settle::day_boundary called: first epoch start of a new day",
+   "kind": "dayroll.called",
+   "evidence": "bin",
+   "input": {
+    "has_parent": true,
+    "parent_day": 20785,
+    "slot_day": 20786
+   },
+   "expected": {
+    "called": true
+   }
+  },
+  {
+   "name": "settle::day_boundary called: later epoch start of the same day",
+   "kind": "dayroll.called",
+   "evidence": "bin",
+   "input": {
+    "has_parent": true,
+    "parent_day": 20786,
+    "slot_day": 20786
+   },
+   "expected": {
+    "called": false
+   }
+  },
+  {
+   "name": "settle::day_boundary called: no parent",
+   "kind": "dayroll.called",
+   "evidence": "bin",
+   "input": {
+    "has_parent": false,
+    "parent_day": 0,
+    "slot_day": 20770
+   },
+   "expected": {
+    "called": true
+   }
+  },
+  {
+   "name": "37838: first block of day 20785, round (20784,20784) is due",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "data",
+   "input": {
+    "a": 20784,
+    "b": 20784,
+    "day": 20785,
+    "applied": 20784
+   },
+   "expected": {
+    "eligible": true
+   }
+  },
+  {
+   "name": "37838..37873: round (20784,20785) not due (day 20785 not past b, a not below applied)",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "data",
+   "input": {
+    "a": 20784,
+    "b": 20785,
+    "day": 20785,
+    "applied": 20784
+   },
+   "expected": {
+    "eligible": false
+   }
+  },
+  {
+   "name": "37874: applied = 20785 -> round (20784,20785) due",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "data",
+   "input": {
+    "a": 20784,
+    "b": 20785,
+    "day": 20785,
+    "applied": 20785
+   },
+   "expected": {
+    "eligible": true
+   }
+  },
+  {
+   "name": "40672: first block of day 20786, round (20785,20785) is due",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "derived",
+   "input": {
+    "a": 20785,
+    "b": 20785,
+    "day": 20786,
+    "applied": 20785
+   },
+   "expected": {
+    "eligible": true
+   }
+  },
+  {
+   "name": "40673..40708: round (20785,20786) not due until applied = 20786",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "model",
+   "input": {
+    "a": 20785,
+    "b": 20786,
+    "day": 20786,
+    "applied": 20785
+   },
+   "expected": {
+    "eligible": false
+   }
+  },
+  {
+   "name": "40709: applied = 20786, round (20785,20786) due",
+   "kind": "dayroll.clean_eligible",
+   "evidence": "model",
+   "input": {
+    "a": 20785,
+    "b": 20786,
+    "day": 20786,
+    "applied": 20786
+   },
+   "expected": {
+    "eligible": true
+   }
+  },
+  {
+   "name": "block 37838..37844: 286 root entries, full budget: 47 x 6 then 4",
+   "kind": "dayroll.clean_chunks",
+   "evidence": "data",
+   "input": {
+    "flags": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+   },
+   "expected": {
+    "n": [
+     47,
+     47,
+     47,
+     47,
+     47,
+     47,
+     4
+    ]
+   }
+  },
+  {
+   "name": "blocks 37874..37877: 4 entries, walk running (budget 0): the first entry is always taken, 1 per block",
+   "kind": "dayroll.clean_chunks",
+   "evidence": "data",
+   "input": {
+    "flags": "1111",
+    "budgets": {
+     "0": 0,
+     "1": 0,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "expected": {
+    "n": [
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "blocks 40672..40678: round (20785,20785), 293 entries, one c=0 entry at idx 291 (cost 2 (A+B)): 47 per block, 11 in the last",
+   "kind": "dayroll.clean_chunks",
+   "evidence": "derived",
+   "input": {
+    "flags": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111101"
+   },
+   "expected": {
+    "n": [
+     47,
+     47,
+     47,
+     47,
+     47,
+     47,
+     11
+    ]
+   }
+  },
+  {
+   "name": "model: only c=0 entries (2 (A+B) each): the check uses the worst case 4 (A+B) for the next entry",
+   "kind": "dayroll.clean_chunks",
+   "evidence": "model",
+   "input": {
+    "flags": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "n": [
+     93,
+     93,
+     14
+    ]
+   }
+  },
+  {
+   "name": "model: system chunk cap 1,024 items is not reached with 2,000,000 budget",
+   "kind": "dayroll.clean_chunks",
+   "evidence": "model",
+   "input": {
+    "flags": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+    "budgets": {
+     "0": 1000000000
+    }
+   },
+   "expected": {
+    "n": [
+     100
+    ]
+   }
+  }
+ ]
+}
