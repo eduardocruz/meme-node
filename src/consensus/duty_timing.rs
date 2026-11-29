@@ -65,6 +65,27 @@ pub fn primary_action(now_ms: u64, slot_start_ms: u64, t: &Timing) -> Primary {
     }
 }
 
+/// Stand-in for the arrival stamp of a block event (FINALITY 15.10.7). The store never reads a clock for it: the caller
+/// stamps `NewBlock+0x78` (arrival, ms; for gossip the receipt time on the node's clock [INF]) and `+0x122` (the proposer's
+/// backup flag, sent on the wire [INF]). Where only the slot is known, the earliest moment the duty timing lets the block
+/// leave is the best stand-in: a primary block starts building in `[t0, t0 + blockSendMs]` (modelled at the late edge,
+/// `t0 + blockSendMs`), a backup block is published from `t0 + backupDelayMs` (`t0 + backupDelayMs + holdExtensionMs` with
+/// the hold flag, 2.7). Network latency is not modelled. [INF]
+pub fn modelled_arrival_ms(slot_start_ms: u64, backup: bool, hold: bool, t: &Timing) -> u64 {
+    if backup {
+        slot_start_ms + t.backup_delay_ms + if hold { t.hold_extension_ms } else { 0 }
+    } else {
+        slot_start_ms + t.block_send_ms
+    }
+}
+
+/// Lowest `offset` at which a backup block earns the proposer boost: `backupDelayMs - blockSendMs` (DUTIES 7.5, FINALITY
+/// 15.9 item 3), 14,500 ms with the shipped constants. A backup block published on time ([`backup_call`] says `Go`) is
+/// always at or above it.
+pub fn backup_boost_floor_ms(t: &Timing) -> u64 {
+    t.backup_delay_ms.saturating_sub(t.block_send_ms)
+}
+
 /// Input of `backup_call` (0x102b794e0), the 0x22-byte record of 2.7. The rank byte is always 0 [BIN], so it is not an
 /// input here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,6 +261,47 @@ mod tests {
         // before rule 4
         assert_eq!(backup_call(&BackupIn { elapsed_ms: 15_500, ..base }, &Timing { backup_delay_ms: 0, ..t }), Backup::NoBackups);
         assert_eq!([Backup::NoBackups, Backup::Wait, Backup::Off, Backup::TooLate, Backup::BlockHere, Backup::Lagging, Backup::NotReady, Backup::Go].map(Backup::code), [9, 7, 10, 3, 0, 1, 2, 4]);
+    }
+
+    /// FINALITY 15.10.7: arrival and the backup flag are block-event inputs. The stand-in stamps of a block made on time
+    /// earn (backup) or keep (primary) the proposer boost in the store, and the earliest backup stamp is the Go time.
+    #[test]
+    fn modelled_arrival_matches_the_store_boost_rules() {
+        use crate::consensus::fc_store::{Event, NewBlock, Params, Store};
+        use crate::consensus::finality::Checkpoint;
+        let t = Timing::default();
+        let p = Params::default();
+        let cp = Checkpoint { epoch: 0, root: [1; 32] };
+        let blk = |root: u8, backup: bool, hold: bool| NewBlock {
+            root: [root; 32],
+            parent: [1; 32],
+            slot: 5,
+            backup,
+            arrival_ms: modelled_arrival_ms(p.slot_start_ms(5), backup, hold, &t),
+            justified: cp,
+            finalized: cp,
+            unrealized_justified: cp,
+            unrealized_finalized: cp,
+            evidence: vec![],
+        };
+        let store = || {
+            let mut s = Store::new(p, [1; 32], 0).unwrap();
+            s.apply(Event::Tick { now_ms: p.slot_start_ms(5) });
+            s
+        };
+        assert_eq!(modelled_arrival_ms(T0, false, false, &t), T0 + 500);
+        assert_eq!(modelled_arrival_ms(T0, true, false, &t), T0 + 15_000);
+        assert_eq!(modelled_arrival_ms(T0, true, true, &t), T0 + 16_000);
+        assert_eq!(backup_boost_floor_ms(&t), 14_500);
+        // the earliest backup arrival is the first time `backup_call` says Go, and it is above the boost floor
+        let go = |ms| backup_call(&BackupIn { elapsed_ms: ms, primary_missing: true, net_ready: true, ..Default::default() }, &t);
+        assert_eq!(go(modelled_arrival_ms(0, true, false, &t)), Backup::Go);
+        assert!(modelled_arrival_ms(0, true, false, &t) >= backup_boost_floor_ms(&t));
+        for (backup, hold) in [(false, false), (true, false), (true, true)] {
+            let mut s = store();
+            s.apply(Event::Block(Box::new(blk(2, backup, hold))));
+            assert_eq!(s.boost_root(), Some([2; 32]), "backup {backup} hold {hold}");
+        }
     }
 
     #[test]
