@@ -1,0 +1,28 @@
+{
+ "day": 20786,
+ "derived": true,
+ "status": "DERIVED (no on-chain item in the archive; not checked against the chain)",
+ "item_hex": "000100005132000000006b0b6b00772d61ed465c80ed3a801927d81183895e4d1f37b069bb9ceaef959a7418ab3f0000000001949ebeec5cead25cdcdf79c35f98abd8d34fcec0b1f0d1f5c6eeadcd917c57f9afaf0f000000006b0b6aff18dc13bbaf8788e3d2b4ac614d759e989fe831f53a7268d543b94381e1ff8b8900002bbe0000280a00000000834997834c87098df2603ca8ac91c0dc2cd59c5f24056bc2f39dc04d38b267c2cd8193cd0001fc27fba4ffaad6fb262dbabd9ec89ddf6cf0418adf7582c1db7451167e01440c22b90000000d83ba37baf466d80f8951b26312c6a72174dc25a8b1889ca44baf8418837865c1000004ec404fc2f65a5c4aec3d4ca9395159ca00ec70c1c966f8e79f8e983c2b193cbd1200000003",
+ "fields": {
+  "kind": 1,
+  "day": 20786,
+  "boundary": 1795910400,
+  "rule_id": "772d61ed465c80ed3a801927d81183895e4d1f37b069bb9ceaef959a7418ab3f",
+  "cutoff_number": 26517182,
+  "cutoff_hash": "ec5cead25cdcdf79c35f98abd8d34fcec0b1f0d1f5c6eeadcd917c57f9afaf0f",
+  "cutoff_timestamp": 1795910399,
+  "wallet_root": "18dc13bbaf8788e3d2b4ac614d759e989fe831f53a7268d543b94381e1ff8b89",
+  "wallet_count": 11198,
+  "identity_count": 10250,
+  "total_tdh": 2202638211,
+  "token_root": "4c87098df2603ca8ac91c0dc2cd59c5f24056bc2f39dc04d38b267c2cd8193cd",
+  "token_count": 130087,
+  "x1": "fba4ffaad6fb262dbabd9ec89ddf6cf0418adf7582c1db7451167e01440c22b9",
+  "n": 13,
+  "x2": "83ba37baf466d80f8951b26312c6a72174dc25a8b1889ca44baf8418837865c1",
+  "m": 1260,
+  "x3": "404fc2f65a5c4aec3d4ca9395159ca00ec70c1c966f8e79f8e983c2b193cbd12",
+  "p": 3
+ },
+ "note": "TdhDailyApply kind-1 item (TDH-DAILY-ITEM.md) built by tools/tdh_item_derive.py from public Ethereum logs; the header part equals data/cycle-record-derived-20786.json; X1..p use the same code that reproduces the 15 on-chain items of days 20770..20784 and the item of day 20785."
+}
