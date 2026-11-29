@@ -1280,7 +1280,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
         let (t0, from) = (Instant::now(), rows.len());
         let dir = first_existing(&[data.join("tdh-vectors"), crate_root().join("testdata/tdh-vectors")]).unwrap();
         match crate::tdh::vectors::run_dir(&dir) {
-            Ok((ok, bad)) => rows.push(mk("T1", ok as u64, (ok + bad.len()) as u64, None, format!("TDH v1.4 conformance vectors ({}); the 16 per-day recomputations from Ethereum data are python-only{}", dir.file_name().and_then(|n| n.to_str()).unwrap_or(""), if bad.is_empty() { String::new() } else { format!("; failing: {}", bad.iter().map(|b| b.0.clone()).take(5).collect::<Vec<_>>().join(",")) }))),
+            Ok((ok, bad)) => rows.push(mk("T1", ok as u64, (ok + bad.len()) as u64, None, format!("TDH v1.4 conformance vectors ({}); the per-day recomputations from raw Ethereum logs are row T4 (src/tdh_derive.rs){}", dir.file_name().and_then(|n| n.to_str()).unwrap_or(""), if bad.is_empty() { String::new() } else { format!("; failing: {}", bad.iter().map(|b| b.0.clone()).take(5).collect::<Vec<_>>().join(",")) }))),
             Err(e) => rows.push(err_row("T1", &anyhow!(e))),
         }
         timed(&mut rows, from, t0);
