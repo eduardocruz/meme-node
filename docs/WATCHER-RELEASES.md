@@ -21,10 +21,14 @@ The packaging scripts build the per-platform archives; `scripts/release.sh` sign
 
 Each archive has a `.sha256` beside it. The macOS archives hold `Meme Watcher.app` (menu-bar app plus core, ad-hoc signed); the Linux
 archives hold `meme-watcher`, `install_linux.sh` and `deploy/*.service`. Build features: Linux `live`; macOS `live tray`. The `tray`
-feature adds no dependency on Linux (the GUI crates are macOS-only target dependencies). Linux aarch64 is not built in the sandbox:
-`blst` compiles C and needs the cross compiler (`sudo apt install gcc-aarch64-linux-gnu`, `rustup target add aarch64-unknown-linux-gnu`,
-then `CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-scripts/package_linux.sh --target aarch64-unknown-linux-gnu`).
+feature adds no dependency on Linux (the GUI crates are macOS-only target dependencies). Linux aarch64 can be cross-built from x86_64 without a system toolchain: `blst` compiles C, so a C cross compiler is needed, and
+`pip install ziglang` provides one (`zig cc`). Wrap it as a linker/CC script that calls `python -m ziglang cc -target aarch64-linux-gnu.2.17 "$@"`
+(dropping any `--target=` argument cargo passes), then `rustup target add aarch64-unknown-linux-gnu` and
+`CC_aarch64_unknown_linux_gnu=<wrapper> CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=<wrapper> AR_aarch64_unknown_linux_gnu="python -m ziglang ar"
+scripts/package_linux.sh --target aarch64-unknown-linux-gnu`. (`gcc-aarch64-linux-gnu` from apt works the same way where apt can reach it.) This was
+done in the sandbox (glibc 2.17 baseline, `ELF 64-bit ARM aarch64`, about 3 minutes for a clean build); the result was not run (no aarch64 CPU or qemu
+there), so the first real aarch64 install is the first execution test. If `CARGO_TARGET_DIR` is set, `package_linux.sh` cannot find the binary:
+use `--no-build` with `target/` pointing at it.
 
 The platform id is the `<os>-<arch>` of the asset name **and** the manifest `target`; the binary knows its own id at build time. The
 updater downloads `meme-watcher-<v>-<id>.tar.gz`, `.manifest.json` and `.sig`, and from the archive takes only `meme-watcher`
@@ -169,6 +173,19 @@ The sandbox that wrote this code cannot create the signing key, so the first rel
 public key is committed. No tag or release exists before that.
 
 ## 6. Tests
+
+`scripts/test_self_update.sh` (about 4 minutes, builds three times) is the end-to-end proof with real binaries. It makes two throwaway
+Ed25519 keys (A trusted, B an attacker; the seeds live in a temp dir and are deleted), builds a 0.1.0 and a 0.1.1 `meme-watcher` from copies of
+the tree whose `data/release-keys.json` holds only key A (the production file is never touched; there is no bypass in the binary), serves a
+fake release list and assets from `python3 -m http.server` on 127.0.0.1 through the existing hidden `--api-base` loopback hook, and checks:
+good update (verify, atomic swap, `--version` 0.1.1, `.prev` byte-identical to the old binary, no `.new`), `rollback` (0.1.0 byte for byte)
+and its toggle; refused with the installed binary byte-identical and no `.prev`/`.new`: archive with one flipped byte (sha256 mismatch),
+archive with a different length, signature by unknown key B, B's signature relabelled with A's key id (bad signature), manifest edited under the
+original signature (bad signature), downgrade (0.0.9 newest: reported up to date; `--to 0.0.9`: "refusing downgrade"), and `min_version` above the
+installed version. Last run: 22 of 22 passed. Key check: `7709b0c8b8d9517b` is the first 8 bytes of sha256 of the public key
+`72bab8ea...f5a6` in `data/release-keys.json` (the same rule `sign::key_id` enforces at load).
+
+The Rust tests are separate:
 
 `cargo test --release` (`tests/watcher_update.rs`) runs the updater against a local fake release server on 127.0.0.1 with throwaway
 test keys: good update, rollback and toggle, bad signature, tampered manifest, unknown and revoked key, empty key list, wrong sha,
