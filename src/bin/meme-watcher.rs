@@ -220,6 +220,8 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
                 cfg.pubkeys = pubkeys;
                 cfg.stage = Stage::Follow;
                 cfg.poll_secs = poll_secs;
+                // Light mode (docs/LIGHT-MODE.md): every block is verified as it arrives, state on disk, checkpoint and resume.
+                cfg.light = Some(meme_node::light::NodeCfg::default());
                 let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
                 set_follower(Follower::Running, None);
                 rt.block_on(run(cfg))?;
