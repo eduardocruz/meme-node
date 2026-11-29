@@ -124,6 +124,10 @@ fn compare(got: &Value, expected: &Value) -> std::result::Result<(), String> {
             if x.is_string() && g.get("error") != Some(x) {
                 return Err(format!("error: got {} expected {x}", g.get("error").map_or("<none>".to_string(), |v| v.to_string())));
             }
+            // a numeric failure code (fee_payout.json) must be reproduced exactly
+            if x.is_number() && g.get("error") != Some(x) {
+                return Err(format!("error code: got {} expected {x}", g.get("error").map_or("<none>".to_string(), |v| v.to_string())));
+            }
             continue;
         }
         if g.get(k) != Some(x) {
@@ -343,6 +347,36 @@ fn k_next_fee(c: &mut Ctx, i: &Value) -> Result<Value> {
         Some(n) => obj(vec![("next_price", dec(n))]),
         None => obj(vec![("error", json!(true))]),
     })
+}
+/// `fee.block_end` (STATE-TRANSITION V18.3): the vectors use JSON numbers (u64) for amounts and strings for voter keys.
+fn k_fee_block_end(i: &Value) -> Result<Value> {
+    use crate::fee_payout::{block_end, Share};
+    let n = |x: &Value| -> Result<u128> { num_of(x) };
+    let mut shares: BTreeMap<u64, Share> = BTreeMap::new();
+    for (k, v) in field(i, "shares")?.as_object().ok_or_else(|| anyhow!("shares"))? {
+        let a = v.as_array().ok_or_else(|| anyhow!("share"))?;
+        shares.insert(k.parse()?, (n(&a[0])?, n(&a[1])?, n(&a[2])?));
+    }
+    let mut items: Vec<(u64, String, u128)> = vec![];
+    for x in field(i, "items")?.as_array().ok_or_else(|| anyhow!("items"))? {
+        let a = x.as_array().ok_or_else(|| anyhow!("item"))?;
+        items.push((n(&a[0])? as u64, a[1].as_str().ok_or_else(|| anyhow!("key"))?.to_string(), n(&a[2])?));
+    }
+    let num_v = |x: u128| json!(x as u64);
+    Ok(match block_end(&shares, num(i, "pool")?, &items, u64f(i, "slot")?, num(i, "total")?) {
+        Err(e) => obj(vec![("error", json!(e.0))]),
+        Ok(r) => obj(vec![
+            ("shares", Value::Object(r.shares.iter().map(|(k, s)| (k.to_string(), json!([num_v(s.0), num_v(s.1), num_v(s.2)]))).collect())),
+            ("pool", num_v(r.pool)),
+            ("payouts", Value::Array(r.payouts.iter().map(|(s, k, p)| json!([s, k, num_v(*p)])).collect())),
+            ("unassigned", num_v(r.unassigned)),
+        ]),
+    })
+}
+fn k_fee_pool_split(i: &Value) -> Result<Value> {
+    let flag = field(i, "routing_word_nonzero")?.as_bool().ok_or_else(|| anyhow!("routing_word_nonzero"))?;
+    let (p, k) = crate::fee_payout::pool_split(num(i, "base")?, num(i, "tip")?, flag);
+    Ok(obj(vec![("pool_add", json!(p as u64)), ("kind4", json!(k as u64))]))
 }
 fn k_tx_fee(i: &Value) -> Result<Value> {
     Ok(obj(vec![("fee", dec(tx::fee(num(i, "tx_bytes")?, num(i, "computation_ru")?)))]))
@@ -828,6 +862,8 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "settle.make_split" => k_make_split(i),
         "fee.next_base_fee" => k_next_fee(c, i),
         "fee.tx_fee" => k_tx_fee(i),
+        "fee.block_end" => k_fee_block_end(i),
+        "fee.pool_split" => k_fee_pool_split(i),
         "net.chain_tag" => k_chain_tag(i),
         "net.tdh_network_id" => k_tdh_net(i),
         "net.topics" => k_topics(i),

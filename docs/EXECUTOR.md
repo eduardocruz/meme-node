@@ -77,12 +77,36 @@ added to the block's `0a06.amount`) only "FEE_POOL credit + `0a06.amount` += fee
 no state log exists for height 39596 (the 2026-11-29 export has `state-log-commits-41571-42366` and the 41570 snapshot of six families only), so the
 individual writes of 39596 (the numbering number, the exact balances) are checked through the root, not against real commit bytes.
 
-**First divergence after it: block 39597** (no transaction; `state_root` differs, no commit to diagnose with). The likely cause is the block-end payout
-of the 39596 share (`awards::block_end` / `fees::shares_at_block_end`: pro rata to the slot's committee, `paid`, a FEE_POOL debit and kind-4 key-bucket
-credits), which is not decoded. Twelve variants were tried against f8 of 39597 (older shares paid at block end, holder = key bucket or account word,
-per-seat or per-key floors, full or active weights, `paid` = sum or amount) and none matches, so it stays open. To decide it the next Mac export must
-include the state logs `state-*.log` commits for heights 39590..39610 (families `0901`, `0202`, `0003`-`0005`, `0a06`, `0a07`; ideally 0901 across
-the whole range 39596..~39620 and the 0912/0c12 families untouched), plus a snapshot at or before 39596.
+## Block-end fee payout (STATE-TRANSITION V18, FEE-MARKET 18; `src/fee_payout.rs`, `tx_exec::fee_block_end`)
+
+Replaces the earlier guess (`assign_unassigned`, `0a06` flag reading). Spec PR #97 decoded `awards::block_end`; the executor now runs it at the end of
+every block, after the block's transactions:
+
+1. The base fee is `pool_add`ed at the tx (FEE_POOL `0901 0b` and `0a07.unassigned`); nothing else happens at the tx.
+2. For each credited vote of the block in order (slot, key, weight = the key's roster weight of the vote slot's day, account from `0c13`): a slot with a live
+   share pays `floor(amount * w / totalWeight)` (256-bit intermediate), `paid += payout`; a repeated (slot, key) is failure 0xe, `w > totalWeight` or
+   `paid + payout > amount` is 2.
+3. Shares below `(epoch(S) - 1) * 8` are deleted; `O` = unpaid rest of the kept shares; `P >= T` and `P - T >= O` (0x13), newest kept slot `< S` (0x12).
+4. New share for S: `amount = P - T - O` (P = FEE_POOL after the block's `pool_add`s), `totalWeight` = sum of the roster weights of S's committee,
+   `paid` 0; the tail's `nextSlot` = S; every live share is rewritten; `0a07 = (oldest, S, 0)`.
+5. Each non-zero payout: FEE_POOL debit, kind-4 credit (`0901 04`) to the vote's bucket, owner `K(T("6529.KeyBucket.v1") || account || keyId)` (the account
+   itself for key id 0), no enrolment.
+
+The layout correction is applied: the first u128 of `0a06` is the fee amount (not the first-in-epoch flag), the second the committee weight. The old
+rule (flag = epoch head) gave the same bytes on 37415..39199 because the dust that returns at expiry (1 wei) is exactly what `P - T - O` yields.
+The 15 vectors of `spec/conformance/vectors/fee_payout.json` (`fee.block_end`, `fee.pool_split`) run in the conformance runner (1007 vectors, 0 fail,
+`testdata/conformance-vectors/fee_payout.json`); numeric failure codes in `expected.error` are now compared exactly.
+
+Result with the export in `MEME_DATA` (spec main `spec/data`, which now holds `bodies-all/bodies-39200-42391.txt.gz`, `headers-39200-42391.txt` and a
+`canonical-chain.txt` to 42391): **37415..=40671 all match the header `state_root`** (3257 blocks, including 39596 and the whole payout of its fee over the
+voters of slot 43548 in the blocks after it), the trace is byte-identical to `executor-trace-37415-39199.tsv.gz` and `executor-trace-37415-39595.tsv.gz`,
+26.8 s, peak RSS 70 MB. **The run stops at block 40672** (slot 44640, first block of day 20786: ops `0910 0916 0d05 0d06 0d07 0d0a 0d0b 0c18` and the
+day-roll deletes; `state_root` differs, no commit to diagnose with). It is a day-roll write, not a fee one (the fee families 0a06/0a07/0901 are equal
+through the roll as far as the root can show). The state-log commits 41571..42366 and the 41570 snapshot are therefore not reached (nothing was compared with them).
+
+Unverified: the amounts paid at 39597.. are checked only through the state roots (no commit exists between 38240 and 41570); the tip path
+(`credit_fees`, proposer namer != 0) is not implemented (all archived txs have tip 0; a non-zero tip is routed to the pool like a base fee); a vote of a retired key is
+given weight 0 (inferred); a vote whose day's key weights are unknown for a live share stops with `unsupported: fee payout for a vote of slot ..`.
 
 ## Canonical chain past the archive
 
