@@ -117,8 +117,8 @@ pub struct Ctx<'a> {
     pub dw: &'a BTreeMap<u64, DayW>,
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
-    /// The inputs that are still borrowed from the real commit (`predict_sys::Borrowed`, docs/EXECUTOR.md).
-    pub bor: &'a crate::predict_sys::Borrowed,
+    /// TDH account weights of the applied day, derived from public Ethereum data (no commit input).
+    pub tdh: Option<&'a crate::predict_sys::TdhWeights>,
     /// Commit sequence number (= block height).
     pub seq: Option<u64>,
 }
@@ -523,9 +523,9 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     let day_roll = cx.parent_slot.map(|ps| crate::consensus::model::day_of_slot(ps) as u32 != day).unwrap_or(false);
     registry(ov, day, day_roll);
-    numbering(ov, cx);
     zero_units(ov, tdh);
     let walk_work = crate::predict_settle::settle(ov, applied);
+    numbering(ov, cx);
     scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), walk_work);
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
@@ -837,6 +837,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
     let mut rep = Report::default();
     // the first commit has no parent block in the export: its slot is the tail of the 0a06 fee-share window (R4 of the Python predictor)
     let mut parent_slot: Option<u64> = rec.keys().filter(|k| k.len() == 10 && k[0] == 0x0a && k[1] == 0x06).map(|k| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
+    let tdh = bodies.iter().filter_map(|p| p.parent()?.parent().map(|d| d.join("tdh-account-weights-20785.json"))).chain([std::path::PathBuf::from("testdata/consensus/tdh-account-weights-20785.json")]).find(|p| p.exists()).and_then(|p| crate::predict_sys::TdhWeights::parse(&std::fs::read_to_string(p).ok()?).ok());
     let mut rosters_l = rosters.clone();
     let mut dw: BTreeMap<u64, DayW> = BTreeMap::new();
     dw.insert(20784, DayW { w: weights.clone(), act: active.clone() });
@@ -854,13 +855,12 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
                 (key, v)
             })
             .collect();
-        let bor = crate::predict_sys::Borrowed::from_commit(&actual);
         // pick the candidate body (fork variants) whose prediction matches best
         if let Some(cands) = body_of.get(&seq) {
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, bor: &bor, seq: Some(seq) }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq) }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
