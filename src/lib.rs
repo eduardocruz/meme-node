@@ -17,6 +17,7 @@ pub mod duties;
 pub mod ed25519_check;
 pub mod eth_ingest;
 pub mod exec;
+pub mod execute;
 pub mod follower;
 pub mod forward_tail;
 pub mod hash;

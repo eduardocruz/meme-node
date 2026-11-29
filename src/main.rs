@@ -283,6 +283,33 @@ enum Mode {
         #[arg(long, default_value_t = 4)]
         threads: usize,
     },
+    /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
+    /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
+    Execute {
+        /// The spec repo's `spec/data` directory.
+        #[arg(long)]
+        data: PathBuf,
+        /// New directory for the on-disk state.
+        #[arg(long)]
+        state_dir: PathBuf,
+        /// State fixtures (snapshot, commit log); falls back to <data>/state-full, then testdata/state-full.
+        #[arg(long)]
+        sf: Option<PathBuf>,
+        /// Height of the snapshot to start from (execution starts at the next block).
+        #[arg(long, default_value_t = 37414)]
+        from: u64,
+        #[arg(long, default_value_t = 38240)]
+        to: u64,
+        /// JSON report file.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Print one line per block.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Take no input from the real commits (the run must then stop at the first block that needs a borrowed input).
+        #[arg(long)]
+        no_borrowed: bool,
+    },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     Full,
 }
@@ -490,6 +517,16 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::verify_all::run(&meme_node::verify_all::Opts { data, sf, only, threads, report })?;
             r.print();
             Ok(if r.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::Execute { data, state_dir, sf, from, to, report, verbose, no_borrowed } => {
+            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, verbose, no_borrowed })?;
+            println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
+            println!("borrowed inputs used: {} TDH weight leaves, {} identity address; {} writes applied; final tries {} + {} leaves", r.borrowed_weight_lookups, r.borrowed_ident_lookups, r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
+            println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
+            if let Some(d) = &r.first_divergence {
+                println!("FIRST DIVERGENCE at block {}: {} family {} key {} predicted {:?} real {:?} ({})", d.height, d.kind, d.family, d.key, d.predicted, d.real, d.detail);
+            }
+            Ok(if r.first_divergence.is_none() && r.matched == r.last_requested + 1 - r.first { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Full => {
             eprintln!("this mode is not implemented yet; see README roadmap");
