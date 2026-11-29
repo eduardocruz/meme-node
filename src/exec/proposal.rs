@@ -1,10 +1,12 @@
 //! 0x108 PROPOSAL_CREATE, 0x109 PROPOSAL_APPROVE, 0x10c PROPOSAL_EXECUTE (OPS-HANDLERS-2xx-3xx 11.2-11.7). [BIN] order, widths and
-//! several predicates [INF]; model-only. Stops with `Gap` where the spec has no decoded rule (approval digest, rep reads, holds).
+//! several predicates [INF]; model-only. Stops with `Gap` where the spec has no decoded rule (rep reads, holds). Policy hash, proposal id,
+//! approval digest and approval ids are defined by OPS-HANDLERS-DERIVED (`ids`).
+use super::ids::{action_val, approve_digest, ecrecover, tdh_cid};
 use super::money::move_funds_from;
 use super::policy::*;
 use super::rec::*;
 use super::{fail, Body, Exec, Res, R};
-use crate::hash::B32;
+use crate::hash::{B32, NETWORK_ID};
 
 /// `proposal::add_count` 0x10318f0f0: `010f account||policyHash||party` open counter +-1.
 pub fn add_count(ex: &mut Exec, account: &B32, ph: &B32, party: &B32, delta: i32) -> R {
@@ -19,7 +21,7 @@ fn open_count(ex: &Exec, account: &B32, ph: &B32, party: &B32) -> u8 { ex.get(&k
 fn is_proposal_mode(rule: &[Node]) -> bool { rule.iter().any(|n| matches!(n.op, 5 | 6 | 16..=20)) }
 
 /// 0x108 `proposal::create` 0x10318acd0. Gaps: `proposal::eligible` (non-member creators stop with Gap), `node::is_proposal_only`
-/// (INF: a rule with a time or holds node), policy hash and DerivedId preimages (MODEL), aliases / leaf weight of the creator.
+/// (INF: a rule with a time or holds node), aliases / leaf weight of the creator.
 pub fn create(ex: &mut Exec, b: &Body) -> R {
     let account = b.b32("account");
     let ap = ex.policy_record(&account).ok_or(Res::Fail(0x1002, 0x10000))?;
@@ -40,7 +42,7 @@ pub fn create(ex: &mut Exec, b: &Body) -> R {
     let w = addr_word(&ex.ctx.actor);
     let bit = ap.policy.member_index(&w);
     if bit.is_none() { return Err(Res::Gap("proposal::eligible for a non-member creator")); }
-    let ph = policy_hash(&ap.policy);
+    let ph = policy_hash(&ap.policy, ap.seq)?;
     if open_count(ex, &account, &ph, &Z32) >= ex.ctx.rules.max_open_proposals { return fail(0x2207, 0); }
     let id = super::member::object_id(&ex.ctx.tx_id, 0, 0x108);
     let a = Body(b.f("action"));
@@ -49,35 +51,39 @@ pub fn create(ex: &mut Exec, b: &Body) -> R {
     ex.put(key(0x010b, &[&id]), p.enc());
     add_count(ex, &account, &ph, &Z32, 1)?;
     super::member::queue_add(ex, 1, exp, 0x0f3d, &id, &[]);
-    ex.note("proposal create: Meter::add, aliases, creator leaf weight not modelled; policy hash and object id are MODEL");
+    ex.note("proposal create: Meter::add, aliases, creator leaf weight not modelled");
     Ok(())
 }
 
-/// 0x109 `proposal::approve` 0x10318bfb0. The approval digest and the approval-id preimage are not defined in the spec: the signer
-/// addresses come from `Hooks::approval_signers` (without it the handler stops with Gap). Ids written are MODEL (address word).
+/// 0x109 `proposal::approve` 0x10318bfb0. Each 65-byte item is recovered over `approve_digest` (OPS-HANDLERS-DERIVED 4; no kind word);
+/// the two `010c` ids are the signer's `0102` principal (kind 1) and its TDH identity cid (kind 2, the lone-wallet cid when the signer
+/// has no cid); `010e` stores both. An unbound signer's kind 1 id is its address word [INF].
 pub fn approve(ex: &mut Exec, b: &Body) -> R {
     let pid = b.b32("proposalId");
     let pk = key(0x010b, &[&pid]);
     let mut p = ex.get(&pk).and_then(|v| Proposal::dec(v)).ok_or(Res::Fail(0x1002, 0x10000))?;
     let ap = ex.policy_record(&p.account).ok_or(Res::State("policy in force"))?;
     let ap = lazy(ap, ex.ctx.now_ms)?;
-    if policy_hash(&ap.policy) != p.policy_hash { return Err(Res::State("policy hash mismatch (takes)")); }
-    let signers = ex.ctx.hooks.approval_signers.clone().ok_or(Res::Gap("approve_digest and approval ecrecover not defined"))?;
-    let n = b.arr("approvals").len();
-    for (i, s) in signers.iter().enumerate().take(n) {
+    if policy_hash(&ap.policy, ap.seq)? != p.policy_hash { return Err(Res::State("policy hash mismatch (takes)")); }
+    let digest = approve_digest(&pid, &p.account, p.op_type, &action_val(&p.action), p.expires_ms, &NETWORK_ID);
+    for (i, sig) in b.arr("approvals").iter().enumerate() {
         let item = 0x20000 | (i as u32 + 1);
-        let w = addr_word(s);
+        let s = ecrecover(&sig.as_bytes(), &digest).ok_or(Res::Fail(0x220c, item))?;
+        let w = addr_word(&s);
         let m = ap.policy.member_index(&w).ok_or(Res::Fail(0x220c, item))?;
         if m >= 16 { return Err(Res::Internal("member index >= 16")); }
-        let (k1, k2) = (key(0x010c, &[&pid, &[1], &w]), key(0x010c, &[&pid, &[2], &w]));
+        let bound = ex.binding(&s);
+        let id1 = bound.as_ref().map(|x| x.principal).unwrap_or(w);
+        let id2 = match &bound { Some(x) if x.cid != Z32 => x.cid, _ => tdh_cid(&[s]).expect("one wallet") };
+        let (k1, k2) = (key(0x010c, &[&pid, &[1], &id1]), key(0x010c, &[&pid, &[2], &id2]));
         if ex.has(&k1) || ex.has(&k2) { return Err(Res::State("approval already present")); }
         ex.put(k1, empty_val(0x010c));
         ex.put(k2, empty_val(0x010c));
         let idx = p.approvals;
-        ex.put(key(0x010e, &[&pid, &idx.to_be_bytes()]), W::rec(0x010e).raw(&w).raw(&w).done());
+        ex.put(key(0x010e, &[&pid, &idx.to_be_bytes()]), W::rec(0x010e).raw(&id1).raw(&id2).done());
         p.member_bits |= 1 << m;
         p.approvals += 1;
-        ex.note("approve: TDH weight sums (tdh_add) not applied; approval ids and cluster word are MODEL");
+        ex.note("approve: TDH weight sums (tdh_add) not applied; kind 2 id of a multi-wallet identity is [INF]");
     }
     ex.put(pk, p.enc());
     Ok(())
@@ -90,7 +96,7 @@ pub fn execute(ex: &mut Exec, b: &Body) -> R {
     let mut p = ex.get(&pk).and_then(|v| Proposal::dec(v)).ok_or(Res::Fail(0x1002, 0x10000))?;
     let ap = ex.policy_record(&p.account).ok_or(Res::State("policy in force"))?;
     let ap = lazy(ap, ex.ctx.now_ms)?;
-    if policy_hash(&ap.policy) != p.policy_hash { return Err(Res::State("policy hash mismatch (takes)")); }
+    if policy_hash(&ap.policy, ap.seq)? != p.policy_hash { return Err(Res::State("policy hash mismatch (takes)")); }
     let rule1 = rule(&ap.policy, 1).ok_or(Res::Fail(0x1002, 0x10000))?.to_vec();
     if !b.arr("repReads").is_empty() { return Err(Res::Gap("ProposalExecute::check_reads")); }
     if rule1.iter().any(|n| n.op >= 16) { return Err(Res::Gap("tdh_holds / rep_holds")); }

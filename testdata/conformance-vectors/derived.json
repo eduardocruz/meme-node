@@ -1,0 +1,1487 @@
+{
+ "area": "derived-ids",
+ "doc": "OPS-HANDLERS-DERIVED.md",
+ "regenerate": "python3 conformance/gen_derived.py",
+ "source_tools": [
+  "tools/derived_ids.py",
+  "tools/rules_lists.py"
+ ],
+ "evidence_legend": {
+  "model": "expected value is spec-derived [BIN]; never observed on chain",
+  "data": "matches an id archived on chain",
+  "golden": "reference output pinned; derivation replayed by the named tool"
+ },
+ "count": 71,
+ "vectors": [
+  {
+   "name": "native asset id $fake6529 = derived_id(0, 1, 0x902) (archived assetId of every transfer)",
+   "kind": "derived.id",
+   "evidence": "data",
+   "input": {
+    "fn": "asset_fake6529",
+    "args": {}
+   },
+   "expected": {
+    "id": "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e"
+   }
+  },
+  {
+   "name": "asset id $6529 = derived_id(0, 0, 0x902)",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "asset_6529",
+    "args": {}
+   },
+   "expected": {
+    "id": "34c978fe5753ff0a2194f725a939ac51d19e0f2af73cdb90364101112175396d"
+   }
+  },
+  {
+   "name": "derived_id: base 0, n 1, kind 0x902 spelled out",
+   "kind": "derived.id",
+   "evidence": "data",
+   "input": {
+    "fn": "derived_id",
+    "args": {
+     "base": "0000000000000000000000000000000000000000000000000000000000000000",
+     "n": 1,
+     "kind": 2306
+    }
+   },
+   "expected": {
+    "id": "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e"
+   }
+  },
+  {
+   "name": "pending_id (kind 0x905): n 0",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "pending_id",
+    "args": {
+     "base": "abababababababababababababababababababababababababababababababab",
+     "n": 0
+    }
+   },
+   "expected": {
+    "id": "bb19c3926fd3640a2ba31caa2fb0731a506bad8eae931de9cc47bddc80a7f589"
+   }
+  },
+  {
+   "name": "pending_id (kind 0x905): n 7",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "pending_id",
+    "args": {
+     "base": "abababababababababababababababababababababababababababababababab",
+     "n": 7
+    }
+   },
+   "expected": {
+    "id": "9fbbb651dee89ed5ee69f054d0c34755ff4463903d77880aeda7d63310b12c9d"
+   }
+  },
+  {
+   "name": "pending_id (kind 0x905): n u64 max",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "pending_id",
+    "args": {
+     "base": "abababababababababababababababababababababababababababababababab",
+     "n": 18446744073709551615
+    }
+   },
+   "expected": {
+    "id": "88b1768b42f9f82fa3537fac249597ced561726b62310702c0b9dc26416e97f4"
+   }
+  },
+  {
+   "name": "holder_id: 16 bytes left-aligned in the word, rest zero, n 0, kind 0x101",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "holder_id",
+    "args": {
+     "x16": "000102030405060708090a0b0c0d0e0f"
+    }
+   },
+   "expected": {
+    "id": "b5cc8af6588ae39d77c50f9288fb57252bb157cad2fa74dd6b37a0023f381d09"
+   }
+  },
+  {
+   "name": "principal id of an imported wallet: derived_id(address_word, 1, 0x101)",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "principal_id_of_address",
+    "args": {
+     "address": "0102030405060708090a0b0c0d0e0f1011121314"
+    }
+   },
+   "expected": {
+    "id": "3f361fed885a63e502ee70b258582d5d477f39bcd524427d3e7f81823f8abb5a"
+   }
+  },
+  {
+   "name": "object_id (ObjectId.v1, not DerivedId): identity create principalId",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "object_id",
+    "args": {
+     "tx_id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+     "index": 0,
+     "op_type": 257
+    }
+   },
+   "expected": {
+    "id": "b098553c42f214036b5685490ae9f4e34efd31cf3bb95ff9ea79465287168413"
+   }
+  },
+  {
+   "name": "object_id (ObjectId.v1, not DerivedId): proposal create proposalId",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "object_id",
+    "args": {
+     "tx_id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+     "index": 0,
+     "op_type": 267
+    }
+   },
+   "expected": {
+    "id": "f0b9037844d1b96143eb0b7c2970a33125190ff3697930672734eded77fed519"
+   }
+  },
+  {
+   "name": "object_id (ObjectId.v1, not DerivedId): capability grant id",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "object_id",
+    "args": {
+     "tx_id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+     "index": 0,
+     "op_type": 769
+    }
+   },
+   "expected": {
+    "id": "7aba4557000692a2a177f9046cb2adfc5cdc0fa77637d3dd8a791602912005f5"
+   }
+  },
+  {
+   "name": "object_id (ObjectId.v1, not DerivedId): index 3",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "object_id",
+    "args": {
+     "tx_id": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+     "index": 3,
+     "op_type": 769
+    }
+   },
+   "expected": {
+    "id": "a0d2a3fa9152d3ad8759f649f56b675308baba5856ed45489f5cb7efec726b9c"
+   }
+  },
+  {
+   "name": "key_id: key type 1 with a 20-byte address word payload",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "key_id",
+    "args": {
+     "key_type": 1,
+     "key": "000000000000000000000000000102030405060708090a0b0c0d0e0f10111213"
+    }
+   },
+   "expected": {
+    "id": "99685b275855a5b80be8e615ae61b9351d4c4c5d688fa2993a69f5ed03f7d99f"
+   }
+  },
+  {
+   "name": "key_id: key type 2 with a 32-byte ed25519 key",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "key_id",
+    "args": {
+     "key_type": 2,
+     "key": "0909090909090909090909090909090909090909090909090909090909090909"
+    }
+   },
+   "expected": {
+    "id": "afa7a3ebfd360d7a910d1304804d556a6e5963ad4edd066187d1685fbe68615e"
+   }
+  },
+  {
+   "name": "category_id lowercases A-Z bytes only; non-ASCII UTF-8 bytes stay as they are: '\\xc0rt'",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "\u00c0rt"
+    }
+   },
+   "expected": {
+    "id": "ad7c98e832315b588a813d0a02d3758662f90e23d7491e8e7971a5c8291f85ef"
+   }
+  },
+  {
+   "name": "category_id lowercases A-Z bytes only; non-ASCII UTF-8 bytes stay as they are: '\\xdcBER'",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "\u00dcBER"
+    }
+   },
+   "expected": {
+    "id": "337622824128c77784473c74aa49ca1b83a31f7cee3d381a6db83530375ec777"
+   }
+  },
+  {
+   "name": "category_id lowercases A-Z bytes only; non-ASCII UTF-8 bytes stay as they are: 'ART\\xc9'",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "ART\u00c9"
+    }
+   },
+   "expected": {
+    "id": "a238a9ea4a76feef7e6f49a8965766d2bfe393ed7ec866cb91c2e04d809167a1"
+   }
+  },
+  {
+   "name": "category_id lowercases A-Z bytes only; non-ASCII UTF-8 bytes stay as they are: '\\u0130ST'",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "\u0130ST"
+    }
+   },
+   "expected": {
+    "id": "7155d3054429e3873a0d63ada72e5e3fcb9c8aa6777b0f4c20cd95ed747ca496"
+   }
+  },
+  {
+   "name": "category_id lowercases A-Z bytes only; non-ASCII UTF-8 bytes stay as they are: 'a\\u1e9eb'",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "a\u1e9eb"
+    }
+   },
+   "expected": {
+    "id": "190a35f8e82637a2ed017f0a8e21dc74af367c927dc89a1107d0f482cbf346dd"
+   }
+  },
+  {
+   "name": "category_id lowercases ASCII before hashing: art",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "art"
+    }
+   },
+   "expected": {
+    "id": "ed34c09054688ddbbd73af85730b954bc123fee11e0687271c0f03d27ba9c951"
+   }
+  },
+  {
+   "name": "category_id lowercases ASCII before hashing: Art",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "Art"
+    }
+   },
+   "expected": {
+    "id": "ed34c09054688ddbbd73af85730b954bc123fee11e0687271c0f03d27ba9c951"
+   }
+  },
+  {
+   "name": "category_id lowercases ASCII before hashing: ART",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "ART"
+    }
+   },
+   "expected": {
+    "id": "ed34c09054688ddbbd73af85730b954bc123fee11e0687271c0f03d27ba9c951"
+   }
+  },
+  {
+   "name": "category_id lowercases ASCII before hashing: memes-2",
+   "kind": "derived.id",
+   "evidence": "model",
+   "input": {
+    "fn": "category_id",
+    "args": {
+     "name": "memes-2"
+    }
+   },
+   "expected": {
+    "id": "d08ef1b7caade04a32f8237403b5b9b094e50d40133e291870eaa7fb4dac30bf"
+   }
+  },
+  {
+   "name": "policy view seq (word +0x38 of policy::in_force): no pending policy: seq as stored",
+   "kind": "derived.policy_seq",
+   "evidence": "model",
+   "input": {
+    "record_seq": 0,
+    "settled": false
+   },
+   "expected": {
+    "seq": 0
+   }
+  },
+  {
+   "name": "policy view seq (word +0x38 of policy::in_force): seq 7 stored",
+   "kind": "derived.policy_seq",
+   "evidence": "model",
+   "input": {
+    "record_seq": 7,
+    "settled": false
+   },
+   "expected": {
+    "seq": 7
+   }
+  },
+  {
+   "name": "policy view seq (word +0x38 of policy::in_force): pending policy settled: seq + 1",
+   "kind": "derived.policy_seq",
+   "evidence": "model",
+   "input": {
+    "record_seq": 7,
+    "settled": true
+   },
+   "expected": {
+    "seq": 8
+   }
+  },
+  {
+   "name": "policy view seq (word +0x38 of policy::in_force): settled at u64::MAX: error",
+   "kind": "derived.policy_seq",
+   "evidence": "model",
+   "input": {
+    "record_seq": 18446744073709551615,
+    "settled": true
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "PolicyHash.v1, 2 members + 2 nodes, seq 0",
+   "kind": "derived.policy_hash",
+   "evidence": "model",
+   "input": {
+    "policy": {
+     "version": 1,
+     "members": [
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ],
+      [
+       1,
+       "0202020202020202020202020202020202020202020202020202020202020202"
+      ]
+     ],
+     "nodes": [
+      [
+       1,
+       1,
+       [
+        1
+       ],
+       "01"
+      ],
+      [
+       2,
+       2,
+       [],
+       ""
+      ]
+     ]
+    },
+    "seq": 0
+   },
+   "expected": {
+    "hash": "d1fce64186a757c3b94775dd9b112c4b701d600c401027d08b21dca128447c60",
+    "encoding": "01000000020101010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020000000201010000000101000000010102020000000000000000"
+   }
+  },
+  {
+   "name": "PolicyHash.v1, 2 members + 2 nodes, seq 1",
+   "kind": "derived.policy_hash",
+   "evidence": "model",
+   "input": {
+    "policy": {
+     "version": 1,
+     "members": [
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ],
+      [
+       1,
+       "0202020202020202020202020202020202020202020202020202020202020202"
+      ]
+     ],
+     "nodes": [
+      [
+       1,
+       1,
+       [
+        1
+       ],
+       "01"
+      ],
+      [
+       2,
+       2,
+       [],
+       ""
+      ]
+     ]
+    },
+    "seq": 1
+   },
+   "expected": {
+    "hash": "2bf7752c2d787af220542e73e38ae1b2f9669ec2875e2e6a742b359448a802af",
+    "encoding": "01000000020101010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020000000201010000000101000000010102020000000000000000"
+   }
+  },
+  {
+   "name": "PolicyHash.v1, 2 members + 2 nodes, seq 4294967296",
+   "kind": "derived.policy_hash",
+   "evidence": "model",
+   "input": {
+    "policy": {
+     "version": 1,
+     "members": [
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ],
+      [
+       1,
+       "0202020202020202020202020202020202020202020202020202020202020202"
+      ]
+     ],
+     "nodes": [
+      [
+       1,
+       1,
+       [
+        1
+       ],
+       "01"
+      ],
+      [
+       2,
+       2,
+       [],
+       ""
+      ]
+     ]
+    },
+    "seq": 4294967296
+   },
+   "expected": {
+    "hash": "1640105e1f1858fcdb736aafbe4f5a319248886b4d3427a53eae86460918dba7",
+    "encoding": "01000000020101010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020000000201010000000101000000010102020000000000000000"
+   }
+  },
+  {
+   "name": "PolicyHash.v1: members out of order -> Registry::encode error",
+   "kind": "derived.policy_hash",
+   "evidence": "model",
+   "input": {
+    "policy": {
+     "version": 1,
+     "members": [
+      [
+       1,
+       "0202020202020202020202020202020202020202020202020202020202020202"
+      ],
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ]
+     ],
+     "nodes": [
+      [
+       1,
+       1,
+       [
+        1
+       ],
+       "01"
+      ],
+      [
+       2,
+       2,
+       [],
+       ""
+      ]
+     ]
+    },
+    "seq": 0
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "PolicyHash.v1: duplicate member -> encode error",
+   "kind": "derived.policy_hash",
+   "evidence": "model",
+   "input": {
+    "policy": {
+     "version": 1,
+     "members": [
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ],
+      [
+       1,
+       "0101010101010101010101010101010101010101010101010101010101010101"
+      ]
+     ],
+     "nodes": [
+      [
+       1,
+       1,
+       [
+        1
+       ],
+       "01"
+      ],
+      [
+       2,
+       2,
+       [],
+       ""
+      ]
+     ]
+    },
+    "seq": 0
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: base point (prime order)",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "5866666666666666666666666666666666666666666666666666666666666666"
+   },
+   "expected": {
+    "enrollable": true
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: mixed order point = base + order-8 torsion (accepted: only small order is refused)",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "98519eadf35b995233b51b5cd23e9cc5a28b639b5a4af0ec903cb960d81b7819"
+   },
+   "expected": {
+    "enrollable": true
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: identity (order 1)",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "0100000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: (0,-1), order 2",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: order-8 torsion point",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: non-canonical y = p + 1 (decompresses to the identity, refused by the re-compress comparison)",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: sign bit set on x = 0 (non-canonical)",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "0100000000000000000000000000000000000000000000000000000000000080"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: y = 2 is not on the curve",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "0200000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "is_enrollable_ed25519_key 0x10333c770: 31 bytes",
+   "kind": "derived.ed25519_enrollable",
+   "evidence": "model",
+   "input": {
+    "pk": "58666666666666666666666666666666666666666666666666666666666666"
+   },
+   "expected": {
+    "enrollable": false
+   }
+  },
+  {
+   "name": "Scalar::from_canonical_bytes on sig[32:64] (decode_ed25519 0x10333b600): s = L - 1",
+   "kind": "derived.ed25519_s_canonical",
+   "evidence": "model",
+   "input": {
+    "sig": "0000000000000000000000000000000000000000000000000000000000000000ecd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"
+   },
+   "expected": {
+    "s_canonical": true
+   }
+  },
+  {
+   "name": "Scalar::from_canonical_bytes on sig[32:64] (decode_ed25519 0x10333b600): s = L",
+   "kind": "derived.ed25519_s_canonical",
+   "evidence": "model",
+   "input": {
+    "sig": "0000000000000000000000000000000000000000000000000000000000000000edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010"
+   },
+   "expected": {
+    "s_canonical": false
+   }
+  },
+  {
+   "name": "Scalar::from_canonical_bytes on sig[32:64] (decode_ed25519 0x10333b600): s = 0",
+   "kind": "derived.ed25519_s_canonical",
+   "evidence": "model",
+   "input": {
+    "sig": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "s_canonical": true
+   }
+  },
+  {
+   "name": "Scalar::from_canonical_bytes on sig[32:64] (decode_ed25519 0x10333b600): s = 2^256 - 1",
+   "kind": "derived.ed25519_s_canonical",
+   "evidence": "model",
+   "input": {
+    "sig": "0000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "s_canonical": false
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: sum 10000: ok",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      9000
+     ],
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      1000
+     ]
+    ],
+    "max": 64
+   },
+   "expected": {
+    "check": null
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: sum 9900: list-level failure, item index 0 (detail 0x20000)",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      9900
+     ]
+    ],
+    "max": 64
+   },
+   "expected": {
+    "check": [
+     "0x10d",
+     "0x20000"
+    ]
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: sum 10001: detail 0x20000",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      5000
+     ],
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      5001
+     ]
+    ],
+    "max": 64
+   },
+   "expected": {
+    "check": [
+     "0x10d",
+     "0x20000"
+    ]
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: empty list: ok",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [],
+    "max": 64
+   },
+   "expected": {
+    "check": null
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: count > maxRecipients: detail 0x20000",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      10000
+     ]
+    ],
+    "max": 0
+   },
+   "expected": {
+    "check": [
+     "0x10d",
+     "0x20000"
+    ]
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: kind 3: detail 0x20001 (item 1)",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      3,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      10000
+     ]
+    ],
+    "max": 64
+   },
+   "expected": {
+    "check": [
+     "0x10d",
+     "0x20001"
+    ]
+   }
+  },
+  {
+   "name": "op 0x902 Op::check recipient list: bps 0 in item 2: detail 0x20002",
+   "kind": "derived.payout_check",
+   "evidence": "model",
+   "input": {
+    "recipients": [
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      5000
+     ],
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      0
+     ],
+     [
+      1,
+      "4141414141414141414141414141414141414141414141414141414141414141",
+      5000
+     ]
+    ],
+    "max": 64
+   },
+   "expected": {
+    "check": [
+     "0x10d",
+     "0x20002"
+    ]
+   }
+  },
+  {
+   "name": "membership: first bind from the all-zero head",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 0,
+    "wallets": 0,
+    "events": [
+     [
+      1,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "head": "0afe4973fff5540ed5d2e8b1e34d94ae821bb34db8940893395a1869a5cf8eb9",
+    "changes": 1,
+    "wallets": 1
+   }
+  },
+  {
+   "name": "membership: two binds then a remove",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 0,
+    "wallets": 0,
+    "events": [
+     [
+      1,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     [
+      1,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     [
+      2,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "head": "4ccec8748dd77b814ea19e7f0f2f4af92983d0c0b3d17dad642ade10be72a12a",
+    "changes": 3,
+    "wallets": 1
+   }
+  },
+  {
+   "name": "membership: remove with wallets == 0 fails",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 5,
+    "wallets": 0,
+    "events": [
+     [
+      2,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "membership: unknown kind 3 fails",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 5,
+    "wallets": 1,
+    "events": [
+     [
+      3,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "membership: wallets u32 overflow fails",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 5,
+    "wallets": 4294967295,
+    "events": [
+     [
+      1,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "membership: changes u64 overflow fails",
+   "kind": "derived.membership",
+   "evidence": "model",
+   "input": {
+    "head": "0000000000000000000000000000000000000000000000000000000000000000",
+    "changes": 18446744073709551615,
+    "wallets": 1,
+    "events": [
+     [
+      1,
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ]
+   },
+   "expected": {
+    "error": true
+   }
+  },
+  {
+   "name": "op 0x109 approval digest: EIP-712 ApproveProposal under the default network domain",
+   "kind": "derived.approve_digest",
+   "evidence": "model",
+   "input": {
+    "proposalId": "2121212121212121212121212121212121212121212121212121212121212121",
+    "account": "2222222222222222222222222222222222222222222222222222222222222222",
+    "opType": 2305,
+    "action": {
+     "assetId": "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e",
+     "amount": 1000,
+     "recipientKind": 1,
+     "recipient": "0000000000000000000000000707070707070707070707070707070707070707",
+     "memo": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "expiresAt": 1794657600000
+   },
+   "expected": {
+    "digest": "327df1f6473d859ee42cf82722f1ecdb7c088f19a01908f2a69bbba9d64f949b"
+   }
+  },
+  {
+   "name": "approval digest changes with expiresAt",
+   "kind": "derived.approve_digest",
+   "evidence": "model",
+   "input": {
+    "proposalId": "2121212121212121212121212121212121212121212121212121212121212121",
+    "account": "2222222222222222222222222222222222222222222222222222222222222222",
+    "opType": 2305,
+    "action": {
+     "assetId": "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e",
+     "amount": 1000,
+     "recipientKind": 1,
+     "recipient": "0000000000000000000000000707070707070707070707070707070707070707",
+     "memo": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "expiresAt": 1794657600001
+   },
+   "expected": {
+    "digest": "15b50d49763c24cd66a4c19c1995d8db3c3834b2999e531578b55151bd69b252"
+   }
+  },
+  {
+   "name": "approval digest changes with the network id (domain salt)",
+   "kind": "derived.approve_digest",
+   "evidence": "model",
+   "input": {
+    "proposalId": "2121212121212121212121212121212121212121212121212121212121212121",
+    "account": "2222222222222222222222222222222222222222222222222222222222222222",
+    "opType": 2305,
+    "action": {
+     "assetId": "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e",
+     "amount": 1000,
+     "recipientKind": 1,
+     "recipient": "0000000000000000000000000707070707070707070707070707070707070707",
+     "memo": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "expiresAt": 1794657600000,
+    "networkId": "3333333333333333333333333333333333333333333333333333333333333333"
+   },
+   "expected": {
+    "digest": "464e36b4264a013756b9df36d3faf8c4989bc3b2e1873a7ec48bf2b309bc4952"
+   }
+  },
+  {
+   "name": "approval id kind 1 = the principal id of the signer's 0102 binding",
+   "kind": "derived.approval_id",
+   "evidence": "model",
+   "input": {
+    "kind": 1,
+    "principal": "1111111111111111111111111111111111111111111111111111111111111111"
+   },
+   "expected": {
+    "id": "1111111111111111111111111111111111111111111111111111111111111111"
+   }
+  },
+  {
+   "name": "approval id kind 2, lone wallet = tdh cid([wallet])",
+   "kind": "derived.approval_id",
+   "evidence": "model",
+   "input": {
+    "kind": 2,
+    "wallets": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+   },
+   "expected": {
+    "id": "2ba67369fe67d5e648b9037e81103f43f61d9b386aea49875889a547ea5cdb16"
+   }
+  },
+  {
+   "name": "approval id kind 2, two wallets ascending",
+   "kind": "derived.approval_id",
+   "evidence": "model",
+   "input": {
+    "kind": 2,
+    "wallets": [
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ]
+   },
+   "expected": {
+    "id": "ba6d2b3ecd6238870a181f43e65f948abacfa78547d51cb37a92536fc22791a4"
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 1 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 1
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 2 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 2
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 3 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 3
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 4 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 4
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 5 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 5
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 6 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 6
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ],
+     [
+      257,
+      1
+     ],
+     [
+      258,
+      1
+     ],
+     [
+      259,
+      1
+     ],
+     [
+      513,
+      1
+     ],
+     [
+      769,
+      1
+     ],
+     [
+      771,
+      1
+     ],
+     [
+      1793,
+      1
+     ],
+     [
+      271,
+      1
+     ],
+     [
+      272,
+      1
+     ],
+     [
+      288,
+      1
+     ],
+     [
+      289,
+      1
+     ],
+     [
+      2308,
+      1
+     ],
+     [
+      2309,
+      1
+     ]
+    ]
+   }
+  },
+  {
+   "name": "Rules grant lists at rule version 7 (+0x2a8 +0x2c0 +0x2d8 +0x2f0 +0x308 +0x230)",
+   "kind": "rules.grant_lists",
+   "evidence": "golden",
+   "input": {
+    "rule_version": 7
+   },
+   "expected": {
+    "grantKinds": [
+     1
+    ],
+    "grantKeyTypes": [
+     1,
+     2
+    ],
+    "grantOps": [
+     258,
+     1793
+    ],
+    "budgetKinds": [
+     1,
+     2,
+     4
+    ],
+    "acceptModes": [
+     1
+    ],
+    "acceptOps": [
+     [
+      2305,
+      1
+     ],
+     [
+      257,
+      1
+     ],
+     [
+      258,
+      1
+     ],
+     [
+      259,
+      1
+     ],
+     [
+      513,
+      1
+     ],
+     [
+      769,
+      1
+     ],
+     [
+      771,
+      1
+     ],
+     [
+      1793,
+      1
+     ],
+     [
+      271,
+      1
+     ],
+     [
+      272,
+      1
+     ],
+     [
+      288,
+      1
+     ],
+     [
+      289,
+      1
+     ],
+     [
+      2308,
+      1
+     ],
+     [
+      2309,
+      1
+     ]
+    ]
+   }
+  }
+ ]
+}
