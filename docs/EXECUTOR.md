@@ -11,7 +11,7 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
 
 - `--trace FILE`: a deterministic gzip TSV, one row per executed block (height, header and computed `state_root`, match flag, write-set size, deletes, SHA-256 of the ops, ops per family). The 1785-block trace for 37415..39199 (1785/1785 equal) is kept in the spec repo as `spec/data/executor-trace-37415-39199.tsv.gz` (columns in `spec/data/executor-trace-README.md`, checker `spec/tools/executor_trace_check.py`), so the spec side can check the range without running the Rust port.
 
-- `--data`: the spec repo's `spec/data` (needs `bodies-all/*.gz` and `canonical-chain.txt`). State fixtures (`state-snapshot-37414.snap.gz`,
+- `--data`: the spec repo's `spec/data` (needs `bodies-all/*.gz` and `canonical-chain.txt`; the chain data is not stored in this repo, see `docs/CHAIN-DATA.md`; the tests read it from `MEME_DATA`). State fixtures (`state-snapshot-37414.snap.gz`,
   `state-log-commits.jsonl.gz`) come from `--sf`, then `<data>/state-full`, then `testdata/state-full`; the rule schedule from
   `<data>/../extracted/genesis/schedule-v1-v5.bin` or `testdata/state-full`.
 - `--from` is the height of the snapshot (37414, the only state the archive has); the first block executed is 37415. `--state-dir` must be new.

@@ -2,6 +2,15 @@
 //! stored under `testdata/reference/`). The ports must print the same numbers, line by line.
 use std::path::Path;
 
+/// The archive replays need `testdata/archive/bodies-all` (not in this repo; see docs/CHAIN-DATA.md, `scripts/link_chain_data.sh`).
+fn have_archive() -> bool {
+    let ok = testdata().join("archive/bodies-all").is_dir();
+    if !ok {
+        eprintln!("testdata/archive/bodies-all not present (link it from MEME_DATA, see docs/CHAIN-DATA.md): skipped");
+    }
+    ok
+}
+
 fn testdata() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
 }
@@ -24,6 +33,9 @@ fn settlement_check_matches_python() {
 
 #[test]
 fn proposer_replay_matches_python() {
+    if !have_archive() {
+        return;
+    }
     let td = testdata();
     let want = std::fs::read_to_string(td.join("reference/proposer_replay.stdout")).unwrap();
     let out = meme_node::replay::proposer_replay(&td).unwrap();
@@ -35,6 +47,9 @@ fn proposer_replay_matches_python() {
 /// lease removals and the largest account share, identical to the table of `roster_replay.py`.
 #[test]
 fn roster_roots_match_python() {
+    if !have_archive() {
+        return;
+    }
     let td = testdata();
     let want = std::fs::read_to_string(td.join("reference/roster_replay.table")).unwrap();
     let out = meme_node::replay::roster_replay(&td).unwrap();
@@ -46,6 +61,9 @@ fn roster_roots_match_python() {
 /// its rosterRoot equals the vote field x of the day; the days that have a stored 0c17 record equal it.
 #[test]
 fn derive_rosters_is_rule_derived_for_all_16_days() {
+    if !have_archive() {
+        return;
+    }
     let td = testdata();
     let r = meme_node::replay::derive_rosters(&meme_node::replay::RosterInputs { archive: td.join("archive"), anchor: td.join("consensus/anchor.hex"), genesis: td.join("genesis/roster"), state: td.join("state-full") }).unwrap();
     assert_eq!(r.len(), 16);

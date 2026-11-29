@@ -1475,6 +1475,15 @@ mod live_tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
     }
 
+    /// The archive (`testdata/archive/bodies-all`) is not in the repo; the tests that replay it skip without it (docs/CHAIN-DATA.md).
+    fn have_archive() -> bool {
+        let ok = td().join("archive/bodies-all").is_dir();
+        if !ok {
+            eprintln!("testdata/archive/bodies-all not present: skipped");
+        }
+        ok
+    }
+
     fn events() -> Vec<RosterEvent> {
         roster_events(&td().join("archive")).unwrap()
     }
@@ -1507,6 +1516,9 @@ mod live_tests {
     /// and every day's root equals the vote field x the voters of that day name.
     #[test]
     fn snapshot_restores_and_continues_identically() {
+        if !have_archive() {
+            return;
+        }
         let evs = events();
         let mut whole = fresh();
         run(&mut whole, &evs);
@@ -1530,6 +1542,9 @@ mod live_tests {
     /// Without the table of an applied day the fix waits, nothing changes, and it completes once the table is added.
     #[test]
     fn a_roster_waits_for_its_tdh_table() {
+        if !have_archive() {
+            return;
+        }
         let evs = events();
         let mut t = tables();
         let table = t.remove(&20783).unwrap();

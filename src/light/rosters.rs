@@ -520,6 +520,10 @@ mod tests {
     /// the supply file drops in, the queue drains, and the days end up confirmed with the roots the voters name.
     #[test]
     fn queue_checkpoint_and_supply_file() {
+        if !td().join("archive/bodies-all").is_dir() {
+            eprintln!("testdata/archive/bodies-all not present (see docs/CHAIN-DATA.md): skipped");
+            return;
+        }
         let evs = crate::replay::roster_events(&td().join("archive")).unwrap();
         let mut tables = bundled_tables().unwrap();
         let table = tables.remove(&20783).unwrap();
