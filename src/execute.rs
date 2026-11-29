@@ -1,0 +1,382 @@
+//! Chain follower that re-executes blocks (docs/EXECUTOR.md): load the 37414 state snapshot into a `DiskState`, then for every canonical block
+//! derive the block's writes (`state_predict::predict`: system steps in the STATE-TRANSITION order, FFG epoch step, roster fix and lapse, daily apply,
+//! settlement, registrations), apply them to the `DiskState`, compute both trie roots incrementally, add the Beside accumulators (TxHistory,
+//! TdhCycleAcc, b32), the roster roots and the rule-schedule root to the 18-word `StateCommitment` and compare it with the header's `state_root`.
+//!
+//! The real commit log is read for two things only: the named inputs that are still borrowed (`predict_sys::Borrowed`) and, when a block fails, the
+//! diagnosis of the first diverging write. It is never applied to the store.
+use crate::beside::{history_leaf, tdh_cycle_leaf, txs_section_root, ListAcc};
+use crate::body::{parse_body, Body};
+use crate::diskstate::{peak_rss_kb, read_gz, snapshot_records, DiskCfg, DiskState};
+use crate::hash::{be, unhex, unhex32, B32, NETWORK_ID};
+use crate::header::{block_root, parse_header, Header};
+use crate::predict_sys::{Borrowed, Ops};
+use crate::state::{commitment, listacc_root, parse_schedule, schedule_root, Words, GENESIS_MS, SLOT_MS};
+use crate::state_predict::{derive_roster_next, predict, Ctx, DayW, View};
+use crate::statestore::{Op, StateStore};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub struct Opts {
+    /// The spec repo's `spec/data` directory.
+    pub data: PathBuf,
+    /// State fixtures (snapshot, commit log, schedule); falls back to `<data>/state-full`, then `testdata/state-full`.
+    pub sf: Option<PathBuf>,
+    /// Directory of the on-disk state (created; must not hold a store).
+    pub state_dir: PathBuf,
+    /// Height of the snapshot to start from (37414); execution starts at `max(from, 37414) + 1`.
+    pub from: u64,
+    pub to: u64,
+    pub report: Option<PathBuf>,
+    pub verbose: bool,
+    /// Run with no borrowed input at all (proof that the named inputs are the only ones: the run then diverges at the first join or scan write).
+    pub no_borrowed: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Divergence {
+    pub height: u64,
+    /// "state_root" (roots differ, writes equal the real commit), "writes" (a predicted write differs from the real commit) or an error text.
+    pub kind: String,
+    pub family: String,
+    pub key: String,
+    pub predicted: Option<String>,
+    pub real: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct ExecReport {
+    pub snapshot_height: u64,
+    pub snapshot_records: usize,
+    pub first: u64,
+    pub last_requested: u64,
+    pub executed: u64,
+    pub matched: u64,
+    /// Blocks whose predicted write set equals the real commit op for op (a diagnostic; roots are the verdict).
+    pub writes_equal: u64,
+    pub ops_applied: u64,
+    pub first_divergence: Option<Divergence>,
+    pub borrowed_weight_lookups: u64,
+    pub borrowed_ident_lookups: u64,
+    pub final_app_leaves: usize,
+    pub final_reg_leaves: usize,
+    pub peak_rss_kb: u64,
+    pub disk_bytes: u64,
+    pub seconds: f64,
+}
+
+#[derive(Deserialize)]
+struct Line {
+    height: u64,
+    header: String,
+    body: String,
+}
+
+fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
+    c.iter().find(|p| p.exists()).cloned()
+}
+
+fn crate_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn chunk_start(p: &Path) -> u64 {
+    p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("bodies-")).and_then(|n| n.split('-').next()).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// The block's state view for the predictors: reads go to the on-disk store.
+pub struct DiskView<'a>(pub &'a DiskState);
+
+impl View for DiskView<'_> {
+    fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+        self.0.get(k).ok().flatten()
+    }
+    fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        match self.0.scan_prefix(pre) {
+            Ok(it) => it.filter_map(|r| r.ok()).collect(),
+            Err(_) => vec![],
+        }
+    }
+}
+
+struct Canon {
+    header: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// Stream every body chunk once: fold the canonical blocks 1..=snapshot height into the Beside accumulators and keep the canonical blocks above it
+/// up to `to` (header and body bytes).
+fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, B32, BTreeMap<u64, Canon>)> {
+    use std::io::Read;
+    // canonical block roots by height (parent walk from the tip, spec/data/canonical-chain.txt)
+    let mut canon: HashMap<B32, u64> = HashMap::new();
+    let text = std::fs::read_to_string(data.join("canonical-chain.txt")).with_context(|| format!("reading {}/canonical-chain.txt", data.display()))?;
+    for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let p: Vec<&str> = l.split_whitespace().collect();
+        let h: u64 = p[0].parse()?;
+        if h <= to {
+            canon.insert(unhex32(p[2])?, h);
+        }
+    }
+    let dir = data.join("bodies-all");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
+    files.sort_by_key(|p| chunk_start(p));
+    let (mut th, mut td, mut b32) = (ListAcc::default(), ListAcc::default(), [0u8; 32]);
+    let mut keep: BTreeMap<u64, Canon> = BTreeMap::new();
+    for f in files {
+        if chunk_start(&f) > to {
+            break;
+        }
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&f)?).read_to_string(&mut s).with_context(|| format!("reading {}", f.display()))?;
+        let mut mine: BTreeMap<u64, Canon> = BTreeMap::new();
+        for l in s.lines().filter(|l| !l.trim().is_empty()) {
+            let d: Line = serde_json::from_str(l)?;
+            if d.height > to || d.height == 0 || d.body.is_empty() {
+                continue;
+            }
+            let header = unhex(&d.header)?;
+            let Ok(hdr) = parse_header(&header) else { continue };
+            if canon.get(&block_root(&hdr)) != Some(&d.height) {
+                continue;
+            }
+            mine.insert(d.height, Canon { header, body: unhex(&d.body)? });
+        }
+        for (h, c) in mine {
+            if h <= snapshot {
+                let body = parse_body(&c.body)?;
+                fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+            } else {
+                keep.insert(h, c);
+            }
+        }
+    }
+    if th.count != snapshot {
+        bail!("canonical blocks 1..={snapshot} not all found in the body chunks: TxHistory holds {}", th.count);
+    }
+    Ok((th, td, b32, keep))
+}
+
+fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
+    let sec = |id: u16| body.sections.iter().find(|s| s.0 == id).map(|s| s.1.as_slice()).unwrap_or(&[]);
+    let ctx = sec(1).first().ok_or_else(|| anyhow!("block {h}: no section 1"))?;
+    let txs = sec(6);
+    th.push(history_leaf(h, ctx, &txs_section_root(txs)?, txs.len() as u64));
+    for it in sec(2) {
+        if it.len() == 286 && be(&it[..2]) == 1 {
+            *b32 = tdh_cycle_leaf(it);
+            td.push(*b32);
+        }
+    }
+    Ok(())
+}
+
+fn load_rosters(data: &Path, sf: &Path) -> Result<(BTreeMap<u64, Vec<B32>>, BTreeMap<u64, DayW>)> {
+    let tc = crate_root().join("testdata/consensus");
+    let cache = first_existing(&[sf.join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).ok_or_else(|| anyhow!("day-rosters.txt not found"))?;
+    let rosters = crate::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(cache)?)?;
+    let rc = first_existing(&[data.join("roster-current-20784.json"), tc.join("roster-current-20784.json")]).ok_or_else(|| anyhow!("roster-current-20784.json not found"))?;
+    let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(rc)?)?;
+    let kid = |k: &serde_json::Value| unhex32(k["key_id"].as_str()?).ok();
+    let w: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, k["weight"].as_str()?.parse().ok()?))).collect();
+    let act: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
+    let mut dw = BTreeMap::new();
+    dw.insert(20784u64, DayW { w, act });
+    Ok((rosters, dw))
+}
+
+/// The fixture roster of the snapshot's day (day-rosters.txt, roster-current-20784.json) must agree with the snapshot's own 0c17 record:
+/// key count N (u32 at 68) and total weight W (u64 at 76).
+fn check_roster_fixture(disk: &DiskState, rosters: &BTreeMap<u64, Vec<B32>>, dw: &BTreeMap<u64, DayW>) -> Result<()> {
+    for (day, w) in dw {
+        let Some(r17) = disk.get(&[&[0x0c, 0x17][..], &(*day as u32).to_be_bytes()].concat())? else { continue };
+        let ids = rosters.get(day).ok_or_else(|| anyhow!("no roster fixture for day {day}"))?;
+        let (n, total) = (u32::from_be_bytes(r17[68..72].try_into()?) as usize, u64::from_be_bytes(r17[76..84].try_into()?));
+        let sum: u64 = w.w.values().sum();
+        if ids.len() != n || sum != total {
+            let ids_len = ids.len();
+            bail!("roster fixture of day {day}: {ids_len} keys, weight {sum}; the snapshot's 0c17 says N {n}, W {total}");
+        }
+    }
+    Ok(())
+}
+
+fn real_commits(sf: &Path, from: u64, to: u64) -> Result<BTreeMap<u64, Ops>> {
+    let mut out = BTreeMap::new();
+    let log = String::from_utf8(read_gz(&sf.join("state-log-commits.jsonl.gz"))?)?;
+    for l in log.lines().skip(1) {
+        let (seq, ops) = crate::diskstate::parse_commit_line(l)?;
+        if seq >= from && seq <= to {
+            out.insert(seq, ops.into_iter().collect());
+        }
+    }
+    Ok(out)
+}
+
+fn hexs(v: &Option<Vec<u8>>) -> Option<String> {
+    v.as_ref().map(hex::encode)
+}
+
+/// First differing write between the predicted ops and the real commit (key order), or None when they are the same set.
+fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
+    let pm: BTreeMap<&Vec<u8>, &Option<Vec<u8>>> = pred.iter().map(|(k, v)| (k, v)).collect();
+    let mut keys: Vec<&Vec<u8>> = pm.keys().copied().chain(real.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    for k in keys {
+        let (p, r) = (pm.get(k).map(|x| (*x).clone()), real.get(k).cloned());
+        if p != r {
+            let kind = match (&p, &r) {
+                (Some(_), None) => "extra predicted write",
+                (None, Some(_)) => "missing predicted write",
+                _ => "different value",
+            };
+            return Some(Divergence {
+                height: h,
+                kind: "writes".into(),
+                family: hex::encode(&k[..2.min(k.len())]),
+                key: hex::encode(k),
+                predicted: p.as_ref().and_then(hexs),
+                real: r.as_ref().and_then(hexs),
+                detail: kind.into(),
+            });
+        }
+    }
+    None
+}
+
+fn day_of_ms(ms: u64) -> u32 {
+    (ms / 86_400_000) as u32
+}
+
+/// Re-execute blocks `max(from, snapshot) + 1 ..= to` over the on-disk state and compare each block's state root with its header.
+pub fn run(o: &Opts) -> Result<ExecReport> {
+    let t0 = Instant::now();
+    let sf = {
+        let c = [o.sf.clone().unwrap_or_default(), o.data.join("state-full"), crate_root().join("testdata/state-full")];
+        c.iter().find(|d| d.join("state-snapshot-37414.snap.gz").exists()).cloned().ok_or_else(|| anyhow!("state-snapshot-37414.snap.gz not found"))?
+    };
+    let sched_file = first_existing(&[o.data.join("../extracted/genesis/schedule-v1-v5.bin"), sf.join("schedule-v1-v5.bin"), crate_root().join("testdata/state-full/schedule-v1-v5.bin")]).ok_or_else(|| anyhow!("schedule-v1-v5.bin not found"))?;
+    let sched = parse_schedule(&std::fs::read(sched_file)?)?;
+    // snapshot into the disk store
+    if o.state_dir.join("META").exists() {
+        bail!("{} already holds a store; use a new directory", o.state_dir.display());
+    }
+    let cfg = DiskCfg { fsync: false, ..DiskCfg::default() };
+    let mut disk = DiskState::open(&o.state_dir, cfg)?;
+    let raw = read_gz(&sf.join("state-snapshot-37414.snap.gz"))?;
+    let (snap, mut it) = snapshot_records(&raw)?;
+    disk.load_snapshot(snap, &mut it)?;
+    drop(raw);
+    let first = o.from.max(snap) + 1;
+    if first != snap + 1 {
+        bail!("start at the snapshot: --from {} (the first block executed is {})", snap, snap + 1);
+    }
+    let mut rep = ExecReport { snapshot_height: snap, first, last_requested: o.to, ..Default::default() };
+    rep.snapshot_records = disk.range(&[], None)?.count();
+    let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
+    let (mut rosters, mut dw) = load_rosters(&o.data, &sf)?;
+    check_roster_fixture(&disk, &rosters, &dw)?;
+    let real = real_commits(&sf, first, o.to)?;
+    let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
+    let (mut w_used, mut i_used) = (0u64, 0u64);
+    for h in first..=o.to {
+        let Some(c) = chain.get(&h) else {
+            rep.first_divergence = Some(Divergence { height: h, kind: format!("no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
+            break;
+        };
+        let hdr: Header = parse_header(&c.header)?;
+        let body = parse_body(&c.body)?;
+        if body.sections.iter().any(|s| s.0 == crate::body::SECTION_TXS && !s.1.is_empty()) {
+            // the 25 op handlers of src/exec need the envelope effects (fee debit, nonce, auth) and a map-backed store; no archived block in the range has a tx
+            rep.first_divergence = Some(Divergence { height: h, kind: "unsupported: block with transactions".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "section 6 is not executed by this follower yet".into() });
+            break;
+        }
+        let bor = if o.no_borrowed { Borrowed::default() } else { real.get(&h).map(Borrowed::from_commit).unwrap_or_default() };
+        let ops: Vec<Op> = {
+            let view = DiskView(&disk);
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, bor: &bor, seq: Some(h) };
+            predict(&c.body, &view, &cx).with_context(|| format!("block {h}"))?
+        };
+        w_used += bor.used_weight.get();
+        i_used += bor.used_ident.get();
+        let writes_equal = real.get(&h).map(|r| diff_writes(h, &ops, r).is_none()).unwrap_or(false);
+        rep.writes_equal += writes_equal as u64;
+        rep.ops_applied += ops.len() as u64;
+        disk.apply_commit(h, &ops)?;
+        parent_slot = Some(hdr.slot);
+        // roster(D+1), written by the 22:00 fix of this block, is rebuilt from the new state (keys of 0c13 state 1 with a weighted candidate)
+        for (k, v) in &ops {
+            if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.is_some() {
+                let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
+                if let (false, Some(prev)) = (rosters.contains_key(&d), rosters.get(&(d - 1))) {
+                    let (ids, w) = derive_roster_next(&DiskView(&disk), prev, GENESIS_MS + hdr.slot * SLOT_MS);
+                    rosters.insert(d, ids);
+                    dw.insert(d, w);
+                }
+            }
+        }
+        fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+        let ((t1, n1), (t2, n2)) = disk.roots()?;
+        let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
+        let day = day_of_ms(slot_start_ms);
+        let roster = |d: u32| disk.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().map(|v| -> B32 { v[4..36].try_into().unwrap() });
+        let (rd, rd1, nd) = match (roster(day), roster(day + 1)) {
+            (Some(r), Some(r1)) => (r, r1, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
+            (Some(r), None) => (r, [0; 32], 0),
+            (None, _) => bail!("block {h}: no roster record for day {day}"),
+        };
+        let rule = sched.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
+        let words = Words {
+            r: NETWORK_ID,
+            tree1: t1,
+            tree2: t2,
+            b80: b32,
+            tdh: listacc_root("6529.TdhCycleAcc.v1", td.count, &td.peaks),
+            roster_d: rd,
+            roster_d1: rd1,
+            txh: listacc_root("6529.TxHistory.v2", th.count, &th.peaks),
+            sched: schedule_root(&sched, hdr.slot),
+            height: h,
+            slot_start_ms,
+            epoch: hdr.slot / 8,
+            next_day_slot: nd,
+            rule,
+        };
+        rep.executed += 1;
+        rep.final_app_leaves = n1;
+        rep.final_reg_leaves = n2;
+        if commitment(&words) == hdr.state_root {
+            rep.matched += 1;
+            if o.verbose {
+                eprintln!("[execute] {h} ok, {} writes, state_root {}", ops.len(), hex::encode(hdr.state_root));
+            }
+        } else {
+            // diagnose: the first write that differs from the real commit; none means the state is right and a root word is wrong
+            let d = real.get(&h).and_then(|r| diff_writes(h, &ops, r)).unwrap_or_else(|| Divergence {
+                height: h,
+                kind: "state_root".into(),
+                family: String::new(),
+                key: String::new(),
+                predicted: Some(hex::encode(commitment(&words))),
+                real: Some(hex::encode(hdr.state_root)),
+                detail: if rule != hdr.rule { format!("rule {rule} from the schedule, {} in the header", hdr.rule) } else { "writes equal the real commit; a non-trie word differs (Beside, roster root, schedule, epoch)".into() },
+            });
+            rep.first_divergence = Some(d);
+            break;
+        }
+    }
+    rep.borrowed_weight_lookups = w_used;
+    rep.borrowed_ident_lookups = i_used;
+    rep.peak_rss_kb = peak_rss_kb().unwrap_or(0);
+    rep.disk_bytes = disk.disk_bytes();
+    rep.seconds = t0.elapsed().as_secs_f64();
+    if let Some(p) = &o.report {
+        std::fs::write(p, serde_json::to_string_pretty(&rep)? + "\n")?;
+    }
+    Ok(rep)
+}
