@@ -76,6 +76,25 @@ pub fn roster_keys_of(m: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Vec<(B32, Vec<u8
 /// 1e60f945 listed, same account and weight) leaves n, accounts and W unchanged but swaps one key, so the live state
 /// is not enough. Returns the keys and the commit seq of the fix.
 pub fn roster_keys_at_fix(dir: &Path, day: u32) -> Result<(Vec<(B32, Vec<u8>)>, u64)> {
+    let (rec, seq) = state_at_fix(dir, day)?;
+    Ok((roster_keys_of(&rec)?, seq))
+}
+
+/// Account weight of each `0c15` candidate (20-byte wallet) in the state at the fix commit of `day`: the weight the roster of
+/// `day` splits over the account's keys (used where no cycle record is archived, day 20785).
+pub fn candidate_weights_at_fix(dir: &Path, day: u32) -> Result<BTreeMap<[u8; 20], u64>> {
+    let (rec, _) = state_at_fix(dir, day)?;
+    let mut out = BTreeMap::new();
+    for (k, v) in &rec {
+        if k.len() == 6 && k[0] == 0x0c && k[1] == 0x15 && v.len() >= 4 + 40 {
+            out.insert(v[16..36].try_into()?, u64::from_be_bytes(v[36..44].try_into()?));
+        }
+    }
+    Ok(out)
+}
+
+/// The record map right after the commit that puts `0c17 || BE32(day)`, and that commit's seq.
+pub fn state_at_fix(dir: &Path, day: u32) -> Result<(BTreeMap<Vec<u8>, Vec<u8>>, u64)> {
     let (mut rec, commits) = crate::state::load_snapshot_and_commits(dir)?;
     let mut want_key = vec![0x0c, 0x17];
     want_key.extend_from_slice(&day.to_be_bytes());
@@ -95,7 +114,7 @@ pub fn roster_keys_at_fix(dir: &Path, day: u32) -> Result<(Vec<(B32, Vec<u8>)>, 
             }
         }
         if hit {
-            return Ok((roster_keys_of(&rec)?, c["seq"].as_u64().unwrap_or(0)));
+            return Ok((rec, c["seq"].as_u64().unwrap_or(0)));
         }
     }
     Err(anyhow!("no commit puts 0c17 for day {day}"))

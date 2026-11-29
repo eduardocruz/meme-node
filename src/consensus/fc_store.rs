@@ -126,7 +126,8 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRecord {
     pub release_root: B32,
-    /// Word 4 (`Store+0x80`): never read by any gate (15.10.8 pin 4); carried so the record is the full 9 words.
+    /// Word 4 = `Release+0x20` (`Store+0x80`): an opaque u64, never read by any gate (15.10.8 pin 4); carried through
+    /// `Event::Start` and `Store::start_record` unchanged so the record is the full 9 words, never interpreted.
     pub word4: u64,
     pub floor_slot: u64,
     /// Keys (the `NewBlock+0x30` link of a block) accepted below the floor: the B-tree at `Store+0x90`.
@@ -296,6 +297,11 @@ impl Store {
         Outcome::Applied
     }
     /// `Store+0x58 == 1`.
+    /// The installed start record (`Release` at `Store+0x60`), as installed: `word4` is `Release+0x20`, an opaque u64 that is
+    /// carried and returned unchanged, never interpreted.
+    pub fn start_record(&self) -> Option<&StartRecord> {
+        self.start.as_ref()
+    }
     pub fn start_installed(&self) -> bool {
         self.start.is_some()
     }
@@ -1943,6 +1949,22 @@ mod tests {
         let empty = StartRecord { release_root: id(2), word4: 0, floor_slot: 10, pre_floor: BTreeSet::new() };
         assert_eq!(empty.checkpoint_at(id(9)), id(9));
         assert_eq!(start_rec(2, 10, &[1]).checkpoint_at(id(1)), id(1));
+    }
+
+    /// `Release+0x20` is an opaque u64: it survives install, ticks, blocks and a prune bit for bit.
+    #[test]
+    fn release_word_0x20_round_trips_untouched() {
+        for w in [0u64, 1, 0x0123_4567_89ab_cdef, u64::MAX] {
+            let mut st = Store::new(Params::default(), id(1), 0).unwrap();
+            let mut rec = start_rec(2, 10, &[1]);
+            rec.word4 = w;
+            let want = rec.clone();
+            assert_eq!(st.apply(Event::Start(Box::new(rec))), Outcome::Applied);
+            assert_eq!(st.start_record(), Some(&want));
+            tick(&mut st, 40);
+            st.apply(Event::Block(Box::new(blk(2, 1, 8))));
+            assert_eq!(st.start_record().map(|r| r.word4), Some(w));
+        }
     }
 
     /// Pin 6: code 1 catches an unknown key before any ancestor walk, so a walk past the root is never reached through
