@@ -340,7 +340,8 @@ pub fn scan_pace(walk_work: Option<u32>) -> u32 {
 /// Roster-scan pass (V11.3): starts when the applied day is newer than the last scanned day and 010d is idle for it; then descending index.
 /// The pace is derived (V13.2): n = min(remaining, max(1, floor(B / 20,000))) with B = 2,000,000 minus the work the settlement walk spent in this block
 /// (`walk_work`, None when no walk ran).
-pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_post: Option<&Vec<u8>>, walk_work: Option<u32>) {
+pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_post: Option<&Vec<u8>>, walk_work: Option<u32>) -> u32 {
+    let mut processed = 0u32;
     let b10 = k10d_post.cloned().or_else(|| ov.prior.get(&key(0x010d, &[])));
     let idle = b10.map(|b| u32at(&b, 4) == 0 && u32at(&b, 17) == applied).unwrap_or(false);
     if f16[0] == 0 && idle && applied > f16[2] {
@@ -350,6 +351,7 @@ pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_p
     if f16[0] != 0 {
         let n = scan_pace(walk_work);
         let rem_after = f16[1].saturating_sub(n);
+        processed = f16[1] - rem_after;
         let mut i = f16[1];
         while i > rem_after {
             i -= 1;
@@ -373,11 +375,50 @@ pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_p
             f16[2] = applied;
         }
     }
+    processed
+}
+
+/// `SettleCursor::day_boundary` (STATE-TRANSITION V20.2, `tools/day_roll.py`): `n_b := (mode == 1 && prev_day + 1 == day) ? n_c : total`, `n_c := total`; nothing
+/// if `mode == 1 && day <= prev_day`. Fields are the 8 u32 of 0910 at value offsets 4..36 (`from_day, to_day, total, n_a, n_b, n_c, idx, flag`).
+pub fn day_boundary(rec: &mut [u8], mode: bool, prev_day: u32, day: u32) -> bool {
+    if mode && day <= prev_day {
+        return false;
+    }
+    let r: Vec<u8> = rec.to_vec();
+    let src = if mode && prev_day + 1 == day { u32at(&r, 24) } else { u32at(&r, 12) };
+    let total = u32at(&r, 12);
+    let old = (u32at(&r, 20), u32at(&r, 24));
+    rec[20..24].copy_from_slice(&src.to_be_bytes());
+    rec[24..28].copy_from_slice(&total.to_be_bytes());
+    old != (src, total)
+}
+
+/// `slot::advance_imported` (V20.1): for every epoch-start slot S in (parent slot, block slot], `settle::day_boundary` runs unless the parent's day >= day(S).
+/// It reads the pre-block 0910, so it must run before the block's own registrations (which add to `total` only).
+pub fn day_roll_cursor(ov: &mut Ov, parent_slot: Option<u64>, slot: u64) {
+    let k10 = key(0x0910, &[]);
+    let Some(mut r10) = ov.get(&k10) else { return };
+    let (mode, prev_day) = match parent_slot {
+        Some(ps) => (true, crate::consensus::model::day_of_slot(ps) as u32),
+        None => (false, 0),
+    };
+    let mut changed = false;
+    let mut s = parent_slot.map(|p| (p / 8 + 1) * 8).unwrap_or(0);
+    while s <= slot {
+        let d = crate::consensus::model::day_of_slot(s) as u32;
+        if !(mode && prev_day >= d) {
+            changed |= day_boundary(&mut r10, mode, prev_day, d);
+        }
+        s += 8;
+    }
+    if changed {
+        ov.put(k10, r10);
+    }
 }
 
 /// Settlement-index registrations (STATE-TRANSITION V12.5, SETTLEMENT.md section 17, derived): a key is registered in the block that creates its first
 /// `0912` unit if the account has no `0917` entry for it yet; there is no registration pass. Units are taken in creation order (their index).
-pub fn registry(ov: &mut Ov, day: u32, day_roll: bool) {
+pub fn registry(ov: &mut Ov, day: u32) {
     let k10 = key(0x0910, &[]);
     let mut news: Vec<(u32, Vec<u8>, B32)> = ov
         .m
@@ -413,16 +454,6 @@ pub fn registry(ov: &mut Ov, day: u32, day_roll: bool) {
             }
         }
         ov.put(key(0x0916, &[&acct, &kid]), val(0x0916, &[&n.to_be_bytes(), &day.to_be_bytes(), &(day - 1).to_be_bytes(), &[0u8; 80]]));
-    }
-    // day roll: the cursor's third count takes the account count of the closing day's roster (0c17[D-1].accounts)
-    if day_roll {
-        if let (Some(r17), Some(mut r10)) = (ov.get(&key(0x0c17, &[&(day - 1).to_be_bytes()])), ov.get(&k10)) {
-            let want: [u8; 4] = r17[72..76].try_into().unwrap();
-            if r10[24..28] != want {
-                r10[24..28].copy_from_slice(&want);
-                ov.put(k10, r10);
-            }
-        }
     }
 }
 
@@ -493,39 +524,69 @@ pub fn zero_units(ov: &mut Ov, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
     }
 }
 
-/// Clean-up of the first finished round of 0d0c (tdh_round_check.py): once `b < day` or `a < applied`, n entries leave from the tail of the round's
-/// signer index per block (0d0b, 0d07, and the tally records 0d05/0d06 of the removed signers); the last chunk deletes 0d0a and 0d08 and drops the round.
-/// n is budget-limited: 47 per block, 1 per block while the settlement walk uses the budget (STATE-TRANSITION V12.3).
-pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, walk: bool) {
-    let Some(lst) = ov.get(&key(0x0d0c, &[])) else { return };
-    let nround = u32at(&lst, 4);
-    if nround == 0 {
-        return;
-    }
-    let (a, b) = (u32at(&lst, 8), u32at(&lst, 12));
-    let dk = lst[8..16].to_vec();
-    if !(b < day || a < applied) {
-        return;
-    }
-    let k0a = key(0x0d0a, &[&dk]);
-    let Some(c) = ov.get(&k0a) else { return };
-    let cnt = u32at(&c, 4);
-    let n = if walk { 1 } else { cnt.min(47) };
-    for idx in cnt - n..cnt {
-        let Some(r0b) = ov.get(&key(0x0d0b, &[&dk, &idx.to_be_bytes()])) else { continue };
-        let kid = r0b[4..36].to_vec();
-        let Some(o7) = ov.get(&key(0x0d07, &[&dk, &kid])) else { continue };
-        ov.del(key(0x0d0b, &[&dk, &idx.to_be_bytes()]));
-        ov.del(key(0x0d07, &[&dk, &kid]));
-        ov.del(key(0x0d05, &[&dk, &o7[4..36]]));
-        ov.del(key(0x0d06, &[&dk, &o7[36..68]]));
-    }
-    if cnt - n > 0 {
-        ov.put(k0a, val(0x0d0a, &[&(cnt - n).to_be_bytes()]));
-    } else {
+/// `attest::clean` (STATE-TRANSITION V20.3), the last system step of a block. `spent` is what the earlier steps used of the 2,000,000 budget (settlement walk,
+/// roster scan). Rounds of `0d0c` that are `b < day or a < applied` are cleaned in list order, entries from the tail (`0d0b[idx]`, `0d07[key]`, and
+/// `0d05[c]`/`0d06[agree]` only for c != 0). An entry costs (A + B) x 4 (c != 0) or x 2 (c = 0); the next entry is taken only while
+/// `done == 0 || (done < 1024 && used + 4 (A + B) <= budget)`; a finished round costs 3 (A + B) more and the call goes on with the next eligible round.
+pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
+    const AB: u32 = 3_700 + 6_900;
+    let budget = SYSTEM_BUDGET.saturating_sub(spent);
+    let (mut used, mut done) = (0u32, 0u32);
+    let mut pos = 0usize;
+    loop {
+        let Some(lst) = ov.get(&key(0x0d0c, &[])) else { return };
+        let nround = u32at(&lst, 4) as usize;
+        let Some(j) = (pos..nround).find(|&j| {
+            let (a, b) = (u32at(&lst, 8 + 8 * j), u32at(&lst, 12 + 8 * j));
+            b < day || a < applied
+        }) else {
+            return;
+        };
+        let dk = lst[8 + 8 * j..16 + 8 * j].to_vec();
+        let k0a = key(0x0d0a, &[&dk]);
+        let Some(c) = ov.get(&k0a) else {
+            pos = j + 1;
+            continue;
+        };
+        let cnt = u32at(&c, 4);
+        let mut idx = cnt;
+        while idx > 0 {
+            if done != 0 && (done >= 1024 || used + 4 * AB > budget) {
+                break;
+            }
+            idx -= 1;
+            let Some(r0b) = ov.get(&key(0x0d0b, &[&dk, &idx.to_be_bytes()])) else {
+                done += 1;
+                used += 4 * AB;
+                continue;
+            };
+            let kid = r0b[4..36].to_vec();
+            let o7 = ov.get(&key(0x0d07, &[&dk, &kid]));
+            ov.del(key(0x0d0b, &[&dk, &idx.to_be_bytes()]));
+            ov.del(key(0x0d07, &[&dk, &kid]));
+            let nz = o7.as_ref().map(|o| o[4..36] != [0u8; 32]).unwrap_or(true);
+            if nz {
+                if let Some(o7) = &o7 {
+                    ov.del(key(0x0d05, &[&dk, &o7[4..36]]));
+                    ov.del(key(0x0d06, &[&dk, &o7[36..68]]));
+                }
+            }
+            done += 1;
+            used += AB * if nz { 4 } else { 2 };
+        }
+        if idx > 0 {
+            if idx < cnt {
+                ov.put(k0a, val(0x0d0a, &[&idx.to_be_bytes()]));
+            }
+            return;
+        }
         ov.del(k0a);
         ov.del(key(0x0d08, &[&dk]));
-        ov.put(key(0x0d0c, &[]), val(0x0d0c, &[&(nround - 1).to_be_bytes(), &lst[16..]]));
+        let mut nl = val(0x0d0c, &[&((nround - 1) as u32).to_be_bytes()]);
+        nl.extend(&lst[8..8 + 8 * j]);
+        nl.extend(&lst[16 + 8 * j..]);
+        ov.put(key(0x0d0c, &[]), nl);
+        used += 3 * AB;
     }
 }
 
