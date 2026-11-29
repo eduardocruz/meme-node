@@ -58,7 +58,7 @@ Meme Watcher installed (user mode).
   status : systemctl --user status meme-watcher    |   ~/.local/bin/meme-watcher status
   logs   : journalctl --user -u meme-watcher -f
   start/stop: systemctl --user start|stop meme-watcher   (enable/disable for boot)
-  keep it running when you are logged out (servers):  sudo loginctl enable-linger $USER
+  keep it running when you are logged out (servers):  sudo loginctl enable-linger "$(id -un)"
   dashboard: it listens on 127.0.0.1 only; from your laptop: ssh -L 6540:127.0.0.1:6540 <server>  then open http://127.0.0.1:6540/
   updates: ~/.local/bin/meme-watcher update   (or rollback); the unit may write only ~/.local/bin and its state dir
 EOF
