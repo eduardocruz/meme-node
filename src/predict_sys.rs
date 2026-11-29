@@ -524,12 +524,36 @@ pub fn zero_units(ov: &mut Ov, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
     }
 }
 
+/// Prices table 0 fields `+0x10` and `+0x20` (V20.3) and the chunk item cap `Rules+0x3ac` (`systemChunkItems`).
+pub const CLEAN_A: u32 = 3_700;
+pub const CLEAN_B: u32 = 6_900;
+pub const CLEAN_MAX_ITEMS: u32 = 1_024;
+
+/// The loop test of `attest::clean` (0x1031d0532..0x1031d058f): the next entry is taken if none was done yet in this call (the first entry is always taken),
+/// else only while `done < max_items` and the worst case `used + 4 (A + B)` still fits the budget.
+pub fn clean_may_take(done: u32, used: u32, budget: u32) -> bool {
+    done == 0 || (done < CLEAN_MAX_ITEMS && used + 4 * (CLEAN_A + CLEAN_B) <= budget)
+}
+
+/// One round (`tools/day_roll.py clean_chunk`): `flags[i]` = the entry's root c != 0; entries are taken tail first. Returns (entries taken, work spent, finished).
+pub fn clean_chunk(flags: &[bool], budget: u32) -> (usize, u32, bool) {
+    let (mut n, mut spent) = (0usize, 0u32);
+    for &nz in flags.iter().rev() {
+        if !clean_may_take(n as u32, spent, budget) {
+            return (n, spent, false);
+        }
+        spent += (CLEAN_A + CLEAN_B) * if nz { 4 } else { 2 };
+        n += 1;
+    }
+    (n, spent + 3 * (CLEAN_A + CLEAN_B), true)
+}
+
 /// `attest::clean` (STATE-TRANSITION V20.3), the last system step of a block. `spent` is what the earlier steps used of the 2,000,000 budget (settlement walk,
 /// roster scan). Rounds of `0d0c` that are `b < day or a < applied` are cleaned in list order, entries from the tail (`0d0b[idx]`, `0d07[key]`, and
 /// `0d05[c]`/`0d06[agree]` only for c != 0). An entry costs (A + B) x 4 (c != 0) or x 2 (c = 0); the next entry is taken only while
 /// `done == 0 || (done < 1024 && used + 4 (A + B) <= budget)`; a finished round costs 3 (A + B) more and the call goes on with the next eligible round.
 pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
-    const AB: u32 = 3_700 + 6_900;
+    const AB: u32 = CLEAN_A + CLEAN_B;
     let budget = SYSTEM_BUDGET.saturating_sub(spent);
     let (mut used, mut done) = (0u32, 0u32);
     let mut pos = 0usize;
@@ -551,7 +575,7 @@ pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) {
         let cnt = u32at(&c, 4);
         let mut idx = cnt;
         while idx > 0 {
-            if done != 0 && (done >= 1024 || used + 4 * AB > budget) {
+            if !clean_may_take(done, used, budget) {
                 break;
             }
             idx -= 1;
