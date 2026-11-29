@@ -1,0 +1,66 @@
+//! Status of the Meme Watcher: a JSON document (file `light/status.json`, log line, optional loopback-only HTTP endpoint).
+use super::verifier::{Failure, Tally};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Status {
+    pub product: &'static str,
+    pub mode: &'static str,
+    /// The three heights of the menu-bar contract (src/watcher_tray.rs).
+    pub verified_height: Option<u64>,
+    pub finalized_height: Option<u64>,
+    pub head_height: Option<u64>,
+    pub height: Option<u64>,
+    pub slot: Option<u64>,
+    pub tip: Option<String>,
+    pub head: Option<String>,
+    pub head_is_tip: bool,
+    pub justified_epoch: u64,
+    pub finalized_epoch: u64,
+    pub finalized_root: String,
+    pub blocks_verified: u64,
+    /// Failed checks of any kind (hard refusals and soft failures).
+    pub verify_failures: u64,
+    pub hard_refusals: u64,
+    pub side_blocks: u64,
+    pub head_not_tip_blocks: u64,
+    pub peer_head_slot: Option<u64>,
+    pub checks: BTreeMap<String, Tally>,
+    pub last_failures: Vec<Failure>,
+    pub rss_kb: Option<u64>,
+    pub peak_rss_kb: Option<u64>,
+    pub uptime_s: u64,
+    pub blocks_per_s: f64,
+    pub state_snapshot_verified: Option<bool>,
+}
+
+fn proc_kb(key: &str) -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse().ok())
+}
+pub fn rss_kb() -> Option<u64> {
+    proc_kb("VmRSS:")
+}
+pub fn peak_rss_kb() -> Option<u64> {
+    proc_kb("VmHWM:")
+}
+
+/// Serve the latest status JSON on `127.0.0.1:port` (loopback only, read only, any request path). Returns the bound address.
+pub fn serve(port: u16, latest: Arc<Mutex<String>>) -> anyhow::Result<SocketAddr> {
+    let l = TcpListener::bind(("127.0.0.1", port))?;
+    let addr = l.local_addr()?;
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut s = s;
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            let body = latest.lock().map(|g| g.clone()).unwrap_or_default();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+        }
+    });
+    Ok(addr)
+}
