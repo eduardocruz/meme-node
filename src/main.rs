@@ -283,6 +283,13 @@ enum Mode {
         #[arg(long, default_value_t = 4)]
         threads: usize,
     },
+    /// Derive the TDH of days 20764..20785 from the raw Ethereum logs in the archive (no network) and compare with the on-chain cycle records
+    /// and the committed account-weight tables.
+    TdhDerive {
+        /// The spec repo's `spec/data` directory (eth-logs-*.jsonl.gz, cycles.json, tdh-account-weights-*.json, bodies-all/).
+        #[arg(long)]
+        data: PathBuf,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -534,6 +541,21 @@ fn main() -> Result<ExitCode> {
             let r = meme_node::verify_all::run(&meme_node::verify_all::Opts { data, sf, only, threads, report })?;
             r.print();
             Ok(if r.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::TdhDerive { data } => {
+            let t0 = std::time::Instant::now();
+            let d = meme_node::tdh_derive::derive_all(&data)?;
+            println!("{} logs read; {} days derived", d.log_count, d.days.len());
+            let mut bad = 0;
+            for x in &d.days {
+                let m = x.mismatches();
+                bad += (!m.is_empty()) as u32;
+                println!("day {} {} logs {} wallets {} identities {} total_tdh claim_max {:?} {}", x.expect.day, x.history_count, x.commit.wallet_count, x.commit.identity_count, x.commit.total_tdh, x.claim, if m.is_empty() { "PASS (history_count, counts, total_tdh, wallet/token/cycle root equal)".to_string() } else { format!("FAIL {m:?}") });
+            }
+            let c = meme_node::tdh_derive::check_tables(&d, &data)?;
+            println!("tables: {}/{} days equal over {} accounts; {:?}", c.equal_days, c.days, c.accounts, c.failures);
+            println!("{:.1} s", t0.elapsed().as_secs_f64());
+            Ok(if bad == 0 && c.equal_days == c.days { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Mode::Execute { data, state_dir, sf, from, to, report, verbose, no_borrowed } => {
             let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, verbose, no_borrowed })?;

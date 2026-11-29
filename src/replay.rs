@@ -408,6 +408,18 @@ struct Tdh {
 }
 impl Tdh {
     fn new(archive: &Path) -> Result<Tdh> {
+        // Raw Ethereum logs in the archive: the weights of 20764..20784 are derived from them (src/tdh_derive.rs, equal to the on-chain cycle
+        // records); the committed table is then only a cross-check (T4). Day 20785 stays empty here as before.
+        if archive.join(crate::tdh_derive::LOGS_MAIN).exists() {
+            let d = crate::tdh_derive::derived_cached(archive)?;
+            let mut compact = HashMap::new();
+            for day in 20764..=20784u32 {
+                let x = d.day(day as u64).ok_or_else(|| anyhow!("no derived TDH for day {day}"))?;
+                ensure!(x.ok(), "derived TDH of day {day} differs from the cycle record: {:?}", x.mismatches());
+                compact.insert(day, d.account_weights(day as u64).unwrap());
+            }
+            return Ok(Tdh { compact, empty: HashMap::new() });
+        }
         let wfile = archive.join("tdh-account-weights-20764-20784.json");
         ensure!(
             wfile.exists(),
