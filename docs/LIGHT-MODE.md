@@ -99,7 +99,7 @@ All 39,200 archived canonical blocks (heights 0..39199, 69 MB of bodies as gossi
 
 | Run | Peak RSS | Wall | Result |
 |---|---|---|---|
-| `meme-node light-replay` in process, with the state check on (`--state-dir spec/data/state-full`: snapshot 37414 loaded into `DiskState`, 827 state roots recomputed) | **48.3 MB** (49,472 kB `VmHWM`) | 275 s, 142 blocks/s | 39,200 accepted, 0 refused, 0 failures; `state_root` 827 pass, 0 fail, 38,373 skip (no state below the snapshot or above the last commit) |
+| `meme-node light-replay` in process, with the state check on (`--state-dir spec/data/state-full`: snapshot 37414 loaded into `DiskState`, 827 state roots recomputed) | **47.7 MB** (48,796 kB `VmHWM`) | 286 s, 137 blocks/s | 39,200 accepted, 0 refused, 0 failures; `state_root` 827 pass, 0 fail, 38,373 skip (no state below the snapshot or above the last commit) |
 | `meme-node watcher` (the follower's real libp2p client, request-response, framing, gossip off) against `examples/loopback_archive_peer` on 127.0.0.1 (own process, mock SOCKS5 proxy), 64 blocks per request | **22 MB** (22,368 kB at the last status flush; the status line shows 16 MB at 4.5k blocks and 21 MB from 34k blocks on) | 306 s, 128 blocks/s | 39,200 accepted, 0 refused, 0 failures, `verified_height` 39199, `finalized_height` 38785, `head_height` 39199 |
 
 Both are far under the 500 MB budget (about a tenth). The resident set grows slowly with chain length, about 0.2 MB per 1,000 blocks (kept
