@@ -1,0 +1,138 @@
+{
+  "format": 1,
+  "schedule_version": 1,
+  "checksum": "sha256:6ed3c5512bf2fd07097dca78b3085cea8e526aef1d9b79f6347741324cf02a74",
+  "body": {
+    "provenance": "Embedded in the 6529 Validator 0.27.1 binary: spec/ETH-INGEST.md 6 and 13.3 (Ethereum table), spec/RULE-SCHEDULE.md (rules 1 to 5). Static analysis only.",
+    "ethereum": {
+      "genesis_time_unix": 1606824023,
+      "seconds_per_slot": 12,
+      "slots_per_epoch": 32,
+      "beacon_forks": [
+        {
+          "name": "Phase0",
+          "epoch": 0
+        },
+        {
+          "name": "Altair",
+          "epoch": 74240
+        },
+        {
+          "name": "Bellatrix",
+          "epoch": 144896
+        },
+        {
+          "name": "Capella",
+          "epoch": 194048
+        },
+        {
+          "name": "Deneb",
+          "epoch": 269568
+        },
+        {
+          "name": "Electra",
+          "epoch": 364032
+        },
+        {
+          "name": "Fulu",
+          "epoch": 411392
+        }
+      ],
+      "schedule_ends_at_epoch": 502988,
+      "weak_subjectivity_epochs": 3532,
+      "scan_horizon_unix": 1799971200,
+      "execution_schema": [
+        {
+          "family": 0,
+          "from": 12965000,
+          "schema": 0
+        },
+        {
+          "family": 0,
+          "from": 15537394,
+          "schema": 1
+        },
+        {
+          "family": 1,
+          "from": 1681338455,
+          "schema": 2
+        },
+        {
+          "family": 1,
+          "from": 1710338135,
+          "schema": 3
+        },
+        {
+          "family": 1,
+          "from": 1746612311,
+          "schema": 4
+        },
+        {
+          "family": 1,
+          "from": 1764966487,
+          "schema": 5
+        }
+      ]
+    },
+    "rules": {
+      "genesis_ms": 1794571200000,
+      "slot_ms": 30000,
+      "slots_per_epoch": 8,
+      "entries": [
+        {
+          "version": 1,
+          "from_slot": 0,
+          "activation_ms": 1794571200000,
+          "params_changed": [],
+          "note": "genesis: the 81-parameter base set"
+        },
+        {
+          "version": 2,
+          "from_slot": 10080,
+          "activation_ms": 1794873600000,
+          "params_changed": [],
+          "note": "the join rules; code paths only"
+        },
+        {
+          "version": 3,
+          "from_slot": 12960,
+          "activation_ms": 1794960000000,
+          "params_changed": [
+            1036,
+            2308,
+            2315,
+            2316
+          ],
+          "note": "proposer change and linear vesting"
+        },
+        {
+          "version": 4,
+          "from_slot": 18720,
+          "activation_ms": 1795132800000,
+          "params_changed": [
+            261
+          ],
+          "note": "the backup maker"
+        },
+        {
+          "version": 5,
+          "from_slot": 27360,
+          "activation_ms": 1795392000000,
+          "params_changed": [
+            1809,
+            1810,
+            2561,
+            2564,
+            2565,
+            2566,
+            2567,
+            2568,
+            2569
+          ],
+          "note": "daily TDH on the chain"
+        }
+      ],
+      "schedule_ends_at_slot": 180000
+    }
+  }
+}
