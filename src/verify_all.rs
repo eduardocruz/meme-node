@@ -1100,7 +1100,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
         timed(&mut rows, from, t0);
     }
 
-    // T4: Ethereum ingestion (cutoff rule on the 21 cycles; floors, history_root and the bundle have no data in the archive)
+    // T4: Ethereum ingestion: cutoff rule on the 21 cycles; with the offline Ethereum data (spec PR #82) also floors by storage proof, history_root of 22 days and the checkable half of the bundle
     if want(&["T4"]) {
         let (t0, from) = (Instant::now(), rows.len());
         match crate::eth_ingest::check_cycles(&data.join("cycles.json")) {
@@ -1123,8 +1123,34 @@ pub fn run(opts: &Opts) -> Result<Report> {
                             let cyc = d.days.iter().filter(|x| x.expect.day != crate::tdh_derive::DAY_20785).count() as u64;
                             let cyc_ok = d.days.iter().filter(|x| x.expect.day != crate::tdh_derive::DAY_20785 && x.ok()).count() as u64;
                             let d85 = d.day(crate::tdh_derive::DAY_20785);
+                            let mut continue_t4 = true;
                             let tc = crate::tdh_derive::check_tables(&d, &data);
                             let (tdays, teq, tacc, tfail) = match &tc { Ok(c) => (c.days, c.equal_days, c.accounts, format!("{:?}", c.failures)), Err(e) => (0, 0, 0, e.to_string()) };
+                            let tdh_ok = cyc_ok == cyc && cyc > 0 && d85.is_none_or(|x| x.ok()) && teq == tdays;
+                            if d.bounds.is_some() && d.floors.is_some() {
+                                // spec PR #82 offline Ethereum data: blockHash map, boundary headers, floor storage proofs, eth_call totalMax, bundle
+                                let o = crate::eth_offline::run_all(&data, &d);
+                                let s = crate::eth_offline::summarize(&d, &o);
+                                let floors_pass = s.floors_ok && tdh_ok;
+                                // features: (1) cutoff rule, (2) floors by storage proof (and the TDH roots they feed), (3) history_root, (4) HistoryBundle::check.
+                                // (4) is NOT counted: only the half that needs no chain data can be checked, on a bundle reconstructed from the same logs
+                                let feats = cut_ok as u64 + floors_pass as u64 + s.history_ok as u64;
+                                let note = format!(
+                                    "features {feats}/4 reproduced. (1) cutoff: {base}. (2) floors{}: {}. TDH from raw Ethereum logs ({} logs streamed, + 154 for day 20785) with the proven floors: {cyc_ok}/{cyc} certified cycles equal on history_count, counts, total_tdh, wallet_root, token_root, cycle_root; day 20785: {}; account-weight tables {teq}/{tdays} days equal over {tacc} accounts (failures {tfail}). (2c) {}. (3) history_root{}: {}. (4) bundle{}: {}",
+                                    if floors_pass { " PASS" } else { " FAIL" },
+                                    s.floors,
+                                    d.log_count,
+                                    d85.map_or("not derived".to_string(), |x| if x.ok() { "equal".to_string() } else { format!("DIFFERS {:?}", x.mismatches()) }),
+                                    s.claims,
+                                    if s.history_ok { " PASS" } else { " FAIL" },
+                                    s.history,
+                                    if s.bundle_checkable_ok { " (checkable half PASS, feature not counted)" } else { " (checkable half FAIL)" },
+                                    s.bundle
+                                );
+                                rows.push(mk("T4", feats, 4, Some("HistoryBundle::check: the node's own bundle is not archived (the file here is rebuilt from the same logs) and its receipt-proof / header-chain half needs receipts and headers that are not archived; the half that needs only the bundle and the boundary headers passes"), note));
+                                continue_t4 = false;
+                            }
+                            if continue_t4 {
                             let claims: Vec<String> = d.days.iter().filter(|x| !x.claim.is_empty()).map(|x| format!("{}:{:?}", x.expect.day, x.claim)).collect();
                             let all_ok = cyc_ok == cyc && cyc > 0 && d85.is_none_or(|x| x.ok()) && teq == tdays;
                             let feats = cut_ok as u64 + all_ok as u64;
@@ -1133,6 +1159,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                                 d.log_count, d85.map_or("not derived".to_string(), |x| if x.ok() { "equal".to_string() } else { format!("DIFFERS {:?}", x.mismatches()) }), d85.map_or(0, |x| x.commit.total_tdh), claims.len(), claims
                             );
                             rows.push(mk("T4", feats, 4, Some("history_root (blockHash not in the archived logs), floors by storage proof (network) and the HistoryBundle check (no bundle) are not reproducible from the archive"), note));
+                            }
                         }
                     }
                 }
