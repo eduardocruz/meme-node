@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "meme-node", about = "Independent 6529 validator (staged: verify -> consensus -> full)")]
+#[command(name = "meme-node", version = meme_node::version::CLAP_VERSION, about = "Independent 6529 validator (staged: verify -> consensus -> full)")]
 struct Cli {
     #[command(subcommand)]
     mode: Mode,
@@ -492,7 +492,7 @@ fn main() -> Result<ExitCode> {
         }
         Mode::Dashboard { blocks, api, pubkeys, scan, roster, rosters, anchor, canonical, port } => {
             let consensus = meme_node::consensus::report::Inputs { blocks: blocks.clone(), api: api.clone(), scan, canonical, oracle: None, anchor, rosters, roster, day: 0 }.with_fixture_defaults();
-            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port })?;
+            meme_node::dashboard::serve(meme_node::dashboard::Config { blocks, api, pubkeys, consensus, port, product: "meme-node", home: None })?;
             Ok(ExitCode::SUCCESS)
         }
         Mode::Conformance { vectors, testdata, report } => {
