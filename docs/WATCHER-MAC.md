@@ -17,11 +17,13 @@ The tray polls `GET http://127.0.0.1:6540/api/status` (loopback only; port overr
 Meme Watcher: Synced            (Starting / Following / Synced / Offline / Error)
 Latest verified height: 12345
 Finalized height: 12300
+Head height: 12345
 Version: 0.2.0
 Update available: 0.3.0         (only when the self-updater found one)
 -----
 Open dashboard                  opens http://127.0.0.1:6540/ in the default browser
 Check for updates               runs `meme-watcher update --check` (override: MEME_WATCHER_UPDATE_ARGS)
+Install update 0.3.0            only while an update is available: runs `meme-watcher update` (signature verified, override: MEME_WATCHER_INSTALL_ARGS), then restarts the core; restart the app afterwards to run the new tray binary
 [x] Start at login              writes/removes ~/Library/LaunchAgents/org.memenode.meme-watcher.plist
 -----
 Quit Meme Watcher               stops the core it started
@@ -64,13 +66,13 @@ Stop it completely: menu, Quit Meme Watcher (also stops the core). Remove: Quit,
 
 ## Environment knobs
 
-`MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (core binary path, default the sibling in the bundle), `MEME_WATCHER_ARGS` (extra args after `run`), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`).
+`MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (core binary path, default the sibling in the bundle), `MEME_WATCHER_ARGS` (args after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`).
 
 ## What the Mac session must verify (cannot be tested on Linux)
 
-1. `cargo build --features tray` finishes on macOS (the tray code was type-checked for `aarch64-apple-darwin` on Linux, but not linked or run).
+1. `cargo build --features tray` finishes on macOS (the tray code was type-checked for `aarch64-apple-darwin` on Linux earlier, but not linked or run; the later "Install update" handler was reviewed by hand only, the Linux sandbox cannot compile `ring` for macOS).
 2. The eye icon shows in the menu bar in light and dark mode, is visibly different from the 6529 validator's, and each of the four variants appears for the matching state.
-3. Menu lines match the status; "Open dashboard" opens the browser; "Check for updates" triggers the updater (confirm the CLI flags once the self-update worker's `meme-watcher update` is on main and adjust `MEME_WATCHER_UPDATE_ARGS` if it differs).
+3. Menu lines match the status; "Open dashboard" opens the browser; "Check for updates" triggers the updater (confirm the CLI flags once the self-update worker's `meme-watcher update` is on main and adjust `MEME_WATCHER_UPDATE_ARGS` if it differs). With a release published that is newer than the installed build, the menu shows "Update available" and "Install update X"; installing replaces the binaries inside the .app and restarts the core. Without peers/SOCKS (`~/.meme-watcher/peers.txt`, `MEME_WATCHER_SOCKS`) the state is Offline ("no follower configured") and the height lines read n/a.
 4. "Start at login" creates and removes only `~/Library/LaunchAgents/org.memenode.meme-watcher.plist`; log out and in to confirm.
 5. Quit stops the child `meme-watcher` process (`pgrep meme-watcher`).
 6. The `.app` double-clicks and has no Dock icon; `scripts/package_mac_app.sh` completes (iconutil, sips, codesign, ditto).
