@@ -1,6 +1,6 @@
 # Fork-choice store and duty timing in Rust
 
-Pure, deterministic Rust models of the validator's fork-choice store (spec `FINALITY.md` sections 13, 14.1 to 14.8, 15.8, 15.9, 15.10, `DUTIES.md`
+Pure, deterministic Rust models of the validator's fork-choice store (spec `FINALITY.md` sections 13, 14.1 to 14.8, 15.8, 15.9, 15.10 incl. 15.10.8, `DUTIES.md`
 7.5) and of the proposer's duty timing (`DUTIES.md` 2.7, 2.9, 7.4). Static, spec-derived code: nothing here talks to a network,
 reads a clock or runs a validator binary.
 
@@ -24,10 +24,14 @@ The same tags are in the code comments.
   (FINALITY 14.8) and do not exist here, so there are no tag-2 marks and no purge. `Store::new` is the engine's base block (anchor =
   justified = finalized, epoch 0; an all-zero root is refused as "a block root of zero"); the start record is a separate event.
 * **Start-record gate, event 7 (15.10.1).** `Store::install_start`: accepted iff no record is installed (`Store+0x58 == 0`) and the tree holds at
-  most one block (`Store+0x2b8 <= 1`); then `Store+0x58 := 1` and the record is kept. Otherwise the Error effect "a release checkpoint after
+  most one block (`Store+0x2b8 <= 1`); then `Store+0x58 := 1` and the record is kept. The record is 9 words at `Store+0x60..+0xa8`
+  (15.10.8 pin 4 [BIN]): root (words 0..3), word 4 (`+0x80`, never read by a gate, carried as `StartRecord::word4`), floor slot (word 5,
+  `Store+0x88`), a B-tree (root, height, len) at `Store+0x90`. Otherwise the Error effect "a release checkpoint after
   blocks were added" (`Reject::ReleaseAfterBlocks`) and no change: a second record, or one after two blocks, is an error, not a silent
-  ignore. `StartRecord` models what the gates read: the release root (words 0..3, `Store+0x60`, code 5), the floor slot (word 5,
-  `Store+0x88`) and the key set below the floor (`Store+0x90`).
+  ignore. `StartRecord` models those words: the release root (code 5), word 4 (unused), the floor slot and the key set below the floor
+  (`Store+0x90`). The gate tests the block's `NewBlock+0x30` key against that tree (parent keys of pre-release blocks, [INF] confirmed by
+  15.10.8). `StartRecord::checkpoint_at` (`Release::checkpoint_at`, 0x1030f1f80) returns its argument when the tree is empty [BIN]; with a
+  non-empty tree the remap is not decoded, so it is the identity there too [GAP].
 * **Block gate and refusal codes (15.10.2).** `Store::add` never refuses; the event-1 arm does, with `Store::refuse`. `Store::gate_block`
   runs the checks in the binary's order on the key (the 32 bytes at `NewBlock+0x30`, the parent link): zero key = Error
   (`Reject::ZeroBlockRoot`, not a refusal); **1** key not in the tree; **2** `block.slot <= parent.slot`; **3** `block.slot > slot_at(clock)`;
@@ -36,21 +40,31 @@ The same tags are in the code comments.
   ancestor at the floor is not the release root). Only this gate refuses. A refusal drops the block and records `Refused{root, code}`
   (`take_refusal`); code 4 also records the block's own finalized pair as a fetch request when its epoch is >= the store's and the root
   differs. `Core::refuse` only counts (saturating `refused_total`) and keeps a ring of 16 records, oldest dropped. A block already in the tree
-  is `Reject::Duplicate` after the gate (not a gate code).
+  is `Reject::Duplicate` after the gate (not a gate code). **Walk invariant (15.10.8 pin 6):** the walks of codes 4 and 5 are `ancestor_at`;
+  the binary's walk ends in `unwrap_failed` when a parent link is missing, so a walk past the tree root is a panic path. Code 1 refuses an
+  unknown key before any walk, and after a prune the root is the finalized block, so accepted parents reach it. Where a walk would still pass
+  the root (a base block above the first slot of its own finalized epoch) the port returns `Reject::WalkPastRoot` (not a refusal code, not
+  counted, nothing changes) instead of the former "a base block above the slot is its own ancestor" stand-in. Test
+  `gate_walk_never_passes_the_root_after_a_prune`.
 * **Vote results and parking (15.10.3).** `Store::classify_vote` returns `(al, dl)` in the binary's order: (2,0) target epoch not current and not
   current-1 for a gossip vote (a block-borne vote, `from_block`, is not bound; a zero target root means epoch 0 and the justified root);
   gossip (3,0) / block-borne (1,0) head or target not in the tree; (2,1) target block slot above the vote slot; (2,2) head's ancestor at the target
   epoch's first slot is not the target; gossip (3,1) / block-borne (2,3) vote slot not yet past; else (0,0). `Choice::offer` keeps **only al 3**
   results, in arrival order, at most 1,024 (`HOLD_LIMIT`; the rest are dropped and counted, `dropped()`). Applied, ignored, dropped and block-borne
-  results are never kept. `Choice::reoffer` (called by `Core::steps` after the tick when the store's slot changed) takes the held vector, offers
-  the ready votes again in order and puts the others back in their old order. Per key (0,0): a key with any mark, or whose latest message has a
-  target epoch >= the vote's, is skipped; otherwise the message is replaced.
-* **`prune_with` (15.10.4, 15.10.5).** Called from `update` whenever the finalized checkpoint moves: the tree keeps the finalized root and its
-  descendants, `Store+0x238/+0x260` are re-derived from the kept blocks, a stale weight map is dropped, votes stay. Marks are rebuilt: every tag-1 or
+  results are never kept. `Choice::reoffer` (called by `Core::steps` after the tick when the store's slot changed) takes the held vector and offers
+  **every** vote again, one by one in arrival order (15.10.8 pin 2: the `partition` has no predicate); `offer` parks again whatever returns al 3,
+  so `Store::vote` does the filtering and the 1,024 cap applies anew. A vote that now classifies as dropped (e.g. its target epoch is no
+  longer current or previous) leaves. Per key (0,0): a key with any mark, or whose latest message has a target epoch >= the vote's, is
+  skipped; otherwise the message is replaced (pin 1: the single compare is on the TARGET EPOCH, `jbe skip`, no slot compare).
+* **`prune_with` (15.10.4, 15.10.5, 15.10.8 pin 3).** Called from `update` whenever the finalized checkpoint moves. Keep predicate
+  (`prune_keep`, closure 0x102c37160): a block is kept unless its parent is the root and it is off the ancestor set; unreachable blocks then
+  go (rebuild [INF]), so the tree ends as the finalized root's subtree. Root = the tree's current root, ancestor set = the path from the
+  finalized root up to it [INF reading]; a prune to the root itself keeps everything. `Store+0x238/+0x260` are re-derived from the kept
+  blocks, votes stay, and **the weight map is never touched** (only event 6 replaces it; the clock and block arms invalidate it, 14.8). Marks are rebuilt: every tag-1 or
   tag-3 mark is re-added as **tag 1** (`Mark::Pruned(payload)`, absorbing: it replaces the key's set and refuses all later inserts), a tag-0 mark is
   re-added only if its block root is kept, else it vanishes. Tag 2 does not exist. The head does not depend on the tag, only `add_mark` does.
-* **`Core::steps` order (15.10.6).** (1) tick, (2) re-offer of held votes (only on a slot change), (3) window items (events 4), (4) follow: the
-  Finalization results' checkpoints fill the event-6 queue, FIFO and de-duplicated, (5) block round: events 1 for the blocks, then events 2 for
+* **`Core::steps` order (15.10.6).** (1) tick, (2) re-offer of held votes (only on a slot change), (3) window items (events 4), (4) follow (`Core::follow`, the **only** producer of the event-6 queue, 15.10.8 pin 7; a tick never enqueues, test
+  `ticks_never_fill_the_event_6_queue`): the Finalization results' checkpoints fill the queue, FIFO and de-duplicated, (5) block round: events 1 for the blocks, then events 2 for
   the votes (`from_block` or gossip inbox order), (6) the queue drains front to back (an entry whose epoch differs from the store's justified epoch is
   refused, 14.8). Consequences covered by tests: a block of the slot the tick enters is not from the future; held votes see blocks of the same call only
   one slot change later; a window mark applies to the votes of the same call; a map for a checkpoint that this call's block just made justified is
@@ -123,7 +137,9 @@ Results (`cargo test --release --test forkchoice_replay`, about 80 s):
   spec's 55th) is not in this repo's 380-version fixture, and the day-20785 per-key weights are not archived.
   At the tip the store and the tracker agree: justified epoch 5391, finalized epoch 5390, the spec's
   prediction (FINALITY 15.5).
-* No block or vote is rejected; 41 votes are ignored (first seen wins within a target epoch), 43 wait and stay parked (head not in the archive); no event 6 arrives stale.
+* No block or vote is rejected; 41 votes are ignored (first seen wins within a target epoch), 43 wait (head not in archive); no event 6 arrives stale.
+  Since spec PR 80 (re-offer without predicate) the 43 parked votes are offered again at every slot change (`votes_reoffered` 477) and leave
+  when their target epoch is no longer current or previous: `votes_held_at_end` is 0 (was 43). The first-offer counters are unchanged.
 
 What the data cannot show (same limits as the spec): the boost, equal-weight ties, marks and a weight map across a day boundary never
 decide anything on the archived chain (FINALITY 13.5, 14.x, 15.6). They are covered by unit tests only.
@@ -136,37 +152,49 @@ A and B 53 of 53, versions 380 of 380, head canonical in 43,088 of 43,144 slots,
 number of ignored votes (37 to 41): four votes of a key for a later slot of an epoch it had already voted in are now ignored (the stored message is
 replaced only by a greater target epoch, 15.10.3); the head did not change. 43 gossip votes of heads absent from the archive stay parked to the end.
 
+## Closed by spec PR 80 (FINALITY 15.10.8, the seven pins of meme-node #54)
+
+1. **Per-key replace:** compare on the target epoch only (skip when `<=` the stored one, replace when strictly greater, no slot compare). The
+   port already did this; the text and comments now cite the binary (`cmp rax,[r13]; jbe skip`, 0x102c2d2c9) and the old "ambiguous pin" is closed.
+2. **Re-offer:** no predicate; every held vote is offered again on a slot change and `offer` re-parks those still returning 3 (`Choice::reoffer`).
+3. **`prune_with`:** the keep predicate `prune_keep` (parent is the root and not on the ancestor set: dropped) and no write to the weight map.
+4. **Start record:** 9 words (`StartRecord::word4` added, unread), the gate tests the block key against the B-tree at `Store+0x90` (parent keys
+   confirmed), `checkpoint_at` is the identity on an empty tree.
+5. **Arrival time and backup flag:** unchanged, the binary takes both from the caller; `NewBlock.arrival_ms`/`backup` stay inputs and the replay's
+   `modelled_arrival_ms` stays a documented stand-in (500 / 15,000 / 16,000 ms are model inputs, not binary facts).
+6. **Walk past the root:** a panic path in the binary; here `Reject::WalkPastRoot`, with the invariant and tests above.
+7. **Event-6 feeder:** only `Core::follow` fills the queue, never a tick.
+
+Archived results after the port: step outcome 54 of 54, A and B 53 of 53, versions 380 of 380, head canonical in 43,088 of 43,144 slots, 0 refusals.
+Ignored votes: 41 (unchanged), waiting 43 (unchanged); the only counters that moved are `votes_reoffered` (0 to 477) and `votes_held_at_end` (43 to 0).
+
 ## Gaps and [INF] choices (listed, not guessed)
 
 1. **Closed by 15.9 and 15.10:** who raises justified/finalized (only `update`, strictly), which BlockInfo word is unrealized (`+0x80`), the boost
    window edge, the start-record gate and its use in the block gate (code 5). Still open: `update` also checks a candidate checkpoint against
-   `Release::checkpoint_at` (0x1030f1f80) when a start record is installed (0x102c2d964/972); the spec did not decode that function, so
-   `update` ignores the record. The start record's word 4 and the exact content of the set at `Store+0x90` are [INF] (modelled as the keys, i.e. parent
-   links, a block below the floor may hang from).
+   `Release::checkpoint_at` (0x1030f1f80) when a start record is installed (0x102c2d964/972); the spec decoded only the empty-tree case (identity),
+   not the value side or the remap, so `update` ignores the record. The set at `Store+0x90` is modelled as the parent keys a block below the floor
+   may hang from (confirmed by 15.10.8); the stored word 4 is never read and its meaning is not decoded.
 2. **Unrealized pair of a block in the replay [GAP].** The archive stores no unrealized checkpoints, so the replay passes the realized pair as both:
-   the pull-up path (call ii and the tick) is covered by unit tests only. **Arrival and backup flag (15.10.7):** they are inputs of the block event
+   the pull-up path (call ii and the tick) is covered by unit tests only. **Arrival and backup flag (15.10.7, confirmed unchanged by 15.10.8 pin 5):** they are inputs of the block event
    (`NewBlock.arrival_ms`, `NewBlock.backup`), stamped by the caller (gossip: local receipt time and the proposer's wire flag [INF]; restart base block:
    arrival 0, flag 0; sync and own proposals unresolved). The archive stores neither, and the flag cannot be derived without the per-slot voter pool
    and accounts, so the replay keeps the stand-in "primary, slot start + 500 ms" through `fc_replay::block_stamp` /
    `duty_timing::modelled_arrival_ms` (which also gives the backup stamp slot start + 15,000 ms, 16,000 with the hold flag, for tests).
    It never grants a boost a real node would refuse and cannot reproduce a late or backup block; 96 of 96 forks do not depend on it (15.6).
 3. **Boost, ties, marks, day boundary, gates** never decide anything on the archived chain (FINALITY 13.5, 15.6, 15.10): unit tests only.
-4. **Per-key replace rule and other 15.10.3 details [ambiguous pin].** 13.2 said a key's message is replaced only by a strictly greater slot; 15.10.3
-   says a key is skipped when its latest message has `target_epoch >= vote.target_epoch`. The port follows 15.10.3 (the later text with addresses),
-   so a later slot of the same target epoch no longer moves a vote. The archive cannot tell the two apart for the head (see above).
-   Also from 15.10.3: the (2,1) test is on the TARGET block's slot (13.2 spoke of the head's slot), and a block-borne vote is not bound to the
-   current or previous epoch (the old `own` flag is replaced by `from_block`).
-5. **Parking predicate [INF].** The `partition` predicate of the re-offer was not decoded. The port treats a vote as ready when it can no longer park
-   for the reason it parked: detail 1 (current slot) once its slot is past, detail 0 (unknown block) once its head and target are in the tree. Ready
-   votes that park again go behind the ones that stayed. Also [INF]: the al-to-effect mapping (only al 3 produces the park effect).
-6. **Prune keep rule [INF].** Only "descends from the new finalized root" was read, so the port keeps exactly the finalized root's subtree (the binary also
-   builds a set from `ancestors_at`, whose extra members are not decoded); `prune_with` does not drop a weight map built for the store's current justified
-   epoch (the spec says it "invalidates the weight map"; dropping it on every finalized move would leave a justified-only head until the next event 6,
-   which the archive does not show). With this keep rule refusal code 4 is reachable only when the finalized root is set without the prune (unit test
-   sets the field) or the root's slot is above its epoch's first slot; the gate's ancestor walk ends at the tree root so a base block above the slot is
-   its own ancestor [INF]. `restore` and the marks file are not modelled.
-7. **Event-6 producer [INF].** The binary fills the queue from `Core::follow`'s Finalization result (all checkpoints of the vector); the replay feeds the
-   store's new justified checkpoint of the previous call. A queued map is accepted only if its epoch equals the store's justified epoch (0x102c25494).
+4. **15.10.3 details.** Closed by 15.10.8 pin 1 (target-epoch compare, see above); 13.2 was wrong. The (2,1) test is on the TARGET block's slot
+   (13.2 spoke of the head's slot), and a block-borne vote is not bound to the current or previous epoch (`from_block`). Known limit [INF]:
+   the stored epoch's field offset inside the 0x28-byte map value was not re-derived (the register identity is the evidence).
+5. **Held-vote partition.** Closed by 15.10.8 pin 2 (no predicate). Still [INF]: the al-to-effect mapping (only al 3 produces the park effect).
+   The other partition of `Core::steps` (deferred block queue, `Core+0xf60`, ready = stamp `<=` now) is not part of this model.
+6. **Prune keep rule.** Closed in form by 15.10.8 pin 3, still [INF] in two readings: which block is "the root" of the predicate and what
+   `ancestors_at` is called on. The port reads them as the tree's current root and the path from the finalized root to it, the only reading that
+   keeps the finalized root's children (15.10.4); the final ExtractIf/Topo rebuild is modelled as "reachable from the finalized root". With it refusal
+   code 4 is reachable only when the finalized root is set without the prune (unit test sets the field) or the root's slot is above its epoch's
+   first slot (then the walk would pass the root: `Reject::WalkPastRoot`). `restore` and the marks file are not modelled.
+7. **Event-6 producer [BIN, 15.10.8 pin 7].** Only `Core::follow` fills the queue, from the Finalization results (all checkpoints of the vector);
+   ticks never do. The replay has no Finalization results, so its `follow` input is a stand-in: the store's new justified checkpoint of the previous call. A queued map is accepted only if its epoch equals the store's justified epoch (0x102c25494).
    `total` is the sum of the map [INF]; inactive keys carry weight 0. How often `Core::steps` runs per slot is not known; the replay makes one call per
    slot and has no tick-borne queue entry (a justified move by the epoch tick has no Finalization result; on the archive it never happens).
 8. **Per-day weights in the replay [GAP for days other than 20784].** Only chain day 20784's roster is archived exactly with `active` flags; days before
@@ -182,4 +210,5 @@ replaced only by a greater target epoch, 15.10.3); the head did not change. 43 g
     (41 cases ignored).
 12. **Duty timing.** How often the scheduler passes (and so whether `next_wake_ms` is a sleep bound or a poll interval) is open, as is the exact
     "primary block missing" and "hold" flag sources; the functions take them as inputs.
-13. **Spec checkout.** Pinned to eduardocruz/6529-validator-binary PR 77 (`FINALITY.md` 13.1, 14.7, 15.8, 15.9, 15.10).
+13. **Spec checkout.** Pinned to eduardocruz/6529-validator-binary PR 80 (`FINALITY.md` 13.1, 14.7, 15.8, 15.9, 15.10 incl. 15.10.8; vectors
+    `conformance/vectors/prune_keep.json`). Item 8 of 15.10.8 (tag-3 payload `x`, tag-1 producer other than `prune_with`) stays unnamed and has no effect on the head.
