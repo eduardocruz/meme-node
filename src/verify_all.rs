@@ -85,6 +85,7 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ("C5", "Primary proposer draw (primary or rank-1 backup)", "", ""),
     ("C6", "Backup proposer (rank 1), roster-slot mode", "", ""),
     ("C7", "proposer_valid rule", "", ""),
+    ("C7s", "proposer_valid of stored side blocks (parent-chain mix)", "", ""),
     ("C8", "FFG epoch step", "", ""),
     ("C9", "Fork choice (LMD-GHOST)", "", ""),
     ("C10", "Votes::apply validity", "", ""),
@@ -912,7 +913,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     }
 
     // S4, C2, C5-C7: full chain run (roster per day from the BLS oracle cache, votes, proposer draws)
-    if want(&["S4", "C2", "C5", "C6", "C7"]) && have_corpus {
+    if want(&["S4", "C2", "C5", "C6", "C7", "C7s"]) && have_corpus {
         log("S4/C2/C5-C7 full chain (about 1.5 min)");
         let (t0, from) = (Instant::now(), rows.len());
         let res = (|| -> Result<serde_json::Value> {
@@ -930,16 +931,23 @@ pub fn run(opts: &Opts) -> Result<Report> {
         match res {
             Ok(v) => {
                 let (mut votes, mut ok, mut norost, mut early) = (0u64, 0u64, 0u64, 0u64);
+                let (mut m_head, mut m_inc, mut m_canon, mut m_diff, mut m_diff_ok) = (0u64, 0u64, 0u64, 0u64, 0u64);
                 for d in v["days"].as_array().into_iter().flatten() {
                     votes += d["votes"].as_u64().unwrap_or(0);
                     ok += d["bls_ok"].as_u64().unwrap_or(0);
                     norost += d["no_roster"].as_u64().unwrap_or(0);
                     early += d["epoch_lt_2"].as_u64().unwrap_or(0);
+                    m_head += d["mix_head"].as_u64().unwrap_or(0);
+                    m_inc += d["mix_including"].as_u64().unwrap_or(0);
+                    m_canon += d["mix_canonical_fallback"].as_u64().unwrap_or(0);
+                    m_diff += d["mix_differs"].as_u64().unwrap_or(0);
+                    m_diff_ok += d["mix_differs_ok"].as_u64().unwrap_or(0);
                 }
                 let checked = votes - norost;
-                let gap = "votes whose head is not in the header scan fall back to the canonical mix; day-20785 votes need the scan to reach height 39199 (headers-all-parents.txt of the spec repo)";
+                let mixnote = format!("mix source: head archived {m_head}, head not archived so an including block stands in {m_inc}, neither (canonical mix) {m_canon}; {m_diff} votes read a mix other than the canonical one, {m_diff_ok} of them verify");
+                let gap = "votes whose head and including blocks are all outside the header scan fall back to the canonical mix; day-20785 votes need the scan to reach height 39199 (headers-all-parents.txt of the spec repo)";
                 if want(&["S4"]) {
-                    rows.push(mk("S4", ok, checked, Some(gap), format!("{votes} votes of days 20770-20785 (every distinct vote of the archive, forks included); {early} with epoch < 2 use the anchor mix and the genesis roster; {norost} without a roster; mix of epoch-2 folded along the chain of the vote's head (fork mixes); roster of 20770-20784 from the BLS fit cache, roster of 20785 replayed from the state log at the fix commit (0c13 listed and 0c15 weight > 0)")));
+                    rows.push(mk("S4", ok, checked, Some(gap), format!("{votes} votes of days 20770-20785 (every distinct vote of the archive, forks included); {early} with epoch < 2 use the anchor mix and the genesis roster; {norost} without a roster; mix of epoch-2 read from the chain ending at the vote's head: the last block on that chain with slot/8 <= E-2, a canonical head older than that included (PROPOSER 16.3a); {mixnote}; roster of 20770-20784 from the BLS fit cache, roster of 20785 replayed from the state log at the fix commit (0c13 listed and 0c15 weight > 0)")));
                 }
                 if want(&["C2"]) {
                     rows.push(mk("C2", ok, checked, Some(gap), "committee = seed, shuffle, per-slot cut, seat order rebuilt from roster + the RANDAO mix of the vote's own fork; a vote aggregate verifies only if the seat order is right (same oracle as S4)".into()));
@@ -960,18 +968,23 @@ pub fn run(opts: &Opts) -> Result<Report> {
                     nowin += g("no_window_data");
                 }
                 if want(&["C5"]) {
-                    rows.push(mk("C5", prim + back, blocks, None, format!("canonical blocks of days 20770-20784 (roster-slot slots aside) equal to the drawn primary ({prim}) or the rank-1 backup ({back}); {nowin} blocks without window data")));
+                    rows.push(mk("C5", prim + back, blocks, None, format!("canonical blocks of days 20770-20785 (roster-slot slots aside; day 20785 weights from the 0c15 candidates of the state at its fix commit) equal to the drawn primary ({prim}) or the rank-1 backup ({back}), mix and voter pool of the parent chain (PROPOSER 16.3b); {nowin} blocks without window data")));
                 }
                 if want(&["C6"]) {
                     let tot = blocks - prim + rs;
                     rows.push(mk("C6", back + rs_ok, tot, None, format!("rank-1 backup {back}/{} of the non-primary blocks; roster-slot slots (primary or backup) {rs_ok}/{rs}", blocks - prim)));
+                }
+                if want(&["C7s"]) {
+                    let sd = &v["proposer"]["_side"];
+                    let g = |f: &str| sd[f].as_u64().unwrap_or(0);
+                    rows.push(mk("C7s", g("valid_parent_mix"), g("checked"), None, format!("{} stored non-canonical blocks ({} checked); proposer_valid (primary or rank-1 backup) with mix(E-2) of the block's parent chain and the voter pool of votes included on that chain up to the parent (PROPOSER 16.3b); with the canonical mix only {}/{}; {} blocks read a different mix", g("stored"), g("checked"), g("valid_canonical_mix"), g("checked_canonical_mix"), g("mix_differs"))));
                 }
                 if want(&["C7"]) {
                     rows.push(mk("C7", valid, valid + rej, None, "proposer_valid (primary or backup) over the canonical blocks; rejected = NOT_PROPOSER 0x2c0b".into()));
                 }
             }
             Err(e) => {
-                for id in ["S4", "C2", "C5", "C6", "C7"] {
+                for id in ["S4", "C2", "C5", "C6", "C7", "C7s"] {
                     if want(&[id]) {
                         rows.push(err_row(id, &e));
                     }
@@ -1393,10 +1406,10 @@ mod tests {
     #[test]
     fn every_catalog_id_is_unique_and_named() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|c| c.0).collect();
-        assert_eq!(ids.len(), 38);
+        assert_eq!(ids.len(), 39);
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 38);
+        assert_eq!(ids.len(), 39);
         assert!(CATALOG.iter().all(|c| !c.1.is_empty()));
     }
 
