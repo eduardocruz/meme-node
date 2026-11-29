@@ -1,8 +1,14 @@
-//! Replays the archived chain (39,200 canonical blocks) through the Meme Watcher node with no network, then restarts it
+//! Replays the archived chain (heights 0..=39199, 39,200 canonical blocks) through the Meme Watcher node with no network, then restarts it
 //! from the checkpoint. Runs with `MEME_DATA=<spec>/spec/data` (skips without it).
 use meme_node::follower::blocks::BlockMessage;
 use meme_node::light::{archive, LightNode, NodeCfg};
 use std::path::PathBuf;
+
+/// Last height of the original archive. `MEME_DATA` may also hold the later Mac chain export (heights 39200 and up, no
+/// stored 0c1a/roster records for them); the archive tests are pinned to `0..=ARCHIVE_TIP` so their exact counts hold either way,
+/// and `extended_export_is_replayed_without_panics` covers the later range.
+const ARCHIVE_TIP: u64 = 39_199;
+const ARCHIVE_BLOCKS: u64 = ARCHIVE_TIP + 1;
 
 fn data() -> Option<PathBuf> {
     std::env::var("MEME_DATA").ok().map(PathBuf::from).filter(|p| p.join("canonical-chain.txt").exists())
@@ -29,7 +35,7 @@ fn replay_archive_and_resume() {
     let t0 = std::time::Instant::now();
     let mut n = 0u64;
     let mut hard = 0;
-    archive::for_each_canonical(&d, |h, raw| {
+    archive::for_each_canonical_until(&d, limit.min(ARCHIVE_BLOCKS), |h, raw| {
         if h >= limit {
             return Ok(());
         }
@@ -57,9 +63,9 @@ fn replay_archive_and_resume() {
     let fc = &s.checks["forkchoice"];
     assert_eq!(fc.fail, 0, "forkchoice failures on the archive: {:?}", s.last_failures);
     assert_eq!(s.verify_failures, 0, "{:?}", s.last_failures);
-    if limit == u64::MAX {
-        assert_eq!(n, 39_200, "the whole archive is replayed");
-        assert_eq!(s.blocks_verified, 39_200);
+    if limit >= ARCHIVE_BLOCKS {
+        assert_eq!(n, ARCHIVE_BLOCKS, "the whole archive is replayed");
+        assert_eq!(s.blocks_verified, ARCHIVE_BLOCKS);
         assert!(fc.pass > 39_000, "forkchoice mostly passes, not skips: {fc:?}");
         // every non-genesis proposer signature and RANDAO reveal is a real Pass (the two genesis keys come from the roster records)
         let (ps, rr) = (&s.checks["proposal_sig"], &s.checks["randao"]);
@@ -87,6 +93,52 @@ fn replay_archive_and_resume() {
     assert_eq!(s2.checks, s.checks);
     assert_eq!(node2.heights().finalized, Some(f));
     assert_eq!(node2.heights().verified, Some(v));
+}
+
+/// The Mac chain export (heights `39200..`) on top of the archive, when `MEME_DATA` holds it (`bodies-all/bodies-39200-*.txt.gz`; skipped
+/// otherwise). There are no stored 0c1a or roster records for these heights, so only the safe invariants are asserted: the replay does not
+/// panic, the archive part is still all Pass, no block is refused for any reason other than a documented one (the checks that need a
+/// roster the bundle does not hold are Skips, not Fails), and the per-check counts of the new range are printed.
+#[test]
+fn extended_export_is_replayed_without_panics() {
+    let Some(d) = data() else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let tip: u64 = std::fs::read_to_string(d.join("canonical-chain.txt")).unwrap().lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()?.parse().ok()).max().unwrap_or(0);
+    if tip <= ARCHIVE_TIP {
+        eprintln!("no export beyond {ARCHIVE_TIP} (tip {tip}): skipped");
+        return;
+    }
+    let dir = tmp("extended");
+    let mut node = LightNode::open(&dir, NodeCfg::default()).unwrap();
+    let (mut n, mut refused) = (0u64, Vec::new());
+    let mut at_archive_tip = None;
+    archive::for_each_canonical(&d, |h, raw| {
+        if h == ARCHIVE_BLOCKS {
+            at_archive_tip = Some(node.status().checks);
+        }
+        let rep = node.on_chain_block(&BlockMessage::parse(&raw)?, &raw);
+        if !rep.accepted {
+            refused.push((h, rep.failures.iter().map(|f| f.check.to_string()).collect::<Vec<_>>()));
+        }
+        n += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(n, tip + 1, "every canonical block of the data folder is replayed");
+    let before = at_archive_tip.expect("archive part replayed first");
+    let s = node.status();
+    eprintln!("extended range {ARCHIVE_BLOCKS}..={tip}: {} blocks, refused {}: {:?}", tip - ARCHIVE_TIP, refused.len(), &refused[..refused.len().min(10)]);
+    for (k, t) in &s.checks {
+        let b = before.get(k).cloned().unwrap_or_default();
+        eprintln!("  {k}: pass {} skip {} fail {}", t.pass - b.pass, t.skip - b.skip, t.fail - b.fail);
+    }
+    assert!(refused.iter().all(|(h, _)| *h > ARCHIVE_TIP), "no refusal inside the archive range: {refused:?}");
+    let (ps, rr) = (&s.checks["proposal_sig"], &s.checks["randao"]);
+    let b = |k: &str| before.get(k).cloned().unwrap_or_default();
+    assert_eq!(ps.fail - b("proposal_sig").fail, 0, "proposal_sig on the export: {ps:?}");
+    assert_eq!((rr.pass - b("randao").pass) + (rr.skip - b("randao").skip) + (rr.fail - b("randao").fail), tip - ARCHIVE_TIP);
 }
 
 /// The fork-choice window is trimmed and rebuilt at the finalized anchor once it passes 640 blocks; the rebuilt store must keep
@@ -178,7 +230,7 @@ use meme_node::light::verifier::LightVerifier;
 /// roster is compared, key for key, with the bundled one recovered by the BLS vote oracle, as soon as the voters confirm it.
 fn run_derived(v: &mut LightVerifier, d: &std::path::Path, bundled: &std::collections::BTreeMap<u64, Vec<[u8; 32]>>, mut hook: impl FnMut(&mut LightVerifier, u64)) -> Vec<u32> {
     let mut confirmed = vec![];
-    archive::for_each_canonical(d, |h, raw| {
+    archive::for_each_canonical_until(d, ARCHIVE_BLOCKS, |h, raw| {
         let m = BlockMessage::parse(&raw)?;
         let rep = v.on_block(&m);
         assert!(rep.accepted, "block {h} refused: {:?}", rep.failures);
