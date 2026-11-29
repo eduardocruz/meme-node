@@ -26,6 +26,9 @@ struct UpdateNet {
     /// Test hook: release API base. Only https://api.github.com or a loopback http URL is accepted.
     #[arg(long, hide = true)]
     api_base: Option<String>,
+    /// Release source as owner/name (default: compiled-in, or $MEME_WATCHER_RELEASE_REPO). Releases must still be signed by the embedded release keys.
+    #[arg(long, value_name = "OWNER/NAME")]
+    repo: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -177,7 +180,7 @@ enum Release {
 }
 
 fn opts(net: UpdateNet) -> Result<update::Options> {
-    update::Options::for_current(net.data_dir, net.proxy, net.api_base)
+    update::Options::for_current(net.data_dir, net.proxy, net.api_base, net.repo)
 }
 
 fn env_port() -> u16 {
@@ -303,7 +306,7 @@ fn main() -> Result<ExitCode> {
             std::fs::create_dir_all(&home)?;
             eprintln!("{} (core) home {}", meme_node::version::long(), home.display());
             if auto_check_hours > 0 {
-                let o = update::Options::for_current(Some(home.clone()), update_proxy, None)?;
+                let o = update::Options::for_current(Some(home.clone()), update_proxy, None, None)?;
                 eprintln!("[update] auto-check every {auto_check_hours}h ({})", if auto_update { "will install verified releases" } else { "check and log only" });
                 update::spawn_auto(o, auto_check_hours, auto_update, exit_after_update);
             }
@@ -342,7 +345,7 @@ fn main() -> Result<ExitCode> {
                 };
                 if auto_check_hours > 0 {
                     // Separate from the 6529 traffic: plain HTTPS to GitHub (optionally through a loopback proxy), own thread.
-                    let o = update::Options::for_current(Some(home.clone()), update_proxy, None)?;
+                    let o = update::Options::for_current(Some(home.clone()), update_proxy, None, None)?;
                     eprintln!("[update] auto-check every {auto_check_hours}h ({})", if auto_update { "will install verified releases; never restarts" } else { "check and log only" });
                     update::spawn_auto(o, auto_check_hours, auto_update, false);
                 }
