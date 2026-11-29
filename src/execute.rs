@@ -364,7 +364,13 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 key: String::new(),
                 predicted: Some(hex::encode(commitment(&words))),
                 real: Some(hex::encode(hdr.state_root)),
-                detail: if rule != hdr.rule { format!("rule {rule} from the schedule, {} in the header", hdr.rule) } else { "writes equal the real commit; a non-trie word differs (Beside, roster root, schedule, epoch)".into() },
+                detail: if rule != hdr.rule {
+                    format!("rule {rule} from the schedule, {} in the header", hdr.rule)
+                } else if real.contains_key(&h) {
+                    "writes equal the real commit; a non-trie word differs (Beside, roster root, schedule, epoch)".into()
+                } else {
+                    "no real commit for this height (past the export, no borrowed input available): a derived write or a root word differs".into()
+                },
             });
             rep.first_divergence = Some(d);
             break;
