@@ -123,6 +123,8 @@ pub fn icon_for(s: &WatcherStatus) -> IconKind {
 pub enum Action {
     OpenDashboard,
     CheckUpdates,
+    /// Only offered while the status reports an update: runs `meme-watcher update` (signature-verified) and restarts the core.
+    InstallUpdate,
     ToggleStartAtLogin,
     Quit,
 }
@@ -149,6 +151,7 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     }
     m.push(Info(format!("Latest verified height: {}", height(s.verified_height))));
     m.push(Info(format!("Finalized height: {}", height(s.finalized_height))));
+    m.push(Info(format!("Head height: {}", height(s.head_height))));
     m.push(Info(format!("Version: {}", s.version.as_deref().unwrap_or("unknown"))));
     if let Some(u) = &s.update_available {
         m.push(Info(format!("Update available: {u}")));
@@ -156,6 +159,9 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     m.push(Separator);
     m.push(MenuItem::Action { action: Action::OpenDashboard, label: "Open dashboard".into() });
     m.push(MenuItem::Action { action: Action::CheckUpdates, label: "Check for updates".into() });
+    if let Some(u) = &s.update_available {
+        m.push(MenuItem::Action { action: Action::InstallUpdate, label: format!("Install update {u}") });
+    }
     m.push(Toggle { action: Action::ToggleStartAtLogin, label: "Start at login".into(), checked: start_at_login });
     m.push(Separator);
     m.push(MenuItem::Action { action: Action::Quit, label: "Quit Meme Watcher".into() });
@@ -279,15 +285,17 @@ mod tests {
         let s = WatcherStatus::parse(r#"{"state":"synced","version":"0.2.0","verified_height":10,"finalized_height":8,"update_available":"0.3.0"}"#).unwrap();
         let m = build_menu(&s, true);
         let text: Vec<String> = m.iter().filter_map(|i| if let MenuItem::Info(t) = i { Some(t.clone()) } else { None }).collect();
-        assert_eq!(text, ["Meme Watcher: Synced", "Latest verified height: 10", "Finalized height: 8", "Version: 0.2.0", "Update available: 0.3.0"]);
+        assert_eq!(text, ["Meme Watcher: Synced", "Latest verified height: 10", "Finalized height: 8", "Head height: n/a", "Version: 0.2.0", "Update available: 0.3.0"]);
         assert!(m.contains(&MenuItem::Toggle { action: Action::ToggleStartAtLogin, label: "Start at login".into(), checked: true }));
-        for a in [Action::OpenDashboard, Action::CheckUpdates, Action::Quit] {
+        for a in [Action::OpenDashboard, Action::CheckUpdates, Action::InstallUpdate, Action::Quit] {
             assert!(m.iter().any(|i| matches!(i, MenuItem::Action { action, .. } if *action == a)));
         }
+        assert!(m.contains(&MenuItem::Action { action: Action::InstallUpdate, label: "Install update 0.3.0".into() }));
         let off = build_menu(&WatcherStatus::offline(), false);
         assert!(off.contains(&MenuItem::Info("Meme Watcher: Offline".into())));
         assert!(off.contains(&MenuItem::Info("Latest verified height: n/a".into())));
         assert!(!off.iter().any(|i| matches!(i, MenuItem::Info(t) if t.starts_with("Update"))));
+        assert!(!off.iter().any(|i| matches!(i, MenuItem::Action { action: Action::InstallUpdate, .. })));
     }
 
     #[test]

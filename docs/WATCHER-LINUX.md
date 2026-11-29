@@ -36,6 +36,26 @@ meme-watcher status                         # CLI status: state, verified and fi
 systemctl --user restart meme-watcher
 ```
 
+## One command on a server
+
+```sh
+tar xzf meme-watcher-0.1.0-linux-x86_64.tar.gz && cd meme-watcher-0.1.0-linux-x86_64
+sudo ./install_linux.sh --socks 127.0.0.1:9050 --peers /path/to/peers.txt     # as root this is --system
+```
+
+That creates the unprivileged system user `meme-watcher` (no login shell), its data dir `/var/lib/meme-watcher` (0700), installs the binary, writes and enables `meme-watcher.service` (restart on failure, `MemoryMax=500M`, the hardening below) and starts it. `--socks` and `--peers` are optional and written to `watcher.env` / `peers.txt` in the data dir (0600); the watcher is passive either way: it never signs, publishes or serves. The unit also checks for a signed update every 24 h and only records it (`meme-watcher status` shows `update_available`); it never installs by itself.
+
+Other flags: `--dry-run` (print every step, change nothing), `--root DIR` (stage the layout under DIR, for tests), `--no-enable`, `--uninstall` (keeps the data dir and user).
+
+Update path, run on the server whenever `meme-watcher status` shows an update (or `meme-watcher update --check`):
+
+```sh
+sudo ./install_linux.sh --update          # runs `meme-watcher update` as the service user (signature verified), then restarts the unit
+# or by hand: sudo -u meme-watcher env MEME_WATCHER_HOME=/var/lib/meme-watcher meme-watcher update && sudo systemctl restart meme-watcher
+# a newer archive also works: unpack it and rerun sudo ./install_linux.sh
+meme-watcher rollback                     # same user/env as above, restores the previous binary
+```
+
 ## The twentySix server (headless)
 
 1. Copy the archive (or build) on the server, `./install_linux.sh --system` (or `--user` plus linger).
@@ -75,4 +95,4 @@ If your kernel disallows unprivileged user namespaces, a user-mode unit with san
 
 ## Status of this document
 
-Checked here (Linux x86_64 sandbox): `systemd-analyze verify` on both units, `install_linux.sh --user` idempotency, `cargo test`. Also checked here (0.1.0 archive): `meme-watcher run` with a temporary `MEME_WATCHER_HOME`: `/api/status`, dashboard (HTTP 200), `status` and `--version` work, peak RSS about 5 MB with no follower configured (no real network, so the live follower under load is untested; the unit caps memory at 500M). Not checked here: starting under a real systemd (the sandbox has no service manager) and the aarch64 build, which needs a cross toolchain or an aarch64 host.
+Checked here (Linux x86_64 sandbox): `systemd-analyze verify` on both units, `install_linux.sh --dry-run`, `--root` staging (install, rerun, uninstall) and its `watcher.env` / `peers.txt` handling, `--user` idempotency earlier, `cargo test`. Not checked: `--system` against a real systemd (useradd, enable, `--update` as the service user), and the release is not yet signed (`release.sh` runs on the Mac with the signing key). Also checked here (0.1.0 archive): `meme-watcher run` with a temporary `MEME_WATCHER_HOME`: `/api/status`, dashboard (HTTP 200), `status` and `--version` work, peak RSS about 5 MB with no follower configured (no real network, so the live follower under load is untested; the unit caps memory at 500M). Not checked here: starting under a real systemd (the sandbox has no service manager) and the aarch64 build, which needs a cross toolchain or an aarch64 host.

@@ -15,7 +15,8 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/meme-watcher run
+ExecStart=%h/.local/bin/meme-watcher run --auto-check-hours 24
+EnvironmentFile=-%S/meme-watcher/watcher.env
 WorkingDirectory=%S/meme-watcher
 Restart=always
 RestartSec=5
