@@ -17,6 +17,11 @@ serde_json = "1.0.154"
 tiny-keccak = { version = "2.0.2", features = ["keccak"] }
 sha2 = "0.11.2"
 
+# Meme Watcher self-update (docs/WATCHER-RELEASES.md): HTTPS to GitHub only, Ed25519-signed manifests.
+ed25519-dalek = { version = "3.0.0", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
+tar = { version = "0.4.46", default-features = false }
+
 # Live follower (docs/FOLLOWER.md section 6): everything with a socket sits behind this feature, off by default,
 # so a plain `cargo build` / `cargo test` stays socket-free. Versions are pinned exactly and are over two weeks old.
 libp2p = { version = "=0.57.1", optional = true, default-features = false, features = ["tokio", "tcp", "noise", "yamux", "identify", "ping", "request-response", "gossipsub", "macros", "ed25519"] }
@@ -35,3 +40,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "meme-node"
 path = "src/main.rs"
+
+[[bin]]
+name = "meme-watcher"
+path = "src/bin/meme-watcher.rs"
