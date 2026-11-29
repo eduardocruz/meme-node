@@ -10,7 +10,7 @@ use crate::body::{parse_body, Body};
 use crate::diskstate::{peak_rss_kb, read_gz, snapshot_records, DiskCfg, DiskState};
 use crate::hash::{be, unhex, unhex32, B32, NETWORK_ID};
 use crate::header::{block_root, parse_header, Header};
-use crate::predict_sys::{Ops, TdhWeights};
+use crate::predict_sys::{Ops, TdhTables};
 use crate::state::{commitment, listacc_root, parse_schedule, schedule_root, Words, GENESIS_MS, SLOT_MS};
 use crate::state_predict::{derive_roster_next, predict, Ctx, DayW, View};
 use crate::statestore::{Op, StateStore};
@@ -62,11 +62,90 @@ pub struct ExecReport {
     pub writes_equal: u64,
     pub ops_applied: u64,
     pub first_divergence: Option<Divergence>,
+    /// Days that have a TDH weights table (spec/data `tdh-account-weights[-all]-<day>.json`).
+    pub tdh_days: Vec<u32>,
+    /// Every `TdhDailyApply` item (kind 1) of an executed block that has a derived item for its day (`tdh-daily-item-derived-<day>.json`): the
+    /// executor takes the item from the block body, the derived one is only compared (informational, never a verdict).
+    pub derived_item_checks: Vec<DerivedItemCheck>,
     pub final_app_leaves: usize,
     pub final_reg_leaves: usize,
     pub peak_rss_kb: u64,
     pub disk_bytes: u64,
     pub seconds: f64,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct DerivedItemCheck {
+    pub height: u64,
+    pub day: u32,
+    /// The block's item bytes equal the item derived from public Ethereum data.
+    pub equal: bool,
+}
+
+/// Kind-1 `TdhDailyApply` items (286 bytes: u16 kind, u32 day, ...) of a block body: (day, item bytes).
+pub fn daily_items(body: &Body) -> Vec<(u32, &[u8])> {
+    body.sections.iter().filter(|s| s.0 == 2).flat_map(|s| s.1.iter()).filter(|it| it.len() == 286 && be(&it[..2]) == 1).map(|it| (be(&it[2..6]) as u32, it.as_slice())).collect()
+}
+
+/// The derived item of `day` (`tdh-daily-item-derived-<day>.json`, field `item_hex`), if the data folder has one.
+fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
+    let name = format!("tdh-daily-item-derived-{day}.json");
+    let f = first_existing(&[data.join(&name), crate_root().join("testdata/consensus").join(&name)])?;
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()?;
+    unhex(v["item_hex"].as_str()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body_with(items: Vec<Vec<u8>>) -> Body {
+        Body { version: 1, sections: vec![(1, vec![vec![0u8; 4]]), (2, items)], trailing: vec![] }
+    }
+
+    fn item_of_day(day: u32) -> Vec<u8> {
+        let mut it = vec![0u8; 286];
+        it[..2].copy_from_slice(&1u16.to_be_bytes());
+        it[2..6].copy_from_slice(&day.to_be_bytes());
+        it
+    }
+
+    fn tables() -> TdhTables {
+        TdhTables::load(&[crate_root().join("testdata/consensus")]).unwrap()
+    }
+
+    /// A synthetic block past 39199 that applies day 20786: its table exists, so the follower goes on; one applying day 20787 has no data.
+    #[test]
+    fn synthetic_blocks_past_39199_select_a_table_or_report_no_data() {
+        let t = tables();
+        let b86 = body_with(vec![item_of_day(20786)]);
+        assert_eq!(daily_items(&b86).iter().map(|d| d.0).collect::<Vec<_>>(), vec![20786]);
+        assert_eq!(missing_tdh_day(&b86, &t), None);
+        assert_eq!(missing_tdh_day(&body_with(vec![item_of_day(20785)]), &t), None);
+        assert_eq!(missing_tdh_day(&body_with(vec![item_of_day(20787)]), &t), Some(20787));
+        assert_eq!(missing_tdh_day(&body_with(vec![]), &t), None); // an ordinary block needs no new table
+        // an item of another kind or length is not a daily apply
+        let mut other = item_of_day(20787);
+        other[..2].copy_from_slice(&2u16.to_be_bytes());
+        assert!(daily_items(&body_with(vec![other, vec![1, 2, 3]])).is_empty());
+    }
+
+    /// The derived day-20786 item is a well-formed kind-1 item of day 20786 and is what `derived_item` hands to the comparison.
+    #[test]
+    fn derived_item_of_20786_is_a_daily_apply_of_that_day() {
+        let it = derived_item(&crate_root().join("testdata/consensus"), 20786).expect("derived item");
+        assert_eq!(it.len(), 286);
+        let b = body_with(vec![it.clone()]);
+        assert_eq!(daily_items(&b)[0].0, 20786);
+        assert_eq!(missing_tdh_day(&b, &tables()), None);
+        assert!(derived_item(&crate_root().join("testdata/consensus"), 20787).is_none());
+    }
+}
+
+/// "No data" verdict of a block: a daily-apply item of a day for which the data folder has no TDH weights table. Predicting it would price every join and
+/// scan write with weight 0 or a stale weight, so the follower stops here instead.
+pub fn missing_tdh_day(body: &Body, tables: &TdhTables) -> Option<u32> {
+    daily_items(body).into_iter().map(|d| d.0).find(|d| !tables.has_day(*d))
 }
 
 pub const TRACE_HEADER: &str = "height\theader_state_root\tcomputed_state_root\tmatch\tops\tdeletes\tops_sha256\tfamilies";
@@ -309,18 +388,21 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
     let (mut rosters, mut dw) = load_rosters(&o.data, &sf)?;
     check_roster_fixture(&disk, &rosters, &dw)?;
-    // day-20785 TDH account weights: public Ethereum data (spec/data/tdh-account-weights-20785.json), not a commit
-    let tdh = {
-        let f = first_existing(&[o.data.join("tdh-account-weights-20785.json"), crate_root().join("testdata/consensus/tdh-account-weights-20785.json")]).ok_or_else(|| anyhow!("tdh-account-weights-20785.json not found"))?;
-        TdhWeights::parse(&std::fs::read_to_string(f)?)?
-    };
+    // TDH account weights per day: public Ethereum data (spec/data/tdh-account-weights[-all]-<day>.json), not a commit. The table is chosen by the day
+    // of the applied daily item (day 20785 until the block that applies the day-20786 item; the -all- table of 20786 also prices accounts that join later).
+    let tdh = TdhTables::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    if !tdh.has_day(20785) {
+        bail!("tdh-account-weights-20785.json not found");
+    }
+    rep.tdh_days = tdh.days();
+    let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     let mut trace = String::new();
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
-            rep.first_divergence = Some(Divergence { height: h, kind: format!("no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
+            rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("the archive's block data ends before {h} (canonical-chain.txt and bodies-all/*.gz); ingest a fresh chain export (scripts/export_chain_mac.sh, docs/EXPORT-MAC.md) and re-run") });
             break;
         };
         let hdr: Header = parse_header(&c.header)?;
@@ -329,6 +411,15 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             // the 25 op handlers of src/exec need the envelope effects (fee debit, nonce, auth) and a map-backed store; no archived block in the range has a tx
             rep.first_divergence = Some(Divergence { height: h, kind: "unsupported: block with transactions".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "section 6 is not executed by this follower yet".into() });
             break;
+        }
+        if let Some(day) = missing_tdh_day(&body, &tdh) {
+            rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: TDH weights of day {day}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h} applies the day-{day} TDH item and spec/data has no tdh-account-weights[-all]-{day}.json (tables loaded: {:?})", tdh.days()) });
+            break;
+        }
+        for (day, item) in daily_items(&body) {
+            if let Some(d) = derived.entry(day).or_insert_with(|| derived_item(&o.data, day)) {
+                rep.derived_item_checks.push(DerivedItemCheck { height: h, day, equal: d.as_slice() == item });
+            }
         }
         let ops: Vec<Op> = {
             let view = DiskView(&disk);
