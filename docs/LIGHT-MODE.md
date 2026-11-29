@@ -72,9 +72,13 @@ incomplete). Nothing is dropped silently: Skips are counted too, with their reas
   structure. Liveness cost: a legitimately new proposer whose join sits in a block this node has not verified yet is refused until that join
   arrives; the follower re-requests, so in-order sync recovers on its own, but a gossip side block is simply dropped. A key that is published
   nowhere stalls the chain at that block until its key is supplied (`pubkeys.txt` in the data dir).
-- **Pinned exception (archive only)**: the public keys of two genesis keys (`b7e26f26...`, `fbc308d3...`) are published nowhere, and they proposed
-  125 archived blocks. Those blocks are accepted with a counted Skip only if their pin (`header::unkeyed_pin`: root, proposer, signature, reveal) is in
-  `testdata/consensus/archive-unkeyed-pins.txt`. Nothing else is accepted without a key.
+- **Two genesis keys from the roster records.** The public keys of `b7e26f26...` and `fbc308d3...` are not in `validator-pubkeys.txt`, but the
+  roster `.ce` records carry a public key beside every key id (152-byte record: key id 0..32, public key 32..80), and the bundled genesis roster
+  (`testdata/consensus/rosters/day-20769.ce`) lists both. The key map is built from the key list, the registry and these records; a pair is admitted
+  only if `header::key_id(pk)` (`K(T("6529.KeyId.v1") || U(4) || K(pk))`) equals the record's key id (test
+  `genesis_keys_from_roster_records_are_bound_to_their_key_id`). The 125 archive blocks they proposed (38 and 87) are real `proposal_sig` and
+  `randao` Passes; there is no pin list and no exception. Over the archive replay (39,200 blocks, 0 refused, 0 failed) `proposal_sig` is
+  39,199 Pass, 1 Skip (the genesis block, which has no proposer), 0 Fail, and `randao` the same. Nothing is accepted without a key.
 - **Votes**: an aggregate is a Pass only when every signer's key is known and the aggregate verifies. An aggregate with an unknown signer key is a
   counted `votes_bls` Skip and is **not tracked**: it feeds neither the FFG tally nor fork-choice weights, and the block's `ffg` check and the
   proposer-window check become Skips (as for a day without a roster). Refusing the whole block would let one unlisted voter stall the chain;
