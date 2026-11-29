@@ -7,7 +7,7 @@
 //! All logic that does not need AppKit is in `meme_node::watcher_tray` and unit-tested there.
 //!
 //! Environment: `MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (path of the core binary),
-//! `MEME_WATCHER_ARGS` (extra arguments after `run`), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`).
+//! `MEME_WATCHER_ARGS` (arguments after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it, never installs), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`).
 
 #[cfg(all(feature = "tray", target_os = "macos"))]
 mod mac {
@@ -51,7 +51,7 @@ mod mac {
         let _ = std::fs::create_dir_all(&log_dir);
         let log = std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("meme-watcher.log")).ok()?;
         let err = log.try_clone().ok()?;
-        Command::new(core_bin()).arg("run").args(words("MEME_WATCHER_ARGS", "")).stdin(Stdio::null()).stdout(log).stderr(err).spawn().ok()
+        Command::new(core_bin()).arg("run").args(words("MEME_WATCHER_ARGS", "--auto-check-hours 6")).stdin(Stdio::null()).stdout(log).stderr(err).spawn().ok()
     }
 
     fn icon(kind: IconKind) -> Icon {
@@ -92,6 +92,7 @@ mod mac {
         match a {
             Action::OpenDashboard => "open-dashboard",
             Action::CheckUpdates => "check-updates",
+            Action::InstallUpdate => "install-update",
             Action::ToggleStartAtLogin => "start-at-login",
             Action::Quit => "quit",
         }
@@ -162,6 +163,25 @@ mod mac {
                     }
                     "check-updates" => {
                         let _ = Command::new(core_bin()).args(words("MEME_WATCHER_UPDATE_ARGS", "update --check")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                    }
+                    "install-update" => {
+                        // `meme-watcher update` verifies the signature and swaps the binaries (and re-signs the app). Then the
+                        // core is killed so the supervisor thread starts the new one; a core we adopted is not ours to restart.
+                        let child = child.clone();
+                        std::thread::spawn(move || {
+                            let log = home().join("Library/Logs/meme-watcher.log");
+                            let (o, e) = match std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|f| f.try_clone().map(|g| (f, g))) {
+                                Ok((f, g)) => (Stdio::from(f), Stdio::from(g)),
+                                Err(_) => (Stdio::null(), Stdio::null()),
+                            };
+                            let ok = Command::new(core_bin()).args(words("MEME_WATCHER_INSTALL_ARGS", "update")).stdin(Stdio::null()).stdout(o).stderr(e).status().map(|s| s.success()).unwrap_or(false);
+                            if ok {
+                                if let Some(mut c) = child.lock().unwrap().take() {
+                                    let _ = c.kill();
+                                    let _ = c.wait();
+                                }
+                            }
+                        });
                     }
                     "start-at-login" => {
                         let on = !start_at_login_enabled(&home());
