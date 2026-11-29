@@ -64,3 +64,14 @@ Measured on the same VM (release; "before" is `--trie-cache 0`, which is the pre
 | synthetic 2M, first (cold) root | 6.1 s | 5.3 to 6.9 s (a full pass that also fills the cache) |
 
 So a root after a commit costs about the touched paths times the depth, plus rereading the uncached part below the deepest cached ancestors; a bigger budget caches deeper levels and shrinks that part. Peak RSS grows by roughly the budget (the 8 MB budget added about 5 MB at the peak, the 32 MB budget about 39 MB). On the 2M run 1,000 changed keys per commit is a large write set (every leaf block is touched), so the per-root figure is a conservative one for commits of tens of keys.
+
+## Meme Watcher light mode (long replay of the archive)
+
+2026-11-29, same VM, release build. The full archive (39,200 canonical blocks) goes through the light-mode verifier (`src/light/`, docs/LIGHT-MODE.md): header, body root, signatures, proposer, votes (BLS aggregates), FFG, fork choice, Beside accumulators, and the state-root check on `DiskState` with the incremental trie cache.
+
+| Run | Peak RSS | Wall |
+|---|---|---|
+| `meme-node light-replay --data spec/data --state-dir spec/data/state-full` (in process, state check on) | 47.7 MB | 286 s (137 blocks/s) |
+| `meme-node watcher` through the live libp2p client against `examples/loopback_archive_peer` (127.0.0.1), no state check | 22 MB | 306 s (128 blocks/s) |
+
+Budget for the product is 500 MB; measured is about a tenth of it. Memory is bounded by windows (RANDAO mixes, voter sets, committees, fork-choice window, FFG tally), not by chain length; the slow growth (36 MB at 5k blocks to 44 MB at 35k in the first run) is the kept key grants and the key cache. Per-block bodies are not retained: `light/recent/` keeps those within 64 blocks of the finalized height, `headers.log` keeps about 0.5 KB per block.

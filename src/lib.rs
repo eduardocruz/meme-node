@@ -23,6 +23,7 @@ pub mod follower;
 pub mod fork_schedule;
 pub mod forward_tail;
 pub mod hash;
+pub mod light;
 pub mod opcheck;
 pub mod opschema;
 pub mod ops;
