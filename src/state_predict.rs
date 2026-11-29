@@ -118,7 +118,7 @@ pub struct Ctx<'a> {
     /// Slot of the parent block, when known.
     pub parent_slot: Option<u64>,
     /// TDH account weights of the applied day, derived from public Ethereum data (no commit input).
-    pub tdh: Option<&'a crate::predict_sys::TdhWeights>,
+    pub tdh: Option<&'a crate::predict_sys::TdhTables>,
     /// Commit sequence number (= block height).
     pub seq: Option<u64>,
 }
@@ -870,7 +870,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
     let mut rep = Report::default();
     // the first commit has no parent block in the export: its slot is the tail of the 0a06 fee-share window (R4 of the Python predictor)
     let mut parent_slot: Option<u64> = rec.keys().filter(|k| k.len() == 10 && k[0] == 0x0a && k[1] == 0x06).map(|k| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
-    let tdh = bodies.iter().filter_map(|p| p.parent()?.parent().map(|d| d.join("tdh-account-weights-20785.json"))).chain([std::path::PathBuf::from("testdata/consensus/tdh-account-weights-20785.json")]).find(|p| p.exists()).and_then(|p| crate::predict_sys::TdhWeights::parse(&std::fs::read_to_string(p).ok()?).ok());
+    let tdh = bodies.iter().filter_map(|p| p.parent()?.parent().map(|d| d.join("tdh-account-weights-20785.json"))).chain([std::path::PathBuf::from("testdata/consensus/tdh-account-weights-20785.json")]).find(|p| p.exists()).and_then(|p| crate::predict_sys::TdhWeights::parse(&std::fs::read_to_string(p).ok()?).ok()).map(crate::predict_sys::TdhTables::single);
     let mut rosters_l = rosters.clone();
     let mut dw: BTreeMap<u64, DayW> = BTreeMap::new();
     dw.insert(20784, DayW { w: weights.clone(), act: active.clone() });
