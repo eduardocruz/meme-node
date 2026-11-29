@@ -1,0 +1,54 @@
+# Meme Watcher, per-user systemd unit (no root needed). Installed by scripts/install_linux.sh to
+# ~/.config/systemd/user/meme-watcher.service. Enable: systemctl --user enable --now meme-watcher
+# (loginctl enable-linger $USER keeps it running on a headless server after you log out.)
+#
+# Self-update: the binary lives in ~/.local/bin, which is the ONLY place outside the state directory this
+# unit may write, so `meme-watcher update` can replace its own file (it writes a sibling temp file and renames it).
+# After a successful update the watcher exits and Restart=always starts the new version.
+[Unit]
+Description=Meme Watcher (read-only 6529 chain follower and verifier)
+Documentation=https://github.com/eduardocruz/meme-node/blob/main/docs/WATCHER-LINUX.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/meme-watcher run
+WorkingDirectory=%S/meme-watcher
+Restart=always
+RestartSec=5
+
+# State: ~/.local/state/meme-watcher (created by systemd, private to this unit)
+StateDirectory=meme-watcher
+StateDirectoryMode=0700
+# Light mode is RAM-bounded; hard cap anyway.
+MemoryMax=500M
+MemorySwapMax=0
+TasksMax=256
+
+# Hardening. The watcher only reads the network and writes its own state and its own binary.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/bin %S/meme-watcher
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=default.target
