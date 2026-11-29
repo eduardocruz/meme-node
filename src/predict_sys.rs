@@ -163,6 +163,10 @@ impl TdhTables {
     pub fn has_day(&self, day: u32) -> bool {
         self.days.contains_key(&day)
     }
+    /// The table of `day` (the all-wallets one when there is one), if loaded.
+    pub fn day_table(&self, day: u32) -> Option<&TdhWeights> {
+        self.days.get(&day)
+    }
     /// Weight leaf of the account `k12` under the table of `day`; None when there is no table of that day.
     pub fn weight_of(&self, day: u32, k12: &[u8]) -> Option<[u8; 8]> {
         self.days.get(&day)?.weight_of(day, k12)
