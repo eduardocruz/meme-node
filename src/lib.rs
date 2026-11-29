@@ -17,6 +17,7 @@ pub mod data;
 pub mod duties;
 pub mod ed25519_check;
 pub mod eth_ingest;
+pub mod eth_offline;
 pub mod exec;
 pub mod execute;
 pub mod follower;

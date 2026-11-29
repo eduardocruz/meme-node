@@ -47,6 +47,7 @@ pub struct LightNode {
     pub peer_head_slot: Option<u64>,
     /// Height of the finalized block (last time it was found in the fork-choice window).
     fin_height: Option<u64>,
+    supply_tick: u64,
 }
 
 /// The three numbers the menu-bar app shows (`/api/status`: verified_height, finalized_height, head_height).
@@ -76,10 +77,13 @@ impl LightNode {
         if extra > 0 {
             log.push(format!("light: {extra} extra roster/key entries loaded from light/"));
         }
-        let ck: Option<Ckpt> = match fs::read(dir.join("checkpoint.json")) {
+        let mut ck: Option<Ckpt> = match fs::read(dir.join("checkpoint.json")) {
             Ok(b) => Some(serde_json::from_slice(&b).context("checkpoint.json does not parse; delete it to resync from genesis")?),
             Err(_) => None,
         };
+        if let Some(c) = ck.as_mut() {
+            c.roster_queue = fs::read_to_string(dir.join("roster-queue.jsonl")).unwrap_or_default();
+        }
         let hpath = dir.join("headers.log");
         let mut hdr_len = 0;
         let mut v = match &ck {
@@ -93,6 +97,8 @@ impl LightNode {
                 LightVerifier::new(rd)
             }
         };
+        v.feed.load_supply_at_start(&dir);
+        log.extend(v.feed.drain_log());
         let hdr = OpenOptions::new().create(true).append(true).open(&hpath)?;
         hdr.set_len(hdr_len.min(hdr.metadata()?.len()))?;
         let hdr_len = hdr.metadata()?.len();
@@ -113,7 +119,7 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height) };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0 };
         n.refresh_fin();
         Ok(n)
     }
@@ -202,6 +208,7 @@ impl LightNode {
         } else {
             self.recent.push_back((m.header.height, p));
         }
+        self.after_feed();
         self.refresh_fin();
         let fin_h = self.fin_height.unwrap_or(0);
         let floor = fin_h.saturating_sub(self.cfg.keep_bodies);
@@ -219,6 +226,26 @@ impl LightNode {
         }
     }
 
+    /// Roster feed housekeeping after an accepted block: look for new TDH weights (often while a roster waits for them, rarely otherwise),
+    /// log what the feed reported and write each newly confirmed day roster to `light/rosters-derived.txt` (same format as `rosters.txt`;
+    /// it is a record, never read back, so a wrong derivation cannot feed itself).
+    fn after_feed(&mut self) {
+        self.supply_tick += 1;
+        if self.supply_tick % if self.v.feed.is_blocked() { 8 } else { 256 } == 0 {
+            self.v.feed.poll_supply(&self.dir);
+        }
+        for d in self.v.feed.take_confirmed() {
+            if let Some(r) = self.v.feed.roster(d as u64) {
+                let line = format!("{d} {} {}\n", r.keys.len(), r.keys.iter().map(hex::encode).collect::<Vec<_>>().join(","));
+                if let Err(e) = OpenOptions::new().create(true).append(true).open(self.dir.join("rosters-derived.txt")).and_then(|mut f| f.write_all(line.as_bytes())) {
+                    self.log.push(format!("light: ERROR writing rosters-derived.txt: {e}"));
+                }
+            }
+        }
+        let l = self.v.feed.drain_log();
+        self.log.extend(l);
+    }
+
     pub fn checkpoint(&mut self) -> Result<()> {
         self.hdr.sync_data().ok();
         if let Some(s) = self.v.state.as_mut() {
@@ -227,6 +254,7 @@ impl LightNode {
         self.refresh_fin();
         if let Some(mut c) = self.v.to_checkpoint(self.hdr_len) {
             c.fin_height = self.fin_height;
+            write_atomic(&self.dir.join("roster-queue.jsonl"), c.roster_queue.as_bytes())?;
             write_atomic(&self.dir.join("checkpoint.json"), &serde_json::to_vec(&c)?)?;
         }
         self.since_ckpt = 0;
@@ -266,6 +294,7 @@ impl LightNode {
             uptime_s: up as u64,
             blocks_per_s: self.verified_this_run as f64 / up,
             state_snapshot_verified: self.v.state.as_ref().map(|s| s.snapshot_verified),
+            rosters: self.v.feed.status(),
         }
     }
 

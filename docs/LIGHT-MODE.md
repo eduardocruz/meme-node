@@ -48,11 +48,11 @@ Checks per block (`src/light/verifier.rs`); each ends Pass, Fail or Skip, all th
 | `rule` | header rule equals the rule schedule at the slot | counted, kept |
 | `proposal_sig`, `randao` | BLS proposal signature and RANDAO reveal of the proposer key (Skip when the key is unknown) | block refused |
 | `grants` | section-4 key grants: wallet signature and per-key PoP; rejoin signature. A verified grant adds its keys | counted, kept |
-| `proposer` | proposer draw: primary or rank-1 backup (`proposer_valid`), per-day weights, voter window E-7..E-4 | counted, kept |
+| `proposer` | proposer draw: primary or rank-1 backup (`proposer_valid`), per-day weights, voter window E-7..E-4 | counted, kept; Skip without a roster for the day, or when a vote of the window could not be checked |
 | `votes_struct` | the `Votes::apply` rules (window, checkpoints, counts, repeats) | counted, kept |
-| `votes_bls` | each vote aggregate verified against the committee of its day roster and the RANDAO mix | counted, kept |
-| `ffg` | FFG tracker step (justified, finalized, bits) and its monotonic invariants | counted, kept |
-| `forkchoice` | LMD-GHOST store: block inserted, votes admitted, head | counted, kept |
+| `votes_bls` | each vote aggregate verified against the committee of its day roster and the RANDAO mix | counted, kept; Skip without a roster for the day |
+| `ffg` | FFG tracker step (justified, finalized, bits) and its monotonic invariants | counted, kept; Skip when the epoch's day has no weights or a vote of the block could not be tracked |
+| `forkchoice` | LMD-GHOST store: block inserted, votes admitted, head | counted, kept; Skip while the justified epoch's day has no confirmed weights |
 | `beside` | TxHistory and TdhCycleAcc accumulators extended per block | counted, kept |
 | `state_root` | with `--state-dir` (verified snapshot plus commit log): snapshot commitment equals the header state root at its height, then every commit's recomputed root equals the header's | counted; Skip without state |
 
@@ -62,16 +62,74 @@ poll). A soft failure is counted, logged and kept (its inputs, rosters and weigh
 incomplete). Nothing is dropped silently: Skips are counted too, with their reason in the block report.
 
 Reference data (`src/light/refdata.rs`) is bundled from `testdata/` (validator key list, per-day roster key lists for
-days 20770-20784, the key registry, account weights, release schedule, anchor). Days past the bundle need
-`<data-dir>/light/rosters.txt` (same format as `testdata/consensus/day-rosters.txt`) and `pubkeys.txt`; without them
-the vote, proposer and FFG checks of those days are counted Skips, never Passes.
+days 20770-20785, the key registry, account weights, release schedule, anchor). Days past the bundle get their roster from one
+of two places, in this order:
+
+1. `<data-dir>/light/rosters.txt` (same format as `testdata/consensus/day-rosters.txt`, plus `pubkeys.txt`): an operator-supplied
+   roster of a day always wins. It carries key ids only; the weights of such a day come from the old account-weight path.
+2. **Derived from the verified chain** (below), once the voters confirm it.
+
+When neither exists the vote, proposer and FFG checks of that day are counted Skips, never Passes.
+
+## Roster derivation from verified blocks (`src/light/rosters.rs`)
+
+`replay::ChainState` is the streaming form of the roster replay that `verify-all` runs over the archive (`replay::derive_rosters`;
+the batch tools drive the same code, `tests/replay_ports.rs` pins it). The verifier hands it every accepted block. From the blocks alone
+it takes the section-4 key grants and rejoins, the TDH-apply items (which day's weights are applied), and the votes (which keys voted, hence
+which accounts stay active and keep their lease). At the 22:00 line of each UTC day it builds the roster of the next day: the lease pass,
+the account weights split over the keys, the `first` / `active` flags, the roster root.
+
+The derived roster is **not trusted until the chain confirms it**. The votes of a day carry the root of the roster they were cast under
+(vote field `x`); the root commits to every key, weight and flag. The roster is used (committees for `votes_bls`, weights for `proposer`,
+active weights for `ffg` and `forkchoice`) only while every `x` seen for that day equals the derived root. A first vote of the day confirms
+it; a vote naming another root withdraws it (status `mismatch_days`, a loud log line) and the checks go back to Skip. Until the first vote
+of a day arrives its roster is `unconfirmed` and unused. An old checkpoint without roster state, a derivation error, or a queue overflow
+turns the feed off with a stated reason (`rosters.state` is `unavailable` or `dead` in `/api/status`), never into a Pass.
+
+Measured on the archive with the bundled rosters of days 20775 to 20785 removed (`derived_rosters_stand_in_for_the_bundle_on_later_days`):
+every one of the 14 derived days (20772..20785) is confirmed by its voters and equals, key for key, the roster the BLS vote oracle
+recovered; `votes_bls` 72,796 pass, 0 fail, 3,277 skip; `proposer` 39,178 pass, 0 fail, 21 skip; `ffg` 39,199 pass, 0 fail (with the full
+bundle the numbers are 69,851 / 37,837 / 39,199 pass: derivation checks more than the bundle does, and agrees wherever both exist).
+
+### What a live node must still bring in: the TDH weight table of each applied day
+
+The one input the chain does not carry is the per-account TDH weight (identity final TDH) of each day the chain applies. The chain
+commits to it (the cycle root in the apply item, `beside`'s `TdhCycleAcc`) but not to the table itself. Days 20764 to 20785 are bundled
+(`testdata/archive/tdh-account-weights-20764-20784.json`, `testdata/consensus/tdh-account-weights-20785.json`, equal to the on-chain cycle records, T4).
+For every later day the operator, or whatever the node's package ships, puts a table here:
+
+```
+<data-dir>/light/tdh-weights.txt        (<home>/follower/light/tdh-weights.txt for meme-watcher run)
+# day wallet weight        wallet = 20 bytes hex, 0x optional; weight = identity final TDH (integer)
+20786 0x001d61493f8f404a0830873a7b95bf9cead58ae2 644601
+20786 0x01ac9c8027c3c91c49b33d1dd084ed5b87c7dc92 514008
+```
+
+The same shape as `testdata/consensus/account-weights.txt`. Produce it from the public Ethereum TDH contracts with the spec's
+`tdh_e2e.py fetch` + `tools/tdh_derive_days.py` (or `tdh_derive::derive_day`, which does it from raw logs and checks the cycle root against the chain).
+The file is read at start and re-read while the node runs (every 8 blocks while a roster waits for a table, every 256 blocks otherwise);
+tables of days 20764..20785 in it are ignored, a malformed file is ignored with a log line. A wrong table cannot produce a Pass:
+the roster built from it would not match the root the voters name, so it stays unconfirmed or is withdrawn.
+
+When a roster is due (the 22:00 block of a day) and the table of the applied day is missing, **blocks queue** instead of being guessed
+around: the derivation pauses at that block, every later accepted block is kept (bounded: 48 MB, about 9 days of the archive's vote
+density; `roster-queue.jsonl`, rewritten with each checkpoint) and, the moment the file has the day, the queue replays and the roster is
+built exactly as it would have been. Votes and proposers checked while the roster was unknown stay counted Skips; nothing is re-graded.
+Past the cap the feed stops (`dead`); then supply the table and resync (delete `light/checkpoint.json`, a few minutes at 130 blocks/s).
+`/api/status` -> `light.rosters` shows `built_days`, `confirmed_days`, `unconfirmed_days`, `mismatch_days`, `applied_tdh_day`,
+`waiting_for_tdh_day`, `queued_blocks`. Confirmed rosters are appended to `light/rosters-derived.txt` (a record in the `rosters.txt`
+format; never read back).
+
+The derivation has to see the chain from the genesis block. A checkpoint written before this existed has no roster state: the feed is
+`unavailable` for that data dir (stated in the status) until it is resynced.
 
 ## Persistence and resume
 
 `<data-dir>/light/`: `headers.log` (every accepted signed header, about 0.5 KB, kept forever), `recent/` (full blocks;
-bodies below `finalized height - 64` are deleted), `rejected/`, `checkpoint.json` (written atomically every
+bodies below `finalized height - 64` are deleted), `rejected/`, `roster-queue.jsonl` (blocks waiting for a TDH table, usually empty),
+`rosters-derived.txt`, `checkpoint.json` (written atomically every
 `--checkpoint-every` accepted blocks, on status ticks and at shutdown), `status.json`, `state/` (the `DiskState`
-store of the state check). The checkpoint holds the RANDAO epoch mixes, voter sets, key grants, the FFG tracker, the
+store of the state check). The checkpoint holds the roster replay (accounts, keys, leases, the last days' rosters), the RANDAO epoch mixes, voter sets, key grants, the FFG tracker, the
 fork-choice window and recent votes, the Beside accumulators (the "keep headers and Beside accumulators" rule of
 `docs/MEMORY.md`), counters and the last failures. A restart loads it, rebuilds the fork-choice store at the saved
 finalized checkpoint and continues at tip + 1; tested (`tests/light_replay.rs`, `tests/follow_loopback.rs`).
@@ -117,9 +175,12 @@ the `light` object and the three heights present in `/api/status` and parsed by 
 
 1. A first run on the real network (`docs/FOLLOWER.md` section 6, steps 2 to 7) to confirm the `chain-blocks` response
    framing, which has never been captured. The loopback peer implements it as read from the binary.
-2. Rosters of the days after 20784 (and the weights that go with them). The bundle ends at the archive; a live run
-   skips the vote, proposer and FFG checks of later days until `rosters.txt` is supplied or roster derivation from
-   verified state is wired in (`state_predict::derive_roster_next` exists, state is not available live).
+2. TDH weight tables of the days after 20785 (`tdh-weights.txt`, above). Rosters of later days are derived from the verified blocks and
+   confirmed by the voters, but have only been exercised on the archive (days 20772..20785, with the bundled rosters taken out) and on the
+   queue and resume paths. The first live day past the bundle (20786 onward) is the first real test; it needs the weights of the day the chain has
+   applied by then (20785, bundled, or 20786). Without a table the checks of that day stay Skips.
+   Open question: for day 20785 the archive's replay applies an empty table (no table of the day's cycle record was archived) and still
+   reproduces every root; the live feed uses the real derived 20785 table. Day 20786's root is the first place this can show up.
 3. State roots: a live node has no commit source (the light verifier, unlike `docs/EXECUTOR.md`'s `execute`, does not execute blocks; the executor needs
    a snapshot of the live height, which no live peer serves yet, and borrows two TDH-derived inputs from the commit log) (executing blocks is a later phase). The state check is exercised on
    the archive snapshot and commit log only. Blocks with transactions have no results-root check until execution exists.
@@ -130,7 +191,8 @@ the `light` object and the three heights present in `/api/status` and parsed by 
 
 ## Files
 
-`src/light/{refdata,verifier,state_check,persist,node,status,archive}.rs`, run integration in
+`src/light/{refdata,verifier,rosters,state_check,persist,node,status,archive}.rs` (`replay.rs` for `ChainState`), run integration in
 `src/follower/live/run.rs` (`Config.light`), CLI in `src/main.rs` (`watcher`, `light-replay`), loopback peer
-`examples/loopback_archive_peer.rs`, tests `tests/light_replay.rs` and `light_mode_follows_verifies_and_resumes` in
+`examples/loopback_archive_peer.rs`, tests `tests/light_replay.rs` (including the derived-roster replay and the missing-table queue),
+`light::rosters` and `replay::live_tests` unit tests (fast, `testdata/` only), and `light_mode_follows_verifies_and_resumes` in
 `tests/follow_loopback.rs`.
