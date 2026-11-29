@@ -6,8 +6,11 @@
 //! last recorded update status), `dashboard_url`, `error`.
 //!
 //! Heights come from the follower's own store (`<follower-dir>/chain/blocks/<height:012>-<root8>.bin`): the highest stored
-//! block is the latest verified-or-stored height. `finalized_height` and `head_height` are not known to the watcher yet and
-//! are left out. `synced` means a block was stored in the last 3 minutes, `following` means the follower runs but has not.
+//! block is the latest verified-or-stored height. In light mode (docs/LIGHT-MODE.md) the verifier publishes its own numbers
+//! with `set_light`: `verified_height` is the tip that passed every hard check, `finalized_height` the height of the block
+//! the FFG tracker finalized, `head_height` the fork-choice head, plus `head_slot` / `peer_head_slot` and the full verifier
+//! report under `light`. Without light mode `finalized_height` and `head_height` are left out. `synced` means the tip is
+//! within `SYNC_SLOTS` slots of the peer's head (light) or a block was stored in the last 3 minutes; `following` otherwise.
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -27,6 +30,26 @@ pub enum Follower {
 static STATE: AtomicU8 = AtomicU8::new(0);
 static NOTE: Mutex<Option<String>> = Mutex::new(None);
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+static LIGHT: Mutex<Option<Light>> = Mutex::new(None);
+
+/// A tip this many slots (30 s each) behind the peer's announced head still counts as synced (status is polled every 30 s).
+pub const SYNC_SLOTS: u64 = 4;
+
+/// What the light-mode verifier publishes for `/api/status`.
+#[derive(Clone, Debug, Default)]
+pub struct Light {
+    pub verified: Option<u64>,
+    pub finalized: Option<u64>,
+    pub head: Option<u64>,
+    pub tip_slot: Option<u64>,
+    pub peer_head_slot: Option<u64>,
+    /// The verifier's own status document (`light::status::Status` as JSON).
+    pub report: Value,
+}
+
+pub fn set_light(l: Light) {
+    *LIGHT.lock().unwrap() = Some(l);
+}
 
 pub fn set_follower(s: Follower, note: Option<String>) {
     STATE.store(s as u8, Ordering::SeqCst);
@@ -62,6 +85,7 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     let upd = home.map(crate::update::read_status).unwrap_or(Value::Null);
     let update_available = if upd["state"] == "available" { upd["latest"].clone() } else { Value::Null };
     let blocks = DIR.get().and_then(|d| scan_blocks(d));
+    let light = LIGHT.lock().unwrap().clone();
     let st = match STATE.load(Ordering::SeqCst) {
         1 => Follower::Starting,
         2 => Follower::Running,
@@ -73,15 +97,29 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
         Follower::Off => ("offline", Some(note.unwrap_or_else(|| "no follower is running in this process".into()))),
         Follower::Starting => ("starting", None),
         Follower::Failed => ("error", Some(note.unwrap_or_else(|| "follower stopped".into()))),
-        Follower::Running => match blocks {
-            Some((_, m)) if now().saturating_sub(m) < 180 => ("synced", None),
+        Follower::Running => match (&light, blocks) {
+            (Some(l), _) => match (l.tip_slot, l.peer_head_slot) {
+                (Some(t), Some(p)) if t + SYNC_SLOTS >= p => ("synced", None),
+                _ => ("following", None),
+            },
+            (None, Some((_, m))) if now().saturating_sub(m) < 180 => ("synced", None),
             _ => ("following", None),
         },
     };
     let mut v = crate::version::info_json();
     v["product"] = product.into();
     v["state"] = state.into();
-    v["verified_height"] = blocks.map(|b| json!(b.0)).unwrap_or(Value::Null);
+    v["verified_height"] = match &light {
+        Some(l) => l.verified.map(|h| json!(h)).unwrap_or(Value::Null),
+        None => blocks.map(|b| json!(b.0)).unwrap_or(Value::Null),
+    };
+    if let Some(l) = &light {
+        v["finalized_height"] = l.finalized.map(|h| json!(h)).unwrap_or(Value::Null);
+        v["head_height"] = l.head.map(|h| json!(h)).unwrap_or(Value::Null);
+        v["head_slot"] = l.tip_slot.map(|h| json!(h)).unwrap_or(Value::Null);
+        v["peer_head_slot"] = l.peer_head_slot.map(|h| json!(h)).unwrap_or(Value::Null);
+        v["light"] = l.report.clone();
+    }
     v["update_available"] = update_available;
     v["update"] = upd;
     v["dashboard_url"] = format!("http://127.0.0.1:{port}/").into();
@@ -110,6 +148,18 @@ mod tests {
         assert_eq!(v["state"], "offline");
         assert_eq!(v["version"], crate::version::VERSION);
         assert_eq!(v["dashboard_url"], "http://127.0.0.1:6540/");
+        // light mode: the verifier's numbers win, `synced` follows the peer's head slot
+        set_follower(Follower::Running, None);
+        set_light(Light { verified: Some(39199), finalized: Some(39100), head: Some(39199), tip_slot: Some(43144), peer_head_slot: Some(43146), report: json!({"mode": "light"}) });
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!((v["verified_height"].as_u64(), v["finalized_height"].as_u64(), v["head_height"].as_u64()), (Some(39199), Some(39100), Some(39199)));
+        assert_eq!(v["state"], "synced");
+        assert_eq!(v["light"]["mode"], "light");
+        set_light(Light { verified: Some(100), finalized: Some(0), head: Some(100), tip_slot: Some(100), peer_head_slot: Some(43146), report: Value::Null });
+        assert_eq!(status_json(Some(&d), 6540, "meme-watcher")["state"], "following");
+        // the tray parser reads the same document
+        let t = crate::watcher_tray::WatcherStatus::parse(&status_json(Some(&d), 6540, "meme-watcher").to_string()).unwrap();
+        assert_eq!((t.verified_height, t.finalized_height, t.head_height), (Some(100), Some(0), Some(100)));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

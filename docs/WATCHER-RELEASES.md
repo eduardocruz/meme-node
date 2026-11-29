@@ -46,9 +46,10 @@ archive are never applied by the updater.
   `GET /api/status` on `127.0.0.1:6540` only (`--port` / `MEME_WATCHER_PORT`), starts the follower when `--socks` and `--peers` are
   given (or `MEME_WATCHER_SOCKS`, `MEME_WATCHER_PEERS`, `<home>/peers.txt`) and the build has `--features live`, and runs the opt-in
   update checks. Status fields (the contract of `src/watcher_tray.rs`): `state` (starting|following|synced|offline|error), `version`,
-  `git_sha`, `build_date`, `target`, `verified_height` (highest block in the follower's store), `update_available` (version string or
-  null), `update`, `dashboard_url`, `error`. `finalized_height` and `head_height` are not known to the watcher yet and are left out;
-  `synced` means a block was stored in the last 3 minutes.
+  `git_sha`, `build_date`, `target`, `verified_height` (tip that passed every hard check of the light-mode verifier), `finalized_height` (height of the
+  block the FFG tracker finalized), `head_height` (fork-choice head), `head_slot`, `peer_head_slot`, `light` (the verifier's full report), `update_available`
+  (version string or null), `update`, `dashboard_url`, `error`. `synced` means the tip is within 4 slots of the peer's announced head
+  (docs/LIGHT-MODE.md). A build without the follower or with no peers has none of the height fields set beyond the old block-store scan.
 - Home directory (`<home>`): `--data-dir` / `--home`, else `$MEME_WATCHER_HOME`, else systemd's `$STATE_DIRECTORY` (the units make it
   the only writable state path), else `~/.meme-watcher`.
 
