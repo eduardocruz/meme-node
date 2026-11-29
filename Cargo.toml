@@ -24,8 +24,16 @@ tokio = { version = "=1.54.1", optional = true, features = ["rt-multi-thread", "
 tokio-util = { version = "=0.7.20", optional = true, features = ["compat"] }
 futures = { version = "=0.3.34", optional = true }
 
+# macOS menu-bar app (docs/WATCHER-MAC.md). The GUI crates are macOS-only target dependencies, so even with
+# `--features tray` a Linux build pulls no GTK/GUI code; the tray binary is then a stub that says so.
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "=0.21.0", optional = true, default-features = false }
+tao = { version = "=0.34.0", optional = true, default-features = false }
+png = { version = "=0.17.16", optional = true, default-features = false }
+
 [features]
 default = []
+tray = ["dep:tray-icon", "dep:tao", "dep:png"]
 live = ["dep:libp2p", "dep:tokio", "dep:tokio-util", "dep:futures"]
 
 [lib]
@@ -35,3 +43,9 @@ path = "src/lib.rs"
 [[bin]]
 name = "meme-node"
 path = "src/main.rs"
+
+# macOS menu-bar status item. Only built with `--features tray`; see docs/WATCHER-MAC.md.
+[[bin]]
+name = "meme-watcher-tray"
+path = "src/bin/meme_watcher_tray.rs"
+required-features = ["tray"]

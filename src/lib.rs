@@ -46,3 +46,4 @@ pub mod tdh_commit;
 pub mod votes;
 pub mod votes_check;
 pub mod workqueue;
+pub mod watcher_tray;
