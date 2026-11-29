@@ -136,3 +136,31 @@ With the public Ethereum data of spec PR #82 (`ETH-OFFLINE-README.md`: blockHash
 | (4) HistoryBundle | NOT counted. `eth-history-bundle-20784.bundle.gz` (420,954 logs, 132 MB uncompressed, streamed) passes 14/14 of the checks that need only the bundle and public data: magic, header equal to the boundary headers, n == history_count, keccak trailer, every record equal to the committed log, address set, nothing at or after B, topic/index limits, order, one hash and time per block, strictly increasing block times, tx index <-> hash, block B names hash(B)/ts(B), rebuilt history_root equal. Not checkable: the file is a reconstruction from the same logs (no node-written bundle is archived: its start block, record order and bytes are inference), and the half of `HistoryBundle::check` that proves the logs against Ethereum (header chain from the anchor, receipt proofs of 201,702 blocks) needs receipts and headers that are not archived |
 
 `verify-all` row T4 is therefore PARTIAL 3/4 (was 2/4): cutoff, floors and history_root reproduced; the bundle check is the open feature. About 65 s without and 115 s with the search comparison; the TDH derivation (4 days in parallel, each about 0.6 GB) dominates the ~4 GB peak, the streamed offline checks add under 0.5 GB.
+
+## Rosters of days after the archive: C4, S5, T2 with the Mac chain export (day 20786)
+
+The roster replay (`replay::derive_rosters`, shared by C4 and S5) took the weights of day 20785 as an empty table, so with the export in `MEME_DATA`
+the roster of day 20786 came out wrong (318 keys instead of 319: the cycle record of 20785 omits account 83ee0458, weight 29,073) and C4, S5 had been
+restricted to days up to 20785. Now `Tdh::new` also reads, for every day from 20785, the per-day `tdh-account-weights[-all]-<day>.json` tables with
+`predict_sys::TdhTables::load`, the loader of the executor (the data folder first, then `testdata/consensus`); the days 20764..20784 keep their
+own source (raw logs, else `tdh-account-weights-20764-20784.json`) and a day without a table is still a `MissingTdh` error, never empty. The
+executor trace and the live feed (`Tdh::from_tables`) are untouched. Spec PR #96 made the same change in `roster_replay.py`.
+
+What is checked for day 20786 (all by rule from the bodies, nothing forced): rosterRoot == the vote field x of the day; == the stored `0c17`
+record (the export's `state-snap-41570-families.txt`, and the `0c17` ops of `state-log-commits-41571-42366`, are now laid over the archive's records
+by `replay::stored_rosters`); == the roster the node served (`roster-current-<day>.json`, root and N/W/X/F recomputed from its entries, so keys,
+accounts, weights and `first`/`active` flags). S5 verifies the 107 TdhAttest aggregates of the export against the rule-derived rosters (the 11 keys
+granted in the export take their BLS pubkey from the grant item; the key id is its hash). T2 compares the day-20786 daily item (block 40708) and
+the cycle root with `cycle-20786.json` (and day 20785 with `cycle-20785.json`).
+
+| Check | archive only | with the export (spec main) |
+|---|---|---|
+| C4 | 54/54 PASS (was 53/53; +1 = the served roster of 20784), 16/16 days x | 57/57 PASS (was 53/54 FAIL), 17/17 days x, 8/8 stored `0c17`, served roster 2/2 (20784, 20786) |
+| S5 | 416/416 | 523/523 (was 434/523 FAIL: 89 day-20786 attests on the wrong roster; after the roster fix five more, with 0..104 signers, failed only for the missing BLS pubkeys of the 11 new keys) |
+| T2 | 10/10 | 14/14 |
+
+Reported, not scored: `active-keys-20785.json` (305 keys) differs from the rule-derived active set of day 20785 (295 of 310 keys) by 10 keys that
+it has and the roster record does not, although that record's root equals the vote x and the stored `0c17`: the file is a capture of the live API
+from before the export, not the record. `active-keys-20786.json` equals the derived set (299). Not available in the export: a stored `0c17` for
+day 20787 (the fix is at slot 47,280, past the tip), and the raw Ethereum logs of day 20786 (its weights are consumed from the committed table, as
+for 20785; T4 does not cover 20786).
