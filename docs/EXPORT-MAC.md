@@ -82,8 +82,9 @@ over 37415..tip (about 15 s for 1,785 blocks; the cost grows linearly, a day of 
 reason.
 
 Expect the executor to stop at the first block that needs something the port does not have: a block with a transaction (`unsupported: block with
-transactions`, section 6 is not executed), and the first daily apply after the day-20785 boundary (it reads `tdh-account-weights-20785.json` only; a
-`tdh-account-weights-20786.json` has to be derived on the spec side first). That is information for the Rust side, not an export failure.
+transactions`, section 6 is not executed), and the first daily apply of a day that has no weights table (the executor loads every `tdh-account-weights[-all]-<day>.json` of the data folder:
+20785, and 20786 from spec PR #92, derived and not checked against the chain; a day 20787 would stop with `no data: TDH weights of day 20787`
+until the spec side derives it). That is information for the Rust side, not an export failure.
 
 ## Redaction
 
