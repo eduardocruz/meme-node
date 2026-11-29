@@ -1,0 +1,35 @@
+# Meme Watcher: operator notes
+
+Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
+
+## What it checks today
+
+Measured on the archived chain (details in `VERIFIER.md`). Overall, 84.4% of the checklist is reproduced on real data, and 92.2% counting what is read from the program but never seen on chain.
+
+- **Blocks are well formed and linked.** Every archived block (39,347, side branches included) has its header, contents and results recomputed, and each block points at the right parent.
+- **Every block was signed by its proposer**, and the proposer's random-number reveal is valid (39,346 of 39,346). The two proposers whose keys are not in the plain key list (125 blocks, from heights 18 and 3158) have their keys in the roster files, and those 125 verify too.
+- **Every vote is genuine** (76,275 of 76,275), including the 73 cast on side branches or older heads, using the voter lists the chain itself would draw.
+- **The right proposer was chosen.** All 39,199 blocks of the last 16 days were made by the drawn proposer or the first backup.
+- **Finality.** The record of what is justified and final is replayed from the start and matches (396 of 396 stored versions).
+- **Account balances and everything else in the chain state**, from height 37,415 up to 39,199: the state fingerprint of each block matches the one in its header, 1,785 of 1,785. For heights up to 38,240 this is recomputed here from the real changes; for the rest it is checked against the recorded output of a second, independent program (the Rust executor), which is not re-run here.
+- **The daily token-weight (TDH) results**, recomputed from Ethereum, match what the validators signed (16 of 16 days), and so do the signed attestations (414 of 414).
+- **Plain transfers** (496 of 496): format, signature and fee.
+
+## What it cannot check
+
+- **State below height 37,415.** There is no stored state before that point. Those blocks are trusted because the signed chain links to them, not because their state was recomputed.
+- **The very first state (genesis root).** Not reproduced, so the chain start is taken as given.
+- **Anything other than plain transfers.** No other kind of operation has ever appeared on chain, so the rules for them are read from the program but untested. A block that contained one would be refused, not guessed.
+- **Fault and penalty items.** None has appeared; their layout is read, not seen.
+- **Behaviour that only shows at run time**: race outcomes in close forks, exact timing of backup proposers, network limits and bans, fee rises under heavy load. The archive does not contain a case.
+- **The real signed update list.** None is archived, so update checking is untested against a real one.
+- **Backup timing.** How long a backup waits before stepping in is a node-side matter and is not on chain.
+- Some of the 1,785 state checks rest on three rules found by trial against their own blocks; they are exact on the archive but are the least proven part.
+
+## What needs your own Ethereum access
+
+Checking the daily token weights means reading Ethereum. The public data for the days in the archive is already bundled, so those checks run offline. For any newer day, Meme Watcher needs an Ethereum RPC endpoint that you provide and that serves old logs and proofs (an archive-capable one). It uses it read-only. Without it, newer days stay marked "not checked" rather than being trusted. One thing is not independent even with an endpoint: Meme Watcher checks Ethereum data against the roots the validators signed, rather than proving it from Ethereum alone (receipts, light-client data and bloom proofs are not archived; this does not change any weight, see `ETH-INGEST.md` 16). Also, the validator software this follows stops reading Ethereum on 15 January 2027, so plan for an update by then.
+
+## What it never does
+
+It does not sign, hold keys, join the validator set, send transactions, or change anything on chain or in a validator's data folder. Use a separate, empty data folder for it.
