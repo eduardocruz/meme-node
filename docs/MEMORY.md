@@ -33,7 +33,7 @@ These numbers are for an archive of 39k blocks and a tiny state. They do not ext
 
 - Two small LSMs: `data` (key -> value) and `idx` (tree byte, StatePath -> K(value)), each a memtable plus immutable sorted segment files with a sparse index (one entry per 32 records; a lookup reads one block). Segments are merged into one once an LSM has more than 4.
 - A byte-bounded LRU read cache, and a write-ahead log of commits (checksummed, a torn tail is dropped on open). A checkpoint flushes the memtables, publishes `META` atomically and empties the WAL.
-- `roots()` streams the `idx` LSM in path order through a recursive trie hash that keeps only the current path (at most 256 frames) resident; it is the same recursion as `state::node_hash`, so the roots are bit-identical. It rehashes all leaves on each call (O(n)); an incremental node cache is the next step for a live-size state.
+- `roots()` streams the `idx` LSM in path order through a recursive trie hash that keeps only the current path (at most 256 frames) resident; it is the same recursion as `state::node_hash`, so the roots are bit-identical. Without the cache of the next section it rehashes all leaves on each call (O(n)).
 - `load_snapshot` reads the `6529STATE1` snapshot format straight into the store, `apply_commit` takes the commit-log ops. `meme-node state-store --store DIR` runs the fixture through both stores and compares the roots after every commit (`--disk-only` and `--synthetic N` are the measurement modes below).
 
 Result: on `testdata/state-full` (snapshot 37414 with 9,281 records plus the 826 commits 37415..38240), the app and registration roots of the disk store equal the in-memory ones after the snapshot and after every one of the 826 commits (826/826), the final record sets are equal, and a store reopened after a stop (WAL replay, segments) gives the same roots. The disk store alone ends at 4,606 app and 4,475 registration leaves. Predict outputs are untouched (the store is additive; 826/826 commits and 94,997/94,997 ops still hold).
@@ -46,3 +46,21 @@ Result: on `testdata/state-full` (snapshot 37414 with 9,281 records plus the 826
 | same, memtable 64 MB, cache 32 MB | 115 MB | 373 MB |
 
 So the resident set is set by the memtable and cache budgets, not by the state size: a state 200 times the fixture, with roots computed over every leaf, stays at about 32 MB with small budgets. The same 2M records in a `BTreeMap<Vec<u8>, Vec<u8>>` would be roughly 400 MB (an estimate from record and node sizes, not measured), plus the copies `state::roots` makes. Snapshot sync and pruning above are unchanged; the on-disk store is the target of both.
+
+## Incremental roots (trie-hash cache)
+
+`src/triecache.rs` makes `DiskState::roots()` incremental. It caches the hash and leaf count of inner trie nodes (sub-tries with two or more leaves), keyed by (tree, depth, path prefix). The root is still computed by the same streaming recursion as `statestore::stream_root` (the trie has no path compression: a sub-trie with one leaf is that leaf's hash, whatever its depth), but at every node the walk first looks in the cache and, on a hit, skips the whole prefix range with one seek on the `idx` LSM instead of reading and hashing its leaves. `apply_commit` (and WAL replay) removes the cached nodes on the root path of every written path, one table lookup per depth, so after a commit only the touched paths, and the ranges of their uncached siblings, are read again. The result is bit-identical to `stream_root` and `state::tree_root`; the cache only changes how much is recomputed.
+
+Memory is bounded by `DiskCfg::trie_cache_bytes` (CLI `--trie-cache`, default 16 MiB, 0 = off). Each entry is accounted at 160 bytes (80-byte table slot, control byte, power-of-two slack). When full, the deepest entries are evicted first (shallow nodes cover the most leaves) and nodes deeper than the last eviction depth are not inserted until invalidation frees half the budget; tables are shrunk after evictions. An evicted node is recomputed from the leaves on the next call, which also repopulates the cache, so there is no spill file: the leaves in the `idx` LSM are the spill. Reopen starts with an empty cache (the first root is a full pass, like before), and `load_snapshot` clears it.
+
+Tests (`cargo test --release`): the cached roots equal the in-memory roots after the snapshot and after each of the 826 commits for budgets 0, 40 entries, 16 KiB and 16 MiB, and equal `stream_root` over every leaf on a sample of commits (every 32nd, and the last); random insert/update/delete/no-op commits over both tries against `MemState` and `stream_root` for five budgets with reopen (WAL replay) in the middle; and `cached_root` on raw leaf sets with long shared prefixes and tiny budgets. The pre-existing 826-commit, reopen and torn-WAL tests run with the cache on.
+
+Measured on the same VM (release; "before" is `--trie-cache 0`, which is the previous behaviour; roots identical in every run):
+
+| Run | Before | After |
+|---|---|---|
+| fixture, disk only, roots after every one of the 826 commits (app 4,606 + reg 4,475 leaves) | 30.1 ms per root, 24.8 s total, 28.9 MB peak RSS | 3.7 ms per root, 3.1 s total, 30.4 MB peak RSS (13k entries, 2.1 MB accounted) |
+| synthetic 2M records, 8 MB memtable and cache, root after each of 5 commits of 1,000 ops | 5,858 ms per root, 35 MB peak RSS | 283 ms with an 8 MB trie cache (40 MB peak RSS); 112 ms with 32 MB (74 MB); 1,545 ms with 1 MB (35 MB) |
+| synthetic 2M, first (cold) root | 6.1 s | 5.3 to 6.9 s (a full pass that also fills the cache) |
+
+So a root after a commit costs about the touched paths times the depth, plus rereading the uncached part below the deepest cached ancestors; a bigger budget caches deeper levels and shrinks that part. Peak RSS grows by roughly the budget (the 8 MB budget added about 5 MB at the peak, the 32 MB budget about 39 MB). On the 2M run 1,000 changed keys per commit is a large write set (every leaf block is touched), so the per-root figure is a conservative one for commits of tens of keys.
