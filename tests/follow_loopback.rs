@@ -11,7 +11,7 @@ use libp2p::{gossipsub, identify, multiaddr::Protocol, noise, ping, tcp, yamux, 
 use meme_node::follower::blocks::{BlockMessage, BlocksRequest, BlocksResponse};
 use meme_node::follower::ids::{ChainProtocol, ChainTopic, NetworkTags, FOLLOWER_AGENT};
 use meme_node::follower::live::codec::FrameCodec;
-use meme_node::follower::live::net::{gossip_behaviour, protocol};
+use meme_node::follower::live::net::protocol;
 use meme_node::follower::live::run::{run, Config, Stage, Summary};
 use meme_node::follower::status::{self, Status};
 use meme_node::hash::unhex;
@@ -21,6 +21,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+/// The mock plays an ordinary (official) validator, so it must use ordinary gossipsub: a default mesh and flood publish.
+/// It must NOT reuse the follower's `gossip_behaviour` (mesh_n 0, flood_publish off): that is the follower's no-forward
+/// hardening, and with it the mock itself has nobody to publish to. Only the wire protocol, validation mode and message id match.
+fn mock_gossip(tags: &NetworkTags) -> gossipsub::Behaviour {
+    let cfg = gossipsub::ConfigBuilder::default()
+        .protocol_id(tags.chain_gossip_protocol(), gossipsub::Version::V1_1)
+        .validation_mode(gossipsub::ValidationMode::Anonymous)
+        .max_transmit_size(16693)
+        .message_id_fn(|m| gossipsub::MessageId::from(meme_node::follower::ids::message_id(m.topic.as_str(), &m.data).to_vec()))
+        .build()
+        .unwrap();
+    gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, cfg).unwrap()
+}
 
 const FAKE_ONION: &str = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx";
 
@@ -124,7 +138,7 @@ async fn start_mock(cfg: MockCfg, log: Arc<Mutex<MockLog>>) -> (SocketAddr, Peer
             ping: ping::Behaviour::default(),
             status: request_response::Behaviour::with_codec(FrameCodec::STATUS, [(protocol(&tags, ChainProtocol::Status), ProtocolSupport::Full)], Default::default()),
             blocks: request_response::Behaviour::with_codec(FrameCodec::BLOCKS, [(protocol(&tags, ChainProtocol::Blocks), ProtocolSupport::Full)], Default::default()),
-            gossip: gossip_behaviour(&tags).unwrap(),
+            gossip: mock_gossip(&tags),
         })
         .unwrap()
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
