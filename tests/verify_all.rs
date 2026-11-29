@@ -20,7 +20,7 @@ fn block_checks_pass_on_the_archive() {
     assert!(r.rows.iter().any(|x| x.id == "T6" && (x.status == "PASS" || x.status == "PARTIAL")));
 }
 
-/// C4 (roster by rule: 16 of 16 days), S5 (attest BLS over the rule-derived day rosters) and T6 (param effects) on the real archive.
+/// C4 (roster by rule: 16 of 16 days, 17 of 17 with the Mac export), S5 (attest BLS over the rule-derived day rosters) and T6 (param effects) on the real archive.
 #[test]
 fn roster_by_rule_attest_and_param_effects_pass_on_the_archive() {
     let Ok(d) = std::env::var("MEME_DATA") else {
@@ -28,13 +28,19 @@ fn roster_by_rule_attest_and_param_effects_pass_on_the_archive() {
         return;
     };
     let only = ["C4", "S5", "T6"].map(String::from).to_vec();
-    let r = run(&Opts { data: d.into(), sf: None, only, threads: 2, report: None }).expect("run");
+    let r = run(&Opts { data: d.clone().into(), sf: None, only, threads: 2, report: None }).expect("run");
     let row = |id: &str| r.rows.iter().find(|x| x.id == id).unwrap_or_else(|| panic!("no row {id}"));
     for id in ["C4", "S5", "T6"] {
         let x = row(id);
         assert_eq!(x.status, "PASS", "{id}: {}/{} {}", x.passed, x.total, x.note);
     }
-    assert!(row("C4").note.contains("16/16 days whose rule-derived rosterRoot equals the vote field x"), "{}", row("C4").note);
-    assert!(row("S5").total >= 416 && row("S5").passed == row("S5").total);
+    // 16/16 on the archive alone; with the Mac chain export (day 20786) 17/17
+    let n = if std::path::Path::new(&d).join("roster-current-20786.json").exists() { 17 } else { 16 };
+    assert!(row("C4").note.contains(&format!("{n}/{n} days whose rule-derived rosterRoot equals the vote field x")), "{}", row("C4").note);
+    assert!(row("S5").total >= if n == 17 { 523 } else { 416 } && row("S5").passed == row("S5").total);
+    if n == 17 {
+        // day 20786 by rule: root == vote x == stored 0c17 (snapshot 41570) == the served roster
+        assert!(row("C4").note.contains("8/8 equal the stored 0c17 record") && row("C4").note.contains("20786 ok"), "{}", row("C4").note);
+    }
     assert!(row("T6").note.contains("Further param effects"), "{}", row("T6").note);
 }
