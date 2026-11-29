@@ -2,3 +2,7 @@ target/
 .claude/worktrees/
 dist/
 *.key
+
+# chain archive linked from the spec repo (scripts/link_chain_data.sh)
+/testdata/archive/bodies-all
+/testdata/archive/randao-mixes-all.txt

@@ -15,7 +15,7 @@ cargo test --release
 
 There is no CI workflow on purpose (GitHub Actions isn't paid for here). Run `cargo test --release --locked` and `cargo run --release -- verify --bls` locally before pushing.
 
-Exit code is 0 only if every check passes. Inputs default to `testdata/` (public chain data copied from the spec repo's `spec/data/`); pass `--blocks`, `--api`, `--pubkeys` to point at other data in the same formats.
+Exit code is 0 only if every check passes. Inputs default to `testdata/` (small public fixtures copied from the spec repo's `spec/data/`; the large chain archive is not in this repo, see `docs/CHAIN-DATA.md` and set `MEME_DATA` to the spec repo's `spec/data`); pass `--blocks`, `--api`, `--pubkeys` to point at other data in the same formats.
 
 ## Whole-archive table (`meme-node verify-all`)
 
