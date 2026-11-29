@@ -968,7 +968,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                     nowin += g("no_window_data");
                 }
                 if want(&["C5"]) {
-                    rows.push(mk("C5", prim + back, blocks, None, format!("canonical blocks of days 20770-20785 (roster-slot slots aside; day 20785 weights from the 0c15 candidates of the state at its fix commit) equal to the drawn primary ({prim}) or the rank-1 backup ({back}); {nowin} blocks without window data")));
+                    rows.push(mk("C5", prim + back, blocks, None, format!("canonical blocks of days 20770-20785 (roster-slot slots aside; day 20785 weights from the 0c15 candidates of the state at its fix commit) equal to the drawn primary ({prim}) or the rank-1 backup ({back}), mix and voter pool of the parent chain (PROPOSER 16.3b); {nowin} blocks without window data")));
                 }
                 if want(&["C6"]) {
                     let tot = blocks - prim + rs;
@@ -977,7 +977,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 if want(&["C7s"]) {
                     let sd = &v["proposer"]["_side"];
                     let g = |f: &str| sd[f].as_u64().unwrap_or(0);
-                    rows.push(mk("C7s", g("valid_parent_mix"), g("checked"), Some("one stored side block is not drawn: height 11908, slot 15436, rank-1 pool mode, a key that is neither primary nor backup (PROPOSER 16.3a); the voter pool of rules 3-5 is taken from the canonical chain"), format!("{} stored non-canonical blocks of days with a roster ({} checked); proposer_valid (primary or rank-1 backup) with the mix of epoch E-2 of the block's parent chain; with the canonical mix only {}/{}; {} blocks read a different mix", g("stored"), g("checked"), g("valid_canonical_mix"), g("checked_canonical_mix"), g("mix_differs"))));
+                    rows.push(mk("C7s", g("valid_parent_mix"), g("checked"), None, format!("{} stored non-canonical blocks ({} checked); proposer_valid (primary or rank-1 backup) with mix(E-2) of the block's parent chain and the voter pool of votes included on that chain up to the parent (PROPOSER 16.3b); with the canonical mix only {}/{}; {} blocks read a different mix", g("stored"), g("checked"), g("valid_canonical_mix"), g("checked_canonical_mix"), g("mix_differs"))));
                 }
                 if want(&["C7"]) {
                     rows.push(mk("C7", valid, valid + rej, None, "proposer_valid (primary or backup) over the canonical blocks; rejected = NOT_PROPOSER 0x2c0b".into()));
@@ -1406,10 +1406,10 @@ mod tests {
     #[test]
     fn every_catalog_id_is_unique_and_named() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|c| c.0).collect();
-        assert_eq!(ids.len(), 38);
+        assert_eq!(ids.len(), 39);
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 38);
+        assert_eq!(ids.len(), 39);
         assert!(CATALOG.iter().all(|c| !c.1.is_empty()));
     }
 
