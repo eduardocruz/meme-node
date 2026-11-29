@@ -76,18 +76,23 @@ Python tools' own output (proposer, section 4, settlement; the others print the 
 | 0c13 slot byte, 010d / 0c16 scan replay (scan) | `binding_scan.py` | `replay::binding_scan` over `scan::bs_call`, `scan::scan_n` | all of `main()`: 342/342 0c13 slot bytes against 0c14, record size 92, the 010d record replayed block by block 37874..37882 against the log, the full-budget run, the roster scan pace 1,1,1,1,17,100,100,74 |
 | check_body 0x15 (body-rules) | `section4_apply_check.py` | `replay::section4_apply_check` | every stored body (39,347 incl. forks): counts of kind-1 / kind-2 section-2 items and section 4; no block has section 4 with a kind-1 item |
 | randao anchor -> stored mix of epoch 2647 (randao) | `state_root_verify.py anchor-mix` | `replay::anchor_mix` | the genesis anchor folded over every canonical reveal up to epoch 2647 equals the stored `0c11` mix |
-| proposer of every block of days 20770-20785 (proposer) | `proposer_replay.py` | `replay::proposer_replay` | the whole tool: rosters of every day replayed from the genesis roster file (TDH weights, lease removal at 22:00, grants and rejoins from section 4, vote credit and committees from section 3), the voter pools, the draw (rules 1-2 whole roster, rule 3+ voter pool, roster-slot mode, backup from rule 4) for each canonical block: 38,582 primary + 617 backup, 0 miss; and the 147 non-canonical stored blocks (90 pass, as in the Python tool) |
-| settlement walk 37874..37886 (settlement) | `settlement_check.py` | `replay::settlement_check` over `settle::check`, `settle::walk_steps`, `settle::walk_bounds` | the checks of `settle::check` plus the walk stop of each of the 13 blocks (13 / 13 against the 0910 cursor) and the work-limit bound `max(before)+1 <= L <= min(after)` (1,992,101 <= 2,000,000 <= 2,016,100, consistent) |
+| proposer of every block of days 20770-20785 (proposer) | `proposer_replay.py` | `replay::proposer_replay` | the whole tool: rosters of every day replayed from the genesis roster file with their `first` / `active` flags and roster roots (TDH weights, lease removal at 22:00, grants and rejoins from section 4, vote credit and committees from section 3), the voter pools, the draw (rules 1-2 whole roster, rule 3+ voter pool, roster-slot mode, backup from rule 4) for each canonical block: 38,582 primary + 617 backup, 0 miss; and the 147 non-canonical stored blocks (90 pass, as in the Python tool) |
+| settlement walk 37874..37886 (settlement) | `settlement_check.py` | `replay::settlement_check` over `settle::check`, `settle::walk_steps`, `settle::walk_bounds` | every check of the Python tool (per-key amounts, 0916 / 0920 / 0901 / 0902 / 0910 writes, account removal, retire, tombstones, 0914 key counts, claims ledger) plus the walk stop of each of the 13 blocks (13 / 13 against the 0910 cursor) and the work-limit bound `max(before)+1 <= L <= min(after)` (1,992,101 <= 2,000,000 <= 2,016,100, consistent) |
 
 Differences from the Python tools, none of which changes what a vector greps for:
 
 - `anchor-mix` and `proposer_replay` read the stored headers from `bodies-all` (each line carries the signed header); the Python tool reads
   `headers-all-parents.txt`, which lists the same 39,347 block roots. The canonical chain is found the same way (parent links from the highest header).
-- `settlement_check.py` has more checks than `settle::check`, which implements the 14 listed in its output (per-key amounts, 0916 / 0920 / 0901 / 0902 /
-  0910 writes, retire, the walk stop). The Python checks on 0914/0915 account removal, the 0910 cursor flag, tombstones and `0914` key counts
-  are not ported, and the Python claims-ledger output is not produced. The vector asserts the 13 walk stops and the bound check, which are ported.
-- `proposer_replay.py` also builds `first` / `active` flags and the roster root of each day; only weights and key order enter the draw, so the
-  port does not carry the flags and does not recompute the roster roots (those are covered by `verify-all` C3/C4 against the 0c17 records).
+- `settlement_check.py` is ported whole by `settle::check` (a line-by-line port of its `main()`): the 14 per-key checks plus account removal (0914 / 0915 /
+  091d-f, 0910 counts), key retire (0916 / 0917 / 0920 / kind-3 merge), the 0914 key counts, the 0901 tombstones and the 0x0b delete, the 0910 cursor flag,
+  the predicted 0910 record and the claims ledger (`SettleReport::claims`, the `claims.py` dump of tool `settle`: 2,750 keys over the 13 blocks). Check names,
+  counts and the `info:` lines are those of the Python tool; `tests/replay_ports.rs` compares the whole stdout and the claims JSON with the Python output
+  stored in `testdata/reference/`.
+- `proposer_replay.py` is ported whole: the replay carries the roster `first` / `active` flags (`first` = account not in the previous day's roster, `active` =
+  voted within the last day and not `first`) and the lease removals and largest account share of each fixed day. The roster roots are recomputed with those
+  flags (`roster_derive::roster_record`: leaf, Merkle-sum tree, `ChainRosterRoot`); `replay::roster_replay` (the `roster_replay.py` table) prints N, W, X, F, the
+  root, the vote-field and stored-`0c17` matches, the fix block, lease removals and max share, and `tests/replay_ports.rs` asserts it line by line against the
+  Python table (all 16 days equal, the 0c17 records of days 20779..20785 match). The proposer table itself is asserted equal to the Python output.
 - The tools exit 0 even on a mismatch in two places (`anchor-mix`, `settlement_check`); the ports exit 1, which the vectors (rc 0) accept only when everything matches.
 
 New data (public chain data only, copied from the spec repo's `data/`): `testdata/archive/bodies-all/*.txt.gz` (all stored blocks, 29 MB),
