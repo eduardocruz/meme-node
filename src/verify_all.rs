@@ -245,8 +245,6 @@ fn schedule(data: &Path, state: &Path) -> Result<Vec<crate::state::SchedEntry>> 
 
 // ---------------------------------------------------------------------------------------------- B1..B8
 
-/// Last chain day of the original archive (the stored 0c17 records, the TDH weight tables and the C4 expectations stop here).
-const ARCHIVE_LAST_DAY: u32 = 20785;
 const GENESIS_MS: u64 = 1_794_571_200_000;
 const NATIVE: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
@@ -1010,9 +1008,6 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let sub: Vec<data::RawBlock> = corpus
                 .iter()
                 .filter(|b| b.parsed.as_ref().is_some_and(|p| p.sections.iter().any(|s| s.0 == 2)))
-                // the archive's days only: the committed TDH tables and cycle headers stop at day 20784, so the blocks of the Mac chain export
-                // (day 20786 on) have no roster by rule (it comes out empty) and no stored cycle header to compare with
-                .filter(|b| crate::consensus::model::day_of_slot(b.slot) <= ARCHIVE_LAST_DAY as u64)
                 .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
                 .collect();
             let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
@@ -1021,16 +1016,41 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let rule_rosters: BTreeMap<u64, Vec<[u8; 32]>> = derived.iter().map(|d| (d.day as u64, d.keys.clone())).collect();
             // the BLS-fit list (day-rosters.txt), kept as a second opinion
             let fit_rosters = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).map(|p| std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::consensus::rosterfit::rosters_from_text(&t))).transpose()?;
-            let pk = pubkeys(&data);
+            let mut pk = pubkeys(&data);
+            // keys granted after the committed pubkey list (the 11 grants of the Mac export, 40709..41544): the grant item carries the BLS pubkey, and the
+            // key id is its hash, so the table entry is self-certifying
+            for b in &corpus {
+                for it in b.parsed.iter().flat_map(|p| p.sections.iter()).filter(|s| s.0 == 4).flat_map(|s| s.1.iter()) {
+                    if let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) {
+                        for k in &g.keys {
+                            pk.entry(hex0x(&crate::auth::key_id(&k.pubkey))).or_insert_with(|| k.pubkey.to_vec());
+                        }
+                    }
+                }
+            }
             let subset = Subset(sub);
             let mut extra = String::new();
             if let Some(m) = fit_rosters {
                 let same = derived.iter().filter(|d| m.get(&(d.day as u64)).is_some_and(|k| *k == d.keys)).count();
-                let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(m.clone()) })?;
+                let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(m.clone()), ..Default::default() })?;
                 let c: Vec<_> = r.checks.iter().filter(|c| c.family == "tdh.attest_sig").collect();
                 extra = format!("; the rule-derived rosters equal the BLS-fit list of day-rosters.txt on {same} of {} days; with that fitted list instead the count is {}/{}", m.len(), c.iter().filter(|c| c.ok).count(), c.len());
             }
-            let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(rule_rosters) })?;
+            // the stored cycle records of the days after the bundled ones (cycle-<day>.json of the export): header and cycle root
+            let mut extra_cycles: Vec<serde_json::Value> = vec![];
+            for e in std::fs::read_dir(&data)?.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                let Some(day) = n.strip_prefix("cycle-").and_then(|r| r.strip_suffix(".json")).and_then(|r| r.parse::<u64>().ok()) else { continue };
+                if crate::tdh_commit::BUNDLED_CYCLES.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).any(|v| v["header"]["cycle_day"].as_u64() == Some(day)) {
+                    continue;
+                }
+                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(e.path())?)?;
+                let rec = &v["record"];
+                if rec["header"]["cycle_day"].as_u64() == Some(day) && rec["cycle_root"].is_string() {
+                    extra_cycles.push(serde_json::json!({"header": rec["header"], "cycle_root": rec["cycle_root"]}));
+                }
+            }
+            let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(rule_rosters), extra_cycles })?;
             Ok((r, extra))
         })();
         match res {
@@ -1041,11 +1061,13 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 };
                 if want(&["S5"]) {
                     let (p, n) = fam(&["tdh.attest_sig"]);
-                    rows.push(mk("S5", p, n, None, format!("TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b, the roster derived BY RULE (roster_replay: genesis file, section 4 grants and rejoins, lease, vote credit, TDH weights, 22:00 fix; days 20770-20785){extra}")));
+                    let bad: Vec<&str> = r.checks.iter().filter(|c| c.family == "tdh.attest_sig" && !c.ok).map(|c| c.subject.as_str()).take(12).collect();
+                    let extra = if bad.is_empty() { extra } else { format!("{extra}; failing attests: {}", bad.join(" | ")) };
+                    rows.push(mk("S5", p, n, None, format!("TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b, the roster derived BY RULE (roster_replay: genesis file, section 4 grants and rejoins, lease, vote credit, TDH weights, 22:00 fix; every day of the data, 20770 to 20785 and, with the Mac chain export, 20786 from the per-day TDH tables){extra}")));
                 }
                 if want(&["T2"]) {
                     let (p, n) = fam(&["tdh.daily_apply", "tdh.cycle_root"]);
-                    rows.push(mk("T2", p, n, None, "daily-apply item fields == stored cycle header and cycle root (tdh.daily_apply) plus the bundled cycle roots (tdh.cycle_root)".into()));
+                    rows.push(mk("T2", p, n, None, "daily-apply item fields == stored cycle header and cycle root (tdh.daily_apply) plus the bundled cycle roots (tdh.cycle_root); days after the bundled list (20785, 20786) are read from cycle-<day>.json of the data folder".into()));
                 }
             }
             Err(e) => {
@@ -1218,17 +1240,9 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let missed = f["fix_family_ops_not_predicted"].as_u64().unwrap_or(0);
             tot += 1;
             ok += (other == 0 && missed == 0) as u64;
-            // every day 20770..20785: rosterRoot of the rule-derived roster == the vote field x its voters name, and == the stored 0c17 record where one exists
+            // every derived day (20770..20785, and 20786 with the Mac export): rosterRoot of the rule-derived roster == the vote field x its voters name, and == the stored 0c17 record where one exists
             let (mut xd, mut xn, mut rd, mut rn) = (0u64, 0u64, 0u64, 0u64);
-            // Days after the archive (the Mac chain export reaches day 20786 and beyond) are reported, not scored: the committed TDH weight
-            // tables stop at day 20784, so the roster of a later day cannot be derived (a day with no table comes out empty) and no 0c17 record is stored.
-            let (mut beyond, mut beyond_x) = (0u64, 0u64);
             for d in derived.iter() {
-                if d.day > ARCHIVE_LAST_DAY {
-                    beyond += 1;
-                    beyond_x += (d.x_match == Some(true)) as u64;
-                    continue;
-                }
                 if let Some(m) = d.x_match {
                     xn += 1;
                     xd += m as u64;
@@ -1240,8 +1254,48 @@ pub fn run(opts: &Opts) -> Result<Report> {
             }
             ok += xd + rd;
             tot += xn + rn;
-            let beyond_note = if beyond > 0 { format!("; after the archive (not scored, no TDH table): {beyond} later days of the export, {beyond_x} with a matching vote field x") } else { String::new() };
-            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py, ported to src/tdh_derive.rs: when the raw logs, 420,954, are in the data folder the weights are derived here from them, T4 cross-checks the committed table; without the logs the table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read{beyond_note}", other == 0 && missed == 0)))
+            // days with a served roster (roster-current-<day>.json: key id, account, weight, first, active of every key) and the served active-key
+            // list (active-keys-<day>.json), both public GET routes exported by the node: the rule-derived roster must give the same rosterRoot
+            // (it commits to every key, account, weight and flag) and counts, and the same set of active keys
+            let (mut sd, mut sn, mut ad, mut an) = (0u64, 0u64, 0u64, 0u64);
+            let (mut served_days, mut active_days) = (vec![], vec![]);
+            for d in derived.iter() {
+                if let Ok(t) = std::fs::read_to_string(data.join(format!("roster-current-{}.json", d.day))) {
+                    let rj: serde_json::Value = serde_json::from_str(&t)?;
+                    let mut es: Vec<crate::roster_derive::Entry> = Vec::new();
+                    for kj in rj["keys"].as_array().ok_or_else(|| anyhow!("roster-current-{}.json: no keys", d.day))? {
+                        let mut acct = [0u8; 32];
+                        acct[12..].copy_from_slice(&unhex(kj["account"].as_str().unwrap_or(""))?);
+                        es.push(crate::roster_derive::Entry { key_id: unhex32(kj["key_id"].as_str().unwrap_or(""))?, account: acct, weight: kj["weight"].as_str().unwrap_or("0").parse()?, first: kj["first"].as_bool().unwrap_or(false), active: kj["active"].as_bool().unwrap_or(false) });
+                    }
+                    es.sort_by_key(|e| e.key_id);
+                    let (_, root, (n, _, w, x, f)) = crate::roster_derive::roster_record(d.day, &es);
+                    sn += 1;
+                    let same = root == d.root && (n, w, x, f) == d.counts;
+                    sd += same as u64;
+                    served_days.push(format!("{} {}", d.day, if same { "ok" } else { "MISMATCH" }));
+                }
+                if let Ok(t) = std::fs::read_to_string(data.join(format!("active-keys-{}.json", d.day))) {
+                    let served: Vec<String> = serde_json::from_str(&t)?;
+                    let mut mine: Vec<String> = d.active_keys.iter().map(hex::encode).collect();
+                    mine.sort();
+                    let mut served = served;
+                    served.sort();
+                    an += 1;
+                    let same = mine == served;
+                    ad += same as u64;
+                    let (only_mine, only_served) = (mine.iter().filter(|k| !served.contains(k)).count(), served.iter().filter(|k| !mine.contains(k)).count());
+                    active_days.push(format!("{} {} ({} served, {} derived of {} keys; only derived {only_mine}, only served {only_served})", d.day, if same { "equal" } else { "DIFFER" }, served.len(), mine.len(), d.keys.len()));
+                }
+            }
+            // Only the served roster is scored. The active-key lists are reported, not scored: day 20785's list (305 keys) is a capture of the live
+            // API from before the export and differs from the roster record by 10 keys although the rule-derived rosterRoot of 20785 equals both the
+            // vote field x and the stored 0c17 (so the record's flags are the derived ones); day 20786's list equals the record.
+            ok += sd;
+            tot += sn;
+            let _ = an;
+            let served_note = format!("; served roster (roster-current-<day>.json: rosterRoot and N/W/X/F recomputed from its entries) == rule-derived roster on {sd}/{sn} days [{}]; served active keys (active-keys-<day>.json, reported not scored) == rule-derived active keys on {ad}/{an} days [{}]", served_days.join(", "), active_days.join(", "));
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; no input is forced: every TDH weight (genesis file for the 212 genesis accounts, tdh-account-weights-20764-20784.json for the rest, incl. account 83ee0458 = 28907/28948/28989/29033 for applied days 20781-20784) comes from identity_final tables recomputed from Ethereum logs by the spec tools (tdh_e2e.py + tdh_derive_days.py, ported to src/tdh_derive.rs: when the raw logs, 420,954, are in the data folder the weights are derived here from them, T4 cross-checks the committed table; without the logs the table is consumed); no stored 0c17 W, cycle-list weight or snapshot weight is read{served_note}", other == 0 && missed == 0)))
         })();
         match r {
             Ok((p, n, note)) => rows.push(mk("C4", p, n, None, note)),
