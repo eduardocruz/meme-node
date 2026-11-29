@@ -75,6 +75,15 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
    table that the spec repo derives from public Ethereum logs (`tools/tdh_derive_days.py`, 307 accounts, totals equal the kind-1 item of 37873);
    an account absent from the table has weight 0. The Rust side loads that derived table; it does not recompute it from the raw logs. The 304
    lookups from 37874 all match the real commit (826/826 write sets still equal).
+   Past 39199 (`predict_sys::TdhTables`, spec PR #92): the executor loads every `tdh-account-weights-<day>.json` and
+   `tdh-account-weights-all-<day>.json` of the data folder (and `testdata/consensus/`). The table is selected by the **applied day** the state
+   carries (`weight_of(applied, ..)`), so the 20785 -> 20786 switch happens in the block that applies the day-20786 item, never by the block's
+   clock; day D's table is the TDH at the last second before D starts. Day 20786 has the 307-account table and the 11,198-wallet `-all-` table;
+   the `-all-` one is used (it equals the narrow one on its accounts, checked at load) so an account that joins after 39199 is priced. Both are
+   DERIVED, not checked against the chain. A block that applies a day with no table stops the run with `no data: TDH weights of day D`; a
+   `--to` beyond the archive reports `no data: no canonical block H` (blocks before it still count). The kind-1 item of a block is compared
+   with `tdh-daily-item-derived-<day>.json` when one exists (`derived_item_checks` in the report; informational). The derived cycle records
+   (`cycle-record-derived-<day>.json`) are not read: the TdhCycleAcc leaf comes from the block's own item.
 2. **Identity-number address** (`0003/0004/0005`, V15.1): `numbers::assign` numbers an address at its first credit, so the block numbers every
    address that receives a `0901 02` balance put and has no kind-3 `0005` record (`predict_sys::numbering`, run after the settlement step). At
    37882 this is 2c13b2cd.. (the registry account the walk reaches). Credit order is not kept by the overlay (key order is used); the archive has

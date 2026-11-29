@@ -40,3 +40,21 @@ fn runs_past_the_commit_export_without_any_commit_input() {
     assert!(r.first_divergence.is_none(), "{:?}", r.first_divergence);
     assert_eq!((r.executed, r.matched), (1785, 1785));
 }
+
+/// Asking for blocks beyond the archive (a fresh chain export has not landed) is not an error: every archived block still matches and the first
+/// block without data is reported as "no data" (no panic, no bogus divergence).
+#[test]
+fn range_beyond_the_archive_reports_no_data() {
+    let Some(o) = opts("beyond", 39210, true) else {
+        eprintln!("MEME_DATA not set: skipping the archive run");
+        return;
+    };
+    let dir = o.state_dir.clone();
+    let r = run(&o).expect("run");
+    std::fs::remove_dir_all(dir).ok();
+    assert_eq!((r.executed, r.matched), (1785, 1785));
+    let d = r.first_divergence.expect("no data past 39199");
+    assert_eq!(d.height, 39200);
+    assert!(d.kind.starts_with("no data"), "{}", d.kind);
+    assert!(r.tdh_days.contains(&20785) && r.tdh_days.contains(&20786));
+}
