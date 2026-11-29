@@ -538,7 +538,7 @@ fn main() -> Result<ExitCode> {
         Mode::Execute { data, state_dir, sf, from, to, report, verbose, no_borrowed } => {
             let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, verbose, no_borrowed })?;
             println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
-            println!("borrowed inputs used: {} TDH weight leaves, {} identity address; {} writes applied; final tries {} + {} leaves", r.borrowed_weight_lookups, r.borrowed_ident_lookups, r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
+            println!("no input read from a commit; {} writes applied; final tries {} + {} leaves", r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
             println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
             if let Some(d) = &r.first_divergence {
                 println!("FIRST DIVERGENCE at block {}: {} family {} key {} predicted {:?} real {:?} ({})", d.height, d.kind, d.family, d.key, d.predicted, d.real, d.detail);
