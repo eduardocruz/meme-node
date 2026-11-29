@@ -1,12 +1,19 @@
 //! Replay driver for [`super::fc_store::Store`] on the archived chain (spec `data/`): feeds every stored block (forks
 //! included) and every included vote in slot order, builds the FFG record with [`FfgTracker`] (which uses
 //! [`super::ffg::step`]), delivers event 6 with the roster of the day of the checkpoint's first slot (FINALITY 14.7)
-//! and checks the head against the canonical chain and the finalized checkpoints against the stored 0c1a records.
+//! and checks the head against the canonical chain and the finalized checkpoints against the stored 0c1a records,
+//! including the stored tallies A and B (FINALITY 15.8: every credited key weighs its own vote-slot day's roster weight,
+//! 0 when inactive, fixed at its first credit for the target epoch; X is the active weight of the roster of the day of
+//! epoch T's first slot).
+//!
+//! Event 6 timing follows FINALITY 15.9 item 4: it is built after the tick event of a `steps` call and after that call's
+//! block round, from a queue filled by the block whose import produced the checkpoint, so it reaches the store at the NEXT
+//! slot's call; until then the store has no weight map and the head is the justified checkpoint itself.
 //!
 //! Replay modelling choices (all [INF], listed in `docs/FORKCHOICE-RUST.md`): a block arrives at slot start + 500 ms and
 //! is primary; the votes of slot s are delivered at the start of slot s+1 (as one event per included aggregate,
 //! duplicates dropped, own = false); a side block carries its parent's FFG record; committees of a vote use the RANDAO
-//! mix of the chain its head sits on.
+//! mix of the chain its head sits on; a block's unrealized pair equals its realized pair (not archived).
 use super::{committees, fc_store::*, ffg, finality::Checkpoint, model, scan, Seat};
 use crate::{body::*, hash::*, header, votes};
 use anyhow::{anyhow, Result};
@@ -22,11 +29,15 @@ pub struct FfgTracker {
     pub rec: ffg::Record,
     tally: BTreeMap<u64, (BTreeSet<B32>, u64)>,
     chain: Vec<(u64, B32)>,
-    /// Record right after each step, by the new Y.
+    /// Record at the end of the block that ran each step (its votes included, as committed), by the new Y.
     pub after_step: BTreeMap<u64, ffg::Record>,
+    /// Every record version in write order: pushed in each block where Y, A or B changed or a step ran.
+    pub versions: Vec<ffg::Record>,
 }
 
-/// One included vote as the tracker needs it: target and the voters with their weight.
+/// One included vote as the tracker needs it: target and the voters with their weight. The weight is the key's weight in
+/// the roster of the day of the VOTE'S OWN SLOT, 0 when the key is inactive there (FINALITY 15.8); the tracker keeps the
+/// first credit per (target epoch, key), so a later vote of the same key for the epoch changes nothing.
 pub struct TrackVote {
     pub tgt_epoch: u64,
     pub tgt_root: B32,
@@ -36,7 +47,7 @@ pub struct TrackVote {
 impl FfgTracker {
     pub fn new(genesis_root: B32) -> Self {
         let cp = (0, genesis_root);
-        FfgTracker { rec: ffg::Record { bits: 0, prev_justified: cp, cur_justified: cp, finalized: cp, a: 0, b: 0, y: 0 }, tally: BTreeMap::new(), chain: vec![(0, genesis_root)], after_step: BTreeMap::new() }
+        FfgTracker { rec: ffg::Record { bits: 0, prev_justified: cp, cur_justified: cp, finalized: cp, a: 0, b: 0, y: 0 }, tally: BTreeMap::new(), chain: vec![(0, genesis_root)], after_step: BTreeMap::new(), versions: Vec::new() }
     }
     fn cp_root(&self, e: u64) -> B32 {
         let i = self.chain.partition_point(|(s, _)| *s <= e * 8);
@@ -49,15 +60,17 @@ impl FfgTracker {
     /// day of the first slot of epoch T [INF which day, FINALITY 15.4: indistinguishable on the archive].
     pub fn on_block(&mut self, slot: u64, root: B32, votes: &[TrackVote], x_of: &dyn Fn(u64) -> u64) {
         self.chain.push((slot, root));
+        let before = (self.rec.y, self.rec.a, self.rec.b);
+        let mut stepped = false;
         let t = self.rec.y + 7;
         if slot / 8 > t {
+            stepped = true;
             let (a, b) = (self.tally_w(t - 1), self.tally_w(t));
             let chain = &self.chain;
             let cp = |e: u64| chain[chain.partition_point(|(s, _)| *s <= e * 8).saturating_sub(1)].1;
             let mut new = ffg::step(&self.rec, t, a, b, x_of(t), &cp);
             new.a = self.tally_w(t);
             new.b = 0;
-            self.after_step.insert(new.y, new.clone());
             self.rec = new;
             let keep = self.rec.y + 5;
             self.tally = self.tally.split_off(&keep);
@@ -75,6 +88,12 @@ impl FfgTracker {
         }
         self.rec.a = self.tally_w(self.rec.y + 6);
         self.rec.b = self.tally_w(self.rec.y + 7);
+        if stepped {
+            self.after_step.insert(self.rec.y, self.rec.clone());
+        }
+        if stepped || (self.rec.y, self.rec.a, self.rec.b) != before {
+            self.versions.push(self.rec.clone());
+        }
     }
 }
 
@@ -122,25 +141,76 @@ pub struct ReplayReport {
     pub step_mismatches: Vec<String>,
     /// tracker record at the last stored version's Y compared with that version (epochs and bits)
     pub last_stored_match: Option<bool>,
+    /// roster source used (`live` or `ce`)
+    pub roster_source: String,
+    /// steps whose first stored version has A and B equal to the tracker's record at the end of the step block (15.8)
+    pub steps_ab_compared: usize,
+    pub steps_ab_matched: usize,
+    pub steps_a_matched: usize,
+    pub steps_b_matched: usize,
+    /// stored 0c1a versions (distinct, write order) found, in order, among the tracker's record versions
+    pub versions_total: usize,
+    pub versions_matched: usize,
+    /// event 6 deliveries the store refused because its justified epoch had moved on (queue entries gone stale)
+    pub weight_events_stale: usize,
 }
 
-fn rd<'a>(rosters: &'a BTreeMap<u32, Vec<Seat>>, day: u64) -> Option<(u32, &'a Vec<Seat>)> {
-    rosters.range(..=day as u32).next_back().map(|(d, s)| (*d, s))
+/// Where the per-day rosters come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RosterSource {
+    /// `roster-current-20784.json`: the registry roster of chain day 20784 with `active` flags (the exact roster of that
+    /// day, FINALITY 15.8). Every archived step T = 5166..5219 lies in day 20784 and so needs nothing else; days
+    /// without a roster of their own resolve to it ([`DayRosters::get`]), which is only a stand-in before day 20784.
+    Live,
+    /// `rosters/*.ce`: the day files of the validator's chain folder, keyed by the cycle day in their header; no `active`
+    /// flags (all keys active), so X is the full roster weight. Not exact per-day chain rosters (15.8, GAP).
+    Ce,
 }
 
-/// Replay `data` (the spec repo's `spec/data`). The reorg-depth check looks 16 slots back.
+/// Per-day rosters. A day resolves to its own roster, else the latest earlier one, else the earliest later one.
+pub struct DayRosters {
+    by_day: BTreeMap<u32, Vec<Seat>>,
+}
+
+impl DayRosters {
+    pub fn new(by_day: BTreeMap<u32, Vec<Seat>>) -> Self {
+        DayRosters { by_day }
+    }
+    pub fn get(&self, day: u64) -> Option<(u32, &Vec<Seat>)> {
+        self.by_day.range(..=day as u32).next_back().or_else(|| self.by_day.iter().next()).map(|(d, s)| (*d, s))
+    }
+    /// Active weight of the roster of `day` (the X operand of a step, 15.8).
+    pub fn active_weight(&self, day: u64) -> u64 {
+        self.get(day).map(|(_, s)| s.iter().filter(|x| x.active).map(|x| x.weight).sum()).unwrap_or(0)
+    }
+    /// key -> weight of the roster of `day`, 0 for inactive keys (15.8).
+    pub fn weights(&self, day: u64) -> BTreeMap<B32, u64> {
+        self.get(day).map(|(_, s)| s.iter().map(|x| (x.key_id, if x.active { x.weight } else { 0 })).collect()).unwrap_or_default()
+    }
+}
+
+/// Replay `data` (the spec repo's `spec/data`) with the exact day-20784 roster. The reorg-depth check looks 16 slots back.
 pub fn replay(data: &Path) -> Result<ReplayReport> {
+    replay_with(data, RosterSource::Live)
+}
+
+pub fn replay_with(data: &Path, source: RosterSource) -> Result<ReplayReport> {
     use std::io::Read;
     let p = Params::default();
     let g = scan::load_graph(&data.join("headers-all-parents.txt"))?;
     let anchor_bin = unhex(std::fs::read_to_string(data.join("anchor.hex"))?.trim())?;
     let groot = model::genesis_files_root(&anchor_bin).ok_or_else(|| anyhow!("anchor too short"))?;
     let fm = model::ForkMixes::new(scan::load_graph(&data.join("headers-all-parents.txt"))?, &model::anchor_mix(&groot));
-    // One roster (the chain's live key registry, with `active` flags) stands in for every day, as `report::ffg_tally`
-    // and `report::fork_check` do: the archived `rosters/*.ce` files are not exact per-day rosters, and with them 53 of
-    // 54 stored finality steps differ (GAP: exact per-day weights are not archived).
-    let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("roster-current-20784.json"))?)?;
-    let rosters: BTreeMap<u32, Vec<Seat>> = BTreeMap::from([(0u32, super::probe::roster_from_api(&rj))]);
+    // Per-day rosters (FINALITY 15.8). Only the roster of chain day 20784 is archived exactly (`roster-current-20784.json`,
+    // with `active` flags); every archived step lies in that day. Other days resolve through `DayRosters::get`.
+    let by_day: BTreeMap<u32, Vec<Seat>> = match source {
+        RosterSource::Live => {
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("roster-current-20784.json"))?)?;
+            BTreeMap::from([(20784u32, super::probe::roster_from_api(&rj))])
+        }
+        RosterSource::Ce => super::roster::load_dir(&data.join("rosters"))?,
+    };
+    let rosters = DayRosters::new(by_day);
     let day_of = model::day_of_slot;
     let canon: HashSet<B32> = g.chain_roots.iter().copied().collect();
     let genesis = g.chain_roots[0];
@@ -170,7 +240,7 @@ pub fn replay(data: &Path) -> Result<ReplayReport> {
                 }
                 for it in items {
                     let v = votes::parse_vote(it)?;
-                    let Some((rday, ros)) = rd(&rosters, day_of(v.slot)) else { continue };
+                    let Some((rday, ros)) = rosters.get(day_of(v.slot)) else { continue };
                     let Some(mix) = fm.draw_mix(&v.head, v.slot / 8).or_else(|| fm.draw_mix(&broot, v.slot / 8)) else { continue };
                     let ids = ccache.entry((rday, v.slot / 8, mix)).or_insert_with(|| {
                         let ids: Vec<B32> = ros.iter().map(|s| s.key_id).collect();
@@ -188,7 +258,7 @@ pub fn replay(data: &Path) -> Result<ReplayReport> {
     }
 
     // 2. FFG record along the canonical chain, inherited by side blocks
-    let x_of = |t: u64| -> u64 { rd(&rosters, day_of(t * 8)).map(|(_, s)| s.iter().filter(|x| x.active).map(|x| x.weight).sum()).unwrap_or(0) };
+    let x_of = |t: u64| -> u64 { rosters.active_weight(day_of(t * 8)) };
     let mut by_block: HashMap<B32, Vec<TrackVote>> = HashMap::new();
     for v in &vrecs {
         if canon.contains(&v.block) {
@@ -234,14 +304,20 @@ pub fn replay(data: &Path) -> Result<ReplayReport> {
     // 4. run
     let mut rep = ReplayReport { tip_height: g.chain.len() as u64 - 1, ..Default::default() };
     let mut st = Store::new(p, genesis, 0).map_err(|e| anyhow!("{e:?}"))?;
-    let weights_for = |epoch: u64| -> WeightMap {
-        weight_map_for_checkpoint(epoch, &p, &|s| day_of(s), &|d| rd(&rosters, d).map(|(_, s)| s.iter().map(|x| (x.key_id, if x.active { x.weight } else { 0 })).collect()).unwrap_or_default())
-    };
+    let weights_for = |epoch: u64| -> WeightMap { weight_map_for_checkpoint(epoch, &p, &|s| day_of(s), &|d| rosters.weights(d)) };
     st.apply(Event::Tick { now_ms: p.genesis_ms });
     st.apply(Event::Weights(weights_for(0)));
     rep.weight_events += 1;
+    // Event-6 queue (`Core+0xea0`, FINALITY 15.9 item 4): checkpoint epochs queued by the previous calls, delivered after
+    // this call's tick and block round; a justified change made by this call's blocks waits for the next call.
+    let mut queue: Vec<u64> = Vec::new();
     for s in 1..=tip_slot + 1 {
+        let before_tick = st.justified();
         st.apply(Event::Tick { now_ms: p.slot_start_ms(s) });
+        if st.justified() != before_tick {
+            queue.push(st.justified().epoch);
+        }
+        let mut queued_by_blocks: Vec<u64> = Vec::new();
         for (v, keys) in votes_at.get(&(s - 1)).into_iter().flatten() {
             rep.votes_events += 1;
             match st.apply(Event::Vote { keys: keys.clone(), vote: *v, own: false }) {
@@ -256,18 +332,24 @@ pub fn replay(data: &Path) -> Result<ReplayReport> {
             let rec = rec_of.get(r).ok_or_else(|| anyhow!("no record for block"))?;
             let cp = |c: (u64, B32)| Checkpoint { epoch: c.0, root: c.1 };
             let before = st.justified();
-            let o = st.apply(Event::Block(Box::new(NewBlock { root: *r, parent: *parent, slot: l.slot, backup: false, arrival_ms: p.slot_start_ms(l.slot) + 500, justified: cp(rec.cur_justified), unrealized_justified: cp(rec.cur_justified), finalized: cp(rec.finalized), evidence: vec![] })));
+            let o = st.apply(Event::Block(Box::new(NewBlock { root: *r, parent: *parent, slot: l.slot, backup: false, arrival_ms: p.slot_start_ms(l.slot) + 500, justified: cp(rec.cur_justified), finalized: cp(rec.finalized), unrealized_justified: cp(rec.cur_justified), unrealized_finalized: cp(rec.finalized), evidence: vec![] })));
             if matches!(o, Outcome::Rejected(_)) {
                 rep.blocks_rejected += 1;
                 continue;
             }
             rep.blocks += 1;
             if st.justified() != before {
-                // event 6 for the new justified checkpoint (FINALITY 14.7: day of the checkpoint epoch's first slot)
-                st.apply(Event::Weights(weights_for(st.justified().epoch)));
-                rep.weight_events += 1;
+                queued_by_blocks.push(st.justified().epoch);
             }
         }
+        // event 6 (FINALITY 14.7 day of the checkpoint epoch's first slot; 15.9 item 4 timing): after tick 0 and the block round
+        for e in std::mem::take(&mut queue) {
+            rep.weight_events += 1;
+            if let Outcome::Rejected(_) = st.apply(Event::Weights(weights_for(e))) {
+                rep.weight_events_stale += 1;
+            }
+        }
+        queue = queued_by_blocks;
         if s <= tip_slot {
             let head = st.head();
             rep.slots += 1;
@@ -308,12 +390,39 @@ pub fn replay(data: &Path) -> Result<ReplayReport> {
         let Some(mine) = tr.after_step.get(y) else { continue };
         rep.steps_compared += 1;
         let same = mine.bits == r.bits && mine.prev_justified == r.prev_justified && mine.cur_justified == r.cur_justified && mine.finalized == r.finalized;
+        // A and B: the first stored group is the snapshot (taken mid-epoch), not the record of a step block, so it is not
+        // a tally comparison; every later group's first version is the step block's record (votes included).
+        if Some(y) != first.keys().next() {
+            let (a_ok, b_ok) = (mine.a == r.a, mine.b == r.b);
+            rep.steps_ab_compared += 1;
+            rep.steps_a_matched += a_ok as usize;
+            rep.steps_b_matched += b_ok as usize;
+            rep.steps_ab_matched += (a_ok && b_ok) as usize;
+        }
         if same {
             rep.steps_matched += 1;
         } else if rep.step_mismatches.len() < 10 {
             rep.step_mismatches.push(format!("Y={y}: mine bits {:04b} pj {} cj {} fin {}; stored bits {:04b} pj {} cj {} fin {}", mine.bits, mine.prev_justified.0, mine.cur_justified.0, mine.finalized.0, r.bits, r.prev_justified.0, r.cur_justified.0, r.finalized.0));
         }
     }
+    // every distinct stored version, in write order, must appear in order among the tracker's versions (A, B, Y and the checkpoints)
+    let mut cur = 0usize;
+    let mut prev: Option<&ffg::Record> = None;
+    for r in &stored {
+        if prev == Some(r) {
+            continue;
+        }
+        prev = Some(r);
+        rep.versions_total += 1;
+        if let Some(i) = tr.versions[cur..].iter().position(|m| m == r) {
+            cur += i + 1;
+            rep.versions_matched += 1;
+        }
+    }
+    rep.roster_source = match source {
+        RosterSource::Live => "live".into(),
+        RosterSource::Ce => "ce".into(),
+    };
     if let Some(last) = stored.last() {
         rep.last_stored_match = tr.after_step.get(&last.y).map(|m| m.cur_justified == last.cur_justified && m.finalized == last.finalized && m.bits == last.bits);
     }
