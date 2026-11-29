@@ -362,6 +362,9 @@ enum Mode {
         /// JSON report file.
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Per-block trace (gzip TSV: heights, header and computed state_root, match, write-set size and per-family counts).
+        #[arg(long)]
+        trace: Option<PathBuf>,
         /// Print one line per block.
         #[arg(short, long)]
         verbose: bool,
@@ -675,8 +678,8 @@ fn main() -> Result<ExitCode> {
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Execute { data, state_dir, sf, from, to, report, verbose, no_borrowed } => {
-            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, verbose, no_borrowed })?;
+        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed } => {
+            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed })?;
             println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
             println!("no input read from a commit; {} writes applied; final tries {} + {} leaves", r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
             println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
