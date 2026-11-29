@@ -97,6 +97,33 @@ impl TdhWeights {
     }
 }
 
+/// Keys that the block's section-4 grants retire (listed, state 1, not in the grant's key list). The settlement credit (the `0912` unit weight or
+/// proposal count) of a key is taken against its state after the block's authorization items: a key retired in the same block earns no unit,
+/// while its account's `t_last` renewal, the participation bit and the FFG weight still count (block 38437: skipping this one `0912` put is the
+/// whole difference to the header root; the V16.2 order votes -> auth holds for the renewal, not for the unit).
+pub fn retired_keys(b: &crate::body::Body, prior: &dyn View) -> std::collections::BTreeSet<B32> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(items) = b.sections.iter().find(|s| s.0 == 4) else { return out };
+    for it in &items.1 {
+        let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) else { continue };
+        let mut a32 = [0u8; 32];
+        a32[12..].copy_from_slice(&g.account);
+        let Some(r12) = prior.get(&key(0x0c12, &[&a32])) else { continue };
+        let want: Vec<B32> = g.keys.iter().map(|k| crate::auth::key_id(&k.pubkey)).collect();
+        for sl in 0..r12[69] {
+            let Some(r14) = prior.get(&key(0x0c14, &[&a32, &[sl]])) else { continue };
+            let kid: B32 = r14[4..36].try_into().unwrap();
+            if want.contains(&kid) {
+                continue;
+            }
+            if prior.get(&key(0x0c13, &[&kid])).is_some_and(|r13| r13.len() == 92 && r13[86] == 1) {
+                out.insert(kid);
+            }
+        }
+    }
+    out
+}
+
 /// Section 4 grants (V11.1), 0c16 candidate count.
 pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: u32, f16: &mut [u32; 5]) {
     let ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
