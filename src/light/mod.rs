@@ -1,6 +1,7 @@
 //! Meme Watcher (light mode): the read-only follower plus a continuous verifier, persisted and bounded.
 //! See docs/LIGHT-MODE.md. Nothing here touches the network; `follower::live` feeds blocks in.
 pub mod archive;
+pub mod compat;
 pub mod node;
 pub mod persist;
 pub mod refdata;

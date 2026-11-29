@@ -69,6 +69,9 @@ pub struct Ckpt {
     /// State of the roster feed (`rosters.rs`): the replay that derives day rosters from the verified blocks. None when it is off (see `rosters_off`).
     #[serde(default)]
     rosters: Option<serde_json::Value>,
+    /// Height from which the tx history accumulator has a hole (unknown tx types, newer rule): the state root check stays off after a restart.
+    #[serde(default)]
+    acc_gap_since: Option<u64>,
     #[serde(default)]
     rosters_off: Option<String>,
     #[serde(default)]
@@ -96,6 +99,7 @@ impl LightVerifier {
         };
         Some(Ckpt {
             rosters,
+            acc_gap_since: self.compat.acc_gap_since,
             rosters_off: self.feed.off_reason(),
             rosters_queue_len: rq.lines().count(),
             roster_queue: rq,
@@ -172,6 +176,7 @@ impl LightVerifier {
         let t = c.totals;
         (v.total_failures, v.hard_refusals, v.blocks_verified, v.side_blocks, v.head_not_tip) = (t[0], t[1], t[2], t[3], t[4]);
         v.set_tx_blocks(t[5]);
+        v.compat.acc_gap_since = c.acc_gap_since;
         // fork choice: window, votes, then a rebuild at the saved finalized checkpoint
         v.fc.window = c.window.iter().map(|w| Ok(WinBlock { height: w.height, slot: w.slot, root: p(&w.root)?, parent: p(&w.parent)?, cj: cp3(&w.cj)?, fin: cp3(&w.fin)? })).collect::<Result<_>>()?;
         v.fc.votes = c

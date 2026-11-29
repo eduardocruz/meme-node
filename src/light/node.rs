@@ -2,6 +2,7 @@
 //! forever, about 0.5 KB each) and their full message to `light/recent/` (bodies are pruned once the block is older than
 //! `keep_bodies` blocks below the finalized height). Refused blocks go to `light/rejected/` (capped). The checkpoint
 //! (`light/checkpoint.json`) is written every `checkpoint_every` accepted blocks, on demand and at shutdown.
+use super::compat;
 use super::persist::{write_atomic, Ckpt};
 use super::refdata::RefData;
 use super::state_check::StateCheck;
@@ -48,6 +49,8 @@ pub struct LightNode {
     /// Height of the finalized block (last time it was found in the fork-choice window).
     fin_height: Option<u64>,
     supply_tick: u64,
+    /// The verifier panicked on a block: it is halted (state may be half-updated, so no checkpoint is written any more) and says why.
+    halted: Option<String>,
 }
 
 /// The three numbers the menu-bar app shows (`/api/status`: verified_height, finalized_height, head_height).
@@ -119,7 +122,7 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0 };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None };
         n.refresh_fin();
         Ok(n)
     }
@@ -152,13 +155,65 @@ impl LightNode {
 
     /// A block from a range answer: it must extend the tip (the caller checks the linkage of the answer).
     pub fn on_chain_block(&mut self, m: &BlockMessage, raw: &[u8]) -> BlockReport {
-        let rep = self.v.on_block(m);
+        if let Some(r) = self.halted_report(m) {
+            return r;
+        }
+        let rep = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.v.on_block(m))) {
+            Ok(r) => r,
+            Err(p) => return self.on_panic(m, p),
+        };
         self.after(&rep, m, raw);
         rep
     }
 
+    /// A verifier that panicked stays halted: its state may be half-updated, so it neither goes on nor writes a checkpoint
+    /// (a restart resumes from the last good one and meets the same block again, visibly).
+    fn halted_report(&mut self, m: &BlockMessage) -> Option<BlockReport> {
+        let why = self.halted.clone()?;
+        Some(BlockReport { height: m.header.height, root: m.root, unsupported: Some(why), ..Default::default() })
+    }
+
+    fn on_panic(&mut self, m: &BlockMessage, p: Box<dyn std::any::Any + Send>) -> BlockReport {
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into());
+        let why = format!("internal error while verifying block {} ({msg}): verification halted, this build probably does not handle the block", m.header.height);
+        self.log.push(format!("light: HALTED: {why}"));
+        self.v.compat.unreadable_blocks += 1;
+        self.v.compat.note(Some(m.header.height), &why);
+        self.v.compat.stopped_at = Some(m.header.height);
+        self.halted = Some(why.clone());
+        BlockReport { height: m.header.height, root: m.root, unsupported: Some(why), ..Default::default() }
+    }
+
+    /// A message (by-range item or gossip) whose record format is newer than this build reads. `height` is the best guess, if any.
+    /// `chain`: it came from the answer to our own request (authentic enough to stop on); gossip needs several before it counts.
+    pub fn note_unsupported_format(&mut self, height: Option<u64>, reason: &str, chain: bool) {
+        let c = &mut self.v.compat;
+        if chain {
+            c.unreadable_blocks += 1;
+            c.note(height, reason);
+            c.stopped_at = c.stopped_at.or(height);
+            self.log.push(format!("light: NEEDS UPDATE: {reason}; verification is stopped at the block before it"));
+        } else {
+            c.unsupported_gossip += 1;
+            if c.reasons.len() < 16 && !c.reasons.iter().any(|r| r == reason) {
+                c.reasons.push(reason.to_string());
+            }
+            if c.unsupported_gossip == compat::GOSSIP_THRESHOLD {
+                c.note(height, &format!("{reason} (seen in {} gossip messages)", compat::GOSSIP_THRESHOLD));
+                self.log.push(format!("light: NEEDS UPDATE: gossip carries blocks this build cannot read: {reason}"));
+            }
+        }
+    }
+
+    pub fn compat(&self) -> &compat::Compat {
+        &self.v.compat
+    }
+
     /// A gossip block: next block of the chain, a side block, or too far ahead (counted, left to the range request).
     pub fn on_gossip_block(&mut self, m: &BlockMessage, raw: &[u8]) -> BlockReport {
+        if let Some(r) = self.halted_report(m) {
+            return r;
+        }
         let next = match self.v.tip() {
             None => m.header.height == 0,
             Some((h, r)) => m.header.height == h + 1 && m.header.parent == r,
@@ -170,8 +225,14 @@ impl LightNode {
             self.log.push(format!("light: gossip block {} is ahead of tip, left to the range request", m.header.height));
             BlockReport { height: m.header.height, root: m.root, ..Default::default() }
         } else {
-            self.v.on_side_block(m)
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.v.on_side_block(m))) {
+                Ok(r) => r,
+                Err(p) => return self.on_panic(m, p),
+            }
         };
+        if let Some(w) = &rep.unsupported {
+            self.log.push(format!("light: gossip block {} not processed: {w}", m.header.height));
+        }
         for f in &rep.failures {
             self.log.push(format!("light: FAIL block {} check {}: {}", f.height, f.check, f.why));
         }
@@ -185,6 +246,13 @@ impl LightNode {
         let name = format!("{:012}-{}", m.header.height, hex::encode(&m.root[..4]));
         if rep.duplicate {
             return;
+        }
+        if let Some(w) = &rep.unsupported {
+            self.log.push(format!("light: block {} NOT PROCESSED, needs a newer build: {w}. Verification stands still here (not a refusal, nothing is stored as rejected).", m.header.height));
+            return;
+        }
+        for r in &rep.partial {
+            self.log.push(format!("light: block {} PARTIALLY verified: {r}", m.header.height));
         }
         if !rep.accepted {
             self.log.push(format!("light: block {} REFUSED (not stored in the chain, kept in rejected/)", m.header.height));
@@ -247,6 +315,9 @@ impl LightNode {
     }
 
     pub fn checkpoint(&mut self) -> Result<()> {
+        if self.halted.is_some() {
+            return Ok(());
+        }
         self.hdr.sync_data().ok();
         if let Some(s) = self.v.state.as_mut() {
             s.checkpoint()?;
@@ -295,6 +366,9 @@ impl LightNode {
             blocks_per_s: self.verified_this_run as f64 / up,
             state_snapshot_verified: self.v.state.as_ref().map(|s| s.snapshot_verified),
             rosters: self.v.feed.status(),
+            needs_update: self.v.compat.needs_update,
+            unsupported: self.v.compat.headline(),
+            compat: self.v.compat.clone(),
         }
     }
 
@@ -308,7 +382,7 @@ impl LightNode {
     pub fn status_line(&self) -> String {
         let s = self.status();
         format!(
-            "light: height={:?} head_is_tip={} justified={} finalized={} verified={} failures={} refused={} rss_mb={} {:.0} blocks/s",
+            "light: height={:?} head_is_tip={} justified={} finalized={} verified={} failures={} refused={} partial={} needs_update={} rss_mb={} {:.0} blocks/s",
             s.height,
             s.head_is_tip,
             s.justified_epoch,
@@ -316,6 +390,8 @@ impl LightNode {
             s.blocks_verified,
             s.verify_failures,
             s.hard_refusals,
+            s.compat.partially_verified_blocks,
+            s.needs_update,
             s.rss_kb.unwrap_or(0) / 1024,
             s.blocks_per_s
         )

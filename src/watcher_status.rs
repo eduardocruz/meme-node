@@ -1,7 +1,7 @@
 //! The JSON status of a running Meme Watcher (`GET http://127.0.0.1:6540/api/status`, loopback only), the contract read by
 //! the menu-bar app (`src/watcher_tray.rs`) and `meme-watcher status`.
 //!
-//! Fields: `state` (starting|following|synced|offline|error), `version`, `git_sha`, `build_date`, `target`, `product`,
+//! Fields: `state` (starting|following|synced|needs_update|offline|error), `version`, `git_sha`, `build_date`, `target`, `product`,
 //! `verified_height`, `finalized_height`, `head_height`, `update_available` (version string or null), `update` (the
 //! last recorded update status), `dashboard_url`, `error`.
 //!
@@ -31,6 +31,16 @@ static STATE: AtomicU8 = AtomicU8::new(0);
 static NOTE: Mutex<Option<String>> = Mutex::new(None);
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static LIGHT: Mutex<Option<Light>> = Mutex::new(None);
+/// The peer speaks a protocol or message version newer than this build (identify, chain-status, by-range records): why.
+static PROTOCOL: Mutex<Option<String>> = Mutex::new(None);
+
+/// Record that the peer's protocol is newer than this build. The state becomes `needs_update` and stays so for the process.
+pub fn set_protocol_unsupported(why: &str) {
+    let mut g = PROTOCOL.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = Some(why.to_string());
+    }
+}
 
 /// A tip this many slots (30 s each) behind the peer's announced head still counts as synced (status is polled every 30 s).
 pub const SYNC_SLOTS: u64 = 4;
@@ -81,6 +91,8 @@ fn now() -> u64 {
 }
 
 /// Build the status object. `home` is the watcher's home (for the update status), `port` the port this server listens on.
+/// Fields added for newer chain rules (always present): `needs_update` (bool), `partially_verified_blocks`, `unknown_tx_blocks`,
+/// `first_unsupported_height`, `first_unsupported_reason`, `verification_stopped_at`; the state is `needs_update` while either is true.
 pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     let upd = home.map(crate::update::read_status).unwrap_or(Value::Null);
     let update_available = if upd["state"] == "available" { upd["latest"].clone() } else { Value::Null };
@@ -106,9 +118,30 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
             _ => ("following", None),
         },
     };
+    // Newer chain rules: the light verifier's own compat report (partial verification, stopped), or the peer's protocol being newer.
+    let proto = PROTOCOL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let compat = light.as_ref().map(|l| l.report["compat"].clone()).unwrap_or(Value::Null);
+    let light_headline = light.as_ref().and_then(|l| l.report["unsupported"].as_str().map(str::to_string));
+    let needs_update = compat["needs_update"].as_bool().unwrap_or(false) || proto.is_some();
+    let (state, error) = if needs_update && matches!(st, Follower::Running | Follower::Failed) {
+        let why = proto.as_ref().map(|p| format!("Needs update: the peer's protocol is newer than this build: {p}")).or(light_headline).unwrap_or_else(|| "Needs update: new chain rules".into());
+        ("needs_update", Some(why))
+    } else {
+        (state, error)
+    };
     let mut v = crate::version::info_json();
     v["product"] = product.into();
     v["state"] = state.into();
+    v["needs_update"] = needs_update.into();
+    v["partially_verified_blocks"] = compat["partially_verified_blocks"].as_u64().unwrap_or(0).into();
+    v["unknown_tx_blocks"] = compat["unknown_tx_blocks"].as_u64().unwrap_or(0).into();
+    v["first_unsupported_height"] = compat["first_unsupported_height"].clone();
+    v["first_unsupported_reason"] = match (&compat["first_unsupported_reason"], &proto) {
+        (Value::String(r), _) => r.clone().into(),
+        (_, Some(p)) => format!("peer protocol: {p}").into(),
+        _ => Value::Null,
+    };
+    v["verification_stopped_at"] = compat["stopped_at"].clone();
     v["verified_height"] = match &light {
         Some(l) => l.verified.map(|h| json!(h)).unwrap_or(Value::Null),
         None => blocks.map(|b| json!(b.0)).unwrap_or(Value::Null),
@@ -160,6 +193,28 @@ mod tests {
         // the tray parser reads the same document
         let t = crate::watcher_tray::WatcherStatus::parse(&status_json(Some(&d), 6540, "meme-watcher").to_string()).unwrap();
         assert_eq!((t.verified_height, t.finalized_height, t.head_height), (Some(100), Some(0), Some(100)));
+        // newer chain rules: the light verifier's compat report turns the state into needs_update, update_available stays
+        let compat = json!({"needs_update": true, "partially_verified_blocks": 7, "unknown_tx_blocks": 7, "first_unsupported_height": 39500, "first_unsupported_reason": "unknown tx type 0x0a01 v1", "stopped_at": null});
+        set_light(Light { verified: Some(39500), finalized: Some(39400), head: Some(39500), tip_slot: Some(43146), peer_head_slot: Some(43146), report: json!({"mode": "light", "compat": compat, "unsupported": "Needs update: new chain rules seen, blocks are only partially verified: unknown tx type 0x0a01 v1"}) });
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!(v["state"], "needs_update");
+        assert_eq!((v["needs_update"].as_bool(), v["unknown_tx_blocks"].as_u64(), v["first_unsupported_height"].as_u64()), (Some(true), Some(7), Some(39500)));
+        assert_eq!(v["first_unsupported_reason"], "unknown tx type 0x0a01 v1");
+        assert_eq!(v["update_available"], "0.3.0");
+        assert!(v["error"].as_str().unwrap().contains("Needs update"));
+        let t = crate::watcher_tray::WatcherStatus::parse(&v.to_string()).unwrap();
+        assert_eq!((t.state, t.first_unsupported_height), (crate::watcher_tray::WatchState::NeedsUpdate, Some(39500)));
+        assert_eq!(t.update_available.as_deref(), Some("0.3.0"));
+        // a follower that failed on the peer's protocol also reads needs_update; without it the old behaviour stands
+        set_light(Light { verified: Some(1), finalized: Some(0), head: Some(1), tip_slot: Some(1), peer_head_slot: Some(1), report: json!({"mode": "light"}) });
+        assert_eq!(status_json(Some(&d), 6540, "meme-watcher")["needs_update"], false);
+        set_follower(Follower::Failed, Some("peer session ended".into()));
+        assert_eq!(status_json(Some(&d), 6540, "meme-watcher")["state"], "error");
+        set_protocol_unsupported("peer protocol_version /6529/2 differs from this build's /6529/1");
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!((v["state"].as_str(), v["needs_update"].as_bool()), (Some("needs_update"), Some(true)));
+        assert!(v["error"].as_str().unwrap().contains("protocol is newer"));
+        *PROTOCOL.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&d);
     }
 }
