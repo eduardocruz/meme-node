@@ -44,13 +44,15 @@ function render(){
    <div class="card"><b class="${D.failed?'fail':'pass'}">${D.failed?D.failed+' failing':'All passing'}</b><span>${D.passed} of ${total} checks</span></div>
    <div class="card"><b>${D.blocks.length}</b><span>blocks checked</span></div>
    <div class="card"><b>${Object.keys(fam).length}</b><span>check families</span></div>
-   <div class="card"><b>${D.coverage.filter(x=>x.status=='done').length}/${D.coverage.length}</b><span>spec areas done</span></div></div>`;
+   <div class="card"><b>${D.gaps&&D.gaps.ceiling_pct?D.gaps.reproduced_pct+' of '+D.gaps.ceiling_pct+'%':'n/a'}</b><span>verified of reachable ceiling</span></div></div>`;
   h+='<h2>Blocks</h2><div class="grid">'+D.blocks.map(b=>{const cs=byBlock[b.height]||[];const bad=cs.some(c=>!c.ok);
     return `<div class="b ${bad?'bad':'ok'} ${sel==b.height?'sel':''}" title="slot ${b.slot}, rule ${b.rule}" onclick="pick(${b.height})">${b.height}</div>`}).join('')+'</div><div id="detail"></div>';
   h+='<h2>Check families</h2><div class="scroll"><table><tr><th>Family</th><th>Pass</th><th></th></tr>'+Object.entries(fam).map(([k,v])=>
     `<tr><td>${esc(k)}</td><td class="${v.p==v.n?'pass':'fail'}">${v.p} / ${v.n}</td><td><div class="bar"><i style="width:${100*v.p/v.n}%"></i></div></td></tr>`).join('')+'</table></div>';
-  h+='<h2>Spec coverage</h2><div class="scroll"><table><tr><th>Area</th><th>Status</th><th>Note</th></tr>'+D.coverage.map(x=>
-    `<tr><td>${esc(x.area)}</td><td><span class="pill ${x.status}">${x.status}</span></td><td>${esc(x.note)}</td></tr>`).join('')+'</table></div>';
+  const G=D.gaps;
+  if(G&&G.open){h+=`<h2>What the read-only verifier is still missing</h2><p class="sub">Verified ${G.reproduced_pct}% of the checklist. Missing ${G.missing_pct}%: <b>${G.closable_pct}% closable now</b> and <b>${G.data_bound_pct}% data-bound</b> (needs data we cannot read). Reachable ceiling with today's data: <b>${G.ceiling_pct}%</b>. Each row is weight x (1 - reproduced) of ${G.total_weight} total weight, generated from the spec checklist.</p>
+    <div class="scroll"><table><tr><th>ID</th><th>Check</th><th>Missing</th><th></th><th>Kind</th><th>Why</th></tr>`+G.open.map(x=>`<tr><td>${esc(x.id)}</td><td>${esc(x.check)}</td><td>${x.gap_pct}%</td><td><div class="bar"><i style="width:${Math.min(100,x.gap_pct*8)}%"></i></div></td><td><span class="pill ${x.kind=='closable'?'partial':'todo'}">${x.kind}</span></td><td>${esc(x.why)}</td></tr>`).join('')+`<tr><td></td><td><b>Total missing</b></td><td><b>${G.missing_pct}%</b></td><td></td><td></td><td>${G.closable_pct}% closable + ${G.data_bound_pct}% data-bound</td></tr></table></div>`}
+  else h+='<p class="sub">No gap data (run tools/gaps_from_spec.py).</p>';
   const c=D.consensus;h+='<h2>Consensus progress</h2>';
   if(!c.available)h+='<p class="sub">'+esc(c.error||'No consensus data found.')+'</p>';
   else if(c.mode=='model'){const s=c.summary;

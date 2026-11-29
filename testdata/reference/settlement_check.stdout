@@ -1,0 +1,38 @@
+settlement_check: blocks 37874..37886
+  0901 del explained by tombstones of this or the previous block's walk  856 /  856
+  0902 issued += sum(X) of the settled keys                      13 /   13
+  0910 flag == 1 iff the account at idx had its key buckets settled in this block (key-0 step pending)   12 /   12
+  0910 pending flag is 0/1; u16 = 1024 while pending else 0 (cleared by account_done); u32 = 16384   12 /   12
+  0912 unit acct == 0916 key acct                               290 /  290
+  0914 state == number of 0917 key entries + 1 (pre-state; retire blocks excluded)  300 /  300
+  0916 hdr == (a carried, b = newest unit day, c = day)         315 /  315
+  0916 present (put)                                            315 /  315
+  0916 w0 == X                                                  315 /  315
+  0916 w1 == vested release                                     315 /  315
+  0916 w2 == pre-state kind-4 balance of the bucket owner (paid out, then tombstoned)  315 /  315
+  0916 w3,w4 == 0                                               315 /  315
+  0920 bytes identical                                          315 /  315
+  0920 entries == vest_range + add_entry                        315 /  315
+  0920 present (put)                                            315 /  315
+  a tombstone left over from the previous block's last account is deleted now   18 /   18
+  every deleted 0912 unit has a 0916 put in the block           290 /  290
+  info: off-roster weight W - sum(wsum) = 34053662131 (pseudo entry ff..ff of make_split): 1
+  info: walked keys without a 0912 unit today (X = 0, release only): 28
+  issuance I(n) = Np+Nv                                           1 /    1
+  kind 2 balance post == pre + delta (+w2)                      284 /  284
+  kind 3 balance post == pre + delta                            315 /  315
+  lapse::sweep work is 0: no 0c22 marker in the pre-state (limit = systemWorkBps x RU max, no deduction)   13 /   13
+  make_split(prop) == (R,pivot) of 0910                           1 /    1
+  make_split(vote) == (R,pivot) of 0910                           1 /    1
+  new key-0 0916 record == (0, 0, day-1, zeros)                   3 /    3
+  one kind-0x0b delete per block (fixed owner)                   13 /   13
+  removal: 0910 total-1 and active counts -1 (x3; at day end the first count is zeroed by finish)    3 /    3
+  removal: 0915[i] = last active account, 0914 updated            3 /    3
+  removal: 0915[n_active-1] = last account of the index, 0915[total-1] deleted    3 /    3
+  removal: off-roster list 091d[n]=acct, 091e[acct]=n+1, 091f.a=n+1    3 /    3
+  retire: 0920(acct,key0) == merge_entries(old, key0)             3 /    3
+  retire: kind-3 bucket merged into key-0 bucket                  3 /    3
+  retire: old 0920 deleted                                        3 /    3
+  walk (step model, prices and limit 2000000 = 1000 bps x 20,000,000 read from the binary, nothing fitted): stop (idx, pending flag) == 0910 cursor, or end of day   13 /   13
+  info: charge model, L must satisfy  max(work before stop step)+1 = 1992101  <=  L  <=  min(work after stop step) = 2016100  (consistent)
+        per block (before, after): 37874:1962500/2020500, 37875:1989900/2018300, 37876:1984300/2042300, 37877:1992100/2035300, 37878:1963700/2021700, 37879:1992100/2050100, 37880:1960300/2018300, 37881:1985500/2043500, 37882:1989900/2047900, 37883:1958100/2016100, 37884:1989900/2018300, 37885:1992100/2047900, 37886:1653900/None
