@@ -97,6 +97,90 @@ impl TdhWeights {
     }
 }
 
+/// The TDH weights tables of every day the executor can reach, keyed by the day of the applied `TdhDailyApply` item (the day boundary rule: a table
+/// is selected by the applied day that the state carries, `0c12` weight leaves are written with the table of exactly that day and with no other;
+/// day D's table is the one derived from the cutoff at the last second before D starts, so the 20785 -> 20786 switch happens in the block that applies
+/// the day-20786 item, never by the wall clock of the block).
+///
+/// For a day that has a `tdh-account-weights-all-<day>.json` (every wallet of the day, spec PR #92) that table is used: it is a superset of the
+/// 307-account `tdh-account-weights-<day>.json` and equal to it on those accounts (checked at load), and it is the only one that can price an
+/// account that joins after block 39199. A day with only the narrow table keeps the old behavior (absent = 0).
+#[derive(Debug, Clone, Default)]
+pub struct TdhTables {
+    days: BTreeMap<u32, TdhWeights>,
+    /// Days whose table is the all-wallets one.
+    all: std::collections::BTreeSet<u32>,
+}
+
+impl TdhTables {
+    pub fn single(t: TdhWeights) -> TdhTables {
+        let mut d = BTreeMap::new();
+        d.insert(t.day, t);
+        TdhTables { days: d, all: Default::default() }
+    }
+    /// Add a day's narrow table, or its all-wallets table (`all`); the all table wins, and must agree with a narrow one already loaded.
+    pub fn insert(&mut self, t: TdhWeights, all: bool) -> anyhow::Result<()> {
+        let day = t.day;
+        if all {
+            if let Some(n) = self.days.get(&day).filter(|_| !self.all.contains(&day)) {
+                check_subset(n, &t)?;
+            }
+            self.all.insert(day);
+            self.days.insert(day, t);
+        } else if self.all.contains(&day) {
+            check_subset(&t, &self.days[&day])?;
+        } else {
+            self.days.insert(day, t);
+        }
+        Ok(())
+    }
+    /// Load every `tdh-account-weights-<day>.json` and `tdh-account-weights-all-<day>.json` of the directories (first directory with a file of that
+    /// name wins). The range file `tdh-account-weights-20764-20784.json` is not a single-day table and is skipped.
+    pub fn load(dirs: &[std::path::PathBuf]) -> anyhow::Result<TdhTables> {
+        let mut seen: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                let Some(rest) = n.strip_prefix("tdh-account-weights-").and_then(|r| r.strip_suffix(".json")) else { continue };
+                if rest.strip_prefix("all-").unwrap_or(rest).parse::<u32>().is_ok() {
+                    seen.entry(n).or_insert_with(|| e.path());
+                }
+            }
+        }
+        let mut t = TdhTables::default();
+        let mut files: Vec<(&String, &std::path::PathBuf)> = seen.iter().collect();
+        files.sort_by_key(|(n, _)| n.contains("-all-")); // narrow first
+        for (n, p) in files {
+            let w = TdhWeights::parse(&std::fs::read_to_string(p)?).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+            t.insert(w, n.contains("-all-"))?;
+        }
+        Ok(t)
+    }
+    pub fn days(&self) -> Vec<u32> {
+        self.days.keys().copied().collect()
+    }
+    pub fn has_day(&self, day: u32) -> bool {
+        self.days.contains_key(&day)
+    }
+    /// Weight leaf of the account `k12` under the table of `day`; None when there is no table of that day.
+    pub fn weight_of(&self, day: u32, k12: &[u8]) -> Option<[u8; 8]> {
+        self.days.get(&day)?.weight_of(day, k12)
+    }
+}
+
+fn check_subset(narrow: &TdhWeights, all: &TdhWeights) -> anyhow::Result<()> {
+    if narrow.day != all.day || narrow.total_tdh != all.total_tdh {
+        anyhow::bail!("tdh tables of day {}: narrow and all-wallets tables disagree on day or total_tdh", narrow.day);
+    }
+    for (a, w) in &narrow.by_addr {
+        if all.by_addr.get(a) != Some(w) {
+            anyhow::bail!("tdh tables of day {}: account 0x{} is {w} in the narrow table and {:?} in the all-wallets table", narrow.day, hex::encode(a), all.by_addr.get(a));
+        }
+    }
+    Ok(())
+}
+
 /// Keys that the block's section-4 grants retire (listed, state 1, not in the grant's key list). The settlement credit (the `0912` unit weight or
 /// proposal count) of a key is taken against its state after the block's authorization items: a key retired in the same block earns no unit,
 /// while its account's `t_last` renewal, the participation bit and the FFG weight still count (block 38437: skipping this one `0912` put is the
@@ -469,5 +553,60 @@ mod tests {
         assert_eq!(t.weight_of(20785, &k), Some(5u64.to_be_bytes()));
         assert_eq!(t.weight_of(20784, &k), None);
         assert_eq!(t.weight_of(20785, &key(0x0c12, &[&[1u8; 32]])), Some([0; 8])); // absent = 0
+    }
+
+    fn k12(b: u8) -> Vec<u8> {
+        let mut a32 = [0u8; 32];
+        a32[12..].copy_from_slice(&[b; 20]);
+        key(0x0c12, &[&a32])
+    }
+
+    /// The table is chosen by the applied day; the all-wallets table of a day prices an account the narrow table does not know (a late joiner).
+    #[test]
+    fn tables_select_by_applied_day_and_all_covers_late_joiners() {
+        let a = format!("0x{}", hex::encode([7u8; 20]));
+        let b = format!("0x{}", hex::encode([8u8; 20]));
+        let mut t = TdhTables::default();
+        t.insert(TdhWeights::parse(&format!(r#"{{"day":20785,"total_tdh":9,"weights":{{"{a}":5}}}}"#)).unwrap(), false).unwrap();
+        t.insert(TdhWeights::parse(&format!(r#"{{"day":20786,"total_tdh":14,"weights":{{"{a}":6}}}}"#)).unwrap(), false).unwrap();
+        assert_eq!(t.weight_of(20785, &k12(7)), Some(5u64.to_be_bytes()));
+        assert_eq!(t.weight_of(20786, &k12(7)), Some(6u64.to_be_bytes()));
+        assert_eq!(t.weight_of(20786, &k12(8)), Some([0; 8])); // narrow table: absent = 0
+        assert_eq!(t.weight_of(20787, &k12(7)), None); // no table: no answer, the caller must not guess
+        // the all-wallets table replaces the narrow one and now knows account 8; inserted in either order
+        let all = TdhWeights::parse(&format!(r#"{{"day":20786,"total_tdh":14,"weights":{{"{a}":6,"{b}":8}}}}"#)).unwrap();
+        t.insert(all.clone(), true).unwrap();
+        assert_eq!(t.weight_of(20786, &k12(8)), Some(8u64.to_be_bytes()));
+        assert_eq!(t.weight_of(20785, &k12(8)), Some([0; 8]));
+        let mut u = TdhTables::default();
+        u.insert(all, true).unwrap();
+        u.insert(TdhWeights::parse(&format!(r#"{{"day":20786,"total_tdh":14,"weights":{{"{a}":6}}}}"#)).unwrap(), false).unwrap();
+        assert_eq!(u.weight_of(20786, &k12(8)), Some(8u64.to_be_bytes()));
+        assert_eq!(u.days(), vec![20786]);
+    }
+
+    #[test]
+    fn narrow_and_all_tables_must_agree() {
+        let a = format!("0x{}", hex::encode([7u8; 20]));
+        let mut t = TdhTables::default();
+        t.insert(TdhWeights::parse(&format!(r#"{{"day":20786,"total_tdh":14,"weights":{{"{a}":6}}}}"#)).unwrap(), false).unwrap();
+        let bad = TdhWeights::parse(&format!(r#"{{"day":20786,"total_tdh":14,"weights":{{"{a}":7}}}}"#)).unwrap();
+        assert!(t.insert(bad, true).is_err());
+    }
+
+    /// The committed day-20786 tables (spec PR #92, derived, not checked against the chain): the all table extends the 307-account one.
+    #[test]
+    fn committed_20786_tables_load_and_agree() {
+        let t = TdhTables::load(&[std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/consensus"))]).unwrap();
+        assert_eq!(t.days(), vec![20785, 20786]);
+        assert_eq!(t.days.get(&20786).unwrap().total_tdh, 2_202_638_211);
+        assert!(t.all.contains(&20786) && !t.all.contains(&20785));
+        assert!(t.days.get(&20786).unwrap().by_addr.len() > 10_000); // 11,198 wallets, not the 307 accounts
+        // 0x001d..: 644,601 on day 20785, 645,871 on day 20786
+        let mut a32 = [0u8; 32];
+        a32[12..].copy_from_slice(&hex::decode("001d61493f8f404a0830873a7b95bf9cead58ae2").unwrap());
+        let k = key(0x0c12, &[&a32]);
+        assert_eq!(t.weight_of(20785, &k), Some(644_601u64.to_be_bytes()));
+        assert_eq!(t.weight_of(20786, &k), Some(645_871u64.to_be_bytes()));
     }
 }
