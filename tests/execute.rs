@@ -88,11 +88,11 @@ fn transaction_block_39596_matches_its_header() {
     assert_eq!((r.executed, r.matched, r.tx_blocks, r.txs), (2182, 2182, 1, 1));
 }
 
-/// With the block-end fee payout (V18) and the day roll (V20: the 0910 cursor and the metered `attest::clean`) the run passes the first block of day 20786
-/// (40672) and matches every header from 37415 to 40677 (3263 blocks); block 40678 (the block that finishes the clean-up round of (20785, 20785)) is the
-/// next divergence (no commit to diagnose with). If that is fixed this test moves on to the next reason.
+/// With the block-end fee payout (V18), the day roll (V20: the 0910 cursor and the metered `attest::clean`) and the round finish with the off-roster step of a
+/// re-registration (V21: `off_roster::remove` at 40678) the run matches every header from 37415 to 40708 (3294 blocks, the day-20786 TDH apply included);
+/// block 40709 (the first settlement walk since 38240) is the next divergence (no commit to diagnose with). If that is fixed this test moves on.
 #[test]
-fn run_past_the_day_roll_matches_to_40677() {
+fn run_past_the_day_roll_matches_to_40708() {
     let Some(o) = opts("tx-after", 42391, true) else {
         eprintln!("MEME_DATA not set: skipping the archive run");
         return;
@@ -104,7 +104,7 @@ fn run_past_the_day_roll_matches_to_40677() {
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
-    assert!(r.matched >= 3263, "{} blocks matched", r.matched);
+    assert!(r.matched >= 3294, "{} blocks matched", r.matched);
     let d = r.first_divergence.expect("the run cannot reach 42391 yet");
-    assert!(d.height >= 40678, "{:?}", d);
+    assert!(d.height >= 40709, "{:?}", d);
 }
