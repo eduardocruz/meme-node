@@ -6,7 +6,7 @@
 //! Order of one tx (V17.4): envelope overlay (`0202` nonce + 1, `0904` prove marker of a first-time bare wallet), handler overlay (credit the
 //! recipient first, number a new address, then debit the sender), RU = sigWork + opWork + 50 x new state bytes, `fees::pay` (debit the fee
 //! from the sender, credit FEE_POOL kind 0xb and `0a07.unassigned`; at block end `unassigned` moves into the block's own `0a06` share, [verified] by
-//! the state root of 39596; the `awards::credit_fees` route and the payout of the share are not modelled),
+//! the state root of 39596; the payout and the share are `fee_block_end`; `credit_fees` (tip) is not modelled),
 //! result leaf `(txId, 0, 0, fee, ru)`. Then the fee market `0a05` of the block from the bytes and RU used.
 use crate::hash::*;
 use crate::predict_sys::{key, u64at, val, Ov};
@@ -197,27 +197,95 @@ pub fn execute_txs(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, slot_ms
         rep.results.push((id, 0, 0, fee, ru as u128));
     }
     rep.results_root = crate::body::results_root(&rep.results);
-    assign_unassigned(ov)?;
     fee_market(ov, &rep, slot, parent_slot)?;
     Ok(rep)
 }
 
-/// `fees::shares_at_block_end`: the fees not yet assigned (`0a07.unassigned`) go to the block's own `0a06` share (`amount`), `unassigned` returns to 0.
-/// [verified 2026-11-29 on block 39596: with the pool credit this is the only candidate of V17.5 (b) whose state root equals header f8]. The
-/// later payout of the share to the committee (pro rata, `paid`, FEE_POOL debit) is not decoded: block 39597 is the first block it shows in.
-fn assign_unassigned(ov: &mut Ov) -> anyhow::Result<()> {
-    let Some(mut v7) = ov.get(&[0x0a, 0x07]).filter(|v| v.len() == 36) else { return unsupported("no 0a07 record") };
-    let un = u128::from_be_bytes(v7[20..36].try_into().unwrap());
-    if un == 0 {
-        return Ok(());
+/// One vote credit of the block as `awards::block_end` sees it (V18.3): the vote's slot, the voter key, the account the key belongs to (0c13) and the roster
+/// weight of the key on the day of the vote slot (`None` when the day's weights are unknown).
+pub struct FeeItem {
+    pub slot: u64,
+    pub key: B32,
+    pub account: B32,
+    pub weight: Option<u128>,
+}
+
+/// kind-4 bucket owner of a credit: the account itself when the key id is 0, else `K(T("6529.KeyBucket.v1") || account || keyId)`.
+pub fn bucket_owner(account: &B32, key_id: &B32) -> B32 {
+    if *key_id == [0u8; 32] {
+        *account
+    } else {
+        k(&[&t("6529.KeyBucket.v1"), account, key_id])
     }
-    let mut k6 = vec![0x0a, 0x06];
-    k6.extend(&v7[12..20]);
-    let Some(mut r6) = ov.get(&k6).filter(|v| v.len() == 60) else { return unsupported("no 0a06 share for the block's slot (committee weight unknown)") };
-    let amount = u128::from_be_bytes(r6[4..20].try_into().unwrap()) + un;
-    r6[4..20].copy_from_slice(&amount.to_be_bytes());
-    ov.put(k6, r6);
-    v7[20..36].fill(0);
+}
+
+/// `fees::shares_at_block_end` -> `awards::block_end` (V18.3, `fee_payout::block_end`), run at the end of EVERY block after its transactions: pays the
+/// earlier shares to the voters whose votes the block credits (FEE_POOL debit, kind-4 bucket credit, `paid`), drops the expired shares, assigns the rest
+/// of the pool (the block's own `pool_add`s, returned dust, `0a07.unassigned`) to the new share of the block's slot with `totalWeight` = `total_s`, rewrites
+/// every live share, sets `0a07 = (oldest, slot, 0)`. [verified 2026-11-29: block 39596's state root (no payout yet); the payout itself has no state
+/// commit to compare with before 41570, only the 1-wei payout of block 42227 in the spec's replay.]
+pub fn fee_block_end(ov: &mut Ov, slot: u64, total_s: u128, items: &[FeeItem]) -> anyhow::Result<()> {
+    use crate::fee_payout::{block_end, parse_share, share_value, Share};
+    use std::collections::BTreeMap;
+    let native = native_asset();
+    let mut shares: BTreeMap<u64, Share> = BTreeMap::new();
+    let mut next: BTreeMap<u64, u64> = BTreeMap::new();
+    for (k6, v) in ov.scan(&[0x0a, 0x06]) {
+        if k6.len() != 10 {
+            continue;
+        }
+        let Some((s, n)) = parse_share(&v) else { return unsupported("a 0a06 record that is not 60 bytes") };
+        let sl = u64::from_be_bytes(k6[2..10].try_into().unwrap());
+        shares.insert(sl, s);
+        next.insert(sl, n);
+    }
+    let pk = key(0x0901, &[&[0x0b], &fee_pool(), &native]);
+    let pool = bal(ov, &pk).unwrap_or(0);
+    let mut vitems: Vec<(u64, B32, u128)> = vec![];
+    for it in items {
+        if it.account == [0u8; 32] {
+            continue;
+        }
+        let w = match it.weight {
+            Some(w) => w,
+            None if shares.contains_key(&it.slot) => return unsupported(format!("fee payout for a vote of slot {} whose day's key weights are unknown", it.slot)),
+            None => 0,
+        };
+        vitems.push((it.slot, it.key, w));
+    }
+    let r = block_end(&shares, pool, &vitems, slot, total_s).map_err(|e| InvalidTx(format!("fee block end failure 0x{:x}", e.0)))?;
+    // payouts: kind-4 credits in item order, FEE_POOL debit
+    let acct = |kid: &B32| items.iter().find(|i| i.key == *kid).map(|i| i.account);
+    for (_, kid, p) in &r.payouts {
+        if *p == 0 {
+            continue;
+        }
+        let owner = bucket_owner(&acct(kid).unwrap_or([0u8; 32]), kid);
+        let bk = key(0x0901, &[&[4], &owner, &native]);
+        let nb = bal(ov, &bk).unwrap_or(0) + p;
+        ov.put(bk, val(0x0901, &[&nb.to_be_bytes()]));
+    }
+    if r.pool != pool {
+        ov.put(pk, val(0x0901, &[&r.pool.to_be_bytes()]));
+    }
+    // shares: expired ones are deleted, every kept one is rewritten (tail link = the new slot), then the new share
+    for sl in shares.keys().filter(|s| !r.shares.contains_key(s)) {
+        let mut kk = vec![0x0a, 0x06];
+        kk.extend(sl.to_be_bytes());
+        ov.del(kk);
+    }
+    let tail = r.shares.range(..slot).next_back().map(|(s, _)| *s);
+    for (sl, sv) in &r.shares {
+        let mut kk = vec![0x0a, 0x06];
+        kk.extend(sl.to_be_bytes());
+        let n = if *sl == slot { 0 } else if Some(*sl) == tail { slot } else { next.get(sl).copied().unwrap_or(0) };
+        ov.put(kk, share_value(sv, n));
+    }
+    let oldest = *r.shares.keys().next().unwrap();
+    let mut v7 = vec![0x0a, 0x07, 0, 1];
+    v7.extend(oldest.to_be_bytes());
+    v7.extend(slot.to_be_bytes());
+    v7.extend(r.unassigned.to_be_bytes());
     ov.put(vec![0x0a, 0x07], v7);
     Ok(())
 }
@@ -280,7 +348,6 @@ mod tests {
         w(&mut m, key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
         w(&mut m, key(0x0003, &[&[3], &[0u8; 32]]), val(0x0003, &[&295u64.to_be_bytes()]));
         w(&mut m, key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
-        w(&mut m, key(0x0a06, &[&43548u64.to_be_bytes()]), val(0x0a06, &[&0u128.to_be_bytes(), &777u128.to_be_bytes(), &0u128.to_be_bytes(), &0u64.to_be_bytes()]));
         if with_marker {
             w(&mut m, key(0x0904, &[&sender[12..]]), val(0x0904, &[]));
         }
@@ -321,10 +388,44 @@ mod tests {
         assert_eq!(ov.m[&key(0x0005, &[&[3], &[0u8; 32], &recip])].clone().unwrap(), val(0x0005, &[&295u64.to_be_bytes(), &39596u64.to_be_bytes()]));
         // 0a05 stays at the floor
         assert_eq!(ov.m[&vec![0x0a, 0x05, 1]].clone().unwrap(), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
-        // the fee is assigned to the block's own share, unassigned is back to 0
+        // execute_txs only pools the fee: unassigned = fee until the block end assigns it
+        assert_eq!(u128::from_be_bytes(ov.m[&vec![0x0a, 0x07]].clone().unwrap()[20..36].try_into().unwrap()), 3_234_400_000_000_000);
+        let mut ov = ov;
+        fee_block_end(&mut ov, 43548, 90_000_000, &[]).unwrap();
         assert_eq!(u128::from_be_bytes(ov.m[&vec![0x0a, 0x07]].clone().unwrap()[20..36].try_into().unwrap()), 0);
         let r6 = ov.m[&key(0x0a06, &[&43548u64.to_be_bytes()])].clone().unwrap();
-        assert_eq!((u128::from_be_bytes(r6[4..20].try_into().unwrap()), u128::from_be_bytes(r6[20..36].try_into().unwrap())), (3_234_400_000_000_000, 777));
+        // amount = pool (2 wei dust + fee) - 0 paid - 0 owed by older shares; totalWeight of the slot; paid 0
+        assert_eq!(crate::fee_payout::parse_share(&r6), Some(((3_234_400_000_000_002u128, 90_000_000, 0), 0)));
+    }
+
+    /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
+    #[test]
+    fn later_block_pays_the_voter_into_the_key_bucket() {
+        let native = native_asset();
+        let mut m = pre_state(2, true).0;
+        let amount = 3_234_400_000_000_002u128;
+        m.insert(key(0x0a06, &[&43548u64.to_be_bytes()]), crate::fee_payout::share_value(&(amount, 90_000_000, 0), 0));
+        m.insert(key(0x0a07, &[]), val(0x0a07, &[&43548u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&amount.to_be_bytes()]));
+        let m = M(m);
+        let mut ov = Ov { prior: &m, m: BTreeMap::new() };
+        let (kid, acct) = ([7u8; 32], [9u8; 32]);
+        let items = [FeeItem { slot: 43548, key: kid, account: acct, weight: Some(1_234_567) }];
+        fee_block_end(&mut ov, 43549, 91_000_000, &items).unwrap();
+        let pay = amount * 1_234_567 / 90_000_000;
+        let owner = bucket_owner(&acct, &kid);
+        let bal4 = u128::from_be_bytes(ov.m[&key(0x0901, &[&[4], &owner, &native])].clone().unwrap()[4..20].try_into().unwrap());
+        assert_eq!(bal4, pay);
+        let pool = u128::from_be_bytes(ov.m[&key(0x0901, &[&[0x0b], &fee_pool(), &native])].clone().unwrap()[4..20].try_into().unwrap());
+        assert_eq!(pool, amount - pay);
+        let (s, n) = crate::fee_payout::parse_share(&ov.m[&key(0x0a06, &[&43548u64.to_be_bytes()])].clone().unwrap()).unwrap();
+        assert_eq!((s, n), ((amount, 90_000_000, pay), 43549));
+        let (s, n) = crate::fee_payout::parse_share(&ov.m[&key(0x0a06, &[&43549u64.to_be_bytes()])].clone().unwrap()).unwrap();
+        assert_eq!((s, n), ((0, 91_000_000, 0), 0));
+        // an unknown weight for a live share stops cleanly
+        let mut ov = Ov { prior: &m, m: BTreeMap::new() };
+        let items = [FeeItem { slot: 43548, key: kid, account: acct, weight: None }];
+        assert!(fee_block_end(&mut ov, 43549, 91_000_000, &items).unwrap_err().downcast_ref::<Unsupported>().is_some());
     }
 
     /// Without the 0904 marker the first tx of a wallet pays 90 more bytes (4,500 RU); the model charges it from the pre-state.

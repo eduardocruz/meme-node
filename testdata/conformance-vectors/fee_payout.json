@@ -1,0 +1,665 @@
+{
+ "area": "fee-payout",
+ "doc": "STATE-TRANSITION.md V18",
+ "regenerate": "python3 conformance/gen_fee_payout.py --export DIR",
+ "source_tools": [
+  "tools/fee_payout.py"
+ ],
+ "evidence_legend": {
+  "data": "state transition of the archived commits (old 37415..38240 and 41571..42366): the model reproduces every 0a06/0a07 write; needs no body",
+  "rust-port": "rule required to reproduce the archived state root of block 39597 in the Rust executor (no state commit near 39596, shares of 39596 and the day-20785 roster unavailable)",
+  "model": "binary-read rule on constructed inputs"
+ },
+ "count": 15,
+ "vectors": [
+  {
+   "name": "block 41575: epoch roll: slots below (epoch-1)*8 expire, their unpaid dust returns into the new share (state commit)",
+   "kind": "fee.block_end",
+   "evidence": "data",
+   "input": {
+    "shares": {
+     "45536": [
+      1,
+      82259598,
+      0
+     ],
+     "45537": [
+      0,
+      92477202,
+      0
+     ],
+     "45538": [
+      0,
+      87017961,
+      0
+     ],
+     "45539": [
+      0,
+      125366502,
+      0
+     ],
+     "45540": [
+      0,
+      41129280,
+      0
+     ],
+     "45541": [
+      0,
+      33074479,
+      0
+     ],
+     "45542": [
+      0,
+      71468200,
+      0
+     ],
+     "45543": [
+      0,
+      112391512,
+      0
+     ],
+     "45545": [
+      2,
+      66142317,
+      0
+     ],
+     "45546": [
+      0,
+      98763049,
+      0
+     ],
+     "45547": [
+      0,
+      57035300,
+      0
+     ],
+     "45548": [
+      0,
+      129981031,
+      0
+     ],
+     "45549": [
+      0,
+      100956817,
+      0
+     ],
+     "45550": [
+      0,
+      53351640,
+      0
+     ],
+     "45551": [
+      0,
+      79436005,
+      0
+     ]
+    },
+    "pool": 3,
+    "items": [],
+    "slot": 45552,
+    "total": 54991764
+   },
+   "expected": {
+    "shares": {
+     "45545": [
+      2,
+      66142317,
+      0
+     ],
+     "45546": [
+      0,
+      98763049,
+      0
+     ],
+     "45547": [
+      0,
+      57035300,
+      0
+     ],
+     "45548": [
+      0,
+      129981031,
+      0
+     ],
+     "45549": [
+      0,
+      100956817,
+      0
+     ],
+     "45550": [
+      0,
+      53351640,
+      0
+     ],
+     "45551": [
+      0,
+      79436005,
+      0
+     ],
+     "45552": [
+      1,
+      54991764,
+      0
+     ]
+    },
+    "pool": 3,
+    "payouts": [],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "block 42227: the archived 1-wei payout, FEE_POOL 3 -> 2 (state commit)",
+   "kind": "fee.block_end",
+   "evidence": "data",
+   "input": {
+    "shares": {
+     "46209": [
+      1,
+      91040105,
+      0
+     ],
+     "46210": [
+      0,
+      71236928,
+      0
+     ],
+     "46211": [
+      0,
+      174448952,
+      0
+     ],
+     "46212": [
+      0,
+      54593715,
+      0
+     ],
+     "46213": [
+      0,
+      65167575,
+      0
+     ],
+     "46214": [
+      0,
+      54406941,
+      0
+     ],
+     "46215": [
+      0,
+      73792964,
+      0
+     ],
+     "46216": [
+      2,
+      79091509,
+      0
+     ],
+     "46217": [
+      0,
+      86513198,
+      0
+     ]
+    },
+    "pool": 3,
+    "items": [
+     [
+      46216,
+      "voter-A",
+      40688291
+     ]
+    ],
+    "slot": 46218,
+    "total": 110236629
+   },
+   "expected": {
+    "shares": {
+     "46209": [
+      1,
+      91040105,
+      0
+     ],
+     "46210": [
+      0,
+      71236928,
+      0
+     ],
+     "46211": [
+      0,
+      174448952,
+      0
+     ],
+     "46212": [
+      0,
+      54593715,
+      0
+     ],
+     "46213": [
+      0,
+      65167575,
+      0
+     ],
+     "46214": [
+      0,
+      54406941,
+      0
+     ],
+     "46215": [
+      0,
+      73792964,
+      0
+     ],
+     "46216": [
+      2,
+      79091509,
+      1
+     ],
+     "46217": [
+      0,
+      86513198,
+      0
+     ],
+     "46218": [
+      0,
+      110236629,
+      0
+     ]
+    },
+    "pool": 2,
+    "payouts": [
+     [
+      46216,
+      "voter-A",
+      1
+     ]
+    ],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "block 39596 shape: the tx fee reaches the pool before block_end, new share amount = whole pool (no older shares)",
+   "kind": "fee.block_end",
+   "evidence": "rust-port",
+   "input": {
+    "shares": {},
+    "pool": 3234400000000000,
+    "items": [],
+    "slot": 46000,
+    "total": 90000000
+   },
+   "expected": {
+    "shares": {
+     "46000": [
+      3234400000000000,
+      90000000,
+      0
+     ]
+    },
+    "pool": 3234400000000000,
+    "payouts": [],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "block after a fee-bearing block: a vote of weight w for the fee's slot pays floor(amount*w/total) and the share keeps the rest",
+   "kind": "fee.block_end",
+   "evidence": "rust-port",
+   "input": {
+    "shares": {
+     "46000": [
+      3234400000000000,
+      90000000,
+      0
+     ]
+    },
+    "pool": 3234400000000000,
+    "items": [
+     [
+      46000,
+      "k1",
+      1234567
+     ]
+    ],
+    "slot": 46001,
+    "total": 91000000
+   },
+   "expected": {
+    "shares": {
+     "46000": [
+      3234400000000000,
+      90000000,
+      44367594497777
+     ],
+     "46001": [
+      0,
+      91000000,
+      0
+     ]
+    },
+    "pool": 3190032405502223,
+    "payouts": [
+     [
+      46000,
+      "k1",
+      44367594497777
+     ]
+    ],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "model: two votes round separately (floor each), remainder stays unpaid until expiry",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [
+     [
+      100,
+      "a",
+      1
+     ],
+     [
+      100,
+      "b",
+      1
+     ]
+    ],
+    "slot": 101,
+    "total": 7
+   },
+   "expected": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      6
+     ],
+     "101": [
+      0,
+      7,
+      0
+     ]
+    },
+    "pool": 4,
+    "payouts": [
+     [
+      100,
+      "a",
+      3
+     ],
+     [
+      100,
+      "b",
+      3
+     ]
+    ],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "model: a vote for a slot with no live share is skipped",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [
+     [
+      90,
+      "a",
+      1
+     ]
+    ],
+    "slot": 101,
+    "total": 7
+   },
+   "expected": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ],
+     "101": [
+      0,
+      7,
+      0
+     ]
+    },
+    "pool": 10,
+    "payouts": [],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "model: share expires at the first slot with slot < (epoch(S)-1)*8; dust returns to the new share",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "95": [
+      4,
+      10,
+      0
+     ],
+     "96": [
+      6,
+      10,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [],
+    "slot": 112,
+    "total": 5
+   },
+   "expected": {
+    "shares": {
+     "112": [
+      10,
+      5,
+      0
+     ]
+    },
+    "pool": 10,
+    "payouts": [],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "model: share kept while slot >= (epoch(S)-1)*8",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "95": [
+      4,
+      10,
+      0
+     ],
+     "96": [
+      6,
+      10,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [],
+    "slot": 111,
+    "total": 5
+   },
+   "expected": {
+    "shares": {
+     "96": [
+      6,
+      10,
+      0
+     ],
+     "111": [
+      4,
+      5,
+      0
+     ]
+    },
+    "pool": 10,
+    "payouts": [],
+    "unassigned": 0
+   }
+  },
+  {
+   "name": "model: duplicate (slot,key) credit in one block -> error 0xe",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [
+     [
+      100,
+      "a",
+      1
+     ],
+     [
+      100,
+      "a",
+      1
+     ]
+    ],
+    "slot": 101,
+    "total": 7
+   },
+   "expected": {
+    "error": 14
+   }
+  },
+  {
+   "name": "model: weight above the share total -> error 2",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ]
+    },
+    "pool": 10,
+    "items": [
+     [
+      100,
+      "a",
+      4
+     ]
+    ],
+    "slot": 101,
+    "total": 7
+   },
+   "expected": {
+    "error": 2
+   }
+  },
+  {
+   "name": "model: pool below the sum of unpaid amounts -> error 0x13",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      10,
+      3,
+      0
+     ]
+    },
+    "pool": 9,
+    "items": [],
+    "slot": 101,
+    "total": 7
+   },
+   "expected": {
+    "error": 19
+   }
+  },
+  {
+   "name": "model: newest existing share not below the block slot -> error 0x12",
+   "kind": "fee.block_end",
+   "evidence": "model",
+   "input": {
+    "shares": {
+     "100": [
+      0,
+      3,
+      0
+     ]
+    },
+    "pool": 0,
+    "items": [],
+    "slot": 100,
+    "total": 7
+   },
+   "expected": {
+    "error": 18
+   }
+  },
+  {
+   "name": "model: base fee always goes to the pool (routing word irrelevant)",
+   "kind": "fee.pool_split",
+   "evidence": "model",
+   "input": {
+    "base": 100,
+    "tip": 0,
+    "routing_word_nonzero": true
+   },
+   "expected": {
+    "pool_add": 100,
+    "kind4": 0
+   }
+  },
+  {
+   "name": "model: tip, proposer namer == 0 -> tip also to the pool",
+   "kind": "fee.pool_split",
+   "evidence": "model",
+   "input": {
+    "base": 100,
+    "tip": 7,
+    "routing_word_nonzero": false
+   },
+   "expected": {
+    "pool_add": 107,
+    "kind4": 0
+   }
+  },
+  {
+   "name": "model: tip, proposer namer != 0 -> kind-4 bucket (credit_fees)",
+   "kind": "fee.pool_split",
+   "evidence": "model",
+   "input": {
+    "base": 100,
+    "tip": 7,
+    "routing_word_nonzero": true
+   },
+   "expected": {
+    "pool_add": 100,
+    "kind4": 7
+   }
+  }
+ ]
+}
