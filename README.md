@@ -40,6 +40,10 @@ MEME_DATA=/path/to/spec/data cargo test --release --test execute
 
 Loads the 37414 snapshot into the on-disk state and re-executes blocks 37415..=38240: each block's writes are derived (RANDAO, checkpoints, fee market, votes, FFG epoch step, TDH attests and daily apply, grants, roster fix and lapse, roster scan, settlement and registrations), applied to the store, and the incrementally computed `StateCommitment` is compared with the header's `state_root`. 826/826 roots match, the derived write sets equal the real commits op for op, peak RSS about 53 MB. Two inputs are still read from the real commit (the TDH account weight leaves and the identity-number address). See `docs/EXECUTOR.md`.
 
+## Chain export for the spec repo (`scripts/export_chain_mac.sh`)
+
+One read-only command on the Mac that exports everything past block 39199 (bodies, headers, cycle records, active keys, state snapshot/commits, the executor trace) in the format the spec's `tools/ingest_export.py` expects, with a redaction gate and a sha256 manifest. It never pushes. See `docs/EXPORT-MAC.md`.
+
 ## Dashboard
 
 ```sh
