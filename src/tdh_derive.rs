@@ -10,6 +10,9 @@
 //! Per day the derivation yields `identity_final` for every identity, the wallet root, token root and cycle root, and these are compared
 //! with the record: `cycle_root`, `total_tdh`, `history_count` and the wallet/identity/token counts and roots.
 //!
+//! `claim_max` is now the PROVEN `totalMax` (`eth_offline::verify_floor_file`: Merkle-Patricia storage proofs against stateRoot(B), bound to the
+//! signed cutoff hash by the header hash). The search below remains as the fallback when the proofs are absent and as a comparison.
+//!
 //! The one input that is not in the logs is `claim_max`: the Manifold `totalMax` of the Memes still below the edition floor threshold
 //! (the spec fetches it by `eth_call` at the cutoff block). No network here, so it is recovered by [`find_claims`]: the ids whose
 //! edition could be raised by a floor are the ids minted fewer than 300 times at the cutoff; for every such id `totalMax` is searched
@@ -296,6 +299,10 @@ pub struct Day {
     pub cycle_root: B32,
     /// The `claim_max` that was used (id -> totalMax), empty when the logs alone gave the on-chain roots.
     pub claim: BTreeMap<u64, u32>,
+    /// Where `claim` came from: "proven" (storage proofs against stateRoot(B), `eth_offline`), "search" (recovered, accepted by token_root).
+    pub claim_source: &'static str,
+    /// The claim the search recovers on this day (empty when the logs alone gave the on-chain roots); `None` when the search was not run.
+    pub searched: Option<BTreeMap<u64, u32>>,
 }
 
 impl Day {
@@ -364,7 +371,7 @@ fn commit_day(logs: &Logs, e: &Expect, claim: &BTreeMap<u64, u32>) -> Result<Day
     let reg = registry(None).map_err(tdh_err)?;
     let commit = commit_result(&result, &reg)?;
     let cycle_root = cycle_root_of(e, &commit)?;
-    Ok(Day { expect: e.clone(), history_count: n as u64, result, commit, cycle_root, claim: claim.clone() })
+    Ok(Day { expect: e.clone(), history_count: n as u64, result, commit, cycle_root, claim: claim.clone(), claim_source: "search", searched: None })
 }
 
 /// Derive one day. With the logs alone first; when the roots differ, search `claim_max` (see the module doc).
@@ -430,10 +437,29 @@ pub fn derive_day(logs: &Logs, e: &Expect) -> Result<Day> {
     Ok(best)
 }
 
+/// One day with the proven `totalMax` of its floors (when the proofs verified), plus the search for comparison: the search is the old
+/// recovery (`MEME_TDH_NO_SEARCH=1` skips it); without proven floors the search result is the derivation.
+pub fn derive_day_with(logs: &Logs, e: &Expect, proven: Option<&BTreeMap<u64, u32>>) -> Result<Day> {
+    let Some(claim) = proven else { return derive_day(logs, e) };
+    let mut d = commit_day(logs, e, claim)?;
+    d.claim_source = "proven";
+    if claim.is_empty() {
+        // no floor on this day: the proven pass is the search's first pass, the logs alone gave the on-chain roots
+        d.searched = d.ok().then(BTreeMap::new);
+    }
+    if d.searched.is_none() && std::env::var_os("MEME_TDH_NO_SEARCH").is_none() {
+        d.searched = Some(derive_day(logs, e)?.claim);
+    }
+    Ok(d)
+}
+
 /// Everything the T4 check and the roster replay need, derived once per archive.
 pub struct Derived {
     pub days: Vec<Day>,
     pub log_count: usize,
+    /// The boundary headers and the floors verified by storage proof (None when those files are not in the data folder).
+    pub bounds: Option<crate::eth_offline::Bounds>,
+    pub floors: Option<crate::eth_offline::FloorReport>,
 }
 
 /// Read the logs and derive days 20764..20784 and, when the day-20785 item is in the archive, 20785.
@@ -442,13 +468,20 @@ pub fn derive_all(data: &Path) -> Result<Derived> {
     let mut logs = Logs::default();
     let n = logs.read_gz(&data.join(LOGS_MAIN))?;
     ensure!(logs.ordered(), "{LOGS_MAIN} is not ordered by (block, logIndex)");
+    // floors by storage proof (Merkle-Patricia against stateRoot(B), itself bound to the signed cutoff hash by the header hash); used only when all verify
+    let bounds = if data.join(crate::eth_offline::BOUNDARIES).exists() { Some(crate::eth_offline::check_bounds(data, &cycles)?) } else { None };
+    let floors = match &bounds {
+        Some(b) if b.ok() && data.join(crate::eth_offline::FLOORS_LOW).exists() => Some(crate::eth_offline::verify_floor_file(&data.join(crate::eth_offline::FLOORS_LOW), b)?),
+        _ => None,
+    };
+    let proven = floors.as_ref().filter(|f| f.ok());
     let sel: Vec<&Expect> = cycles.iter().filter(|e| std::env::var("MEME_TDH_FROM").map_or(true, |f| e.day >= f.parse().unwrap_or(0))).collect();
     let mut days = vec![];
     // days are independent computations over prefixes of the one log vector: a few at a time
     let par = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4);
     for chunk in sel.chunks(par) {
         let rs: Vec<Result<Day>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = chunk.iter().map(|e| sc.spawn(|| derive_day(&logs, e))).collect();
+            let hs: Vec<_> = chunk.iter().map(|e| sc.spawn(|| derive_day_with(&logs, e, proven.and_then(|f| f.claim_of(e.day)).as_ref()))).collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         for r in rs {
@@ -468,9 +501,9 @@ pub fn derive_all(data: &Path) -> Result<Derived> {
         ensure!(hh["timestamp"].as_u64() == Some(e.cutoff_timestamp), "eth-headers-20785.json timestamp differs from the item");
         ensure!(hh["hash"].as_str().map(|s| s.to_ascii_lowercase()) == Some(e.cutoff_hash.to_ascii_lowercase()), "eth-headers-20785.json hash differs from the item");
         e.history_count = None;
-        days.push(derive_day(&logs, &e)?);
+        days.push(derive_day_with(&logs, &e, proven.and_then(|f| f.claim_of(DAY_20785)).as_ref())?);
     }
-    Ok(Derived { days, log_count: n })
+    Ok(Derived { days, log_count: n, bounds, floors })
 }
 
 impl Derived {
@@ -560,4 +593,41 @@ pub fn check_tables(d: &Derived, data: &Path) -> Result<TableCheck> {
         r.equal_days += (bad == 0) as usize;
     }
     Ok(r)
+}
+
+/// Proven `totalMax` against the values the search recovers (accepted by `token_root`), per (day, id).
+#[derive(Debug, Default)]
+pub struct ClaimComparison {
+    /// days compared (those with a proven claim and a search result)
+    pub days: usize,
+    /// (day, id) pairs the search needed (a recovered value)
+    pub searched: usize,
+    /// of those: the search value equals `min(proven totalMax, cap)`
+    pub equal: usize,
+    /// of those: the proven totalMax is above the cap (the engine applies `min(totalMax, cap)`, so the search can only find the cap)
+    pub proven_above_cap: usize,
+    /// proven claims (totalMax > 0) the search did not need (the logs alone gave the on-chain roots)
+    pub proven_not_needed: usize,
+    pub diffs: Vec<String>,
+}
+
+pub fn compare_claims(d: &Derived) -> ClaimComparison {
+    let cap = registry(None).map(|r| r.edition_floor_cap as u32).unwrap_or(310);
+    let mut c = ClaimComparison::default();
+    for day in &d.days {
+        let (Some(s), "proven") = (&day.searched, day.claim_source) else { continue };
+        c.days += 1;
+        for (id, sv) in s {
+            c.searched += 1;
+            match day.claim.get(id) {
+                Some(pv) if (*pv).min(cap) == *sv => {
+                    c.equal += 1;
+                    c.proven_above_cap += (*pv > cap) as usize;
+                }
+                other => c.diffs.push(format!("day {} id {id}: searched {sv}, proven {other:?}", day.expect.day)),
+            }
+        }
+        c.proven_not_needed += day.claim.keys().filter(|i| !s.contains_key(i)).count();
+    }
+    c
 }

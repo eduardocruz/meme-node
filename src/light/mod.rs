@@ -4,6 +4,7 @@ pub mod archive;
 pub mod node;
 pub mod persist;
 pub mod refdata;
+pub mod rosters;
 pub mod state_check;
 pub mod status;
 pub mod verifier;
