@@ -123,6 +123,18 @@ format; never read back).
 The derivation has to see the chain from the genesis block. A checkpoint written before this existed has no roster state: the feed is
 `unavailable` for that data dir (stated in the status) until it is resynced.
 
+## Fork-choice window trim and the store's block gate
+
+The store (`fc_store.rs`) refuses a block whose parent is not in the tree (code 1), and walks every parent back to the first slot of the
+finalized epoch, which must land on the finalized root (code 4); a base block above that slot is a walk past the root (`WalkPastRoot`).
+The verifier bounds memory by rebuilding the store at an anchor once its window passes 640 blocks (and at restart). Until 2026-11-29
+the rebuild made the anchor a store of epoch 0 at the anchor's slot: every replayed block hit `WalkPastRoot`, the store held the anchor
+only, and each later block failed with `Refused(UnknownParent)` (a full archive replay: 640 pass, 38,559 fail). The rebuild now installs the
+anchor as the finalized and justified checkpoint of its epoch (`Store::update`), the anchor is always the checkpoint block of that epoch
+(the finalized block itself, or, when finality has stalled or the finalized block left the window, the canonical block with the greatest
+slot at or below an epoch's first slot), and the store's refusal codes stand unchanged. `tests/light_replay.rs` asserts 0 `forkchoice`
+failures on the whole archive and, fast, across two trims and a restart.
+
 ## Persistence and resume
 
 `<data-dir>/light/`: `headers.log` (every accepted signed header, about 0.5 KB, kept forever), `recent/` (full blocks;
@@ -141,7 +153,7 @@ the peer after three failures (loud, not silent).
 Every in-memory structure is bounded by epochs or windows, not by chain length: RANDAO mixes (24 epochs), voter sets
 (12 epochs), committees (6 epochs), day rosters (4 days), FFG tally and checkpoint-root table (pruned to `Y - 8`
 epochs; `FfgTracker::prune_chain`), the fork-choice store (it has no pruning of its own: it is rebuilt at the finalized
-checkpoint when its window passes 640 blocks, and if finality stalls it is re-anchored half a window back and the block
+checkpoint when its window passes 640 blocks (the anchor is always a checkpoint block: at or below the first slot of the finalized epoch it carries, which is what the store's block gate walks to; see below), and if finality stalls it is re-anchored half a window back and the block
 reports a Skip), vote dedupe (48 slots), the failure ring (64), the decompressed public-key cache (one entry per key).
 Grants are kept (they are rare). State lives in `DiskState` (disk LSM, incremental trie-root cache, budgets set in
 `state_check.rs`: 8 MB memtable, 8 MB cache, 8 MB trie cache).
@@ -157,10 +169,10 @@ All 39,200 archived canonical blocks (heights 0..39199, 69 MB of bodies as gossi
 
 | Run | Peak RSS | Wall | Result |
 |---|---|---|---|
-| `meme-node light-replay` in process, with the state check on (`--state-dir spec/data/state-full`: snapshot 37414 loaded into `DiskState`, 827 state roots recomputed) | **47.7 MB** (48,796 kB `VmHWM`) | 286 s, 137 blocks/s | 39,200 accepted, 0 refused, 0 failures; `state_root` 827 pass, 0 fail, 38,373 skip (no state below the snapshot or above the last commit) |
-| `meme-node watcher` (the follower's real libp2p client, request-response, framing, gossip off) against `examples/loopback_archive_peer` on 127.0.0.1 (own process, mock SOCKS5 proxy), 64 blocks per request | **22 MB** (22,368 kB at the last status flush; the status line shows 16 MB at 4.5k blocks and 21 MB from 34k blocks on) | 306 s, 128 blocks/s | 39,200 accepted, 0 refused, 0 failures, `verified_height` 39199, `finalized_height` 38785, `head_height` 39199 |
+| `meme-node light-replay` in process, with the state check on (`--state-dir spec/data/state-full`: snapshot 37414 loaded into `DiskState`, 827 state roots recomputed) | **56.4 MB** (56,440 kB `VmHWM`; rosters derived from the chain are fed, 2026-11-29) | 333 s, 118 blocks/s | 39,200 accepted, 0 refused, 0 failures; `forkchoice` 39,104 pass, 0 fail, 122 skip (votes waiting for their head); `state_root` 827 pass, 0 fail, 38,373 skip (no state below the snapshot or above the last commit); finalized height 39175, head 39199. Without `--state-dir`: 56.3 MB, 295 s |
+| `meme-node watcher` (the follower's real libp2p client, request-response, framing, gossip off) against `examples/loopback_archive_peer` on 127.0.0.1 (own process, mock SOCKS5 proxy), 64 blocks per request | **22 MB** (measured before rosters were fed, not re-measured; 22,368 kB at the last status flush; the status line shows 16 MB at 4.5k blocks and 21 MB from 34k blocks on) | 306 s, 128 blocks/s | 39,200 accepted, 0 refused, 0 failures, `verified_height` 39199, `finalized_height` 38785, `head_height` 39199 |
 
-Both are far under the 500 MB budget (about a tenth). The resident set grows slowly with chain length, about 0.2 MB per 1,000 blocks (kept
+Both are far under the 500 MB budget (about a ninth with rosters fed). The resident set grows slowly with chain length, about 0.2 MB per 1,000 blocks (kept
 grants, the key cache), not with state size: state is on disk. On disk the watcher keeps about 69 MB after the full replay (`headers.log` at
 about 0.5 KB per block, the recent window of bodies, the checkpoint, the `DiskState`). What does not carry over to the live chain: the archive has
 no transactions in its range beyond the counted skips, and the live state is far larger than the 9,000-leaf snapshot; the state check runs
