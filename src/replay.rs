@@ -17,8 +17,8 @@ use crate::consensus::{committees, proposer};
 use crate::hash::*;
 use crate::header::{key_id, randao_next_mix};
 use crate::{scan, settle, state, votes};
-use anyhow::{anyhow, bail, ensure, Context, Result};
-use serde::Deserialize;
+use anyhow::{anyhow, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -402,11 +402,28 @@ type Acct = [u8; 20];
 /// `tools/tdh_derive_days.py` (cycle root, `total_tdh` and `history_count` equal on chain). Nothing is forced from a stored `0c17` W, nothing is read
 /// from a cycle list (`accounts[].tdh`) or from the state snapshot's `0c12` weight: those are oracle-side values. A day with no table (20785: its cycle
 /// record is not in the archive) is empty, so only accounts that join after the last applied day see weight 0 there.
-struct Tdh {
+pub(crate) struct Tdh {
     compact: HashMap<u32, HashMap<String, u64>>,
     empty: HashMap<String, u64>,
+    /// The batch tools treat day 20785 (no table in the archive) as an empty table; a live feed has the real table and never does.
+    legacy_empty_20785: bool,
 }
+
+/// The TDH table of an applied day is not available (yet): a roster cannot be built from it.
+#[derive(Debug)]
+pub struct MissingTdh(pub u32);
+impl std::fmt::Display for MissingTdh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no TDH table for day {}", self.0)
+    }
+}
+impl std::error::Error for MissingTdh {}
+
 impl Tdh {
+    /// Tables of the live roster feed (`{day: {"0x<account>": identity_final}}`); a missing day is a [`MissingTdh`] error, never an empty table.
+    pub(crate) fn from_tables(compact: HashMap<u32, HashMap<String, u64>>) -> Tdh {
+        Tdh { compact, empty: HashMap::new(), legacy_empty_20785: false }
+    }
     fn new(archive: &Path) -> Result<Tdh> {
         // Raw Ethereum logs in the archive: the weights of 20764..20784 are derived from them (src/tdh_derive.rs, equal to the on-chain cycle
         // records); the committed table is then only a cross-check (T4). Day 20785 stays empty here as before.
@@ -418,7 +435,7 @@ impl Tdh {
                 ensure!(x.ok(), "derived TDH of day {day} differs from the cycle record: {:?}", x.mismatches());
                 compact.insert(day, d.account_weights(day as u64).unwrap());
             }
-            return Ok(Tdh { compact, empty: HashMap::new() });
+            return Ok(Tdh { compact, empty: HashMap::new(), legacy_empty_20785: true });
         }
         let wfile = archive.join("tdh-account-weights-20764-20784.json");
         ensure!(
@@ -438,24 +455,27 @@ impl Tdh {
         for d in 20764..=20784u32 {
             ensure!(compact.contains_key(&d), "no TDH table for day {d}");
         }
-        Ok(Tdh { compact, empty: HashMap::new() })
+        Ok(Tdh { compact, empty: HashMap::new(), legacy_empty_20785: true })
     }
     fn day(&self, d: u32) -> Result<&HashMap<String, u64>> {
         if let Some(m) = self.compact.get(&d) {
             Ok(m)
-        } else if d == 20785 {
+        } else if d == 20785 && self.legacy_empty_20785 {
             Ok(&self.empty)
         } else {
-            bail!("no TDH table for day {d}")
+            Err(anyhow::Error::new(MissingTdh(d)))
         }
     }
-    fn weight(&mut self, acct: &Acct, d: u32) -> Result<u64> {
+    fn weight(&self, acct: &Acct, d: u32) -> Result<u64> {
         Ok(self.day(d)?.get(&format!("0x{}", hex::encode(acct))).copied().unwrap_or(0))
     }
 }
 
 struct AcctRec {
+    /// Weight when `wday` is None (the genesis file); otherwise the account's weight is its entry in the TDH table of day `wday`, looked up
+    /// when a roster is built (so a roster can wait for a table that is not available yet; the batch replay has them all).
     w: u64,
+    wday: Option<u32>,
     tf: i64,
     tl: i64,
     keys: Vec<B32>,
@@ -535,10 +555,11 @@ impl Replay {
                 r.keys.insert(kid, KeyRec { acct: a, bps: share, state: 1 });
                 kids.push(kid);
             }
-            r.acc.insert(a, AcctRec { w, tf: GM, tl: GM, keys: kids });
+            r.acc.insert(a, AcctRec { w, wday: None, tf: GM, tl: GM, keys: kids });
             r.cands.push(a);
         }
-        let ents = r.build(GM, None, true);
+        let cands = r.cands.clone();
+        let ents = r.build(&cands, GM, None, true)?;
         r.roster.insert(20770, ents.clone());
         r.roster.insert(20771, ents);
         r.fixed = HashSet::from([20770, 20771]);
@@ -547,12 +568,12 @@ impl Replay {
     /// Roster entries (key, account, weight) of the candidate accounts: weight > 0, keys in state 1, the account weight split over its keys by
     /// bps. `first` = the account is not in `prev` (the previous day's roster), `active` = it voted within the last day and is not `first`
     /// (`roster_replay.py` `Replay.build`); both are 0 on the genesis days. Only weights and key order enter the proposer draw; the flags enter the roster root.
-    fn build(&self, now: i64, prev: Option<&[Entry]>, genesis: bool) -> Vec<Entry> {
+    fn build(&self, cands: &[Acct], now: i64, prev: Option<&[Entry]>, genesis: bool) -> Result<Vec<Entry>> {
         let prevacc: HashSet<Acct> = prev.map(|p| p.iter().map(|e| e.acct).collect()).unwrap_or_default();
         let mut by: Vec<(Acct, Vec<B32>)> = vec![];
-        for a in &self.cands {
+        for a in cands {
             let ac = &self.acc[a];
-            if ac.w == 0 {
+            if self.eff_w(a)? == 0 {
                 continue;
             }
             let ks: Vec<B32> = ac.keys.iter().filter(|k| self.keys[*k].state == 1).copied().collect();
@@ -563,7 +584,7 @@ impl Replay {
         let mut out = vec![];
         for (a, ks) in by {
             let ac = &self.acc[&a];
-            let ws = split(ac.w, &ks.iter().map(|k| self.keys[k].bps).collect::<Vec<_>>(), &ks);
+            let ws = split(self.eff_w(&a)?, &ks.iter().map(|k| self.keys[k].bps).collect::<Vec<_>>(), &ks);
             let first = !genesis && !prevacc.contains(&a);
             let active = !first && ac.tl > 0 && now - ac.tl < ACTIVE;
             for (kid, w) in ks.iter().zip(ws) {
@@ -571,13 +592,23 @@ impl Replay {
             }
         }
         out.sort_by_key(|e| e.kid);
-        out
+        Ok(out)
     }
-    /// roster(D) at the 22:00 fix of day D-1: leases that ran out are removed first.
-    fn fix(&mut self, d: u32, now: i64) {
+    /// The weight of an account: the genesis file's, or its entry in the TDH table of the day it was last set from.
+    fn eff_w(&self, a: &Acct) -> Result<u64> {
+        let ac = &self.acc[a];
+        match ac.wday {
+            None => Ok(ac.w),
+            Some(d) => self.tdh.weight(a, d),
+        }
+    }
+    /// roster(D) at the 22:00 fix of day D-1: leases that ran out are removed first. Nothing changes when the build fails
+    /// (a TDH table is missing): the call can be repeated once the table is there.
+    fn fix(&mut self, d: u32, now: i64) -> Result<()> {
         let gone: Vec<Acct> = self.cands.iter().copied().filter(|a| now >= self.acc[a].tf.max(self.acc[a].tl) + LEASE).collect();
-        self.cands.retain(|a| !gone.contains(a));
-        let ents = self.build(now, self.roster.get(&(d - 1)).map(|v| v.as_slice()), false);
+        let keep: Vec<Acct> = self.cands.iter().copied().filter(|a| !gone.contains(a)).collect();
+        let ents = self.build(&keep, now, self.roster.get(&(d - 1)).map(|v| v.as_slice()), false)?;
+        self.cands = keep;
         let tot: u64 = ents.iter().map(|e| e.w).sum();
         let mut accw: HashMap<Acct, u64> = HashMap::new();
         for e in &ents {
@@ -586,6 +617,7 @@ impl Replay {
         let mx = accw.values().copied().max().unwrap_or(0);
         self.meta.insert(d, (gone.len(), if tot > 0 { mx as f64 / tot as f64 } else { 0.0 }));
         self.roster.insert(d, ents);
+        Ok(())
     }
     fn grant(&mut self, it: &[u8], ms: i64) -> Result<()> {
         ensure!(it.len() >= 74 && it[..2] == [0, 2], "not a grant item");
@@ -594,17 +626,13 @@ impl Replay {
         let a: Acct = it[2..22].try_into()?;
         let want: Vec<(B32, [u8; 48], u32)> = (0..n).map(|j| (key_id(&it[74 + 146 * j..122 + 146 * j]), it[74 + 146 * j..122 + 146 * j].try_into().unwrap(), be(&it[122 + 146 * j..124 + 146 * j]) as u32)).collect();
         if !self.acc.contains_key(&a) {
-            let w = match self.applied {
-                Some(d) => self.tdh.weight(&a, d)?,
-                None => 0,
-            };
-            self.acc.insert(a, AcctRec { w, tf: ms, tl: 0, keys: vec![] });
+            self.acc.insert(a, AcctRec { w: 0, wday: self.applied, tf: ms, tl: 0, keys: vec![] });
         }
         self.acc.get_mut(&a).unwrap().tf = ms;
         if !self.cands.contains(&a) {
             self.cands.push(a);
             let d = self.applied.ok_or_else(|| anyhow!("grant before any TDH apply"))?;
-            self.acc.get_mut(&a).unwrap().w = self.tdh.weight(&a, d)?;
+            self.acc.get_mut(&a).unwrap().wday = Some(d);
         }
         let have = self.acc[&a].keys.clone();
         for kid in have {
@@ -640,7 +668,7 @@ impl Replay {
             if !self.cands.contains(&a) {
                 self.cands.push(a);
                 let d = self.applied.ok_or_else(|| anyhow!("rejoin before any TDH apply"))?;
-                self.acc.get_mut(&a).unwrap().w = self.tdh.weight(&a, d)?;
+                self.acc.get_mut(&a).unwrap().wday = Some(d);
             }
         }
         Ok(())
@@ -649,8 +677,7 @@ impl Replay {
         self.applied = Some(day);
         let cands = self.cands.clone();
         for a in cands {
-            let w = self.tdh.weight(&a, day)?;
-            self.acc.get_mut(&a).unwrap().w = w;
+            self.acc.get_mut(&a).unwrap().wday = Some(day);
         }
         Ok(())
     }
@@ -752,105 +779,403 @@ fn run_chain_in(inp: &RosterInputs) -> Result<ChainRun> {
         Ok(())
     })?;
     let chain = canonical(&rows);
-    // RANDAO mix per epoch (fold of the canonical reveals from the genesis anchor)
     let anchor = unhex(std::fs::read_to_string(&inp.anchor)?.trim())?;
     let gfr: B32 = anchor[74..106].try_into()?;
     let a0 = crate::consensus::randao::anchor_mix(&NETWORK_ID, &gfr);
-    let mut mix = a0;
-    let mut mix_ep: HashMap<u64, B32> = HashMap::new();
-    for &i in &chain {
-        if rows[i].height == 0 {
-            continue;
-        }
-        mix = randao_next_mix(&mix, &rows[i].reveal);
-        mix_ep.insert(rows[i].slot / 8, mix);
-    }
-    let mixes = Mixes { a0, ep: mix_ep };
-    let mix_of = |kk: i64| mixes.of(kk);
     let genesis = std::fs::read(&inp.genesis)?;
-    let mut rr = Replay::new(Tdh::new(&archive)?, &genesis)?;
-    // (epoch, day) -> committees of the epoch built from that day's roster
-    let mut comm_cache: HashMap<(u64, u32), Vec<Vec<Vec<B32>>>> = HashMap::new();
-    let mut cps: HashMap<u64, B32> = HashMap::new();
-    let mut credited: HashSet<(u64, B32)> = HashSet::new();
-    let mut pools: HashMap<u64, BTreeSet<B32>> = HashMap::new();
-    let mut xs: BTreeMap<u32, BTreeSet<B32>> = BTreeMap::new(); // vote field x (the roster root the voters name) per day
-    let mut fixed_blocks: BTreeMap<u32, (u64, u64)> = BTreeMap::new(); // (height, slot) of the block that fixed each roster
-    let (mut last_root, mut last_slot): (Option<B32>, Option<u64>) = (None, None);
+    let mut cs = ChainState::new(&genesis, a0, Tdh::new(&archive)?)?;
     for &i in &chain {
         let r = &rows[i];
-        let (slot, ms) = (r.slot, GM + 30000 * r.slot as i64);
-        let eb = slot / 8;
-        if let (Some(ls), Some(lr)) = (last_slot, last_root) {
-            if ls <= eb * 8 && eb * 8 < slot {
-                cps.insert(eb, lr);
+        let body = match &r.body {
+            Some(b) => Some(parse_body(b).with_context(|| format!("body at height {}", r.height))?),
+            None => None,
+        };
+        let ev = RosterEvent::from_body(r.height, r.slot, r.root, &r.reveal, body.as_ref())?;
+        cs.apply(&ev)?;
+        cs.try_fix()?;
+    }
+    let ChainState { rr, a0, mix_ep, pools, xs, fixed_blocks, .. } = cs;
+    Ok(ChainRun { rows, chain, rr, mixes: Mixes { a0, ep: mix_ep }, pools, xs, fixed_blocks })
+}
+
+/// The canonical chain of an archive folder (`bodies-all/` inside it) as roster events, oldest first. Test and tool support.
+pub fn roster_events(archive: &Path) -> Result<Vec<RosterEvent>> {
+    let mut rows: Vec<Stored> = vec![];
+    for_each_stored(&archive.join("bodies-all"), |r| {
+        rows.push(r);
+        Ok(())
+    })?;
+    canonical(&rows)
+        .into_iter()
+        .map(|i| {
+            let r = &rows[i];
+            let body = match &r.body {
+                Some(b) => Some(parse_body(b).with_context(|| format!("body at height {}", r.height))?),
+                None => None,
+            };
+            RosterEvent::from_body(r.height, r.slot, r.root, &r.reveal, body.as_ref())
+        })
+        .collect()
+}
+
+/// One block as the roster replay consumes it: what the vote credit, the lease clocks and the weights need, nothing else. Built from a parsed
+/// body ([`RosterEvent::from_body`]); a block without a body (archive rows that kept only the header) has `has_body` false.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterEvent {
+    pub height: u64,
+    pub slot: u64,
+    pub root: B32,
+    /// The proposer's RANDAO reveal (96 bytes): the mix of the epoch folds it.
+    pub reveal: Vec<u8>,
+    /// The day of every TDH-apply item (section 2, item type 1), in body order.
+    pub scans: Vec<u32>,
+    /// Section-4 items of type 2 (key grant) and 3 (rejoin), in body order.
+    pub auth: Vec<Vec<u8>>,
+    /// Section-3 vote items, in body order.
+    pub votes: Vec<Vec<u8>>,
+    pub has_body: bool,
+}
+
+impl RosterEvent {
+    pub fn from_body(height: u64, slot: u64, root: B32, reveal: &[u8], body: Option<&crate::body::Body>) -> Result<Self> {
+        ensure!(reveal.len() == 96, "RANDAO reveal is {} bytes", reveal.len());
+        let mut ev = RosterEvent { height, slot, root, reveal: reveal.to_vec(), scans: vec![], auth: vec![], votes: vec![], has_body: body.is_some() };
+        let Some(b) = body else { return Ok(ev) };
+        // the last section with an id wins, as in the spec tool
+        let sec = |id: u16| -> Vec<&Vec<u8>> { b.sections.iter().rev().find(|s| s.0 == id).map(|s| s.1.iter().collect()).unwrap_or_default() };
+        for it in sec(2) {
+            if it.len() >= 6 && be(&it[..2]) == 1 {
+                ev.scans.push(be(&it[2..6]) as u32);
             }
         }
-        if let Some(body) = &r.body {
-            let b = parse_body(body).with_context(|| format!("body at height {}", r.height))?;
-            let sec = |id: u16| -> Vec<&Vec<u8>> { b.sections.iter().rev().find(|s| s.0 == id).map(|s| s.1.iter().collect()).unwrap_or_default() };
-            for it in sec(2) {
-                if be(&it[..2]) == 1 {
-                    rr.scan(be(&it[2..6]) as u32)?;
-                }
+        for it in sec(4) {
+            if it.len() >= 2 && matches!(be(&it[..2]), 2 | 3) {
+                ev.auth.push(it.clone());
             }
-            for it in sec(4) {
+        }
+        ev.votes = sec(3).into_iter().cloned().collect();
+        Ok(ev)
+    }
+    /// Approximate size in memory (for the bounded queue of the live feed).
+    pub fn bytes(&self) -> usize {
+        160 + self.reveal.len() + self.scans.len() * 4 + self.auth.iter().map(|x| x.len() + 24).sum::<usize>() + self.votes.iter().map(|x| x.len() + 24).sum::<usize>()
+    }
+}
+
+/// One key of a derived day roster.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub key_id: B32,
+    pub account: [u8; 20],
+    pub weight: u64,
+    pub first: bool,
+    pub active: bool,
+}
+
+/// The streaming roster replay (`roster_replay.py` `replay`): feed it the canonical blocks in order with [`ChainState::apply`], then build the
+/// 22:00 roster with [`ChainState::try_fix`]. The batch tools drive it over the archive; the Meme Watcher drives it block by block as they verify.
+/// `apply` never needs a TDH table; only `try_fix` does (it fails with [`MissingTdh`] and can be called again once the table is added).
+pub struct ChainState {
+    rr: Replay,
+    a0: B32,
+    mix: B32,
+    mix_ep: HashMap<u64, B32>,
+    /// (epoch, day) -> committees of the epoch built from that day's roster
+    comm_cache: HashMap<(u64, u32), Vec<Vec<Vec<B32>>>>,
+    cps: HashMap<u64, B32>,
+    credited: HashSet<(u64, B32)>,
+    pools: HashMap<u64, BTreeSet<B32>>,
+    /// vote field x (the roster root the voters name) per day
+    xs: BTreeMap<u32, BTreeSet<B32>>,
+    /// (height, slot) of the block that fixed each roster
+    fixed_blocks: BTreeMap<u32, (u64, u64)>,
+    last_root: Option<B32>,
+    last_slot: Option<u64>,
+    /// A 22:00 fix that is due and not built yet: (day, block ms, height, slot).
+    due_fix: Option<(u32, i64, u64, u64)>,
+}
+
+impl ChainState {
+    pub(crate) fn new(genesis_roster: &[u8], a0: B32, tdh: Tdh) -> Result<ChainState> {
+        Ok(ChainState {
+            rr: Replay::new(tdh, genesis_roster)?,
+            a0,
+            mix: a0,
+            mix_ep: HashMap::new(),
+            comm_cache: HashMap::new(),
+            cps: HashMap::new(),
+            credited: HashSet::new(),
+            pools: HashMap::new(),
+            xs: BTreeMap::new(),
+            fixed_blocks: BTreeMap::new(),
+            last_root: None,
+            last_slot: None,
+            due_fix: None,
+        })
+    }
+
+    /// A replay for the live feed: from the genesis roster file, with TDH tables `{day: {"0x<account>": identity_final}}` (more are added with
+    /// [`ChainState::add_tdh_day`]; a day without a table is never treated as empty).
+    pub fn new_live(genesis_roster: &[u8], a0: B32, tables: HashMap<u32, HashMap<String, u64>>) -> Result<ChainState> {
+        ChainState::new(genesis_roster, a0, Tdh::from_tables(tables))
+    }
+    pub fn restore_live(snap: &ChainSnap, genesis_roster: &[u8], a0: B32, tables: HashMap<u32, HashMap<String, u64>>) -> Result<ChainState> {
+        ChainState::restore(snap, genesis_roster, a0, Tdh::from_tables(tables))
+    }
+
+    fn mix_of(&self, mut kk: i64) -> B32 {
+        while kk >= 0 && !self.mix_ep.contains_key(&(kk as u64)) {
+            kk -= 1;
+        }
+        if kk < 0 { self.a0 } else { self.mix_ep[&(kk as u64)] }
+    }
+
+    /// Process one block: RANDAO mix, checkpoint roots, grants and rejoins, TDH applies, vote credit. When the block crosses the 22:00 line of
+    /// its day the fix of the next day's roster becomes due; call [`ChainState::try_fix`] before the next block.
+    pub fn apply(&mut self, ev: &RosterEvent) -> Result<()> {
+        ensure!(self.due_fix.is_none(), "a roster fix is due: call try_fix before the next block");
+        let (slot, ms) = (ev.slot, GM + 30000 * ev.slot as i64);
+        let eb = slot / 8;
+        if ev.height != 0 {
+            let reveal: [u8; 96] = ev.reveal.as_slice().try_into()?;
+            self.mix = randao_next_mix(&self.mix, &reveal);
+            self.mix_ep.insert(eb, self.mix);
+        }
+        if let (Some(ls), Some(lr)) = (self.last_slot, self.last_root) {
+            if ls <= eb * 8 && eb * 8 < slot {
+                self.cps.insert(eb, lr);
+            }
+        }
+        if ev.has_body {
+            for &d in &ev.scans {
+                self.rr.scan(d)?;
+            }
+            for it in &ev.auth {
                 match be(&it[..2]) {
-                    2 => rr.grant(it, ms)?,
-                    3 => rr.rejoin(it, ms)?,
+                    2 => self.rr.grant(it, ms)?,
+                    3 => self.rr.rejoin(it, ms)?,
                     _ => {}
                 }
             }
             let mut touched: HashMap<Acct, i64> = HashMap::new();
-            for it in sec(3) {
+            for it in &ev.votes {
                 let v = votes::parse_vote(it)?;
                 let (e, d) = (v.slot / 8, dayof(v.slot));
-                xs.entry(d).or_default().insert(v.x);
-                if !rr.roster.contains_key(&d) {
+                self.xs.entry(d).or_default().insert(v.x);
+                if !self.rr.roster.contains_key(&d) {
                     continue;
                 }
-                let cm = comm_cache.entry((e, d)).or_insert_with(|| {
-                    let ids: Vec<B32> = rr.roster[&d].iter().map(|x| x.kid).collect();
-                    committees::construct(&ids, e, &mix_of(e as i64 - 2), &NETWORK_ID)
-                });
-                let l = &cm[(v.slot % 8) as usize][0];
+                if !self.comm_cache.contains_key(&(e, d)) {
+                    let ids: Vec<B32> = self.rr.roster[&d].iter().map(|x| x.kid).collect();
+                    let cm = committees::construct(&ids, e, &self.mix_of(e as i64 - 2), &NETWORK_ID);
+                    self.comm_cache.insert((e, d), cm);
+                }
+                let l = &self.comm_cache[&(e, d)][(v.slot % 8) as usize][0];
                 if l.len() != v.seats.len() {
                     continue;
                 }
                 for (j, m) in v.seats.iter().enumerate() {
                     if *m != 0 {
-                        pools.entry(e).or_default().insert(l[j]);
+                        self.pools.entry(e).or_default().insert(l[j]);
                     }
                 }
-                if cps.get(&v.tgt_epoch) != Some(&v.tgt_root) {
+                if self.cps.get(&v.tgt_epoch) != Some(&v.tgt_root) {
                     continue;
                 }
                 for (j, m) in v.seats.iter().enumerate() {
-                    if *m == 0 || !credited.insert((e, l[j])) {
+                    if *m == 0 || !self.credited.insert((e, l[j])) {
                         continue;
                     }
-                    let Some(a) = rr.keys.get(&l[j]).map(|k| k.acct) else { continue };
+                    let Some(a) = self.rr.keys.get(&l[j]).map(|k| k.acct) else { continue };
                     let tt = GM + 30000 * v.slot as i64;
-                    if tt > rr.acc[&a].tl {
+                    if tt > self.rr.acc[&a].tl {
                         let e = touched.entry(a).or_insert(0);
                         *e = (*e).max(tt);
                     }
                 }
             }
             for (a, tt) in touched {
-                rr.acc.get_mut(&a).unwrap().tl = tt;
+                self.rr.acc.get_mut(&a).unwrap().tl = tt;
             }
         }
         let d = (ms / DAY) as u32;
-        if ms >= d as i64 * DAY + FIX && !rr.fixed.contains(&(d + 1)) {
-            rr.fixed.insert(d + 1);
-            rr.fix(d + 1, ms);
-            fixed_blocks.insert(d + 1, (r.height, slot));
+        if ms >= d as i64 * DAY + FIX && !self.rr.fixed.contains(&(d + 1)) {
+            self.rr.fixed.insert(d + 1);
+            self.due_fix = Some((d + 1, ms, ev.height, slot));
         }
-        last_root = Some(r.root);
-        last_slot = Some(slot);
+        self.last_root = Some(ev.root);
+        self.last_slot = Some(slot);
+        Ok(())
     }
-    Ok(ChainRun { rows, chain, rr, mixes, pools, xs, fixed_blocks })
+
+    /// Build the roster that became due (leases pass, weights from the TDH table of the applied day, `first` / `active` flags). Returns the day
+    /// built, `Ok(None)` when none is due. On [`MissingTdh`] nothing changed and the fix stays due.
+    pub fn try_fix(&mut self) -> Result<Option<u32>> {
+        let Some((d, ms, h, slot)) = self.due_fix else { return Ok(None) };
+        self.rr.fix(d, ms)?;
+        self.fixed_blocks.insert(d, (h, slot));
+        self.due_fix = None;
+        Ok(Some(d))
+    }
+
+    /// The day whose roster is due and not built (waiting for a TDH table).
+    pub fn due_day(&self) -> Option<u32> {
+        self.due_fix.map(|x| x.0)
+    }
+    /// The first TDH day a roster build would read whose table is missing.
+    pub fn missing_tdh(&self) -> Option<u32> {
+        let mut days: Vec<u32> = self.rr.cands.iter().filter_map(|a| self.rr.acc[a].wday).collect();
+        days.sort();
+        days.dedup();
+        days.into_iter().find(|d| self.rr.tdh.day(*d).is_err())
+    }
+    pub fn add_tdh_day(&mut self, day: u32, weights: HashMap<String, u64>) {
+        self.rr.tdh.compact.insert(day, weights);
+    }
+    pub fn has_tdh_day(&self, day: u32) -> bool {
+        self.rr.tdh.day(day).is_ok()
+    }
+    /// Latest TDH day applied by a block (section 2).
+    pub fn applied_tdh(&self) -> Option<u32> {
+        self.rr.applied
+    }
+    /// The roster of a built day, keys ascending.
+    pub fn entries(&self, day: u32) -> Option<Vec<RosterEntry>> {
+        self.rr.roster.get(&day).map(|v| v.iter().map(|e| RosterEntry { key_id: e.kid, account: e.acct, weight: e.w, first: e.first, active: e.active }).collect())
+    }
+    /// `rosterRoot` of a built day (what the vote field x of that day must equal).
+    pub fn root(&self, day: u32) -> Option<B32> {
+        self.rr.roster.get(&day).map(|r| roster_root_of(day, r).0)
+    }
+    /// The distinct vote fields x seen for a day.
+    pub fn x_seen(&self, day: u32) -> Vec<B32> {
+        self.xs.get(&day).map(|s| s.iter().copied().collect()).unwrap_or_default()
+    }
+    /// Record a vote field x seen outside `apply` (the verifier reads the votes of a block before the block is applied).
+    pub fn observe_x(&mut self, day: u32, x: B32) {
+        self.xs.entry(day).or_default().insert(x);
+    }
+    pub fn built_days(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.rr.roster.keys().copied().collect();
+        v.sort();
+        v
+    }
+    pub fn tdh_days(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.rr.tdh.compact.keys().copied().collect();
+        v.sort();
+        v
+    }
+
+    /// Drop what is older than the replay can still read (live use; the batch tools keep everything).
+    pub fn prune(&mut self, epoch: u64, day: u32) {
+        let mut ks: Vec<u64> = self.mix_ep.keys().copied().collect();
+        ks.sort();
+        let keep_mix: BTreeSet<u64> = ks.into_iter().rev().take(64).collect();
+        self.mix_ep.retain(|k, _| keep_mix.contains(k));
+        self.comm_cache.retain(|(e, _), _| *e + 4 >= epoch);
+        self.cps.retain(|e, _| *e + 64 >= epoch);
+        self.credited.retain(|(e, _)| *e + 64 >= epoch);
+        self.pools.retain(|e, _| *e + 64 >= epoch);
+        self.xs.retain(|d, _| *d + 3 >= day);
+        self.rr.roster.retain(|d, _| *d + 3 >= day);
+        self.rr.meta.retain(|d, _| *d + 3 >= day);
+        self.rr.fixed.retain(|d| *d + 8 >= day);
+        while self.fixed_blocks.len() > 8 {
+            let k = *self.fixed_blocks.keys().next().unwrap();
+            self.fixed_blocks.remove(&k);
+        }
+    }
+}
+
+/// The state of a [`ChainState`] as plain JSON-able data (checkpoint of the Meme Watcher). The TDH tables are not part of it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ChainSnap {
+    /// (account, genesis weight, TDH day of the weight, first grant ms, last vote ms, key ids)
+    acc: Vec<(String, u64, Option<u32>, i64, i64, Vec<String>)>,
+    /// (key id, account, bps, state)
+    keys: Vec<(String, String, u32, u8)>,
+    cands: Vec<String>,
+    /// day -> (key id, account, weight, first, active)
+    roster: Vec<(u32, Vec<(String, String, u64, bool, bool)>)>,
+    applied: Option<u32>,
+    fixed: Vec<u32>,
+    mix: String,
+    mix_ep: Vec<(u64, String)>,
+    cps: Vec<(u64, String)>,
+    credited: Vec<(u64, String)>,
+    xs: Vec<(u32, Vec<String>)>,
+    fixed_blocks: Vec<(u32, u64, u64)>,
+    last_root: Option<String>,
+    last_slot: Option<u64>,
+    due_fix: Option<(u32, i64, u64, u64)>,
+}
+
+impl ChainState {
+    pub fn snapshot(&self) -> ChainSnap {
+        let hx = |b: &[u8]| hex::encode(b);
+        let mut acc: Vec<_> = self.rr.acc.iter().map(|(a, r)| (hx(a), r.w, r.wday, r.tf, r.tl, r.keys.iter().map(|k| hx(k)).collect())).collect();
+        acc.sort_by(|x: &(String, u64, Option<u32>, i64, i64, Vec<String>), y| x.0.cmp(&y.0));
+        let mut keys: Vec<_> = self.rr.keys.iter().map(|(k, r)| (hx(k), hx(&r.acct), r.bps, r.state)).collect();
+        keys.sort();
+        let mut roster: Vec<_> = self.rr.roster.iter().map(|(d, v)| (*d, v.iter().map(|e| (hx(&e.kid), hx(&e.acct), e.w, e.first, e.active)).collect())).collect();
+        roster.sort_by_key(|x: &(u32, Vec<_>)| x.0);
+        let mut fixed: Vec<u32> = self.rr.fixed.iter().copied().collect();
+        fixed.sort();
+        let mut mix_ep: Vec<_> = self.mix_ep.iter().map(|(e, m)| (*e, hx(m))).collect();
+        mix_ep.sort();
+        let mut cps: Vec<_> = self.cps.iter().map(|(e, m)| (*e, hx(m))).collect();
+        cps.sort();
+        let mut credited: Vec<_> = self.credited.iter().map(|(e, k)| (*e, hx(k))).collect();
+        credited.sort();
+        ChainSnap {
+            acc,
+            keys,
+            cands: self.rr.cands.iter().map(|a| hx(a)).collect(),
+            roster,
+            applied: self.rr.applied,
+            fixed,
+            mix: hx(&self.mix),
+            mix_ep,
+            cps,
+            credited,
+            xs: self.xs.iter().map(|(d, s)| (*d, s.iter().map(|x| hx(x)).collect())).collect(),
+            fixed_blocks: self.fixed_blocks.iter().map(|(d, (h, s))| (*d, *h, *s)).collect(),
+            last_root: self.last_root.map(|r| hx(&r)),
+            last_slot: self.last_slot,
+            due_fix: self.due_fix,
+        }
+    }
+
+    pub(crate) fn restore(s: &ChainSnap, genesis_roster: &[u8], a0: B32, tdh: Tdh) -> Result<ChainState> {
+        let acct = |x: &str| -> Result<Acct> { unhex(x)?.try_into().map_err(|_| anyhow!("account length")) };
+        let mut cs = ChainState::new(genesis_roster, a0, tdh)?;
+        cs.rr.acc.clear();
+        for (a, w, wday, tf, tl, ks) in &s.acc {
+            cs.rr.acc.insert(acct(a)?, AcctRec { w: *w, wday: *wday, tf: *tf, tl: *tl, keys: ks.iter().map(|k| unhex32(k)).collect::<Result<_>>()? });
+        }
+        cs.rr.keys.clear();
+        for (k, a, bps, st) in &s.keys {
+            cs.rr.keys.insert(unhex32(k)?, KeyRec { acct: acct(a)?, bps: *bps, state: *st });
+        }
+        cs.rr.cands = s.cands.iter().map(|a| acct(a)).collect::<Result<_>>()?;
+        cs.rr.roster.clear();
+        for (d, es) in &s.roster {
+            cs.rr.roster.insert(*d, es.iter().map(|(k, a, w, f, ac)| Ok(Entry { kid: unhex32(k)?, acct: acct(a)?, w: *w, first: *f, active: *ac })).collect::<Result<_>>()?);
+        }
+        cs.rr.meta.clear();
+        cs.rr.applied = s.applied;
+        cs.rr.fixed = s.fixed.iter().copied().collect();
+        cs.mix = unhex32(&s.mix)?;
+        cs.mix_ep = s.mix_ep.iter().map(|(e, m)| Ok((*e, unhex32(m)?))).collect::<Result<_>>()?;
+        cs.cps = s.cps.iter().map(|(e, m)| Ok((*e, unhex32(m)?))).collect::<Result<_>>()?;
+        cs.credited = s.credited.iter().map(|(e, k)| Ok((*e, unhex32(k)?))).collect::<Result<_>>()?;
+        cs.xs = s.xs.iter().map(|(d, v)| Ok((*d, v.iter().map(|x| unhex32(x)).collect::<Result<BTreeSet<_>>>()?))).collect::<Result<_>>()?;
+        cs.fixed_blocks = s.fixed_blocks.iter().map(|(d, h, sl)| (*d, (*h, *sl))).collect();
+        cs.last_root = s.last_root.as_deref().map(unhex32).transpose()?;
+        cs.last_slot = s.last_slot;
+        cs.due_fix = s.due_fix;
+        Ok(cs)
+    }
 }
 
 /// Result of the replay of the whole canonical chain (`roster_replay.py` / `proposer_replay.py` `replay`).
@@ -1064,4 +1389,93 @@ pub fn derive_rosters(inp: &RosterInputs) -> Result<Vec<DerivedRoster>> {
         out.push(DerivedRoster { day: d, keys, root, counts, x_match, record_match, fixed_at: run.fixed_blocks.get(&d).copied() });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    fn td() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")
+    }
+
+    fn events() -> Vec<RosterEvent> {
+        roster_events(&td().join("archive")).unwrap()
+    }
+
+    fn a0() -> B32 {
+        let anchor = unhex(std::fs::read_to_string(td().join("consensus/anchor.hex")).unwrap().trim()).unwrap();
+        crate::consensus::randao::anchor_mix(&NETWORK_ID, &anchor[74..106].try_into().unwrap())
+    }
+
+    fn tables() -> HashMap<u32, HashMap<String, u64>> {
+        Tdh::new(&td().join("archive")).unwrap().compact
+    }
+
+    fn genesis() -> Vec<u8> {
+        std::fs::read(td().join("genesis/roster")).unwrap()
+    }
+
+    fn fresh() -> ChainState {
+        ChainState::new_live(&genesis(), a0(), tables()).unwrap()
+    }
+
+    fn run(cs: &mut ChainState, evs: &[RosterEvent]) {
+        for e in evs {
+            cs.apply(e).unwrap();
+            cs.try_fix().unwrap();
+        }
+    }
+
+    /// A snapshot that went through JSON and back continues exactly like the uninterrupted replay (every roster of days 20770..20785 equal),
+    /// and every day's root equals the vote field x the voters of that day name.
+    #[test]
+    fn snapshot_restores_and_continues_identically() {
+        let evs = events();
+        let mut whole = fresh();
+        run(&mut whole, &evs);
+        let cut = evs.len() * 2 / 3;
+        let mut first = fresh();
+        run(&mut first, &evs[..cut]);
+        let json = serde_json::to_string(&first.snapshot()).unwrap();
+        let snap: ChainSnap = serde_json::from_str(&json).unwrap();
+        let mut second = ChainState::restore_live(&snap, &genesis(), a0(), tables()).unwrap();
+        run(&mut second, &evs[cut..]);
+        for d in 20770..=20785u32 {
+            assert!(whole.root(d).is_some(), "day {d} built");
+            assert_eq!(whole.entries(d), second.entries(d), "roster of day {d}");
+            let xs = whole.x_seen(d);
+            if !xs.is_empty() {
+                assert_eq!(xs, vec![whole.root(d).unwrap()], "vote field x of day {d}");
+            }
+        }
+    }
+
+    /// Without the table of an applied day the fix waits, nothing changes, and it completes once the table is added.
+    #[test]
+    fn a_roster_waits_for_its_tdh_table() {
+        let evs = events();
+        let mut t = tables();
+        let table = t.remove(&20783).unwrap();
+        let mut cs = ChainState::new_live(&genesis(), a0(), t).unwrap();
+        let mut stuck = None;
+        for (i, e) in evs.iter().enumerate() {
+            cs.apply(e).unwrap();
+            if let Err(err) = cs.try_fix() {
+                assert!(err.downcast_ref::<MissingTdh>().is_some(), "{err:#}");
+                stuck = Some(i);
+                break;
+            }
+        }
+        let i = stuck.expect("a roster needs the table of day 20783");
+        assert_eq!(cs.missing_tdh(), Some(20783));
+        assert!(cs.due_day().is_some());
+        assert!(cs.apply(&evs[i + 1]).is_err(), "no block may be applied while a fix is due");
+        cs.add_tdh_day(20783, table);
+        assert!(cs.try_fix().unwrap().is_some());
+        run(&mut cs, &evs[i + 1..]);
+        let mut whole = fresh();
+        run(&mut whole, &evs);
+        assert_eq!(cs.root(20785), whole.root(20785));
+    }
 }
