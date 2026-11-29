@@ -370,3 +370,39 @@ async fn refuses_unsafe_configuration_before_any_socket() {
     // Nothing was created for the refused data dirs.
     assert!(!Path::new("/x/keys").exists());
 }
+
+/// Meme Watcher (light mode) through the real client stack: the archive's first blocks from genesis are pulled, verified by
+/// the light verifier, a checkpoint is written, and a second run resumes from it without refetching. Needs MEME_DATA.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn light_mode_follows_verifies_and_resumes() {
+    let Some(d) = std::env::var("MEME_DATA").ok().map(PathBuf::from).filter(|p| p.join("canonical-chain.txt").exists()) else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let mut chain = Vec::new();
+    meme_node::light::archive::for_each_canonical_until(&d, 120, |_, raw| {
+        chain.push(raw);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(chain.len(), 120);
+    let mut r = rig("light", MockCfg { chain, first: 70, step: 50, tamper: None, publish_gossip: false }, Stage::Follow).await;
+    r.cfg.light = Some(meme_node::light::NodeCfg { checkpoint_every: 16, ..Default::default() });
+    r.cfg.poll_secs = 1;
+    r.cfg.max_polls = Some(3);
+    r.cfg.catchup_pace = Duration::from_millis(50);
+    let sum = tokio::time::timeout(Duration::from_secs(180), run(r.cfg.clone())).await.expect("light run timed out").unwrap();
+    assert_eq!((sum.verified, sum.rejected, sum.top), (120, 0, Some(119)), "{sum:?}");
+    let light = std::fs::canonicalize(&r.data).unwrap().join("light");
+    let st: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(light.join("status.json")).unwrap()).unwrap();
+    assert_eq!(st["height"], 119);
+    assert_eq!(st["hard_refusals"], 0);
+    assert_eq!(st["verify_failures"], 0, "{st}");
+    assert!(light.join("checkpoint.json").exists() && light.join("headers.log").exists());
+    // second run: resumes at 119, nothing new from the mock beyond the head
+    let again = run(r.cfg.clone()).await.unwrap();
+    assert_eq!((again.verified, again.top), (0, Some(119)), "{again:?}");
+    let log = session_log(&r.data);
+    assert!(log.contains("resumed from checkpoint at height 119"), "{log}");
+    assert_redacted(&log, FAKE_ONION);
+}

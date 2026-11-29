@@ -266,6 +266,58 @@ enum Mode {
         #[arg(long)]
         keep_identity: bool,
     },
+    /// Meme Watcher (light mode, docs/LIGHT-MODE.md): follows the chain read-only over Tor and verifies every new block as it
+    /// arrives; persists blocks, headers and a checkpoint and resumes after a restart. Needs `--features live`. Never votes,
+    /// signs, publishes or serves.
+    #[command(alias = "light")]
+    Watcher {
+        /// SOCKS5 address of the watcher's OWN Tor (loopback, not 9050 or 9150).
+        #[arg(long, default_value = "127.0.0.1:9250")]
+        socks: std::net::SocketAddr,
+        /// Local file with one `/onion3/<host>:6529` multiaddr per line. Keep it outside any git repository.
+        #[arg(long)]
+        peers: PathBuf,
+        /// The watcher's own data directory (default ~/.meme-watcher); never the validator folder.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Blocks per request, 1..=64.
+        #[arg(long, default_value_t = 16)]
+        count: u16,
+        /// Seconds between status polls (minimum 30).
+        #[arg(long, default_value_t = 30)]
+        poll_secs: u64,
+        /// Pause between catch-up requests in milliseconds (minimum 1000 except against the loopback benchmark peer).
+        #[arg(long, default_value_t = 2000)]
+        catchup_pace_ms: u64,
+        /// Stop after this many polls (default: run until Ctrl-C).
+        #[arg(long)]
+        max_polls: Option<u64>,
+        /// Serve the status JSON on 127.0.0.1:PORT (loopback only). Always written to <data-dir>/light/status.json too.
+        #[arg(long)]
+        status_port: Option<u16>,
+        /// Accepted blocks between checkpoints.
+        #[arg(long, default_value_t = 256)]
+        checkpoint_every: u64,
+        /// Directory with a state snapshot and commit log for the state-root check (read only).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Do not subscribe to the chain-block gossip topic (range requests only).
+        #[arg(long)]
+        no_gossip: bool,
+    },
+    /// Offline replay of the archived chain (spec `spec/data`) through the Meme Watcher verifier, no network; prints status and
+    /// peak RSS. For measurements and tests.
+    LightReplay {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Stop before this height.
+        #[arg(long)]
+        limit: Option<u64>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// Run every VERIFIER.md check that has Rust code over the archived chain data and print one table.
     VerifyAll {
         /// The spec repo's `spec/data` directory (headers, bodies-all/*.gz, rosters, canonical chain, anchor, ...).
@@ -338,6 +390,66 @@ fn main() -> Result<ExitCode> {
                 println!("{sum:?}");
                 Ok(ExitCode::SUCCESS)
             }
+        }
+        Mode::Watcher { socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, no_gossip } => {
+            #[cfg(not(feature = "live"))]
+            {
+                let _ = (socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, no_gossip);
+                anyhow::bail!("`watcher` is not compiled in: rebuild with `cargo build --release --features live` (docs/LIGHT-MODE.md)");
+            }
+            #[cfg(feature = "live")]
+            {
+                use meme_node::follower::live::run::{run, Config, Stage};
+                let data_dir = match data_dir {
+                    Some(d) => d,
+                    None => PathBuf::from(std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME: pass --data-dir"))?).join(".meme-watcher"),
+                };
+                let mut cfg = Config::new(socks, peers, data_dir);
+                cfg.stage = Stage::Follow;
+                cfg.gossip = !no_gossip;
+                cfg.count = count;
+                cfg.poll_secs = poll_secs;
+                cfg.max_polls = max_polls;
+                cfg.status_port = status_port;
+                cfg.catchup_pace = std::time::Duration::from_millis(catchup_pace_ms);
+                cfg.light = Some(meme_node::light::NodeCfg { checkpoint_every, state_dir, ..Default::default() });
+                if std::env::var("MEME_BENCH_FAST").is_ok() {
+                    cfg.poll_floor_secs = 0;
+                }
+                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                let sum = rt.block_on(run(cfg))?;
+                println!("{sum:?}");
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Mode::LightReplay { data, out, limit, state_dir } => {
+            use meme_node::follower::blocks::BlockMessage;
+            use meme_node::light::{archive, LightNode, NodeCfg};
+            std::fs::create_dir_all(&out)?;
+            let mut node = LightNode::open(&out, NodeCfg { state_dir, ..Default::default() })?;
+            let t0 = std::time::Instant::now();
+            let mut n = 0u64;
+            let lim = limit.unwrap_or(u64::MAX);
+            archive::for_each_canonical(&data, |h, raw| {
+                if h >= lim {
+                    return Ok(());
+                }
+                let m = BlockMessage::parse(&raw)?;
+                node.on_chain_block(&m, &raw);
+                n += 1;
+                if n % 5000 == 0 {
+                    eprintln!("{}", node.status_line());
+                }
+                Ok(())
+            })?;
+            node.checkpoint()?;
+            for l in node.drain_log().iter().rev().take(20) {
+                eprintln!("{l}");
+            }
+            let secs = t0.elapsed().as_secs_f64();
+            println!("{}", node.write_status());
+            println!("replayed {n} blocks in {secs:.1} s = {:.0} blocks/s; peak RSS {} kB", n as f64 / secs, meme_node::light::status::peak_rss_kb().unwrap_or(0));
+            Ok(ExitCode::SUCCESS)
         }
         Mode::StateRoot { dir } => {
             let r = meme_node::state::verify_dir(&dir)?;
