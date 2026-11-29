@@ -4,8 +4,8 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 80,
-      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 90%."
+      "pct": 82,
+      "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 91%."
     },
     {
       "name": "Full validator",
@@ -87,7 +87,7 @@
       "decoded": 63,
       "pct": 48,
       "state": "open",
-      "line": "Verified 25%, decoded 63%. Open: height-0 state_root 994ba7bd... not reproduced; closed 2026-11-28: asset record (7 values, middle bytes zero) and 0904 source (one address per roster entry); open: 0c12 weight/weightDay/lastVoteMs/candidateAt, 0c16 day/oldest, per-block families at genesis, S+0x198; no partial oracle, no pre-37414 state"
+      "line": "Verified 25%, decoded 63%. Open: height-0 state_root 994ba7bd... not reproduced; closed 2026-11-28: asset record (7 values, middle bytes zero) and 0904 source (one address per roster entry); closed 2026-11-28 (STATE-FAMILIES-B.md 5): `lastVoteMs` = slot_start_ms(slot 0) = GENESIS_MS for every roster account (`apply_genesis` 0x1031925a0); open: 0c12 weight/weightDay initial values, 0c16 day/oldest,"
     },
     {
       "name": "Fee market",
@@ -128,11 +128,11 @@
     {
       "name": "Roster membership, lapse, lease, rejoin, admission",
       "weight": 5,
-      "verified": 79,
-      "decoded": 84,
-      "pct": 82,
+      "verified": 88,
+      "decoded": 88,
+      "pct": 88,
       "state": "partial",
-      "line": "Verified 79%, decoded 84%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); closed 2026-11-28: lease/active/cap/fix parameters are the genesis-file values in every rule version, lapse bitmap LSB-first; open: fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
+      "line": "Verified 88%, decoded 88%. Open: lapse, active flag, admit, scan_step, t_last decoded in LAPSE.md (X and F exact on days 20780-20783); closed 2026-11-28: lease/active/cap/fix parameters are the genesis-file values in every rule version, lapse bitmap LSB-first; open: fault record layouts, the 20779 rejoin-key first-day exception, two genesis keys (b7e26f26, fbc308d3) whose leave days are exceptions"
     },
     {
       "name": "Votes::apply checks and section 5 faults",
