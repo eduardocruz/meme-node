@@ -330,4 +330,7 @@ The 0.27.1 beacon (Ethereum) schedule stops at epoch 502988 (2027-01-15). Meme N
 The Mac also runs the official validator, so the follower must never emit anything it could duplicate. The gossipsub instance
 therefore has no mesh (`mesh_n`, `mesh_n_low`, `mesh_n_high`, `mesh_outbound_min` = 0), emits no IHAVE (`gossip_lazy` = 0,
 `gossip_factor` = 0), and reports every message as Ignore, which drops it from the cache so no IWANT can be served. It only
-subscribes and receives. Test: `follower::live::net::nofwd_tests`.
+subscribes and receives. Test: `follower::live::net::nofwd_tests`. The loopback test
+`gossip_is_logged_and_ignored_and_never_published` (`tests/follow_loopback.rs`) plays the official validator with an ordinary gossipsub
+(default mesh, flood publish); it must not reuse `gossip_behaviour`, because with the follower's zero mesh the mock itself has nobody to
+publish to and no message ever arrives. It asserts the follower receives and ignores the message and that the mock saw nothing from the follower.

@@ -13,6 +13,7 @@
 //! the chain. Soft failures (rule, proposer, votes, grants, ffg, fork choice) are counted and logged loudly but the block
 //! is kept, because their inputs (per-day rosters and weights) are reference data and may be incomplete.
 use super::refdata::RefData;
+use super::rosters::RosterFeed;
 use super::state_check::StateCheck;
 use crate::beside::{self, ListAcc};
 use crate::body::{self, SECTION_TXS, SECTION_VOTES};
@@ -26,6 +27,7 @@ use crate::consensus::rosterfit::{gone_account, key_weights, GrantEvent, ORACLE_
 use crate::follower::blocks::BlockMessage;
 use crate::follower::ids::{chain_tag, NetworkTags};
 use crate::hash::*;
+use crate::replay::RosterEvent;
 use crate::{auth, bls, header, votes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -84,6 +86,10 @@ pub struct Day {
     pub weights: BTreeMap<B32, u64>,
     pub owners: BTreeMap<B32, [u8; 20]>,
     pub total: u64,
+    /// The roster was derived by rule from the chain (`rosters.rs`) and confirmed by the voters' roster root; `active` is then the weight of
+    /// the keys that count as active (FFG and fork choice). Bundled days use the day-20784 snapshot `RefData::active_w` instead.
+    pub derived: bool,
+    pub active: BTreeMap<B32, u64>,
 }
 
 pub struct Tip {
@@ -109,6 +115,9 @@ pub struct LightVerifier {
     /// (epoch, mix after the last block of that epoch), ascending, pruned.
     pub epoch_mixes: Vec<(u64, B32)>,
     pub voters: BTreeMap<u64, BTreeSet<B32>>,
+    /// Epochs with at least one vote that could not be checked (no roster for its day): their voter set is incomplete, so a proposer pool
+    /// that reads them cannot be trusted and the proposer check is a Skip.
+    pub voter_gap: BTreeSet<u64>,
     pub grants: Vec<GrantEvent>,
     /// Public keys learned from verified grants (persisted in the checkpoint).
     pub new_keys: BTreeMap<B32, Vec<u8>>,
@@ -121,6 +130,13 @@ pub struct LightVerifier {
     pub td: ListAcc,
     pub b32: B32,
     pub state: Option<StateCheck>,
+    /// A vote of the block could not be checked or tracked (no roster for its day): FFG is then a Skip for this block.
+    vote_gap: bool,
+    /// Day rosters derived from the blocks verified so far (days the bundle does not hold).
+    pub feed: RosterFeed,
+    pub(super) feed_ver: u64,
+    /// The fork-choice weights come from the roster of the justified epoch's day (false: a stale snapshot stands in, the check is a Skip).
+    fc_w_known: bool,
     pub counters: BTreeMap<String, Tally>,
     pub failures: VecDeque<Failure>,
     pub total_failures: u64,
@@ -151,6 +167,7 @@ impl Fc {
 impl LightVerifier {
     pub fn new(rd: RefData) -> Self {
         let p = Params::default();
+        let rd_a0 = rd.anchor_mix;
         let mut v = LightVerifier {
             mix: rd.anchor_mix,
             rd,
@@ -158,6 +175,7 @@ impl LightVerifier {
             genesis_root: [0; 32],
             epoch_mixes: Vec::new(),
             voters: BTreeMap::new(),
+            voter_gap: BTreeSet::new(),
             grants: Vec::new(),
             new_keys: BTreeMap::new(),
             days: BTreeMap::new(),
@@ -169,6 +187,10 @@ impl LightVerifier {
             td: ListAcc::default(),
             b32: [0; 32],
             state: None,
+            vote_gap: false,
+            feed: RosterFeed::new(rd_a0).unwrap_or_else(|e| RosterFeed::unavailable(rd_a0, &format!("{e:#}"))),
+            feed_ver: 0,
+            fc_w_known: true,
             counters: BTreeMap::new(),
             failures: VecDeque::new(),
             total_failures: 0,
@@ -215,23 +237,30 @@ impl LightVerifier {
 
     fn day(&mut self, day: u64) -> Option<&Day> {
         if !self.days.contains_key(&day) {
-            let roster = self.rd.day_rosters.get(&day)?.clone();
-            let empty = BTreeMap::new();
-            let aw = self.rd.account_weights.get(&day).unwrap_or(&empty);
-            let ow = ORACLE_W.iter().find(|x| x.0 == day).map(|x| x.1);
-            let (weights, owners) = if day <= 20774 {
-                (self.rd.genesis_w.clone(), BTreeMap::new())
+            let (roster, weights, owners, derived, active) = if let Some(r) = self.rd.day_rosters.get(&day) {
+                let roster = r.clone();
+                let empty = BTreeMap::new();
+                let aw = self.rd.account_weights.get(&day).unwrap_or(&empty);
+                let ow = ORACLE_W.iter().find(|x| x.0 == day).map(|x| x.1);
+                let (weights, owners) = if day <= 20774 {
+                    (self.rd.genesis_w.clone(), BTreeMap::new())
+                } else {
+                    let fb = self.rd.spec_w.get(&day).unwrap_or(&self.rd.fallback_w);
+                    let (w, o, _) = key_weights(day, &roster, &self.rd.registry, &self.grants, aw, fb, ow);
+                    (w, o)
+                };
+                (roster, weights, owners, false, BTreeMap::new())
             } else {
-                let fb = self.rd.spec_w.get(&day).unwrap_or(&self.rd.fallback_w);
-                let (w, o, _) = key_weights(day, &roster, &self.rd.registry, &self.grants, aw, fb, ow);
-                (w, o)
+                // not in the bundle (or `rosters.txt`): the roster derived from the chain, once the voters confirmed it
+                let r = self.feed.roster(day)?;
+                (r.keys.clone(), r.weights.clone(), r.owners.clone(), true, r.active.clone())
             };
             let total = weights.values().sum();
             while self.days.len() >= 4 {
                 let first = *self.days.keys().next().unwrap();
                 self.days.remove(&first);
             }
-            self.days.insert(day, Day { roster, weights, owners, total });
+            self.days.insert(day, Day { roster, weights, owners, total, derived, active });
         }
         self.days.get(&day)
     }
@@ -255,6 +284,43 @@ impl LightVerifier {
     }
     fn draw_mix(&self, e: u64) -> B32 {
         if e >= 2 { self.mix_of(e - 2) } else { self.rd.anchor_mix }
+    }
+
+    /// Drop the caches built on a derived roster when the feed confirmed or withdrew a day, and re-read the fork-choice weights if they were a stand-in.
+    fn sync_feed(&mut self) {
+        if self.feed.version() == self.feed_ver {
+            return;
+        }
+        self.feed_ver = self.feed.version();
+        self.days.clear();
+        self.comm.clear();
+        if !self.fc_w_known && self.tip.is_some() {
+            let e = self.fc.store.justified().epoch;
+            self.install_weights_for(e);
+        }
+    }
+
+    /// Roster size of a day (bundled, or derived and confirmed).
+    fn roster_len(&self, day: u64) -> Option<usize> {
+        self.rd.day_rosters.get(&day).map(|r| r.len()).or_else(|| self.feed.roster(day).map(|r| r.keys.len()))
+    }
+
+    /// Why a day has no roster (a Skip reason).
+    fn no_roster(&self, day: u64) -> String {
+        self.feed.why_not(day)
+    }
+
+    /// Total weight and per-key weights that count for FFG and fork choice in the epoch's day; the bool says the weights are the day's own
+    /// (derived and confirmed) or the bundled snapshot that reproduces the archive, false when neither exists.
+    fn epoch_active_weights(&mut self, epoch: u64) -> (BTreeMap<B32, u64>, bool) {
+        let day = day_of_slot(epoch * 8);
+        if self.rd.day_rosters.contains_key(&day) {
+            return (self.rd.active_w.clone(), true);
+        }
+        match self.day(day) {
+            Some(d) if d.derived => (d.active.clone(), true),
+            _ => (self.rd.active_w.clone(), false),
+        }
     }
 
     fn committee(&mut self, day: u64, e: u64, slot: u64) -> Option<Vec<B32>> {
@@ -285,6 +351,7 @@ impl LightVerifier {
                 return rep;
             }
         }
+        self.sync_feed();
         // ---- hard checks (no state is touched until all pass)
         let mut hard: Vec<(&'static str, String)> = Vec::new();
         if h.network != NETWORK_ID {
@@ -416,6 +483,12 @@ impl LightVerifier {
         self.fc_step(&mut rep, m, &fcv);
         self.beside_step(&mut rep, &body, h);
         self.state_step(&mut rep, h);
+        // the accepted block extends the roster replay (it never needs a TDH table now; the roster of a day is built when its table is there)
+        match RosterEvent::from_body(h.height, h.slot, m.root, &h.randao_reveal, Some(&body)) {
+            Ok(ev) => self.feed.on_block(ev),
+            Err(e) => self.rec(&mut rep, "grants", Ck::Skip, format!("roster derivation could not read the block: {e:#}")),
+        }
+        self.sync_feed();
         self.prune(e, h.slot);
         self.blocks_verified += 1;
         rep.accepted = true;
@@ -470,13 +543,18 @@ impl LightVerifier {
                 self.rec(rep, "proposer", Ck::Skip, "no voter-window data for epochs E-7..E-4 (chain history not seen)");
                 return;
             }
+            if let Some(g) = (e - 7..=e - 4).find(|x| self.voter_gap.contains(x)) {
+                self.rec(rep, "proposer", Ck::Skip, format!("voter pool incomplete: votes of epoch {g} were not checked (no roster for their day)"));
+                return;
+            }
             Some((e - 7..=e - 4).flat_map(|x| self.voters[&x].iter().cloned()).collect())
         } else {
             None
         };
         let mix = self.draw_mix(e);
         let Some(d) = self.day(day) else {
-            self.rec(rep, "proposer", Ck::Skip, format!("no roster for day {day}"));
+            let why = self.no_roster(day);
+            self.rec(rep, "proposer", Ck::Skip, why);
             return;
         };
         let wt = |k: &B32| d.weights.get(k).cloned().unwrap_or(1);
@@ -501,11 +579,23 @@ impl LightVerifier {
         let items: Vec<Vec<u8>> = b.sections.iter().filter(|s| s.0 == SECTION_VOTES).flat_map(|s| s.1.clone()).collect();
         let mut track = Vec::new();
         let mut fcv = Vec::new();
+        self.vote_gap = false;
         if items.is_empty() {
             return (track, fcv);
         }
+        // The votes of a day name the root of the roster they were cast under: show it to the roster feed first, it confirms (or withdraws)
+        // the roster it derived for that day before the votes are checked against it.
+        for it in &items {
+            if let Ok(v) = votes::parse_vote(it) {
+                let d = day_of_slot(v.slot);
+                if !self.rd.day_rosters.contains_key(&d) {
+                    self.feed.observe_x(d, v.x);
+                }
+            }
+        }
+        self.sync_feed();
         let res = {
-            let rn = |s: u64| self.rd.day_rosters.get(&day_of_slot(s)).map(|r| r.len());
+            let rn = |s: u64| self.roster_len(day_of_slot(s));
             votes::apply_check(&items, bslot, &rn)
         };
         match res {
@@ -517,7 +607,10 @@ impl LightVerifier {
             self.votes_seen += 1;
             let (day, e) = (day_of_slot(v.slot), v.slot / 8);
             let Some(com) = self.committee(day, e, v.slot) else {
-                self.rec(rep, "votes_bls", Ck::Skip, format!("no roster for day {day}"));
+                let why = self.no_roster(day);
+                self.rec(rep, "votes_bls", Ck::Skip, why);
+                self.vote_gap = true;
+                self.voter_gap.insert(e);
                 continue;
             };
             if com.len() != v.seats.len() || v.part_version != 1 {
@@ -534,7 +627,8 @@ impl LightVerifier {
                 self.rec(rep, "votes_bls", Ck::Fail, format!("vote slot {} head {}: aggregate does not verify (roster, mix of a fork, or a bad signature)", v.slot, hex::encode(&v.head[..4])));
                 continue;
             }
-            let voters: Vec<(B32, u64)> = signers.iter().map(|(k, _)| (*k, self.rd.active_w.get(k).copied().unwrap_or(0))).collect();
+            let dw = self.days.get(&day).filter(|d| d.derived);
+            let voters: Vec<(B32, u64)> = signers.iter().map(|(k, _)| (*k, dw.map_or_else(|| self.rd.active_w.get(k).copied(), |d| d.active.get(k).copied()).unwrap_or(0))).collect();
             self.voters.entry(e).or_default().extend(signers.iter().map(|x| x.0));
             track.push(TrackVote { tgt_epoch: v.tgt_epoch, tgt_root: v.tgt_root, voters });
             let digest = votes::vote_digest(it);
@@ -545,8 +639,10 @@ impl LightVerifier {
         (track, fcv)
     }
 
-    fn x_of(&mut self, _t: u64) -> u64 {
-        self.rd.active_w.values().sum()
+    /// Total active weight of the epoch's day and whether it is the day's own.
+    fn x_of(&mut self, t: u64) -> (u64, bool) {
+        let (w, known) = self.epoch_active_weights(t);
+        (w.values().sum(), known)
     }
 
     fn ffg_step(&mut self, rep: &mut BlockReport, h: &header::Header, track: &[TrackVote]) {
@@ -555,7 +651,7 @@ impl LightVerifier {
         }
         let before = self.ffg.rec.finalized.0;
         let t = self.ffg.rec.y + 7;
-        let x = if h.slot / 8 > t { self.x_of(t) } else { 1 };
+        let (x, x_known) = if h.slot / 8 > t { self.x_of(t) } else { (1, true) };
         let mut xs: BTreeMap<u64, u64> = BTreeMap::new();
         xs.insert(t, x);
         self.ffg.on_block(h.slot, header::block_root(h), track, &|e| xs.get(&e).copied().unwrap_or(x));
@@ -566,8 +662,10 @@ impl LightVerifier {
         let r = &self.ffg.rec;
         if r.finalized.0 < before || r.finalized.0 > r.cur_justified.0 {
             self.rec(rep, "ffg", Ck::Fail, format!("finality invariant broken: finalized epoch {} (was {before}), justified {}", r.finalized.0, r.cur_justified.0));
-        } else if x == 0 {
+        } else if x == 0 || !x_known {
             self.rec(rep, "ffg", Ck::Skip, "no roster weights for the epoch being finished");
+        } else if self.vote_gap {
+            self.rec(rep, "ffg", Ck::Skip, "votes of this block could not be tracked (no roster for their day), the tally is incomplete");
         } else {
             self.rec(rep, "ffg", Ck::Pass, "");
         }
@@ -576,7 +674,8 @@ impl LightVerifier {
     // ---------------------------------------------------------------- fork choice
 
     fn weight_map(&mut self, epoch: u64) -> WeightMap {
-        let w = self.rd.active_w.clone();
+        let (w, known) = self.epoch_active_weights(epoch);
+        self.fc_w_known = known;
         let total = w.values().sum();
         WeightMap { epoch, weights: w, total, slots_per_epoch: 8 }
     }
@@ -611,6 +710,8 @@ impl LightVerifier {
                 }
                 if waits > 0 {
                     self.rec(rep, "forkchoice", Ck::Skip, format!("{waits} votes wait (head not yet known)"));
+                } else if !self.fc_w_known {
+                    self.rec(rep, "forkchoice", Ck::Skip, "no confirmed roster weights for the justified epoch's day (the bundled snapshot stands in)");
                 } else {
                     self.rec(rep, "forkchoice", Ck::Pass, "");
                 }
@@ -809,6 +910,7 @@ impl LightVerifier {
     fn prune(&mut self, e: u64, slot: u64) {
         let from = e.saturating_sub(12);
         self.voters = self.voters.split_off(&from);
+        self.voter_gap = self.voter_gap.split_off(&from);
         self.seen_votes = self.seen_votes.split_off(&slot.saturating_sub(48));
     }
 
