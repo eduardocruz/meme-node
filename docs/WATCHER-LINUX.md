@@ -33,6 +33,8 @@ For a server where you are not logged in: `sudo loginctl enable-linger $USER` (u
 systemctl --user status meme-watcher        # (system mode: systemctl status meme-watcher)
 journalctl --user -u meme-watcher -f
 meme-watcher status                         # CLI status: state, verified and finalized height, version, update available
+                                            # state "needs_update" = the chain uses rules newer than this build (docs/LIGHT-MODE.md); then run:
+meme-watcher update --check                 # and `meme-watcher update` + restart when a signed release is available
 systemctl --user restart meme-watcher
 ```
 

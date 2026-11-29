@@ -22,6 +22,7 @@ button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--li
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
+<div id="nu" class="sub fail" style="font-weight:600"></div>
 <div class="sub">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine. <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
 </main>
@@ -37,6 +38,8 @@ async function loadVersion(){
       e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'last check failed'}[u.state]||u.state)+' (checked '+u.checked+')'}
     else{e.className='sub';e.textContent='Update: not checked yet (meme-watcher update --check)'}
   }catch(_){}
+  try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
+    n.textContent=st.needs_update?'Needs update \u2014 new chain rules. '+(st.error||'')+(st.update_available?' Update '+st.update_available+' is available (meme-watcher update).':' Run meme-watcher update --check.'):''}catch(_){}
 }
 async function load(){
   loadVersion();

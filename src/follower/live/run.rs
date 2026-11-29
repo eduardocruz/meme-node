@@ -367,7 +367,13 @@ impl Session {
                             }
                             None => format!("h{} {:?}", m.header.height, check_block(&m, &self.keys)),
                         },
-                        Err(_) => "unparsable".to_string(),
+                        Err(_) => match (crate::light::compat::unsupported_raw(&message.data), self.light.as_mut()) {
+                            (Some(why), Some(l)) => {
+                                l.note_unsupported_format(None, &why, false);
+                                format!("unsupported format: {why}")
+                            }
+                            _ => "unparsable".to_string(),
+                        },
                     }
                 } else {
                     "-".to_string()
@@ -446,7 +452,9 @@ impl Session {
             self.log.line(&format!("identify protocol {p}"));
         }
         if proto != self.cfg.tags.identify_protocol_version() {
-            bail!("identify protocol_version differs from ours; stopping (docs/FOLLOWER.md section 6 step 3)");
+            let why = format!("peer protocol_version {proto} differs from this build's {}", self.cfg.tags.identify_protocol_version());
+            crate::watcher_status::set_protocol_unsupported(&why);
+            bail!("needs update: identify {why}; stopping (docs/FOLLOWER.md section 6 step 3)");
         }
         if self.cfg.stage == Stage::Identify {
             if !missing.is_empty() {
@@ -454,7 +462,11 @@ impl Session {
             }
             return Ok(());
         }
-        ensure!(missing.is_empty() || !missing.iter().any(|m| matches!(*m, "chain-status" | "chain-blocks")), "peer lacks chain-status or chain-blocks");
+        if missing.iter().any(|m| matches!(*m, "chain-status" | "chain-blocks")) {
+            let why = format!("peer does not offer chain-status or chain-blocks in the versions this build speaks (missing {missing:?}, peer lists {} protocols)", protocols.len());
+            crate::watcher_status::set_protocol_unsupported(&why);
+            bail!("needs update: {why}");
+        }
 
         let st = self.poll_status(peer).await?;
         self.sum.head = Some(st.head_slot());
@@ -478,7 +490,16 @@ impl Session {
         let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-status", |e| if let Ev::Status { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
         let raw = resp.map_err(|e| anyhow!("chain-status failed: {e}"))?;
         let _ = self.store.put_raw("status", &raw);
-        let st = status::decode_response(&raw)?;
+        let st = match status::decode_response(&raw) {
+            Ok(st) => st,
+            Err(e) => {
+                if let Some(u) = e.downcast_ref::<crate::light::compat::Unsupported>() {
+                    crate::watcher_status::set_protocol_unsupported(&u.0);
+                    self.log.line(&format!("NEEDS UPDATE: peer answers chain-status in a format this build does not read: {}", u.0));
+                }
+                return Err(e);
+            }
+        };
         // Head slot and head root are public chain data.
         self.log.line(&format!("status: head slot {} head root {}", st.head_slot(), hex_short(st.head_root())));
         Ok(st)
@@ -498,6 +519,35 @@ impl Session {
     fn ingest(&mut self, raw: &[u8], start: u64) -> Result<usize> {
         let items = BlocksResponse::decode_frame(raw)?;
         ensure!(items.0.len() <= self.cfg.count as usize, "peer returned {} blocks for a request of {}", items.0.len(), self.cfg.count);
+        // Records in a version this build does not read are not an error of the peer: stop there, say why, keep running.
+        for (i, r) in items.0.iter().enumerate() {
+            if let Some(why) = crate::light::compat::unsupported_raw(r) {
+                let h = start + i as u64;
+                self.log.line(&format!("blocks: item {i} (about height {h}) is in a format this build does not read: {why}"));
+                if let Some(l) = self.light.as_mut() {
+                    // the blocks before it are still good: verify them, then stop at the unreadable one
+                    let good = items.0[..i].to_vec();
+                    let parsed = BlocksResponse(good.clone()).parse_linked().unwrap_or_default();
+                    let mut stored = 0;
+                    for (m, raw) in parsed.iter().zip(&good) {
+                        let rep = l.on_chain_block(m, raw);
+                        if rep.duplicate {
+                            continue;
+                        }
+                        if !rep.accepted {
+                            break;
+                        }
+                        self.sum.verified += 1;
+                        stored += 1;
+                    }
+                    l.note_unsupported_format(Some(h), &why, true);
+                    self.light_flush(false);
+                    return Ok(stored);
+                }
+                crate::watcher_status::set_protocol_unsupported(&why);
+                bail!("needs update: {why}");
+            }
+        }
         let blocks = items.parse_linked()?;
         if blocks.is_empty() {
             self.log.line(&format!("blocks: empty answer for start {start}"));
@@ -522,8 +572,13 @@ impl Session {
                     continue;
                 }
                 if !rep.accepted {
-                    self.sum.rejected += 1;
-                    self.log.line(&format!("block {} REFUSED by the verifier; later blocks of this answer are dropped", m.header.height));
+                    match &rep.unsupported {
+                        Some(w) => self.log.line(&format!("block {} NOT PROCESSED (needs update: {w}); later blocks of this answer are dropped", m.header.height)),
+                        None => {
+                            self.sum.rejected += 1;
+                            self.log.line(&format!("block {} REFUSED by the verifier; later blocks of this answer are dropped", m.header.height));
+                        }
+                    }
                     break;
                 }
                 self.sum.verified += 1;
