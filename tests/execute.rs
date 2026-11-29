@@ -7,7 +7,7 @@ fn opts(tag: &str, to: u64, no_borrowed: bool) -> Option<Opts> {
     let data = std::env::var("MEME_DATA").ok()?;
     let dir = std::env::temp_dir().join(format!("meme-execute-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    Some(Opts { data: data.into(), sf: None, state_dir: dir, from: 37414, to, report: None, verbose: false, no_borrowed })
+    Some(Opts { data: data.into(), sf: None, state_dir: dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed })
 }
 
 #[test]
