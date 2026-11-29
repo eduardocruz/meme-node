@@ -122,3 +122,105 @@ fn tampered_blocks_are_refused_loudly_and_the_chain_continues() {
     let rep = other.on_chain_block(&BlockMessage::parse(&chain[5]).unwrap(), &chain[5]);
     assert!(!rep.accepted && other.tip().is_none());
 }
+
+use meme_node::light::refdata::RefData;
+use meme_node::light::rosters::{bundled_tables, RosterFeed, SUPPLY_FILE};
+use meme_node::light::verifier::LightVerifier;
+
+/// Feed the whole archive to a verifier whose bundle has no roster for the days 20775 and later, so every vote, proposer and FFG check of
+/// those days (the later 10 of the archive's 16 days) must run on rosters the verifier derived from the blocks it verified. Each derived
+/// roster is compared, key for key, with the bundled one recovered by the BLS vote oracle, as soon as the voters confirm it.
+fn run_derived(v: &mut LightVerifier, d: &std::path::Path, bundled: &std::collections::BTreeMap<u64, Vec<[u8; 32]>>, mut hook: impl FnMut(&mut LightVerifier, u64)) -> Vec<u32> {
+    let mut confirmed = vec![];
+    archive::for_each_canonical(d, |h, raw| {
+        let m = BlockMessage::parse(&raw)?;
+        let rep = v.on_block(&m);
+        assert!(rep.accepted, "block {h} refused: {:?}", rep.failures);
+        hook(v, h);
+        for day in v.feed.take_confirmed() {
+            let r = v.feed.roster(day as u64).expect("confirmed roster");
+            if let Some(b) = bundled.get(&(day as u64)) {
+                assert_eq!(&r.keys, b, "derived roster of day {day} differs from the bundled roster");
+            }
+            confirmed.push(day);
+        }
+        Ok(())
+    })
+    .unwrap();
+    confirmed
+}
+
+fn derived_verifier() -> (LightVerifier, std::collections::BTreeMap<u64, Vec<[u8; 32]>>) {
+    let mut rd = RefData::bundled().unwrap();
+    let bundled = rd.day_rosters.clone();
+    rd.day_rosters.retain(|day, _| *day < 20775);
+    (LightVerifier::new(rd), bundled)
+}
+
+#[test]
+fn derived_rosters_stand_in_for_the_bundle_on_later_days() {
+    let Some(d) = data() else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let (mut v, bundled) = derived_verifier();
+    let confirmed = run_derived(&mut v, &d, &bundled, |_, _| {});
+    eprintln!("confirmed derived days: {confirmed:?}");
+    for day in 20775..=20785u32 {
+        assert!(confirmed.contains(&day), "day {day} was never confirmed: {confirmed:?}");
+    }
+    let c = |k: &str| v.counters[k].clone();
+    for k in ["votes_bls", "proposer", "ffg", "votes_struct"] {
+        eprintln!("{k}: {:?}", c(k));
+        assert_eq!(c(k).fail, 0, "{k} failed on a derived roster");
+    }
+    // the days after 20784 have no bundled roster in the real bundle either: with derivation they are checked, not skipped
+    assert!(c("votes_bls").pass > 0 && c("proposer").pass > 0);
+    let st = v.feed.status();
+    assert_eq!(st.state, "active");
+    assert!(st.mismatch_days.is_empty(), "{st:?}");
+}
+
+#[test]
+fn a_missing_tdh_table_queues_blocks_and_the_supply_file_unblocks_them() {
+    let Some(d) = data() else {
+        eprintln!("MEME_DATA not set: skipped");
+        return;
+    };
+    let (mut v, bundled) = derived_verifier();
+    let mut tables = bundled_tables().unwrap();
+    let dropped = tables.remove(&20783).expect("bundled table of 20783");
+    v.feed = RosterFeed::with_tables(v.rd.anchor_mix, tables).unwrap();
+    let dir = tmp("supply");
+    let (mut blocked_at, mut queued_max, mut skips_while_blocked) = (None::<u64>, 0usize, 0u64);
+    let mut wrote = false;
+    let confirmed = run_derived(&mut v, &d, &bundled, |v, h| {
+        if blocked_at.is_none() && v.feed.is_blocked() {
+            blocked_at = Some(h);
+            let st = v.feed.status();
+            assert_eq!(st.waiting_for_tdh_day, Some(20783), "{st:?}");
+            skips_while_blocked = v.counters["proposer"].skip;
+        }
+        if let Some(b) = blocked_at {
+            queued_max = queued_max.max(v.feed.status().queued_blocks);
+            // 400 blocks later the operator drops the table into the data dir; the watcher picks it up by itself
+            if !wrote && h >= b + 400 {
+                assert!(v.feed.is_blocked(), "still waiting");
+                assert!(v.counters["proposer"].skip > skips_while_blocked, "the proposer check must be a Skip while the roster is unknown, not a Pass");
+                let text: String = dropped.iter().map(|(a, w)| format!("20783 {a} {w}\n")).collect();
+                std::fs::write(dir.join(SUPPLY_FILE), text).unwrap();
+                wrote = true;
+                assert!(v.feed.poll_supply(&dir));
+                assert!(!v.feed.is_blocked(), "the queue drains once the table is there");
+                assert_eq!(v.feed.status().queued_blocks, 0);
+            }
+        }
+    });
+    assert!(wrote && blocked_at.is_some() && queued_max >= 300, "blocked at {blocked_at:?}, queue peak {queued_max}");
+    eprintln!("blocked at height {blocked_at:?}, queue peak {queued_max}, confirmed {confirmed:?}");
+    // the rosters built from the queue equal the bundled ones (checked in run_derived) and the later days are confirmed too
+    assert!(confirmed.contains(&20785), "{confirmed:?}");
+    assert!(v.feed.status().mismatch_days.is_empty());
+    assert_eq!(v.counters["votes_bls"].fail, 0);
+    assert_eq!(v.counters["proposer"].fail, 0);
+}
