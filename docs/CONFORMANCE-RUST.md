@@ -16,7 +16,7 @@ function is reported as not implemented with the reason and is never counted as 
 
 ## Result
 
-992 vectors in 16 files (spec PR 69; was 883 in 13 files): **992 pass (25 of them partial), 0 fail, 0 not implemented**.
+1007 vectors in 17 files (+ spec PR 97 fee_payout.json, 15 vectors; was 992 in 16): **1007 pass (25 of them partial), 0 fail, 0 not implemented**.
 The 25 partial passes are all `op.exec_model` (see below); every other pass compares every key of `expected`.
 
 | file | area | vectors | pass | fail | not implemented |

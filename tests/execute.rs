@@ -88,10 +88,11 @@ fn transaction_block_39596_matches_its_header() {
     assert_eq!((r.executed, r.matched, r.tx_blocks, r.txs), (2182, 2182, 1, 1));
 }
 
-/// Past 39596 the run stops at a named reason, not a panic: block 39597 is the first block whose root needs the (undecoded) block-end payout of
-/// the 39596 fee share. If that rule is ever implemented this test moves on to the next reason (`no data: TDH weights of day 20787` or later).
+/// With the block-end fee payout (STATE-TRANSITION V18) the run passes 39597 and matches every header up to 40671 (3257 blocks, 1075 of them with
+/// the 39596 fee share live or being paid out); the next block, 40672, is the first block of day 20786 and diverges (day roll, no commit to diagnose
+/// with). If that is fixed this test moves on to the next reason.
 #[test]
-fn run_past_39596_stops_with_a_reason() {
+fn run_past_39596_pays_the_fee_and_stops_at_the_day_roll() {
     let Some(o) = opts("tx-after", 42391, true) else {
         eprintln!("MEME_DATA not set: skipping the archive run");
         return;
@@ -103,7 +104,7 @@ fn run_past_39596_stops_with_a_reason() {
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
-    assert!(r.matched >= 2182, "{} blocks matched", r.matched);
+    assert!(r.matched >= 3257, "{} blocks matched", r.matched);
     let d = r.first_divergence.expect("the run cannot reach 42391 yet");
-    assert!(d.height >= 39597, "{:?}", d);
+    assert!(d.height >= 40672, "{:?}", d);
 }
