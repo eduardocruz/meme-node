@@ -53,8 +53,14 @@ impl Status {
 
     /// Length must be exactly 98 and the version word 1 (`Status::decode` 0x102fd7360).
     pub fn decode(b: &[u8]) -> Result<Status> {
+        if b.len() >= 2 && b[0..2] != [0, 1] {
+            return Err(crate::light::compat::Unsupported(format!("chain-status version {:02x}{:02x} (this build reads 0001)", b[0], b[1])).into());
+        }
         ensure!(b.len() == STATUS_LEN, "a status is {STATUS_LEN} bytes, not {}", b.len());
-        ensure!(b[0..2] == [0, 1], "status version {:02x}{:02x}, expected 0001", b[0], b[1]);
+        if b[0..2] != [0, 1] {
+            // Not malformed: a version this build does not know. Callers tell the two apart (`Unsupported`) and say "needs update".
+            return Err(crate::light::compat::Unsupported(format!("chain-status version {:02x}{:02x} (this build reads 0001)", b[0], b[1])).into());
+        }
         let u = |r: std::ops::Range<usize>| u64::from_be_bytes(b[r].try_into().unwrap());
         Ok(Status {
             a: u(2..10),
@@ -127,7 +133,11 @@ mod tests {
         let mut ok = unhex(R0).unwrap();
         assert!(decode_response(&ok[..101]).is_err());
         ok[5] = 2; // version word 0002
-        assert!(decode_response(&ok).is_err());
+        let e = decode_response(&ok).unwrap_err();
+        assert!(e.downcast_ref::<crate::light::compat::Unsupported>().is_some(), "a newer version is Unsupported, not malformed");
         assert!(Status::decode(&[0; 97]).is_err());
+        let mut short = [0u8; 97];
+        short[1] = 1;
+        assert!(Status::decode(&short).unwrap_err().downcast_ref::<crate::light::compat::Unsupported>().is_none(), "a wrong length is malformed");
     }
 }

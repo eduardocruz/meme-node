@@ -5,8 +5,9 @@
 //! The AppKit/tray glue lives in `src/bin/meme_watcher_tray.rs` (macOS only, behind `--features tray`).
 //!
 //! Status contract (GET `http://127.0.0.1:<port>/api/status`, loopback only, JSON object, every field optional):
-//! `state` (starting|following|synced|offline|error), `version`, `verified_height`, `finalized_height`,
-//! `head_height`, `update_available` (a version string, or null/absent), `dashboard_url`, `error`.
+//! `state` (starting|following|synced|needs_update|offline|error), `version`, `verified_height`, `finalized_height`,
+//! `head_height`, `update_available` (a version string, or null/absent), `dashboard_url`, `error`, and for newer chain rules
+//! `first_unsupported_height` / `first_unsupported_reason` (state `needs_update`: new chain rules this build cannot fully verify).
 //! A few aliases are accepted (`latest_verified_height`, `latest_version`, `update.version`).
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -26,6 +27,8 @@ pub enum WatchState {
     Starting,
     Following,
     Synced,
+    /// The chain uses rules newer than this build: blocks are only partly verified, or verification is stopped. Update the app.
+    NeedsUpdate,
     Error,
 }
 
@@ -36,6 +39,7 @@ impl WatchState {
             WatchState::Starting => "Starting",
             WatchState::Following => "Following",
             WatchState::Synced => "Synced",
+            WatchState::NeedsUpdate => "Needs update \u{2014} new chain rules",
             WatchState::Error => "Error",
         }
     }
@@ -51,11 +55,13 @@ pub struct WatcherStatus {
     pub update_available: Option<String>,
     pub dashboard_url: Option<String>,
     pub error: Option<String>,
+    pub first_unsupported_height: Option<u64>,
+    pub first_unsupported_reason: Option<String>,
 }
 
 impl WatcherStatus {
     pub fn offline() -> Self {
-        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None }
+        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None, first_unsupported_height: None, first_unsupported_reason: None }
     }
 
     /// Lenient parse: unknown or missing fields are ignored, an unknown `state` becomes Error.
@@ -70,6 +76,7 @@ impl WatcherStatus {
             None | Some("starting") | Some("init") => WatchState::Starting,
             Some("following") | Some("syncing") | Some("catching_up") => WatchState::Following,
             Some("synced") | Some("synchronized") | Some("in_sync") => WatchState::Synced,
+            Some("needs_update") | Some("needs-update") => WatchState::NeedsUpdate,
             Some("offline") | Some("disconnected") => WatchState::Offline,
             Some(_) => WatchState::Error,
         };
@@ -85,6 +92,8 @@ impl WatcherStatus {
             update_available,
             dashboard_url: s(&["dashboard_url"]),
             error: s(&["error"]),
+            first_unsupported_height: u(&["first_unsupported_height"]),
+            first_unsupported_reason: s(&["first_unsupported_reason"]),
         })
     }
 }
@@ -113,6 +122,8 @@ impl IconKind {
 pub fn icon_for(s: &WatcherStatus) -> IconKind {
     match s.state {
         WatchState::Error | WatchState::Offline => IconKind::Error,
+        // the update badge: new chain rules are fixed by updating
+        WatchState::NeedsUpdate => IconKind::Update,
         _ if s.update_available.is_some() => IconKind::Update,
         WatchState::Synced => IconKind::Synced,
         WatchState::Starting | WatchState::Following => IconKind::Following,
@@ -146,8 +157,18 @@ fn height(h: Option<u64>) -> String {
 pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     use MenuItem::{Info, Separator, Toggle};
     let mut m = vec![Info(format!("Meme Watcher: {}", s.state.label()))];
-    if let (WatchState::Error, Some(e)) = (s.state, &s.error) {
+    if let (WatchState::Error | WatchState::NeedsUpdate, Some(e)) = (s.state, &s.error) {
         m.push(Info(format!("Problem: {e}")));
+    }
+    if s.state == WatchState::NeedsUpdate {
+        match (s.first_unsupported_height, &s.first_unsupported_reason) {
+            (Some(h), Some(r)) => m.push(Info(format!("First unsupported: height {h}, {r}"))),
+            (None, Some(r)) => m.push(Info(format!("First unsupported: {r}"))),
+            _ => {}
+        }
+        if s.update_available.is_none() {
+            m.push(Info("No signed update found yet: use Check for updates".into()));
+        }
     }
     m.push(Info(format!("Latest verified height: {}", height(s.verified_height))));
     m.push(Info(format!("Finalized height: {}", height(s.finalized_height))));
@@ -296,6 +317,25 @@ mod tests {
         assert!(off.contains(&MenuItem::Info("Latest verified height: n/a".into())));
         assert!(!off.iter().any(|i| matches!(i, MenuItem::Info(t) if t.starts_with("Update"))));
         assert!(!off.iter().any(|i| matches!(i, MenuItem::Action { action: Action::InstallUpdate, .. })));
+    }
+
+    #[test]
+    fn needs_update_state() {
+        let j = r#"{"state":"needs_update","version":"0.2.0","verified_height":10,"error":"Needs update: new chain rules seen","first_unsupported_height":12,"first_unsupported_reason":"unknown tx type 0x0a01 v1","update_available":"0.3.0"}"#;
+        let s = WatcherStatus::parse(j).unwrap();
+        assert_eq!(s.state, WatchState::NeedsUpdate);
+        assert_eq!(s.state.label(), "Needs update \u{2014} new chain rules");
+        assert_eq!(icon_for(&s), IconKind::Update);
+        let m = build_menu(&s, false);
+        let text: Vec<String> = m.iter().filter_map(|i| if let MenuItem::Info(t) = i { Some(t.clone()) } else { None }).collect();
+        assert!(text[0].contains("Needs update"));
+        assert!(text.iter().any(|t| t.contains("First unsupported: height 12")));
+        assert!(text.iter().any(|t| t.contains("Update available: 0.3.0")), "update_available stays visible");
+        assert!(m.iter().any(|i| matches!(i, MenuItem::Action { action: Action::InstallUpdate, .. })));
+        assert!(tooltip(&s).contains("needs update"));
+        // with no update found yet the menu says where to look
+        let s2 = WatcherStatus::parse(r#"{"state":"needs_update"}"#).unwrap();
+        assert!(build_menu(&s2, false).iter().any(|i| matches!(i, MenuItem::Info(t) if t.contains("Check for updates"))));
     }
 
     #[test]

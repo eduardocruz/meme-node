@@ -83,7 +83,7 @@ incomplete). Nothing is dropped silently: Skips are counted too, with their reas
   counted `votes_bls` Skip and is **not tracked**: it feeds neither the FFG tally nor fork-choice weights, and the block's `ffg` check and the
   proposer-window check become Skips (as for a day without a roster). Refusing the whole block would let one unlisted voter stall the chain;
   a Skip is honest and moves nothing.
-- **Skipped (counted, reason in the report)**: results root of blocks with transactions, any check whose roster or weights are not known yet,
+- **Skipped (counted, reason in the report)**: results root of blocks with transactions, body root and state root of blocks with content this build does not understand (see "Newer chain rules"), any check whose roster or weights are not known yet,
   state root without `--state-dir`. A Skip never counts as a Pass and never advances finality on its own.
 
 Reference data (`src/light/refdata.rs`) is bundled from `testdata/` (validator key list, per-day roster key lists for
@@ -95,6 +95,33 @@ of two places, in this order:
 2. **Derived from the verified chain** (below), once the voters confirm it.
 
 When neither exists the vote, proposer and FFG checks of that day are counted Skips, never Passes.
+
+## Newer chain rules: fail safe, never silent (`src/light/compat.rs`)
+
+The chain gets new rules (announced: identity moves onto the chain with the v28 validator, v29 soon after), and a pre-v28 build will meet
+transaction types, record versions and rules it does not know. It never crashes on them, never counts them as verified, and never stalls
+without saying why. What happens, case by case:
+
+| Case | What the verifier does | Status |
+|---|---|---|
+| Transaction of an unknown op type (anything but a BalanceTransfer, or an op version other than 1), unknown tx envelope version, undecodable tx | Its txId (EIP-712 digest) cannot be computed, so the body root cannot be recomputed. The block is accepted on what can be checked: network, parent link, section-1 context against the header, proposer BLS signature, RANDAO reveal, proposer draw, votes (structure, BLS aggregate), FFG, fork choice, key grants. `body_root` and `results_root` are counted **Skip** with the reason (`unknown tx type 0x0a01 v1`), never Pass, so the body is not bound to the signed header for that block. The transaction-history accumulator gets a hole from that height: `beside` and `state_root` are Skip from there on (also after a restart, `acc_gap_since` is in the checkpoint). | `partially_verified_blocks`, `unknown_tx_blocks`, `unknown_tx_types`, `first_unsupported_*`; state `needs_update` |
+| Unknown body section id, unknown section-4 item kind, unknown vote participation version | Block accepted and counted partial. An unknown section whose presence makes the body root differ is a Skip (not a refusal); the same mismatch with only known parts stays a hard refusal. Unknown item kinds are Skips, not failures. | same |
+| Header `rule` newer than the bundled release schedule | The `rule` check is a Skip (not a failure); the other checks run. A block that fails its signature under a newer rule is still refused (hard) and the reason names the newer rule. The state root is Skip from there. | same |
+| Body version other than 1 | Verification **stops** at that block: it is not processed, nothing is stored as rejected, no failure or refusal is counted (not evidence of tampering), the chain tip stays at the previous block. The follower keeps polling (so an update plus restart resumes without a resync). | `verification_stopped_at`, state `needs_update` |
+| By-range answer or gossip with a block record or signed-header record version this build does not read | The records before it in the same answer are verified, the answer stops at the unreadable one with the reason. Gossip is unauthenticated: it is counted (`unsupported_gossip`) and only three such messages set `needs_update`. | same |
+| `chain-status` answer with a version word other than 0001, identify `protocol_version` different from ours, peer without `chain-status`/`chain-blocks` at our versions | The session ends with `needs update: ...` instead of a generic error; the peer-protocol reason is shown in the status. | state `needs_update`, `first_unsupported_reason: "peer protocol: ..."` |
+| A panic inside the verifier (a case nobody anticipated) | Caught per block. The verifier halts at that block (its state may be half-updated, so no further checkpoint is written; a restart resumes from the last good one) and reports `internal error while verifying block N`. The process keeps serving the status endpoint. | `verification_stopped_at`, state `needs_update` |
+
+Not changed: a tampered body of an understood block, a bad signature, a wrong parent are the same hard refusals as before; the executor still
+stops at `unsupported:`; archive replay (39,200 blocks, 0 refused, 0 failed) takes the same path as before: every archive block was accepted with a recomputed body root, which already requires known transaction types, sections and rules (the new branches only replace what used to be a hard refusal or a failure).
+`needs_update` is sticky for the process (counters are per run); `update_available` (the signed self-updater) is reported next to it unchanged.
+Blocks accepted as partial stay in the chain history, but a fully verified state needs a build that knows the new rules and a resync from a
+checkpoint taken before the first unsupported height (`first_unsupported_height`).
+
+The status document (`/api/status`, `light/status.json`) adds `needs_update`, `partially_verified_blocks`, `unknown_tx_blocks`,
+`first_unsupported_height`, `first_unsupported_reason`, `verification_stopped_at` at the top level, and the full `light.compat` object
+(`unknown_tx_types`, `unknown_txs`, `unreadable_blocks`, `unsupported_gossip`, `acc_gap_since`, `reasons`). Synthetic-block tests:
+`tests/light_newer_rules.rs`.
 
 ## Roster derivation from verified blocks (`src/light/rosters.rs`)
 
