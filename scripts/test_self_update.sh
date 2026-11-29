@@ -177,5 +177,34 @@ mkrelease 0.1.1 "$W/keys/a.key" 0.1.5; publish 0.1.1; fresh
 refused "min_version 0.1.5 on a 0.1.0 install" upd
 expect_msg "at least" "refusal names min_version"
 
+# --- (d) configurable release source ----------------------------------------------------------------------------------
+step "(d1) release repo not found (404): actionable message, binary untouched"
+mkrelease 0.1.1 "$W/keys/a.key"; publish 0.1.1; fresh
+refused "missing repo via --repo" upd --repo nobody/nothing
+expect_msg "release repo not found or private: nobody/nothing.*MEME_WATCHER_RELEASE_REPO.*WATCHER-RELEASES" "404 says repo, env var and doc"
+
+step "(d2) invalid --repo value is rejected before any network access"
+refused "invalid --repo" upd --repo "not a repo"
+expect_msg "invalid release repo" "invalid repo refused"
+
+step "(d3) a different repo (flag or env) is used, and its release still verifies against the embedded key"
+mkdir -p "$W/srv/repos/acme/public-releases"
+mv "$W/srv/repos/eduardocruz/meme-node/releases" "$W/srv/repos/acme/public-releases/releases"
+refused "default repo has no releases now" upd
+expect_msg "release repo not found" "default repo 404s"
+upd --repo acme/public-releases | indent
+if [ "$(ver)" = 0.1.1 ]; then ok "--repo acme/public-releases installed 0.1.1"; else bad "--repo install failed: $(ver)"; fi
+fresh
+MEME_WATCHER_RELEASE_REPO=acme/public-releases upd | indent
+if [ "$(ver)" = 0.1.1 ]; then ok "MEME_WATCHER_RELEASE_REPO installed 0.1.1"; else bad "env install failed: $(ver)"; fi
+fresh
+MEME_WATCHER_RELEASE_REPO=nobody/nothing upd --repo acme/public-releases | indent
+if [ "$(ver)" = 0.1.1 ]; then ok "--repo wins over the env variable"; else bad "flag did not beat env: $(ver)"; fi
+
+step "(d4) a different source does not relax verification: B-signed release from the other repo refused"
+mkrelease 0.1.1 "$W/keys/b.key"; fresh
+refused "B-signed release from acme/public-releases" upd --repo acme/public-releases
+expect_msg "unknown key" "refusal says unknown key"
+
 echo; echo "passed $PASS, failed $FAIL"
 [ "$FAIL" = 0 ]

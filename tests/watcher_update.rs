@@ -161,7 +161,7 @@ fn env(current: &str, trusted: &SigningKey) -> Env {
     std::fs::write(&exe, b"OLD BINARY").unwrap();
     let o = Options {
         api_base: srv.base(),
-        repo: update::REPO.into(),
+        repo: update::DEFAULT_RELEASE_REPO.into(),
         proxy: None,
         data_dir: root.join("home"),
         exe: exe.clone(),

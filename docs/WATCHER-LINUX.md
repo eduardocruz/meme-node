@@ -43,7 +43,7 @@ tar xzf meme-watcher-0.1.0-linux-x86_64.tar.gz && cd meme-watcher-0.1.0-linux-x8
 sudo ./install_linux.sh --socks 127.0.0.1:9050 --peers /path/to/peers.txt     # as root this is --system
 ```
 
-That creates the unprivileged system user `meme-watcher` (no login shell), its data dir `/var/lib/meme-watcher` (0700), installs the binary, writes and enables `meme-watcher.service` (restart on failure, `MemoryMax=500M`, the hardening below) and starts it. `--socks` and `--peers` are optional and written to `watcher.env` / `peers.txt` in the data dir (0600); the watcher is passive either way: it never signs, publishes or serves. The unit also checks for a signed update every 24 h and only records it (`meme-watcher status` shows `update_available`); it never installs by itself.
+That creates the unprivileged system user `meme-watcher` (no login shell), its data dir `/var/lib/meme-watcher` (0700), installs the binary, writes and enables `meme-watcher.service` (restart on failure, `MemoryMax=500M`, the hardening below) and starts it. `--socks` and `--release-repo owner/name` (where self-update looks for releases, docs/WATCHER-RELEASES.md) are optional and written to `watcher.env`; `--peers` to `peers.txt` in the data dir (0600); the watcher is passive either way: it never signs, publishes or serves. The unit also checks for a signed update every 24 h and only records it (`meme-watcher status` shows `update_available`); it never installs by itself.
 
 Other flags: `--dry-run` (print every step, change nothing), `--root DIR` (stage the layout under DIR, for tests), `--no-enable`, `--uninstall` (keeps the data dir and user).
 

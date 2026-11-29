@@ -68,9 +68,28 @@ Commands:
 | `meme-watcher rollback` | Puts `meme-watcher.prev` back. Running it again toggles back. |
 | `meme-watcher update --to X.Y.Z` | A specific version (older than the running one needs `--force`). |
 | `--force` | Allows a downgrade or reinstall. It does **not** bypass the signature or `min_version`. |
+| `--repo owner/name` | Release source for this run (also `$MEME_WATCHER_RELEASE_REPO`; the flag wins). See "Release source" below. |
 | `--prerelease` | Also consider pre-release tags. |
 | `--proxy socks5h://127.0.0.1:PORT` | Route the update traffic through a loopback proxy, for example the follower's own Tor. Only loopback proxies are accepted. |
 | `meme-watcher run` or `follow ... --auto-check-hours N` | Opt in (default off). Every N hours (at least 1) it checks, logs `[update] version X is available ...`, and updates `status.json` (shown by the tray and `/api/status` as `update_available`). It installs nothing unless `--auto-update` is also given, and even then the process is not restarted: the new binary runs after you restart. `run --auto-update --exit-after-update` makes the core exit(0) after installing so a supervisor (systemd `Restart=always`) starts the new version. |
+
+### Release source
+
+The updater reads releases from one GitHub repository, `owner/name`. Resolution order: `--repo owner/name`, else the environment variable
+`MEME_WATCHER_RELEASE_REPO`, else the compiled-in default `DEFAULT_RELEASE_REPO` in `src/update/mod.rs` (the single line to change
+when releases move; currently `eduardocruz/meme-node`). The same resolution applies to the background checks of `run`/`follow
+--auto-check-hours` (they read the environment variable). The macOS tray and the systemd units start `meme-watcher` as a child or with
+`EnvironmentFile=watcher.env`, so a value set there reaches the core; on Linux `install_linux.sh --release-repo owner/name` writes
+`MEME_WATCHER_RELEASE_REPO` into `<state>/watcher.env` (0600), and `--update` passes it on. For the tray, set `MEME_WATCHER_RELEASE_REPO`
+in its environment (for example `launchctl setenv MEME_WATCHER_RELEASE_REPO owner/name`) or add `--repo owner/name` to
+`MEME_WATCHER_UPDATE_ARGS` / `MEME_WATCHER_INSTALL_ARGS`.
+
+The unauthenticated GitHub API cannot see a private repository: it answers HTTP 404, and the updater says "release repo not found or
+private: owner/name ... set MEME_WATCHER_RELEASE_REPO". Publish releases from a **public** repository (a releases-only repo is enough: it
+needs no source) and point the watcher at it. The source is not trusted: whatever repo is used, a release is installed only if its
+manifest verifies against the release keys embedded in the binary, and the downgrade and `min_version` rules are unchanged. The only
+hosts ever contacted stay `api.github.com`, `github.com` and `*.githubusercontent.com`. A hidden `--api-base` (HTTPS GitHub API or a
+loopback test server) exists for `scripts/test_self_update.sh`.
 
 Order of operations, and the guarantees:
 
