@@ -1269,7 +1269,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
             crate::state_predict::run(&state, &bodies, &rosters, &w, &act)
         })();
         match r {
-            Ok(r) => rows.push(mk("R4", r.fully_predicted as u64, r.commits as u64, Some("two inputs are still read from the real commit: the TDH account weight leaves (joins, roster scan) and the identity-number address; docs/EXECUTOR.md"), format!("commits fully predicted; ops predicted {}/{} (value equal)", r.real_ops_predicted, r.real_ops))),
+            Ok(r) => rows.push(mk("R4", r.fully_predicted as u64, r.commits as u64, Some("no input is read from the real commit any more (TDH weights from public Ethereum data, identity numbering derived); docs/EXECUTOR.md"), format!("commits fully predicted; ops predicted {}/{} (value equal)", r.real_ops_predicted, r.real_ops))),
             Err(e) => rows.push(err_row("R4", &e)),
         }
         timed(&mut rows, from, t0);

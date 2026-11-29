@@ -10,7 +10,7 @@ use crate::body::{parse_body, Body};
 use crate::diskstate::{peak_rss_kb, read_gz, snapshot_records, DiskCfg, DiskState};
 use crate::hash::{be, unhex, unhex32, B32, NETWORK_ID};
 use crate::header::{block_root, parse_header, Header};
-use crate::predict_sys::{Borrowed, Ops};
+use crate::predict_sys::{Ops, TdhWeights};
 use crate::state::{commitment, listacc_root, parse_schedule, schedule_root, Words, GENESIS_MS, SLOT_MS};
 use crate::state_predict::{derive_roster_next, predict, Ctx, DayW, View};
 use crate::statestore::{Op, StateStore};
@@ -32,7 +32,7 @@ pub struct Opts {
     pub to: u64,
     pub report: Option<PathBuf>,
     pub verbose: bool,
-    /// Run with no borrowed input at all (proof that the named inputs are the only ones: the run then diverges at the first join or scan write).
+    /// Do not read the real commit log at all (it is only a diagnostic now: nothing is derived from it).
     pub no_borrowed: bool,
 }
 
@@ -60,8 +60,6 @@ pub struct ExecReport {
     pub writes_equal: u64,
     pub ops_applied: u64,
     pub first_divergence: Option<Divergence>,
-    pub borrowed_weight_lookups: u64,
-    pub borrowed_ident_lookups: u64,
     pub final_app_leaves: usize,
     pub final_reg_leaves: usize,
     pub peak_rss_kb: u64,
@@ -281,9 +279,14 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
     let (mut rosters, mut dw) = load_rosters(&o.data, &sf)?;
     check_roster_fixture(&disk, &rosters, &dw)?;
-    let real = real_commits(&sf, first, o.to)?;
+    // day-20785 TDH account weights: public Ethereum data (spec/data/tdh-account-weights-20785.json), not a commit
+    let tdh = {
+        let f = first_existing(&[o.data.join("tdh-account-weights-20785.json"), crate_root().join("testdata/consensus/tdh-account-weights-20785.json")]).ok_or_else(|| anyhow!("tdh-account-weights-20785.json not found"))?;
+        TdhWeights::parse(&std::fs::read_to_string(f)?)?
+    };
+    // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
+    let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
-    let (mut w_used, mut i_used) = (0u64, 0u64);
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
@@ -296,14 +299,11 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             rep.first_divergence = Some(Divergence { height: h, kind: "unsupported: block with transactions".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "section 6 is not executed by this follower yet".into() });
             break;
         }
-        let bor = if o.no_borrowed { Borrowed::default() } else { real.get(&h).map(Borrowed::from_commit).unwrap_or_default() };
         let ops: Vec<Op> = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, bor: &bor, seq: Some(h) };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h) };
             predict(&c.body, &view, &cx).with_context(|| format!("block {h}"))?
         };
-        w_used += bor.used_weight.get();
-        i_used += bor.used_ident.get();
         let writes_equal = real.get(&h).map(|r| diff_writes(h, &ops, r).is_none()).unwrap_or(false);
         rep.writes_equal += writes_equal as u64;
         rep.ops_applied += ops.len() as u64;
@@ -372,12 +372,15 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     "no real commit for this height (past the export, no borrowed input available): a derived write or a root word differs".into()
                 },
             });
+            if o.verbose && !real.contains_key(&h) {
+                for (k, v) in &ops {
+                    eprintln!("[execute] {h} write {} = {}", hex::encode(k), v.as_ref().map(hex::encode).unwrap_or_else(|| "delete".into()));
+                }
+            }
             rep.first_divergence = Some(d);
             break;
         }
     }
-    rep.borrowed_weight_lookups = w_used;
-    rep.borrowed_ident_lookups = i_used;
     rep.peak_rss_kb = peak_rss_kb().unwrap_or(0);
     rep.disk_bytes = disk.disk_bytes();
     rep.seconds = t0.elapsed().as_secs_f64();
