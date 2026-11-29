@@ -3,7 +3,7 @@
 use super::policy::{policy_check, policy_of};
 use super::rec::*;
 use super::{Body, Rules};
-use crate::hash::{k, B32};
+use crate::hash::B32;
 
 pub const FIELD: u16 = 0x10d;
 pub const BOUND: u16 = 0x109;
@@ -37,8 +37,7 @@ pub fn is_category_name(s: &str) -> bool {
     if c.is_empty() || c.len() > 100 || !c[0].is_alphanumeric() || *c.last().unwrap() == ' ' { return false; }
     c.iter().all(|x| x.is_alphanumeric() || "&'.-_ ,!?()".contains(*x))
 }
-/// `ids::category_id`: [INF] keccak(keccak("6529.CategoryId.v1") || name) (0x103330a90 not decoded).
-pub fn category_id(name: &str) -> B32 { k(&[&k(&[b"6529.CategoryId.v1"]), name.as_bytes()]) }
+pub use super::ids::category_id;
 
 pub const GRANT_SCOPE_KINDS: [u16; 11] = [0x101, 0x102, 0x301, 0x401, 0x501, 0x601, 0x603, 0x60a, 0x680, 0x902, 0xa01];
 const GRANT_NOT_OPS: [u16; 4] = [0x101, 0x104, 0x201, 0x301];
@@ -114,9 +113,9 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
             for (i, x) in rs.iter().enumerate() { if !matches!(x.u("kind"), 1 | 2) { return e(FIELD, 2, i as u32 + 1); } }
             for (i, x) in rs.iter().enumerate() { if x.u("kind") == 2 && word_addr(&x.b32("id")).is_none() { return e(FIELD, 2, i as u32 + 1); } }
             for (i, x) in rs.iter().enumerate() { if x.b32("id") == Z32 || x.u("bps") == 0 { return e(FIELD, 2, i as u32 + 1); } }
-            // detail item index of the count / sum failures is not decoded (model: item 1)
+            // count / sum failures are list-level: item index 0 (detail 0x20000)
             let sum: u128 = rs.iter().map(|x| x.u("bps")).sum();
-            if rs.len() > r.max_payout_recipients || (!rs.is_empty() && sum != 10000) { return e(FIELD, 2, 1); }
+            if rs.len() > r.max_payout_recipients || (!rs.is_empty() && sum != 10000) { return e(FIELD, 2, 0); }
             Ok(())
         }
         0x903 => {
@@ -189,8 +188,8 @@ fn check_delegation(h: &Hdr, op: u16, b: &Body) -> Chk {
     Ok(())
 }
 
-/// 0x301 `Op::check` (arm discriminant 5; `tools/op_wire.py::check_grant`). Not modelled: `is_enrollable_ed25519_key` (any 32 bytes
-/// pass) and `ids::key_id(2, pk) == grantee` (formula not pinned).
+/// 0x301 `Op::check` (arm discriminant 5; `tools/op_wire.py::check_grant`). `is_enrollable_ed25519_key` is `ed25519_check::enrollable`.
+/// Not modelled: `ids::key_id(2, pk) == grantee` (the spec model does not apply it either: formula not pinned).
 fn check_grant(h: &Hdr, b: &Body, r: &Rules) -> Chk {
     let gk = b.u("granteeKind") as u8;
     let key = gk == 1;
@@ -208,7 +207,7 @@ fn check_grant(h: &Hdr, b: &Body, r: &Rules) -> Chk {
         if kt == 1 {
             if !pk.is_empty() { return e(FIELD, 4, 0); }
             if word_addr(&grantee).is_none() { return e(FIELD, 2, 0); }
-        } else if pk.len() != 32 { return e(FIELD, 4, 0); }
+        } else if pk.len() != 32 || !crate::ed25519_check::enrollable(&pk) { return e(FIELD, 4, 0); }
     } else {
         if grantee == h.principal { return e(FIELD, 2, 0); }
         if kt != 0 { return e(FIELD, 3, 0); }

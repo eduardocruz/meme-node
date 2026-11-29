@@ -1,0 +1,317 @@
+{
+ "area": "claim-credits",
+ "doc": "OPS-HANDLERS-4xx-9xx.md section 14",
+ "regenerate": "python3 conformance/gen_claim.py",
+ "source_tools": [
+  "tools/claim_credits.py"
+ ],
+ "evidence_legend": {
+  "model": "spec-derived from claim_credits 0x102b4cd00 [BIN]; never observed on chain"
+ },
+ "count": 13,
+ "vectors": [
+  {
+   "name": "two address legs: 1 credit each",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      2,
+      6000
+     ],
+     [
+      2,
+      4000
+     ]
+    ],
+    "left": 10,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "credits": 2
+   }
+  },
+  {
+   "name": "leg at or below the minimum is skipped",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "10000000000000000",
+    "recipients": [
+     [
+      2,
+      9998
+     ],
+     [
+      2,
+      2
+     ]
+    ],
+    "left": 10,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "credits": 1
+   }
+  },
+  {
+   "name": "bps not summing to 10000: internal 0x16",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      2,
+      5000
+     ],
+     [
+      2,
+      4000
+     ]
+    ],
+    "left": 10,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "error": "0x16"
+   }
+  },
+  {
+   "name": "principal leg with 2-leg nested route counts 2",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      1,
+      10000
+     ]
+    ],
+    "left": 10,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {
+     "0": [
+      [
+       2,
+       5000
+      ],
+      [
+       2,
+       5000
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "credits": 2
+   }
+  },
+  {
+   "name": "principal leg, nested route longer than left: 1",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      1,
+      10000
+     ]
+    ],
+    "left": 1,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {
+     "0": [
+      [
+       2,
+       5000
+      ],
+      [
+       2,
+       5000
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "credits": 1
+   }
+  },
+  {
+   "name": "principal leg without route: 1",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      1,
+      10000
+     ]
+    ],
+    "left": 5,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "credits": 1
+   }
+  },
+  {
+   "name": "nested legs below minimum are not counted; none paid: 1",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "10000000000000000",
+    "recipients": [
+     [
+      1,
+      10000
+     ]
+    ],
+    "left": 5,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {
+     "0": [
+      [
+       2,
+       9999
+      ],
+      [
+       2,
+       1
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "credits": 1
+   }
+  },
+  {
+   "name": "count above limit stops the walk, count returned",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      2,
+      3000
+     ],
+     [
+      2,
+      3000
+     ],
+     [
+      2,
+      4000
+     ]
+    ],
+    "left": 10,
+    "limit": 1,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "credits": 2
+   }
+  },
+  {
+   "name": "left too small for the next leg: panic",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "1000000000000000000",
+    "recipients": [
+     [
+      2,
+      5000
+     ],
+     [
+      2,
+      5000
+     ]
+    ],
+    "left": 1,
+    "limit": 10,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "error": "panic u16 left"
+   }
+  },
+  {
+   "name": "zero amount",
+   "kind": "claim.credits",
+   "evidence": "model",
+   "input": {
+    "amount": "0",
+    "recipients": [
+     [
+      2,
+      10000
+     ]
+    ],
+    "left": 5,
+    "limit": 5,
+    "minimum": "2400000000000000",
+    "routes": {}
+   },
+   "expected": {
+    "credits": 0
+   }
+  },
+  {
+   "name": "0701 Rating viaGrant none = 32 zero bytes: one 00 byte",
+   "kind": "state.opt_bytes",
+   "evidence": "model",
+   "input": {
+    "width": 32,
+    "value": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "expected": {
+    "hex": "00"
+   }
+  },
+  {
+   "name": "0701 Rating viaGrant some: 01 || grant id",
+   "kind": "state.opt_bytes",
+   "evidence": "model",
+   "input": {
+    "width": 32,
+    "value": "1111111111111111111111111111111111111111111111111111111111111111"
+   },
+   "expected": {
+    "hex": "011111111111111111111111111111111111111111111111111111111111111111"
+   }
+  },
+  {
+   "name": "0701 Rating viaGrant with only the last byte set",
+   "kind": "state.opt_bytes",
+   "evidence": "model",
+   "input": {
+    "width": 32,
+    "value": "0000000000000000000000000000000000000000000000000000000000000001"
+   },
+   "expected": {
+    "hex": "010000000000000000000000000000000000000000000000000000000000000001"
+   }
+  }
+ ]
+}
