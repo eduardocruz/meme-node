@@ -1,4 +1,11 @@
 {
   "schema": 1,
-  "keys": []
+  "keys": [
+    {
+      "id": "7709b0c8b8d9517b",
+      "alg": "ed25519",
+      "public": "72bab8ea7318f4942fa54677986351d45b5ad331ecb7e856b73ce0f9d9fef5a6",
+      "status": "active"
+    }
+  ]
 }
