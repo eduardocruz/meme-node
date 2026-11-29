@@ -949,7 +949,7 @@ mod tests {
         // leaves: (root, slot, realized justified epoch, unrealized justified epoch, voting key)
         let head_of = |leaves: &[(u8, u64, u64, u64, Option<u8>)]| {
             let mut st = Store::new(p, id(1), 0).unwrap();
-            st.apply(Event::Tick { now_ms: p.slot_start_ms(80) }); // epoch 10
+            st.apply(Event::Tick { now_ms: p.slot_start_ms(82) }); // epoch 10
             let mut j = blk(2, 1, 40);
             j.justified = cp(5, 2);
             j.unrealized_justified = cp(5, 2);
@@ -967,7 +967,7 @@ mod tests {
             assert_eq!(st.justified(), cp(5, 2));
             for (r, slot, _, _, v) in leaves {
                 if let Some(k) = v {
-                    let vm = VoteMsg { slot: 79, head: id(*r), tgt_epoch: 10, tgt_root: id(*r) };
+                    let vm = VoteMsg { slot: 81, head: id(*r), tgt_epoch: 10, tgt_root: id(*r) };
                     let _ = slot;
                     assert_eq!(st.apply(Event::Vote { keys: vec![id(*k)], vote: vm, own: false }), Outcome::Applied);
                 }
