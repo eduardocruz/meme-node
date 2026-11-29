@@ -1,0 +1,54 @@
+# Meme Watcher, system-wide systemd unit with a dedicated unprivileged user. Installed by
+# `sudo scripts/install_linux.sh --system` to /etc/systemd/system/meme-watcher.service.
+#
+# Self-update: the binary is /var/lib/meme-watcher/bin/meme-watcher, owned by the meme-watcher user, so the updater
+# (running as that user) can replace it; the directory is the only writable path besides the state. After an update
+# the watcher exits and Restart=always starts the new version.
+[Unit]
+Description=Meme Watcher (read-only 6529 chain follower and verifier)
+Documentation=https://github.com/eduardocruz/meme-node/blob/main/docs/WATCHER-LINUX.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=meme-watcher
+Group=meme-watcher
+ExecStart=/var/lib/meme-watcher/bin/meme-watcher run
+WorkingDirectory=/var/lib/meme-watcher
+Restart=always
+RestartSec=5
+
+StateDirectory=meme-watcher
+StateDirectoryMode=0700
+MemoryMax=500M
+MemorySwapMax=0
+TasksMax=256
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/meme-watcher
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
