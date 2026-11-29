@@ -43,6 +43,7 @@ pub mod state_predict;
 pub mod statestore;
 pub mod triecache;
 pub mod tx;
+pub mod tx_exec;
 pub mod update;
 pub mod version;
 pub mod watcher_status;
