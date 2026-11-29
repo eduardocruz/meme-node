@@ -739,7 +739,22 @@ fn draw(ros: &[Entry], dr: &Drawn, slot: u64) -> (Option<B32>, Option<B32>, &'st
 /// The replay both tools share (`roster_replay.Replay` over the canonical chain): rosters with their `first` / `active` flags, vote credit, leases,
 /// voter pools, the vote field `x` of every day and the block that fixed each roster.
 fn run_chain(testdata: &Path) -> Result<ChainRun> {
-    let archive = testdata.join("archive");
+    run_chain_in(&RosterInputs { archive: testdata.join("archive"), anchor: testdata.join("consensus/anchor.hex"), genesis: testdata.join("genesis/roster"), state: testdata.join("state-full") })
+}
+
+/// Where the roster replay reads its inputs (the archive layout of the spec repo: `spec/data`, `spec/data/anchor.hex`,
+/// `spec/extracted/genesis/roster`, `spec/data/state-full` with the 37414 snapshot and the commit log).
+pub struct RosterInputs {
+    /// Folder with `bodies-all/`, `tdh-account-weights-20764-20779.json` and `cycle-20781..20784.json`.
+    pub archive: PathBuf,
+    pub anchor: PathBuf,
+    pub genesis: PathBuf,
+    /// Folder with `state-snapshot-37414.snap.gz` and `state-log-commits.jsonl.gz`.
+    pub state: PathBuf,
+}
+
+fn run_chain_in(inp: &RosterInputs) -> Result<ChainRun> {
+    let archive = inp.archive.clone();
     let mut rows: Vec<Stored> = vec![];
     for_each_stored(&archive.join("bodies-all"), |r| {
         rows.push(r);
@@ -747,7 +762,7 @@ fn run_chain(testdata: &Path) -> Result<ChainRun> {
     })?;
     let chain = canonical(&rows);
     // RANDAO mix per epoch (fold of the canonical reveals from the genesis anchor)
-    let anchor = unhex(std::fs::read_to_string(testdata.join("consensus/anchor.hex"))?.trim())?;
+    let anchor = unhex(std::fs::read_to_string(&inp.anchor)?.trim())?;
     let gfr: B32 = anchor[74..106].try_into()?;
     let a0 = crate::consensus::randao::anchor_mix(&NETWORK_ID, &gfr);
     let mut mix = a0;
@@ -761,8 +776,8 @@ fn run_chain(testdata: &Path) -> Result<ChainRun> {
     }
     let mixes = Mixes { a0, ep: mix_ep };
     let mix_of = |kk: i64| mixes.of(kk);
-    let genesis = std::fs::read(testdata.join("genesis/roster"))?;
-    let mut rr = Replay::new(Tdh::new(&archive, &testdata.join("state-full"))?, &genesis)?;
+    let genesis = std::fs::read(&inp.genesis)?;
+    let mut rr = Replay::new(Tdh::new(&archive, &inp.state)?, &genesis)?;
     // (epoch, day) -> committees of the epoch built from that day's roster
     let mut comm_cache: HashMap<(u64, u32), Vec<Vec<Vec<B32>>>> = HashMap::new();
     let mut cps: HashMap<u64, B32> = HashMap::new();
@@ -981,20 +996,7 @@ fn roster_root_of(day: u32, ros: &[Entry]) -> (B32, (u32, u64, u64, u64)) {
 /// day (`x_match`) and with the stored `0c17` record of `testdata/state-full` (`record_match`, None where the record is not in the export).
 pub fn roster_replay(testdata: &Path) -> Result<Out> {
     let run = run_chain(testdata)?;
-    // stored 0c17 records: the snapshot plus every commit of the export
-    let (mut st, commits) = state::load_snapshot_and_commits(&testdata.join("state-full"))?;
-    for c in commits {
-        for op in c["ops"].as_array().into_iter().flatten() {
-            let k = unhex(op[0].as_str().unwrap_or(""))?;
-            if k.starts_with(&[0x0c, 0x17]) {
-                if op[1] == "put" {
-                    st.insert(k, unhex(op[2].as_str().unwrap_or(""))?);
-                } else {
-                    st.remove(&k);
-                }
-            }
-        }
-    }
+    let st = stored_rosters(&testdata.join("state-full"))?;
     let mut o = Text(String::new());
     o.line("day N W X F root x_match record_match fix(height,slot) lease_removed maxshare%");
     let mut days: Vec<u32> = run.rr.roster.keys().copied().collect();
@@ -1015,4 +1017,60 @@ pub fn roster_replay(testdata: &Path) -> Result<Out> {
         o.line(format!("{d} {n} {w} {x} {f} {} {} {} {fx} {removed} {share}", &hex::encode(root)[..16], b(okx), b(okr)));
     }
     Ok(Out { rc: 0, stdout: o.0 })
+}
+
+/// The stored `0c17` records: the snapshot plus every commit of the export.
+fn stored_rosters(state_dir: &Path) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+    let (mut st, commits) = state::load_snapshot_and_commits(state_dir)?;
+    for c in commits {
+        for op in c["ops"].as_array().into_iter().flatten() {
+            let k = unhex(op[0].as_str().unwrap_or(""))?;
+            if k.starts_with(&[0x0c, 0x17]) {
+                if op[1] == "put" {
+                    st.insert(k, unhex(op[2].as_str().unwrap_or(""))?);
+                } else {
+                    st.remove(&k);
+                }
+            }
+        }
+    }
+    Ok(st)
+}
+
+/// The roster of one UTC day derived by rule (no BLS fit, no stored roster): `roster_replay.py` over the canonical chain.
+pub struct DerivedRoster {
+    pub day: u32,
+    /// Key ids, sorted ascending.
+    pub keys: Vec<B32>,
+    pub root: B32,
+    /// (N, W, X, F) of the replayed roster.
+    pub counts: (u32, u64, u64, u64),
+    /// rosterRoot equals the single vote field x the voters of that day name (None: no vote of that day).
+    pub x_match: Option<bool>,
+    /// rosterRoot equals the stored `0c17` record (None: that record is not in the export).
+    pub record_match: Option<bool>,
+    /// (height, slot) of the 22:00 fix block that created it (None for the two genesis days).
+    pub fixed_at: Option<(u64, u64)>,
+}
+
+/// Replay the committee rosters of every day from genesis by the roster rule (genesis file, section 4 grants and rejoins, the lease pass,
+/// the vote credit that sets `t_last`, the TDH account weights, the 22:00 fix) and compare with the vote field x and the stored 0c17 records.
+pub fn derive_rosters(inp: &RosterInputs) -> Result<Vec<DerivedRoster>> {
+    let run = run_chain_in(inp)?;
+    let st = stored_rosters(&inp.state)?;
+    let mut days: Vec<u32> = run.rr.roster.keys().copied().collect();
+    days.sort();
+    let mut out = vec![];
+    for d in days {
+        let ros = &run.rr.roster[&d];
+        let (root, counts) = roster_root_of(d, ros);
+        let x_match = run.xs.get(&d).filter(|s| !s.is_empty()).map(|s| s.len() == 1 && s.contains(&root));
+        let mut k17 = vec![0x0c, 0x17];
+        k17.extend(d.to_be_bytes());
+        let record_match = st.get(&k17).map(|v| v[4..36] == root);
+        let mut keys: Vec<B32> = ros.iter().map(|e| e.kid).collect();
+        keys.sort();
+        out.push(DerivedRoster { day: d, keys, root, counts, x_match, record_match, fixed_at: run.fixed_blocks.get(&d).copied() });
+    }
+    Ok(out)
 }

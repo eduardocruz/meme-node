@@ -19,3 +19,22 @@ fn block_checks_pass_on_the_archive() {
     assert!(r.rows.iter().any(|x| x.id == "B9" && x.status == "DECODED-ONLY"));
     assert!(r.rows.iter().any(|x| x.id == "T6" && (x.status == "PASS" || x.status == "PARTIAL")));
 }
+
+/// C4 (roster by rule: 16 of 16 days), S5 (attest BLS over the rule-derived day rosters) and T6 (param effects) on the real archive.
+#[test]
+fn roster_by_rule_attest_and_param_effects_pass_on_the_archive() {
+    let Ok(d) = std::env::var("MEME_DATA") else {
+        eprintln!("MEME_DATA not set: skipping the archive run");
+        return;
+    };
+    let only = ["C4", "S5", "T6"].map(String::from).to_vec();
+    let r = run(&Opts { data: d.into(), sf: None, only, threads: 2, report: None }).expect("run");
+    let row = |id: &str| r.rows.iter().find(|x| x.id == id).unwrap_or_else(|| panic!("no row {id}"));
+    for id in ["C4", "S5", "T6"] {
+        let x = row(id);
+        assert_eq!(x.status, "PASS", "{id}: {}/{} {}", x.passed, x.total, x.note);
+    }
+    assert!(row("C4").note.contains("16/16 days whose rule-derived rosterRoot equals the vote field x"), "{}", row("C4").note);
+    assert!(row("S5").total >= 416 && row("S5").passed == row("S5").total);
+    assert!(row("T6").note.contains("Further param effects"), "{}", row("T6").note);
+}
