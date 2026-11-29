@@ -185,6 +185,12 @@ enum Mode {
         /// LRU cache bytes.
         #[arg(long, default_value_t = 16 << 20)]
         cache: usize,
+        /// Byte budget of the incremental trie-hash cache (0 = off: every root rehashes all leaves).
+        #[arg(long, default_value_t = 16 << 20)]
+        trie_cache: usize,
+        /// With --disk-only: compute both roots after every Nth commit (0 = only at the end) and report the time.
+        #[arg(long, default_value_t = 0)]
+        root_every: usize,
     },
     /// Predict each block's state ops from its body and compare with the real commits.
     StatePredict {
@@ -355,15 +361,15 @@ fn main() -> Result<ExitCode> {
             ok &= r["fix_commits"] == 1 && r["fix_ops_predicted"] == r["fix_ops_matched"] && r["fix_family_ops_not_predicted"] == 0 && r["other_commits_with_fix_family_writes"] == 0;
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::StateStore { dir, store, disk_only, synthetic, mem_limit, cache } => {
+        Mode::StateStore { dir, store, disk_only, synthetic, mem_limit, cache, trie_cache, root_every } => {
             use meme_node::diskstate as ds;
-            let cfg = ds::DiskCfg { mem_limit, cache_bytes: cache, max_segs: 4, fsync: false };
+            let cfg = ds::DiskCfg { mem_limit, cache_bytes: cache, max_segs: 4, fsync: false, trie_cache_bytes: trie_cache };
             let ok = if let Some(n) = synthetic {
                 let r = ds::synthetic(&store, n, cfg)?;
                 println!("{r:?}");
                 true
             } else if disk_only {
-                let (n, (a, g)) = ds::replay_disk_only(&dir, &store, cfg, 0)?;
+                let (n, (a, g)) = ds::replay_disk_only(&dir, &store, cfg, root_every)?;
                 println!("disk only: {n} commits; app root 0x{} ({} leaves), registration root 0x{} ({} leaves)", hex::encode(a.0), a.1, hex::encode(g.0), g.1);
                 true
             } else {
