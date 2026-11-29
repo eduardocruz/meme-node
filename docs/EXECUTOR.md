@@ -100,13 +100,43 @@ The 15 vectors of `spec/conformance/vectors/fee_payout.json` (`fee.block_end`, `
 Result with the export in `MEME_DATA` (spec main `spec/data`, which now holds `bodies-all/bodies-39200-42391.txt.gz`, `headers-39200-42391.txt` and a
 `canonical-chain.txt` to 42391): **37415..=40671 all match the header `state_root`** (3257 blocks, including 39596 and the whole payout of its fee over the
 voters of slot 43548 in the blocks after it), the trace is byte-identical to `executor-trace-37415-39199.tsv.gz` and `executor-trace-37415-39595.tsv.gz`,
-26.8 s, peak RSS 70 MB. **The run stops at block 40672** (slot 44640, first block of day 20786: ops `0910 0916 0d05 0d06 0d07 0d0a 0d0b 0c18` and the
-day-roll deletes; `state_root` differs, no commit to diagnose with). It is a day-roll write, not a fee one (the fee families 0a06/0a07/0901 are equal
+26.8 s, peak RSS 70 MB. **The run stopped at block 40672 before the day-roll change** (slot 44640, first block of day 20786: ops `0910 0916 0d05 0d06 0d07 0d0a 0d0b 0c18` and the
+day-roll deletes; `state_root` differed; fixed by the section below, the run now stops at 40678). It is a day-roll write, not a fee one (the fee families 0a06/0a07/0901 are equal
 through the roll as far as the root can show). The state-log commits 41571..42366 and the 41570 snapshot are therefore not reached (nothing was compared with them).
 
 Unverified: the amounts paid at 39597.. are checked only through the state roots (no commit exists between 38240 and 41570); the tip path
 (`credit_fees`, proposer namer != 0) is not implemented (all archived txs have tip 0; a non-zero tip is routed to the pool like a base fee); a vote of a retired key is
 given weight 0 (inferred); a vote whose day's key weights are unknown for a live share stops with `unsupported: fee payout for a vote of slot ..`.
+
+## The day roll (STATE-TRANSITION V20, `tools/day_roll.py`; `predict_sys::day_roll_cursor`, `tdh_clean`)
+
+Spec PR #99 (spec main `spec/data` with the export) pins what the first block of a chain day writes. Two mechanisms, both read from the binary:
+
+1. **0910 settle cursor** (`SettleCursor::day_boundary`): for every epoch-start slot S in (parent slot, block slot] whose day is past the parent's day,
+   `n_b := (prev_day + 1 == day) ? n_c : total` and `n_c := total`, written only if a field changed. It runs in the slot advance, before the block's own
+   votes and registrations, so `total` is the pre-block count (the registrations of the block add to `total` only). This replaces the old
+   `n_c := 0c17[day-1].accounts` (290 at 40672; the right value is `total`, 287 here: 286 at 38240 plus one account registered since).
+2. **`attest::clean` is the last system step** of the block. Budget = 2,000,000 minus what the settlement walk and the roster scan spent (`scan_pass` returns the
+   candidates it handled, 20,000 each), cap 1,024 items. Entry cost (A + B) x 4 for a root c != 0, x 2 for c = 0 (A = 3,700, B = 6,900); the next entry is taken only
+   while `used + 4 (A + B) <= budget` (the first entry of a call is always taken); a finished round costs 3 (A + B) more and the call goes on with the next eligible
+   round of `0d0c` (`b < day or a < applied`, list order). `0d05`/`0d06` are deleted only for entries with c != 0 (the old code also emitted two absent-key
+   tombstones for the c = 0 entry). Result: 47 entries per block with the whole budget (47 x 42,400 = 1,992,800), 1 while the walk uses the budget.
+
+At 40672 this deletes `0d0b` and `0d07` for idx 246..292 (47 entries of the 293 of round (20785, 20785), idx 291 has c = 0), `0d05` and `0d06` once, and sets `0d0a := 246`;
+`0c18` is a delete only (its put for the epoch start is written by 40673). The 22 vectors of `spec/conformance/vectors/day_roll.json` (`dayroll.cursor`,
+`dayroll.called`, `dayroll.clean_eligible`, `dayroll.clean_chunks`) are in `testdata/conformance-vectors/day_roll.json` and run in the conformance runner (1029 vectors, 0 fail).
+
+**Result** (spec main `spec/data`, `--to 42391`): **37415..=40677 all match the header `state_root`** (3263 blocks; 40672, the day roll, and the five following
+47-entry chunks 40673..40677 included). The trace is byte-identical to `executor-trace-37415-39199.tsv.gz` and `executor-trace-37415-39595.tsv.gz`, 27 s, peak RSS 70 MB.
+**The run stops at block 40678** (slot 44646): the block that finishes the clean-up round of (20785, 20785) with its last 11 entries. Write set: `0910 0911 0912:35 0913:33
+0914 0915 0916:33 0917 0a05 0a06 0a07 0c10 0c11 0c12:33 0c15:33 0c19 0c1a 0d05 0d06 0d07:11 0d08 0d0a 0d0b:11 0d0c`; `state_root` differs, no commit exists to diagnose with.
+What was excluded (on the 40678 root, a run per variant): dropping any whole write family (24 families, none restores the root, so no spurious write); the round finish
+variants (0d0a put 0 instead of delete, 0d08 kept, 0d0c left unchanged, no `0d05/0d06` delete, 10 entries instead of 11, the next round (20785, 20786) cleaned in the same call:
+none restores the root; the last two are also wrong at 37844). So the cause is a wrong value or a missing write that is not part of the clean-up or the day roll. Not
+reached: the 41570 six-family snapshot and the state-log commits 41571..42366 (nothing was compared with them).
+
+Unverified: `total` at 40671 is derived by the executor's own registrations (287), the only check is the root of 40672; the c = 0 branch (half price, no tally delete) is
+checked by the root of 40672 through one entry (idx 291), multi-round chunks and the 1,024 cap have no archived event (vectors only).
 
 ## Canonical chain past the archive
 

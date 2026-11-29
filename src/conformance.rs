@@ -373,6 +373,41 @@ fn k_fee_block_end(i: &Value) -> Result<Value> {
         ]),
     })
 }
+/// `dayroll.cursor` (STATE-TRANSITION V20.2): the 8 u32 fields of 0910 in and out.
+fn k_dayroll_cursor(i: &Value) -> Result<Value> {
+    const F: [&str; 8] = ["from_day", "to_day", "total", "n_a", "n_b", "n_c", "idx", "flag"];
+    let rec = field(i, "rec")?;
+    let mut raw = vec![0u8; 4];
+    for f in F {
+        raw.extend((u64f(rec, f)? as u32).to_be_bytes());
+    }
+    let changed = crate::predict_sys::day_boundary(&mut raw, u64f(i, "mode")? == 1, u64f(i, "prev_day")? as u32, u64f(i, "day")? as u32);
+    let out: Map<String, Value> = F.iter().enumerate().map(|(j, f)| (f.to_string(), json!(u32::from_be_bytes(raw[4 + 4 * j..8 + 4 * j].try_into().unwrap())))).collect();
+    Ok(obj(vec![("rec", Value::Object(out)), ("changed", json!(changed))]))
+}
+/// `dayroll.clean_chunks`: repeat one round's chunks until it is finished; `flags` is a string of `0`/`1` (c == 0 / c != 0), `budgets` maps the block index to a budget.
+fn k_dayroll_clean_chunks(i: &Value) -> Result<Value> {
+    let mut fl: Vec<bool> = st(i, "flags")?.chars().map(|c| c != '0').collect();
+    let (mut ns, mut k) = (vec![], 0usize);
+    while !fl.is_empty() {
+        let b = match i.get("budgets").and_then(|b| b.get(k.to_string())) {
+            Some(x) => num_of(x)?.min(u32::MAX as u128) as u32,
+            None => crate::predict_sys::SYSTEM_BUDGET,
+        };
+        let (n, _, _) = crate::predict_sys::clean_chunk(&fl, b);
+        ns.push(n);
+        fl.truncate(fl.len() - n);
+        k += 1;
+    }
+    Ok(obj(vec![("n", json!(ns))]))
+}
+fn k_dayroll_called(i: &Value) -> Result<Value> {
+    let has_parent = field(i, "has_parent")?.as_bool().unwrap_or(false);
+    Ok(obj(vec![("called", json!(!(has_parent && u64f(i, "parent_day")? >= u64f(i, "slot_day")?)))]))
+}
+fn k_dayroll_eligible(i: &Value) -> Result<Value> {
+    Ok(obj(vec![("eligible", json!(u64f(i, "b")? < u64f(i, "day")? || u64f(i, "a")? < u64f(i, "applied")?))]))
+}
 fn k_fee_pool_split(i: &Value) -> Result<Value> {
     let flag = field(i, "routing_word_nonzero")?.as_bool().ok_or_else(|| anyhow!("routing_word_nonzero"))?;
     let (p, k) = crate::fee_payout::pool_split(num(i, "base")?, num(i, "tip")?, flag);
@@ -864,6 +899,10 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "fee.tx_fee" => k_tx_fee(i),
         "fee.block_end" => k_fee_block_end(i),
         "fee.pool_split" => k_fee_pool_split(i),
+        "dayroll.cursor" => k_dayroll_cursor(i),
+        "dayroll.called" => k_dayroll_called(i),
+        "dayroll.clean_eligible" => k_dayroll_eligible(i),
+        "dayroll.clean_chunks" => k_dayroll_clean_chunks(i),
         "net.chain_tag" => k_chain_tag(i),
         "net.tdh_network_id" => k_tdh_net(i),
         "net.topics" => k_topics(i),
