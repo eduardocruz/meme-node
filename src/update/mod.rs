@@ -19,7 +19,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const REPO: &str = "eduardocruz/meme-node";
+/// The compiled-in release source (`owner/name` on GitHub). This is the ONE line to change when releases move to a
+/// separate public releases-only repository. Overridable at run time by `$MEME_WATCHER_RELEASE_REPO` or `--repo`.
+/// The source is not trusted: every release must still verify against the embedded release keys.
+pub const DEFAULT_RELEASE_REPO: &str = "eduardocruz/meme-node";
+/// Environment variable that overrides [`DEFAULT_RELEASE_REPO`] (the flag `--repo` wins over it).
+pub const RELEASE_REPO_ENV: &str = "MEME_WATCHER_RELEASE_REPO";
 pub const BIN_NAME: &str = "meme-watcher";
 const MAX_BINARY: u64 = 256 << 20;
 const MAX_ARTIFACT: u64 = 300 << 20;
@@ -59,9 +64,29 @@ pub fn default_home() -> Result<PathBuf> {
     Ok(PathBuf::from(std::env::var("HOME").map_err(|_| anyhow!("no HOME: pass --data-dir"))?).join(".meme-watcher"))
 }
 
+/// Validate `owner/name` (GitHub charset, exactly one slash, no `..`).
+pub fn parse_repo(s: &str) -> Result<String> {
+    let s = s.trim();
+    let ok_part = |p: &str| !p.is_empty() && p != "." && p != ".." && p.len() <= 100 && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let mut it = s.split('/');
+    match (it.next(), it.next(), it.next()) {
+        (Some(o), Some(n), None) if ok_part(o) && ok_part(n) => Ok(s.to_string()),
+        _ => bail!("invalid release repo {s:?}: expected owner/name (letters, digits, '-', '_', '.')"),
+    }
+}
+
+/// Pick the release repo: explicit flag, else `$MEME_WATCHER_RELEASE_REPO` (non-empty), else the compiled-in default.
+pub fn resolve_repo(flag: Option<&str>, env: Option<&str>) -> Result<String> {
+    match flag.filter(|f| !f.is_empty()).or(env.filter(|e| !e.trim().is_empty())) {
+        Some(r) => parse_repo(r),
+        None => Ok(DEFAULT_RELEASE_REPO.into()),
+    }
+}
+
 impl Options {
     /// Options for the running binary: its own executable, the embedded keys, GitHub.
-    pub fn for_current(data_dir: Option<PathBuf>, proxy: Option<String>, api_base: Option<String>) -> Result<Self> {
+    pub fn for_current(data_dir: Option<PathBuf>, proxy: Option<String>, api_base: Option<String>, repo: Option<String>) -> Result<Self> {
+        let repo = resolve_repo(repo.as_deref(), std::env::var(RELEASE_REPO_ENV).ok().as_deref())?;
         let data_dir = match data_dir {
             Some(d) => d,
             None => default_home()?,
@@ -71,7 +96,7 @@ impl Options {
         ensure!(exe.file_name().and_then(|n| n.to_str()) == Some(BIN_NAME), "this executable is not named {BIN_NAME} ({}): self-update only replaces a binary called {BIN_NAME}", exe.display());
         Ok(Self {
             api_base: api_base.unwrap_or_else(|| net::DEFAULT_API.into()),
-            repo: REPO.into(),
+            repo,
             proxy,
             data_dir,
             exe,
@@ -114,7 +139,13 @@ struct Rel {
 
 fn list_releases(o: &Options, http: &net::Http) -> Result<Vec<Rel>> {
     let url = format!("{}/repos/{}/releases?per_page=50", o.api_base.trim_end_matches('/'), o.repo);
-    let body = http.get_bytes(&url, "application/vnd.github+json", 4 << 20)?;
+    let body = http.get_bytes(&url, "application/vnd.github+json", 4 << 20).map_err(|e| {
+        if e.to_string().starts_with("HTTP 404") {
+            anyhow!("release repo not found or private: {} (HTTP 404). Set {RELEASE_REPO_ENV}=owner/name or pass --repo, or see docs/WATCHER-RELEASES.md", o.repo)
+        } else {
+            e
+        }
+    })?;
     let v: Value = serde_json::from_slice(&body).context("release list is not JSON")?;
     let arr = v.as_array().ok_or_else(|| anyhow!("release list is not an array"))?;
     let mut out = Vec::new();
@@ -482,4 +513,26 @@ pub fn spawn_auto(o: Options, hours: u64, auto_update: bool, exit_after_update: 
             std::thread::sleep(Duration::from_secs(hours.max(1) * 3600));
         }
     })
+}
+
+#[cfg(test)]
+mod repo_tests {
+    use super::*;
+    #[test]
+    fn repo_parse() {
+        assert_eq!(parse_repo("a/b").unwrap(), "a/b");
+        assert_eq!(parse_repo(" Org-1/meme.watcher_x ").unwrap(), "Org-1/meme.watcher_x");
+        for bad in ["", "a", "a/", "/b", "a/b/c", "a/..", "../b", "a b/c", "a/b?x=1", "https://github.com/a/b", "a/b#"] {
+            assert!(parse_repo(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn repo_precedence() {
+        assert_eq!(resolve_repo(None, None).unwrap(), DEFAULT_RELEASE_REPO);
+        assert_eq!(resolve_repo(None, Some("")).unwrap(), DEFAULT_RELEASE_REPO);
+        assert_eq!(resolve_repo(None, Some("e/env")).unwrap(), "e/env");
+        assert_eq!(resolve_repo(Some("f/flag"), Some("e/env")).unwrap(), "f/flag");
+        assert!(resolve_repo(None, Some("bad")).is_err());
+        assert!(parse_repo(DEFAULT_RELEASE_REPO).is_ok());
+    }
 }

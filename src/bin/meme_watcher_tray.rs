@@ -7,7 +7,7 @@
 //! All logic that does not need AppKit is in `meme_node::watcher_tray` and unit-tested there.
 //!
 //! Environment: `MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (path of the core binary),
-//! `MEME_WATCHER_ARGS` (arguments after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it, never installs), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`).
+//! `MEME_WATCHER_ARGS` (arguments after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it, never installs), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`). The core is a child process, so `MEME_WATCHER_RELEASE_REPO` (owner/name) in this environment reaches its update checks.
 
 #[cfg(all(feature = "tray", target_os = "macos"))]
 mod mac {
