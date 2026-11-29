@@ -6,15 +6,18 @@
 //! 0 when inactive, fixed at its first credit for the target epoch; X is the active weight of the roster of the day of
 //! epoch T's first slot).
 //!
-//! Event 6 timing follows FINALITY 15.9 item 4: it is built after the tick event of a `steps` call and after that call's
-//! block round, from a queue filled by the block whose import produced the checkpoint, so it reaches the store at the NEXT
-//! slot's call; until then the store has no weight map and the head is the justified checkpoint itself.
+//! The store is driven through [`Core::steps`], one call per slot, in the binary's call order (FINALITY 15.10.6): tick,
+//! held votes, window, follow, block round (the slot's blocks, then the votes), event-6 queue. Event 6 follows FINALITY 15.9
+//! item 4: the justified checkpoint a call's block round produced is fed to `follow` of the NEXT call and its map reaches
+//! the store at the end of that call; until then the store has no weight map and the head is the justified checkpoint itself.
 //!
-//! Replay modelling choices (all [INF], listed in `docs/FORKCHOICE-RUST.md`): a block arrives at slot start + 500 ms and
-//! is primary; the votes of slot s are delivered at the start of slot s+1 (as one event per included aggregate,
-//! duplicates dropped, own = false); a side block carries its parent's FFG record; committees of a vote use the RANDAO
-//! mix of the chain its head sits on; a block's unrealized pair equals its realized pair (not archived).
-use super::{committees, fc_store::*, ffg, finality::Checkpoint, model, scan, Seat};
+//! Replay modelling choices (all [INF], listed in `docs/FORKCHOICE-RUST.md`): block arrival and backup flag are inputs of the
+//! block event (15.10.7) and the archive stores neither, so every block is a primary block stamped slot start + blockSendMs
+//! ([`block_stamp`], `duty_timing::modelled_arrival_ms`); the votes of slot s are delivered at the start of slot s+1 (as one
+//! event per included aggregate, duplicates dropped, gossip, `from_block = false`); a side block carries its parent's FFG
+//! record; committees of a vote use the RANDAO mix of the chain its head sits on; a block's unrealized pair equals its
+//! realized pair (not archived).
+use super::{committees, duty_timing::{modelled_arrival_ms, Timing}, fc_store::*, ffg, finality::Checkpoint, model, scan, Seat};
 use crate::{body::*, hash::*, header, votes};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -153,6 +156,21 @@ pub struct ReplayReport {
     pub versions_matched: usize,
     /// event 6 deliveries the store refused because its justified epoch had moved on (queue entries gone stale)
     pub weight_events_stale: usize,
+    /// parked gossip votes offered again after a slot change (FINALITY 15.10.3)
+    pub votes_reoffered: usize,
+    /// votes still parked after the last slot
+    pub votes_held_at_end: usize,
+    /// block-gate refusals recorded by `Core::refuse` (codes 1 to 5; `blocks_rejected` includes them)
+    pub refusals: u64,
+}
+
+/// The `(arrival_ms, backup)` stamp of a replayed block (FINALITY 15.10.7). The binary stamps gossip blocks with the local
+/// receipt time and the proposer's own backup flag; neither is archived, and the backup role cannot be derived without the
+/// voter-pool windows and accounts of every slot (proposer.rs `makers`), which the archive does not carry exactly either.
+/// So every block is replayed as a primary block that arrives when the primary's duty window closes, slot start + blockSendMs
+/// (500 ms): inside the boost window (never refused by a real node), and no backup boost occurs. [INF]
+pub fn block_stamp(p: &Params, t: &Timing, slot: u64) -> (u64, bool) {
+    (modelled_arrival_ms(p.slot_start_ms(slot), false, false, t), false)
 }
 
 /// Where the per-day rosters come from.
@@ -303,53 +321,60 @@ pub fn replay_with(data: &Path, source: RosterSource) -> Result<ReplayReport> {
 
     // 4. run
     let mut rep = ReplayReport { tip_height: g.chain.len() as u64 - 1, ..Default::default() };
-    let mut st = Store::new(p, genesis, 0).map_err(|e| anyhow!("{e:?}"))?;
+    let store = Store::new(p, genesis, 0).map_err(|e| anyhow!("{e:?}"))?;
     let weights_for = |epoch: u64| -> WeightMap { weight_map_for_checkpoint(epoch, &p, &|s| day_of(s), &|d| rosters.weights(d)) };
-    st.apply(Event::Tick { now_ms: p.genesis_ms });
-    st.apply(Event::Weights(weights_for(0)));
+    let mut core = Core::new(store);
+    core.choice.step(Event::Tick { now_ms: p.genesis_ms });
+    core.choice.step(Event::Weights(weights_for(0)));
     rep.weight_events += 1;
-    // Event-6 queue (`Core+0xea0`, FINALITY 15.9 item 4): checkpoint epochs queued by the previous calls, delivered after
-    // this call's tick and block round; a justified change made by this call's blocks waits for the next call.
-    let mut queue: Vec<u64> = Vec::new();
+    // One `Core::steps` call per slot (FINALITY 15.10.6): tick, held votes, window, follow, block round (blocks, then votes),
+    // event-6 queue. `follow` carries the justified checkpoint a previous call's block round produced, so the map for it
+    // reaches the store at the end of the NEXT call (15.9 item 4).
+    let mut follow: Vec<Checkpoint> = Vec::new();
+    let timing = Timing::default();
     for s in 1..=tip_slot + 1 {
-        let before_tick = st.justified();
-        st.apply(Event::Tick { now_ms: p.slot_start_ms(s) });
-        if st.justified() != before_tick {
-            queue.push(st.justified().epoch);
+        let before = core.store().justified();
+        let mut inp = StepIn { now_ms: p.slot_start_ms(s), follow: std::mem::take(&mut follow), ..Default::default() };
+        for r in blocks_at.get(&s).into_iter().flatten() {
+            let (l, parent) = &g.by_root[r];
+            let rec = rec_of.get(r).ok_or_else(|| anyhow!("no record for block"))?;
+            let cp = |c: (u64, B32)| Checkpoint { epoch: c.0, root: c.1 };
+            // arrival and backup flag are inputs of the block event (15.10.7); the archive stores neither, so the replay
+            // models every block as a primary block published as early as the duty timing allows
+            let (arrival_ms, backup) = block_stamp(&p, &timing, l.slot);
+            inp.blocks.push(NewBlock { root: *r, parent: *parent, slot: l.slot, backup, arrival_ms, justified: cp(rec.cur_justified), finalized: cp(rec.finalized), unrealized_justified: cp(rec.cur_justified), unrealized_finalized: cp(rec.finalized), evidence: vec![] });
         }
-        let mut queued_by_blocks: Vec<u64> = Vec::new();
         for (v, keys) in votes_at.get(&(s - 1)).into_iter().flatten() {
+            inp.votes.push(VoteIn { keys: keys.clone(), vote: *v, from_block: false });
+        }
+        let out = core.steps(inp, &|c: &Checkpoint| weights_for(c.epoch));
+        for o in &out.blocks {
+            if matches!(o, Outcome::Rejected(_)) {
+                rep.blocks_rejected += 1;
+            } else {
+                rep.blocks += 1;
+            }
+        }
+        for o in &out.votes {
             rep.votes_events += 1;
-            match st.apply(Event::Vote { keys: keys.clone(), vote: *v, own: false }) {
+            match o {
                 Outcome::Applied => rep.votes_applied += 1,
                 Outcome::Ignored => rep.votes_ignored += 1,
                 Outcome::Wait => rep.votes_wait += 1,
                 Outcome::Rejected(_) => rep.votes_rejected += 1,
             }
         }
-        for r in blocks_at.get(&s).into_iter().flatten() {
-            let (l, parent) = &g.by_root[r];
-            let rec = rec_of.get(r).ok_or_else(|| anyhow!("no record for block"))?;
-            let cp = |c: (u64, B32)| Checkpoint { epoch: c.0, root: c.1 };
-            let before = st.justified();
-            let o = st.apply(Event::Block(Box::new(NewBlock { root: *r, parent: *parent, slot: l.slot, backup: false, arrival_ms: p.slot_start_ms(l.slot) + 500, justified: cp(rec.cur_justified), finalized: cp(rec.finalized), unrealized_justified: cp(rec.cur_justified), unrealized_finalized: cp(rec.finalized), evidence: vec![] })));
-            if matches!(o, Outcome::Rejected(_)) {
-                rep.blocks_rejected += 1;
-                continue;
-            }
-            rep.blocks += 1;
-            if st.justified() != before {
-                queued_by_blocks.push(st.justified().epoch);
-            }
-        }
-        // event 6 (FINALITY 14.7 day of the checkpoint epoch's first slot; 15.9 item 4 timing): after tick 0 and the block round
-        for e in std::mem::take(&mut queue) {
+        rep.votes_reoffered += out.reoffered.len();
+        for o in &out.weights {
             rep.weight_events += 1;
-            if let Outcome::Rejected(_) = st.apply(Event::Weights(weights_for(e))) {
+            if let Outcome::Rejected(_) = o {
                 rep.weight_events_stale += 1;
             }
         }
-        queue = queued_by_blocks;
+        if core.store().justified() != before {
+            follow.push(core.store().justified());
+        }
+        let st = core.store();
         if s <= tip_slot {
             let head = st.head();
             rep.slots += 1;
@@ -371,6 +396,9 @@ pub fn replay_with(data: &Path, source: RosterSource) -> Result<ReplayReport> {
         }
     }
     let tip = *g.chain_roots.last().unwrap();
+    let st = core.store();
+    rep.votes_held_at_end = core.choice.held().len();
+    rep.refusals = core.refused_total();
     rep.final_head_is_tip = st.head() == tip;
     let fmt = |c: Checkpoint| (c.epoch, hex0x(&c.root));
     rep.store_justified = fmt(st.justified());

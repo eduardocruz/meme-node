@@ -3,8 +3,7 @@
 //! (0914/0915/0917/0916/0910 total, registry_check.py), identity numbering (0003/0004/0005), 0916 header at 0912 creation (V12.1) and the
 //! zeroed units of non-attesters (V12.4).
 //!
-//! Inputs still taken from the real commit (`Borrowed`, listed in docs/EXECUTOR.md): the account weight written at join / by the scan
-//! pass (a TDH leaf of the applied day) and the identity-number address (the day's identity list). The scan pace (V13.2), the settlement-index
+//! No input is taken from the real commit. The account weight written at join / by the scan pass (a TDH leaf of the applied day) comes from `TdhWeights`, derived from public Ethereum data. The scan pace (V13.2), the settlement-index
 //! registrations (V12.5) and the key retire / account removal of the settlement walk are derived from the pre-state and the body.
 use crate::hash::B32;
 use crate::state_predict::{Ctx, View};
@@ -65,40 +64,36 @@ pub fn val(fam: u16, parts: &[&[u8]]) -> Vec<u8> {
     }
     v
 }
-/// The inputs of a block that are not derivable from the pre-state, the body and the header (docs/EXECUTOR.md, "inputs still borrowed").
-#[derive(Default, Debug)]
-pub struct Borrowed {
-    /// TDH leaf of the applied day for an account (`0c12` key -> u64 weight): written to 0c12 at a section-4 join and by the roster-scan pass.
-    pub weight: BTreeMap<Vec<u8>, [u8; 8]>,
-    /// The address (32-byte account word) that the identity-number step numbers in this block (from the day's identity list), if any.
-    pub ident: Option<Vec<u8>>,
-    pub used_weight: std::cell::Cell<u64>,
-    pub used_ident: std::cell::Cell<u64>,
+/// Account weights of one TDH day, derived from public Ethereum data (`spec/data/tdh-account-weights-<day>.json`, produced by the spec repo's
+/// `tools/tdh_derive_days.py` from the TDH contract logs; its totals equal the day's kind-1 item): the `identity_final` per account address.
+/// An account that is absent has weight 0. Nothing here is read from a commit.
+#[derive(Debug, Clone, Default)]
+pub struct TdhWeights {
+    pub day: u32,
+    pub total_tdh: u64,
+    pub by_addr: BTreeMap<[u8; 20], u64>,
 }
 
-impl Borrowed {
-    /// The borrowed inputs of one block, read from its real commit.
-    pub fn from_commit(real: &Ops) -> Borrowed {
-        let mut b = Borrowed::default();
-        for (k, v) in real {
-            if let Some(v) = v {
-                if k.len() == 34 && k[0] == 0x0c && k[1] == 0x12 && v.len() == 102 {
-                    b.weight.insert(k.clone(), v[74..82].try_into().unwrap());
-                }
-            }
+impl TdhWeights {
+    pub fn parse(json: &str) -> anyhow::Result<TdhWeights> {
+        let v: serde_json::Value = serde_json::from_str(json)?;
+        let day = v["day"].as_u64().ok_or_else(|| anyhow::anyhow!("weights file: no day"))? as u32;
+        let total_tdh = v["total_tdh"].as_u64().unwrap_or(0);
+        let mut by_addr = BTreeMap::new();
+        for (a, w) in v["weights"].as_object().ok_or_else(|| anyhow::anyhow!("weights file: no weights"))? {
+            let raw = hex::decode(a.trim_start_matches("0x"))?;
+            let a: [u8; 20] = raw.try_into().map_err(|_| anyhow::anyhow!("weights file: bad address"))?;
+            by_addr.insert(a, w.as_u64().ok_or_else(|| anyhow::anyhow!("weights file: bad weight"))?);
         }
-        let a5: Vec<&Vec<u8>> = real.keys().filter(|k| k.len() > 3 && k[0] == 0 && k[1] == 5 && k[2] == 3).collect();
-        if a5.len() == 1 {
-            b.ident = Some(a5[0][a5[0].len() - 32..].to_vec());
-        }
-        b
+        Ok(TdhWeights { day, total_tdh, by_addr })
     }
-    pub fn weight_of(&self, k12: &[u8]) -> Option<[u8; 8]> {
-        let w = self.weight.get(k12).copied();
-        if w.is_some() {
-            self.used_weight.set(self.used_weight.get() + 1);
+    /// The weight of the account whose `0c12` key is `k12` on this day (absent = 0), if `day` is the day of this table.
+    pub fn weight_of(&self, day: u32, k12: &[u8]) -> Option<[u8; 8]> {
+        if day != self.day {
+            return None;
         }
-        w
+        let a: [u8; 20] = k12[k12.len() - 20..].try_into().unwrap();
+        Some(self.by_addr.get(&a).copied().unwrap_or(0).to_be_bytes())
     }
 }
 
@@ -160,7 +155,7 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         ov.put(key(0x0c21, &[&a32]), v21);
         ov.put(key(0x0c24, &[&a32]), val(0x0c24, &[&[1], &g.ref_number.to_be_bytes(), &g.version.to_be_bytes()]));
         // the account weight at join (a TDH leaf of the applied day) is a borrowed input
-        let wt: [u8; 8] = match cx.bor.weight_of(&k12) {
+        let wt: [u8; 8] = match cx.tdh.and_then(|t| t.weight_of(applied, &k12)) {
             Some(w) => w,
             None => old.as_ref().map(|o| o[74..82].try_into().unwrap()).unwrap_or([0; 8]),
         };
@@ -250,7 +245,7 @@ pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_p
             let Some(o15) = ov.get(&key(0x0c15, &[&i.to_be_bytes()])) else { continue };
             let k12 = key(0x0c12, &[&o15[4..36]]);
             let Some(o12) = ov.get(&k12) else { continue };
-            let Some(wt) = cx.bor.weight_of(&k12) else { continue };
+            let Some(wt) = cx.tdh.and_then(|t| t.weight_of(f16[0], &k12)) else { continue };
             let mut v = o12.clone();
             v[74..82].copy_from_slice(&wt);
             v[82..86].copy_from_slice(&f16[0].to_be_bytes());
@@ -320,23 +315,34 @@ pub fn registry(ov: &mut Ov, day: u32, day_roll: bool) {
     }
 }
 
-/// Identity numbering (0003/0004/0005): the address that gets the number is the borrowed `Borrowed::ident` (the day's identity list).
+/// Identity numbering (0003/0004/0005, STATE-TRANSITION V15.1): `numbers::assign` numbers an address at its first credit, i.e. every address
+/// that the block credits (puts a `0901 02` balance row) and that has no kind-3 `0005` record yet gets the next number. Credit order is not
+/// kept by the overlay (key order is used); the archive has exactly one numbering (37882, one address).
 pub fn numbering(ov: &mut Ov, cx: &Ctx) {
-    let (Some(acct), Some(seq)) = (cx.bor.ident.clone(), cx.seq) else { return };
-    let mut k3 = vec![0, 3, 3];
-    k3.extend([0u8; 32]);
-    let Some(old3) = ov.get(&k3) else { return };
-    cx.bor.used_ident.set(cx.bor.used_ident.get() + 1);
-    let num = u64at(&old3, 4);
-    ov.put(k3, val(0x0003, &[&(num + 1).to_be_bytes()]));
-    let mut k4 = vec![0, 4, 3];
-    k4.extend([0u8; 32]);
-    k4.extend(num.to_be_bytes());
-    ov.put(k4, val(0x0004, &[&acct, &seq.to_be_bytes()]));
-    let mut k5 = vec![0, 5, 3];
-    k5.extend([0u8; 32]);
-    k5.extend(&acct);
-    ov.put(k5, val(0x0005, &[&num.to_be_bytes(), &seq.to_be_bytes()]));
+    let Some(seq) = cx.seq else { return };
+    let credited: Vec<Vec<u8>> = ov.m.iter().filter(|(k, v)| k.len() == 67 && k[..3] == [0x09, 0x01, 0x02] && v.is_some()).map(|(k, _)| k[3..35].to_vec()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for acct in credited {
+        if !seen.insert(acct.clone()) {
+            continue;
+        }
+        let mut k5 = vec![0, 5, 3];
+        k5.extend([0u8; 32]);
+        k5.extend(&acct);
+        if ov.get(&k5).is_some() {
+            continue;
+        }
+        let mut k3 = vec![0, 3, 3];
+        k3.extend([0u8; 32]);
+        let Some(old3) = ov.get(&k3) else { return };
+        let num = u64at(&old3, 4);
+        ov.put(k3, val(0x0003, &[&(num + 1).to_be_bytes()]));
+        let mut k4 = vec![0, 4, 3];
+        k4.extend([0u8; 32]);
+        k4.extend(num.to_be_bytes());
+        ov.put(k4, val(0x0004, &[&acct, &seq.to_be_bytes()]));
+        ov.put(k5, val(0x0005, &[&num.to_be_bytes(), &seq.to_be_bytes()]));
+    }
 }
 
 /// V12.1: a new 0912 unit of a key that has a 0916 record sets the record's `b` to the unit's day (blocks that settle nothing).
@@ -428,21 +434,13 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_reads_weights_and_the_identity_address_from_a_commit() {
-        let mut real = Ops::new();
-        let k12 = key(0x0c12, &[&[7u8; 32]]);
-        let mut v12 = vec![0x0c, 0x12, 0, 1];
-        v12.extend([0u8; 98]);
-        v12[74..82].copy_from_slice(&5u64.to_be_bytes());
-        real.insert(k12.clone(), Some(v12));
-        let mut k5 = vec![0, 5, 3];
-        k5.extend([0u8; 32]);
-        k5.extend([9u8; 32]);
-        real.insert(k5, Some(vec![0, 5, 0, 1]));
-        let b = Borrowed::from_commit(&real);
-        assert_eq!(b.weight_of(&k12), Some(5u64.to_be_bytes()));
-        assert_eq!(b.used_weight.get(), 1);
-        assert_eq!(b.ident, Some(vec![9u8; 32]));
-        assert_eq!(Borrowed::default().weight_of(&k12), None);
+    fn tdh_weights_by_address_and_day() {
+        let t = TdhWeights::parse(r#"{"day":20785,"total_tdh":9,"weights":{"0x0707070707070707070707070707070707070707":5}}"#).unwrap();
+        let mut a32 = [0u8; 32];
+        a32[12..].copy_from_slice(&[7u8; 20]);
+        let k = key(0x0c12, &[&a32]);
+        assert_eq!(t.weight_of(20785, &k), Some(5u64.to_be_bytes()));
+        assert_eq!(t.weight_of(20784, &k), None);
+        assert_eq!(t.weight_of(20785, &key(0x0c12, &[&[1u8; 32]])), Some([0; 8])); // absent = 0
     }
 }
