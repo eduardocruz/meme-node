@@ -1,14 +1,14 @@
 # Fork-choice store and duty timing in Rust
 
-Pure, deterministic Rust models of the validator's fork-choice store (spec `FINALITY.md` sections 13, 14.1 to 14.8, 15.8, 15.9, `DUTIES.md`
+Pure, deterministic Rust models of the validator's fork-choice store (spec `FINALITY.md` sections 13, 14.1 to 14.8, 15.8, 15.9, 15.10, `DUTIES.md`
 7.5) and of the proposer's duty timing (`DUTIES.md` 2.7, 2.9, 7.4). Static, spec-derived code: nothing here talks to a network,
 reads a clock or runs a validator binary.
 
 | Module | Role |
 |---|---|
-| `src/consensus/fc_store.rs` | `Store`: block tree, event ingestion (0 tick, 1 block, 2 vote, 4 window, 6 weight map), head selection, justified/finalized pointers, boost, marks |
-| `src/consensus/fc_replay.rs` | `FfgTracker` (uses `consensus::ffg::step`), `DayRosters` and `replay_with(data, RosterSource)`: feeds the archived chain to the store |
-| `src/consensus/duty_timing.rs` | pre-step lead, primary build window, backup window, wake time, build rounds |
+| `src/consensus/fc_store.rs` | `Store`: block tree, event ingestion (0 tick, 1 block, 2 vote, 4 window, 6 weight map, 7 start record), block gate, head selection, justified/finalized pointers, boost, marks, `prune_with`; `Choice` (vote parking); `Core::steps` (call order, event-6 queue, refusal ring) |
+| `src/consensus/fc_replay.rs` | `FfgTracker` (uses `consensus::ffg::step`), `DayRosters` and `replay_with(data, RosterSource)`: feeds the archived chain to `Core::steps`, one call per slot |
+| `src/consensus/duty_timing.rs` | pre-step lead, primary build window, backup window, wake time, build rounds, `modelled_arrival_ms` (stand-in for the block-event arrival stamp) |
 | `tests/forkchoice_replay.rs` | archive replay (exact day-20784 roster) and the `.ce` negative control, run with `MEME_DATA=<spec>/spec/data` (skip without it) |
 
 The older `src/consensus/forkchoice.rs` (`ghost_head`, `fork_check`) is unchanged; the new store is the stateful version of it.
@@ -19,9 +19,42 @@ The same tags are in the code comments.
 ## What the store does
 
 * **Events.** 0 `Tick{now_ms}` (sets the clock; entering a new slot clears the boost; drops a stale weight map), 1 `Block`
-  (tree insert, tag-0 marks from block evidence, boost test, `update` calls, FINALITY 15.9), 2 `Vote{keys, vote, own}`, 4 `Window{keys, x}`
-  (tag-3 marks), 6 `Weights(WeightMap)`. Events 3 and 5 are never constructed by 0.27.1 (FINALITY 14.8) and do not exist here, so
-  there are no tag-2 marks and no purge. Event 7 is `Store::new` (anchor = justified = finalized, epoch 0; an all-zero root is refused).
+  (block gate, tree insert, tag-0 marks from block evidence, boost test, `update` calls, FINALITY 15.9, 15.10), 2 `Vote{keys, vote, from_block}`,
+  4 `Window{keys, x}` (tag-3 marks), 6 `Weights(WeightMap)`, 7 `Start(StartRecord)`. Events 3 and 5 are never constructed by 0.27.1
+  (FINALITY 14.8) and do not exist here, so there are no tag-2 marks and no purge. `Store::new` is the engine's base block (anchor =
+  justified = finalized, epoch 0; an all-zero root is refused as "a block root of zero"); the start record is a separate event.
+* **Start-record gate, event 7 (15.10.1).** `Store::install_start`: accepted iff no record is installed (`Store+0x58 == 0`) and the tree holds at
+  most one block (`Store+0x2b8 <= 1`); then `Store+0x58 := 1` and the record is kept. Otherwise the Error effect "a release checkpoint after
+  blocks were added" (`Reject::ReleaseAfterBlocks`) and no change: a second record, or one after two blocks, is an error, not a silent
+  ignore. `StartRecord` models what the gates read: the release root (words 0..3, `Store+0x60`, code 5), the floor slot (word 5,
+  `Store+0x88`) and the key set below the floor (`Store+0x90`).
+* **Block gate and refusal codes (15.10.2).** `Store::add` never refuses; the event-1 arm does, with `Store::refuse`. `Store::gate_block`
+  runs the checks in the binary's order on the key (the 32 bytes at `NewBlock+0x30`, the parent link): zero key = Error
+  (`Reject::ZeroBlockRoot`, not a refusal); **1** key not in the tree; **2** `block.slot <= parent.slot`; **3** `block.slot > slot_at(clock)`;
+  **4** the key's ancestor at the first slot of the finalized epoch is not the finalized root; **5** a start record is installed, the finalized
+  block's slot is below the floor, and (block slot < floor and the key is not in the pre-floor set) or (block slot >= floor and the key's
+  ancestor at the floor is not the release root). Only this gate refuses. A refusal drops the block and records `Refused{root, code}`
+  (`take_refusal`); code 4 also records the block's own finalized pair as a fetch request when its epoch is >= the store's and the root
+  differs. `Core::refuse` only counts (saturating `refused_total`) and keeps a ring of 16 records, oldest dropped. A block already in the tree
+  is `Reject::Duplicate` after the gate (not a gate code).
+* **Vote results and parking (15.10.3).** `Store::classify_vote` returns `(al, dl)` in the binary's order: (2,0) target epoch not current and not
+  current-1 for a gossip vote (a block-borne vote, `from_block`, is not bound; a zero target root means epoch 0 and the justified root);
+  gossip (3,0) / block-borne (1,0) head or target not in the tree; (2,1) target block slot above the vote slot; (2,2) head's ancestor at the target
+  epoch's first slot is not the target; gossip (3,1) / block-borne (2,3) vote slot not yet past; else (0,0). `Choice::offer` keeps **only al 3**
+  results, in arrival order, at most 1,024 (`HOLD_LIMIT`; the rest are dropped and counted, `dropped()`). Applied, ignored, dropped and block-borne
+  results are never kept. `Choice::reoffer` (called by `Core::steps` after the tick when the store's slot changed) takes the held vector, offers
+  the ready votes again in order and puts the others back in their old order. Per key (0,0): a key with any mark, or whose latest message has a
+  target epoch >= the vote's, is skipped; otherwise the message is replaced.
+* **`prune_with` (15.10.4, 15.10.5).** Called from `update` whenever the finalized checkpoint moves: the tree keeps the finalized root and its
+  descendants, `Store+0x238/+0x260` are re-derived from the kept blocks, a stale weight map is dropped, votes stay. Marks are rebuilt: every tag-1 or
+  tag-3 mark is re-added as **tag 1** (`Mark::Pruned(payload)`, absorbing: it replaces the key's set and refuses all later inserts), a tag-0 mark is
+  re-added only if its block root is kept, else it vanishes. Tag 2 does not exist. The head does not depend on the tag, only `add_mark` does.
+* **`Core::steps` order (15.10.6).** (1) tick, (2) re-offer of held votes (only on a slot change), (3) window items (events 4), (4) follow: the
+  Finalization results' checkpoints fill the event-6 queue, FIFO and de-duplicated, (5) block round: events 1 for the blocks, then events 2 for
+  the votes (`from_block` or gossip inbox order), (6) the queue drains front to back (an entry whose epoch differs from the store's justified epoch is
+  refused, 14.8). Consequences covered by tests: a block of the slot the tick enters is not from the future; held votes see blocks of the same call only
+  one slot change later; a window mark applies to the votes of the same call; a map for a checkpoint that this call's block just made justified is
+  accepted in the same call.
 * **Store tag 0** (`Store+0`): `weights == None`. Head selection then returns the justified checkpoint's own root, as the binary does
   (14.8). Tag 1 = a map installed. An event-6 map is accepted only if its epoch equals the store's justified epoch; whenever the
   justified checkpoint moves, a map built for another epoch is dropped (tag back to 0) until the next event 6.
@@ -30,10 +63,7 @@ The same tags are in the code comments.
   of day D until the checkpoint carried by the next event 6 lies in day D+1. Unit test
   `day_boundary_weight_map_uses_the_checkpoint_epoch_day` runs the same votes through a checkpoint in the last epoch of day D and in the
   first epoch of day D+1 and shows the head flips with the map, not with the votes' slot.
-* **Vote admission (13.2).** target epoch = current epoch, or current-1 for non-own votes (else reject, code 2); head unknown: wait;
-  head slot above vote slot: reject; target root must be the head's ancestor at the first slot of the target epoch; a vote of the
-  current or a future slot waits. Then, per key: skip keys with any mark; replace the stored vote only for a strictly greater slot
-  (equal slot ignored, first seen wins).
+* **Vote admission (13.2, replaced by the result table of 15.10.3, see below).**
 * **Head (13.1).** From the justified root; own weights = sum of key weights per head, skipping marked keys, keys without a weight and
   votes whose head is not in the tree; subtree sums; viable children only (finalized-ancestor test and the justified-epoch test);
   fold picks the greatest `(subtree weight, root bytes)`. The justified-epoch test reads BlockInfo `+0x30` for a block of the current
@@ -55,8 +85,8 @@ The same tags are in the code comments.
 * **Event 6 timing (15.9 item 4).** The binary builds it in `Core::steps` after tick 0 and after the block round, from a queue filled
   by the block whose import produced the checkpoint: it reaches the store at the next call. The replay does the same (queue per
   slot call); between a justified change and the matching event 6 the head is the justified checkpoint itself.
-* **Marks.** Tag 0 (block-borne evidence, payload block root) and tag 3 (event 4, payload u64). Plain set insert (14.2 b). Any mark zeroes
-  the key's weight for all heads; `total` and the boost do not change.
+* **Marks.** Tag 0 (block-borne evidence, payload block root), tag 3 (event 4, payload u64) and tag 1 (only from `prune_with`). Tags 0 and 3 are
+  plain set inserts (14.2 b); a set holding tag 1 refuses inserts. Any mark zeroes the key's weight for all heads; `total` and the boost do not change.
 
 ## Duty timing (`duty_timing.rs`, DUTIES 2.9 net timing model)
 
@@ -93,40 +123,63 @@ Results (`cargo test --release --test forkchoice_replay`, about 80 s):
   spec's 55th) is not in this repo's 380-version fixture, and the day-20785 per-key weights are not archived.
   At the tip the store and the tracker agree: justified epoch 5391, finalized epoch 5390, the spec's
   prediction (FINALITY 15.5).
-* No block or vote is rejected; 37 votes are ignored (equal-slot, first seen wins), 43 wait (head not yet known); no event 6 arrives stale.
+* No block or vote is rejected; 41 votes are ignored (first seen wins within a target epoch), 43 wait and stay parked (head not in the archive); no event 6 arrives stale.
 
 What the data cannot show (same limits as the spec): the boost, equal-weight ties, marks and a weight map across a day boundary never
 decide anything on the archived chain (FINALITY 13.5, 14.x, 15.6). They are covered by unit tests only.
 
+## Closed by spec PR 77 (FINALITY 15.10)
+
+Start-record gate, refusal codes 1 to 5, vote result table and parking (cap 1,024, re-offer on a slot change), `prune_with` marks as tag 1,
+the `Core::steps` call order, and arrival time and backup flag as inputs of the block event. Archived results are unchanged: step outcome 54 of 54,
+A and B 53 of 53, versions 380 of 380, head canonical in 43,088 of 43,144 slots, 0 deep reorgs, 0 refusals. The only counter that moved is the
+number of ignored votes (37 to 41): four votes of a key for a later slot of an epoch it had already voted in are now ignored (the stored message is
+replaced only by a greater target epoch, 15.10.3); the head did not change. 43 gossip votes of heads absent from the archive stay parked to the end.
+
 ## Gaps and [INF] choices (listed, not guessed)
 
-1. **Closed by 15.9 (was [INF]):** who raises justified/finalized (only `update`, strictly; callers listed above), which BlockInfo word is
-   unrealized (`+0x80`; `+0x30` realized) and the boost window edge (`0..=16999` ms, backup `>= 14500`). Remaining detail: a further
-   gate keyed on the start record (`Store+0x58 == 1`, compare with `Store+0x88`, 0x102c2d964..0x102c2d99b, finalized path) was not
-   decoded by the spec [INF: bootstrap only]; `Store::new` takes the anchor as justified and finalized at epoch 0 and models nothing more.
-2. **Unrealized pair of a block in the replay [GAP].** The archive stores no unrealized checkpoints (what a block's state would justify
-   if the epoch ended now), so the replay passes the realized pair as both: the pull-up path (call ii and the tick) is covered by unit
-   tests only. The `arrival` of a block is the driver's local clock reading and is not archived either (replay: slot start + 500 ms,
-   primary, so no backup boost occurs).
-3. **Boost, ties, marks, day boundary** never decide anything on the archived chain (FINALITY 13.5, 15.6): unit tests only.
-4. **Reject codes [GAP].** Only code 2 (target epoch) is known; the order of the other admission checks is the order of the spec text.
-5. **Unknown parent, parking, pruning [GAP].** A block with an unknown parent is rejected, not parked; there is no pruning, no tag-1 mark
-   (`prune_with`), no `restore`/disk marks, and no admission test against the finalized checkpoint.
-6. **Event-6 producer [INF].** The binary fills the queue from `Core::follow`'s Finalization result (all checkpoints in the vector); the
-   replay queues the store's new justified epoch. A queued map is accepted only if its epoch equals the store's justified epoch
-   (0x102c25494). `total` is the sum of the map [INF]; inactive keys carry weight 0. How often `Core::steps` runs per slot is not
-   known; the replay makes one call per slot.
-7. **Per-day weights in the replay [GAP for days other than 20784].** Only chain day 20784's roster is archived exactly with `active`
-   flags; days before it resolve to it (a stand-in that affects no compared step: they all lie in day 20784, and the compared states
-   agree), and day 20785 (needed by the spec's 55th step, FINALITY 15.8, and by votes after midnight) has no per-key weights in the
-   archive (`active-keys-20785.json` lists keys without weights). The `rosters/*.ce` files do not reproduce the stored records.
-8. **FFG X-day [INF].** The step's X is the active weight total of the roster of the day of the first slot of T (15.8: indistinguishable
-   on the archive at a boundary; the one boundary step passes under either day).
-   A side block inherits its parent's FFG record (its own votes are not tallied).
-9. **Marks' producers.** No evidence item exists in the archive, so replay blocks carry no evidence; event 4's hold bundle (`x`, 14.7) is not
-   interpreted: `Window` only stores the u64.
-10. **Vote delivery order [INF].** The binary's order of gossip votes and blocks is not archived; replay delivers a slot's votes at the start of
-    the next slot. First-seen-wins makes equal-slot conflicts order dependent (37 cases ignored).
-11. **Duty timing.** How often the scheduler passes (and so whether `next_wake_ms` is a sleep bound or a poll interval) is open, as is the exact
+1. **Closed by 15.9 and 15.10:** who raises justified/finalized (only `update`, strictly), which BlockInfo word is unrealized (`+0x80`), the boost
+   window edge, the start-record gate and its use in the block gate (code 5). Still open: `update` also checks a candidate checkpoint against
+   `Release::checkpoint_at` (0x1030f1f80) when a start record is installed (0x102c2d964/972); the spec did not decode that function, so
+   `update` ignores the record. The start record's word 4 and the exact content of the set at `Store+0x90` are [INF] (modelled as the keys, i.e. parent
+   links, a block below the floor may hang from).
+2. **Unrealized pair of a block in the replay [GAP].** The archive stores no unrealized checkpoints, so the replay passes the realized pair as both:
+   the pull-up path (call ii and the tick) is covered by unit tests only. **Arrival and backup flag (15.10.7):** they are inputs of the block event
+   (`NewBlock.arrival_ms`, `NewBlock.backup`), stamped by the caller (gossip: local receipt time and the proposer's wire flag [INF]; restart base block:
+   arrival 0, flag 0; sync and own proposals unresolved). The archive stores neither, and the flag cannot be derived without the per-slot voter pool
+   and accounts, so the replay keeps the stand-in "primary, slot start + 500 ms" through `fc_replay::block_stamp` /
+   `duty_timing::modelled_arrival_ms` (which also gives the backup stamp slot start + 15,000 ms, 16,000 with the hold flag, for tests).
+   It never grants a boost a real node would refuse and cannot reproduce a late or backup block; 96 of 96 forks do not depend on it (15.6).
+3. **Boost, ties, marks, day boundary, gates** never decide anything on the archived chain (FINALITY 13.5, 15.6, 15.10): unit tests only.
+4. **Per-key replace rule and other 15.10.3 details [ambiguous pin].** 13.2 said a key's message is replaced only by a strictly greater slot; 15.10.3
+   says a key is skipped when its latest message has `target_epoch >= vote.target_epoch`. The port follows 15.10.3 (the later text with addresses),
+   so a later slot of the same target epoch no longer moves a vote. The archive cannot tell the two apart for the head (see above).
+   Also from 15.10.3: the (2,1) test is on the TARGET block's slot (13.2 spoke of the head's slot), and a block-borne vote is not bound to the
+   current or previous epoch (the old `own` flag is replaced by `from_block`).
+5. **Parking predicate [INF].** The `partition` predicate of the re-offer was not decoded. The port treats a vote as ready when it can no longer park
+   for the reason it parked: detail 1 (current slot) once its slot is past, detail 0 (unknown block) once its head and target are in the tree. Ready
+   votes that park again go behind the ones that stayed. Also [INF]: the al-to-effect mapping (only al 3 produces the park effect).
+6. **Prune keep rule [INF].** Only "descends from the new finalized root" was read, so the port keeps exactly the finalized root's subtree (the binary also
+   builds a set from `ancestors_at`, whose extra members are not decoded); `prune_with` does not drop a weight map built for the store's current justified
+   epoch (the spec says it "invalidates the weight map"; dropping it on every finalized move would leave a justified-only head until the next event 6,
+   which the archive does not show). With this keep rule refusal code 4 is reachable only when the finalized root is set without the prune (unit test
+   sets the field) or the root's slot is above its epoch's first slot; the gate's ancestor walk ends at the tree root so a base block above the slot is
+   its own ancestor [INF]. `restore` and the marks file are not modelled.
+7. **Event-6 producer [INF].** The binary fills the queue from `Core::follow`'s Finalization result (all checkpoints of the vector); the replay feeds the
+   store's new justified checkpoint of the previous call. A queued map is accepted only if its epoch equals the store's justified epoch (0x102c25494).
+   `total` is the sum of the map [INF]; inactive keys carry weight 0. How often `Core::steps` runs per slot is not known; the replay makes one call per
+   slot and has no tick-borne queue entry (a justified move by the epoch tick has no Finalization result; on the archive it never happens).
+8. **Per-day weights in the replay [GAP for days other than 20784].** Only chain day 20784's roster is archived exactly with `active` flags; days before
+   it resolve to it (a stand-in that affects no compared step: they all lie in day 20784, and the compared states agree), and day 20785 (needed by the
+   spec's 55th step, FINALITY 15.8, and by votes after midnight) has no per-key weights in the archive (`active-keys-20785.json` lists keys without
+   weights). The `rosters/*.ce` files are TDH-cycle rosters and do not reproduce the stored records.
+9. **FFG X-day [INF].** The step's X is the active weight total of the roster of the day of the first slot of T (15.8: indistinguishable on the archive
+   at a boundary; the one boundary step passes under either day). A side block inherits its parent's FFG record (its own votes are not tallied).
+10. **Marks' producers.** No evidence item exists in the archive, so replay blocks carry no evidence; event 4's hold bundle (`x`, 14.7) is not
+    interpreted: `Window` only stores the u64 (tag-3 payload, meaning not named in the binary).
+11. **Vote delivery order [INF].** The binary's order of gossip votes and blocks is not archived; replay delivers a slot's votes at the start of the
+    next slot, in the block round after that slot's blocks (15.10.6). First-seen-wins within a target epoch makes conflicts order dependent
+    (41 cases ignored).
+12. **Duty timing.** How often the scheduler passes (and so whether `next_wake_ms` is a sleep bound or a poll interval) is open, as is the exact
     "primary block missing" and "hold" flag sources; the functions take them as inputs.
-12. **Spec checkout.** Pinned to eduardocruz/6529-validator-binary main at PR 73 (`FINALITY.md` 13.1, 14.7, 15.8, 15.9).
+13. **Spec checkout.** Pinned to eduardocruz/6529-validator-binary PR 77 (`FINALITY.md` 13.1, 14.7, 15.8, 15.9, 15.10).
