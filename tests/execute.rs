@@ -10,6 +10,11 @@ fn opts(tag: &str, to: u64, no_borrowed: bool) -> Option<Opts> {
     Some(Opts { data: data.into(), sf: None, state_dir: dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed })
 }
 
+/// The Mac chain export of 2026-11-29 (`bodies-all/bodies-39200-42391.txt.gz`; the canonical chain is derived from its headers) is in the data folder.
+fn has_export(o: &Opts) -> bool {
+    o.data.join("bodies-all/bodies-39200-42391.txt.gz").exists()
+}
+
 #[test]
 fn every_state_root_matches_the_header() {
     let Some(o) = opts("full", 38240, false) else {
@@ -49,6 +54,10 @@ fn range_beyond_the_archive_reports_no_data() {
         eprintln!("MEME_DATA not set: skipping the archive run");
         return;
     };
+    if has_export(&o) {
+        eprintln!("the data folder holds the 39200.. export: the no-data case is not exercised");
+        return;
+    }
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
@@ -57,4 +66,44 @@ fn range_beyond_the_archive_reports_no_data() {
     assert_eq!(d.height, 39200);
     assert!(d.kind.starts_with("no data"), "{}", d.kind);
     assert!(r.tdh_days.contains(&20785) && r.tdh_days.contains(&20786));
+}
+
+/// Block 39596 (the first transaction block after the archive: one BalanceTransfer, STATE-TRANSITION V17) executes: the executed resources and
+/// the results root equal the header (`tx_exec`), and the state root equals f8 (the fee is credited to FEE_POOL and moved into the block's own
+/// `0a06` share). Needs the 2026-11-29 export in `MEME_DATA`.
+#[test]
+fn transaction_block_39596_matches_its_header() {
+    let Some(o) = opts("tx39596", 39596, true) else {
+        eprintln!("MEME_DATA not set: skipping the archive run");
+        return;
+    };
+    if !has_export(&o) {
+        eprintln!("no 39200.. export in the data folder: skipping");
+        return;
+    }
+    let dir = o.state_dir.clone();
+    let r = run(&o).expect("run");
+    std::fs::remove_dir_all(dir).ok();
+    assert!(r.first_divergence.is_none(), "{:?}", r.first_divergence);
+    assert_eq!((r.executed, r.matched, r.tx_blocks, r.txs), (2182, 2182, 1, 1));
+}
+
+/// Past 39596 the run stops at a named reason, not a panic: block 39597 is the first block whose root needs the (undecoded) block-end payout of
+/// the 39596 fee share. If that rule is ever implemented this test moves on to the next reason (`no data: TDH weights of day 20787` or later).
+#[test]
+fn run_past_39596_stops_with_a_reason() {
+    let Some(o) = opts("tx-after", 42391, true) else {
+        eprintln!("MEME_DATA not set: skipping the archive run");
+        return;
+    };
+    if !has_export(&o) {
+        eprintln!("no 39200.. export in the data folder: skipping");
+        return;
+    }
+    let dir = o.state_dir.clone();
+    let r = run(&o).expect("run");
+    std::fs::remove_dir_all(dir).ok();
+    assert!(r.matched >= 2182, "{} blocks matched", r.matched);
+    let d = r.first_divergence.expect("the run cannot reach 42391 yet");
+    assert!(d.height >= 39597, "{:?}", d);
 }
