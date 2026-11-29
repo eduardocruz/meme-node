@@ -95,14 +95,18 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
     }
     let idx2a: BTreeMap<u32, Vec<u8>> = prior.scan(&[0x09, 0x15]).into_iter().map(|(k, v)| (u32at(&k, 2), v[4..36].to_vec())).collect();
     let tot = u32at(&pre10, 12);
-    let nacc = prior.get(&key(0x0c17, &[&d_t.to_be_bytes()])).map(|v| u32at(v, 72)).unwrap_or(0);
+    // STATE-TRANSITION V22.2: `SettleCursor::begin` sets n_a = n_b := n_c (the account count of the last day roll); 0c17 is not read; from_day, n_c and total stay
+    let nacc = if pre_idle { u32at(&pre10, 24) } else { 0 };
     let start = if pre_idle { (0u32, 0u32) } else { (u32at(&pre10, 28), u32at(&pre10, 32)) };
     let limit = S::walk_limit(prior);
     let day32 = d_t;
     // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
     let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
     let retires = |a: &[u8], kid: &[u8]| -> bool {
+        // V23 (block 40711): a state-2 key that holds a unit of the day is settled like any other key (its share x is issued, nothing is merged); only
+        // a key without a unit retires. 0902.issued at 41570 shows the share is paid (1,022.79 tokens of the key 67155742.. of account af096605..)
         kid != [0u8; 32]
+            && prior.get(&unit_k(kid)).is_none()
             && (prior.get(&key(0x0c13, &[kid])).map(|r| r.len() > 86 && r[86] == 2).unwrap_or(false)
                 || prior.get(&key(0x0c12, &[a])).map(|r| r.len() == 102 && u32at(&r, 70) == 0).unwrap_or(false))
     };

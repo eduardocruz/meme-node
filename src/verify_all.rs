@@ -156,11 +156,9 @@ fn chunk_end(p: &Path) -> u64 {
 }
 
 fn body_chunks(data: &Path) -> Result<Vec<PathBuf>> {
-    let dir = data.join("bodies-all");
-    let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
-    v.sort_by_key(|p| chunk_start(p));
+    let v = crate::data::body_chunk_files(data)?;
     if v.is_empty() {
-        bail!("no bodies-*.gz in {}", dir.display());
+        bail!("no bodies-*.gz in {}", data.join("bodies-all").display());
     }
     Ok(v)
 }

@@ -17,7 +17,7 @@ use crate::tx_exec::{InvalidTx, TxReport, Unsupported};
 use crate::statestore::{Op, StateStore};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -241,20 +241,9 @@ struct Canon {
 /// up to `to` (header and body bytes).
 fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, B32, BTreeMap<u64, Canon>)> {
     use std::io::Read;
-    // canonical block roots by height (parent walk from the tip, spec/data/canonical-chain.txt)
-    let mut canon: HashMap<B32, u64> = HashMap::new();
-    let text = std::fs::read_to_string(data.join("canonical-chain.txt")).with_context(|| format!("reading {}/canonical-chain.txt", data.display()))?;
-    for l in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
-        let p: Vec<&str> = l.split_whitespace().collect();
-        let h: u64 = p[0].parse()?;
-        if h <= to {
-            canon.insert(unhex32(p[2])?, h);
-        }
-    }
-    let dir = data.join("bodies-all");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
-    files.sort_by_key(|p| chunk_start(p));
-    extend_canonical(&mut canon, &files, &text, to)?;
+    // canonical block roots by height (canonical-chain.txt, extended by the parent walk over the chunks of a later export)
+    let canon = crate::data::canonical_heights(data, to)?;
+    let files: Vec<PathBuf> = crate::data::body_chunk_files(data)?;
     let (mut th, mut td, mut b32) = (ListAcc::default(), ListAcc::default(), [0u8; 32]);
     let mut keep: BTreeMap<u64, Canon> = BTreeMap::new();
     for f in files {
@@ -291,46 +280,44 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
     Ok((th, td, b32, keep))
 }
 
-/// `canonical-chain.txt` ends at the archive's tip (39199). For the chunks past it (a fresh chain export, blocks with their fork siblings) the canonical
-/// chain is the parent walk from the highest block (at most `to`) down to the last listed root; it is used only if the walk reaches that root, so a
-/// chunk that does not continue the archive adds nothing (and the follower then reports `no data`).
-fn extend_canonical(canon: &mut HashMap<B32, u64>, files: &[PathBuf], text: &str, to: u64) -> Result<()> {
-    use std::io::Read;
-    let Some((last_h, last_root)) = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| {
-        let p: Vec<&str> = l.split_whitespace().collect();
-        Some((p.first()?.parse::<u64>().ok()?, unhex32(p.get(2)?).ok()?))
-    }).max_by_key(|x| x.0) else { return Ok(()) };
-    if to <= last_h {
-        return Ok(());
+/// Diagnostic (EXEC_TRY, EXEC_TRY_H, EXEC_DUMP): evaluate alternative write sets for one block. Each line of the JSONL file is
+/// `{"name":..,"ops":[[key_hex, value_hex|null],..]}`; the ops are applied, the state root is compared with the header's, and the store is restored.
+#[allow(clippy::too_many_arguments)]
+fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, body: &[u8], th0: &ListAcc, td0: &ListAcc, b320: &B32, sched: &[crate::state::SchedEntry]) -> Result<()> {
+    let h = hdr.height;
+    if let Ok(dp) = std::env::var("EXEC_DUMP") {
+        let v: Vec<(String, Option<String>)> = base.iter().map(|(k, v)| (hex::encode(k), v.as_ref().map(hex::encode))).collect();
+        std::fs::write(dp, serde_json::to_string(&v)?)?;
     }
-    let mut blocks: HashMap<B32, (u64, B32)> = HashMap::new();
-    for f in files.iter().filter(|f| chunk_start(f) > last_h) {
-        let mut s = String::new();
-        flate2::read::GzDecoder::new(std::fs::File::open(f)?).read_to_string(&mut s).with_context(|| format!("reading {}", f.display()))?;
-        for l in s.lines().filter(|l| !l.trim().is_empty()) {
-            let d: Line = serde_json::from_str(l)?;
-            if d.height <= last_h || d.height > to || d.body.is_empty() {
-                continue;
-            }
-            if let Ok(hdr) = parse_header(&unhex(&d.header)?) {
-                blocks.insert(block_root(&hdr), (d.height, hdr.parent));
-            }
-        }
+    let body = parse_body(body)?;
+    let mut fake = 1_000_000_000u64;
+    for l in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(l)?;
+        let ops: Vec<Op> = v["ops"].as_array().into_iter().flatten().map(|o| (hex::decode(o[0].as_str().unwrap()).unwrap(), o[1].as_str().map(|x| hex::decode(x).unwrap()))).collect();
+        let inv: Vec<Op> = ops.iter().map(|(k, _)| (k.clone(), disk.get(k).ok().flatten())).collect();
+        fake += 1;
+        disk.apply_commit(fake, &ops)?;
+        let (mut th, mut td, mut b32) = (th0.clone(), td0.clone(), *b320);
+        fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+        let ((t1, n1), (t2, n2)) = disk.roots()?;
+        let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
+        let day = day_of_ms(slot_start_ms);
+        let roster = |d: u32| disk.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().map(|v| -> B32 { v[4..36].try_into().unwrap() });
+        let (rd, rd1, nd) = match (roster(day), roster(day + 1)) {
+            (Some(r), Some(r1)) => (r, r1, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
+            (Some(r), None) => (r, [0; 32], 0),
+            (None, _) => bail!("no roster record for day {day}"),
+        };
+        let rule = sched.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
+        let words = Words { r: NETWORK_ID, tree1: t1, tree2: t2, b80: b32, tdh: listacc_root("6529.TdhCycleAcc.v1", td.count, &td.peaks), roster_d: rd, roster_d1: rd1, txh: listacc_root("6529.TxHistory.v2", th.count, &th.peaks), sched: schedule_root(sched, hdr.slot), height: h, slot_start_ms, epoch: hdr.slot / 8, next_day_slot: nd, rule };
+        let ok = commitment(&words) == hdr.state_root;
+        let _ = (n1, n2);
+        println!("TRY {} {}", v["name"].as_str().unwrap_or("?"), if ok { "MATCH" } else { "no" });
+        fake += 1;
+        disk.apply_commit(fake, &inv)?;
     }
-    let mut tips: Vec<&B32> = blocks.iter().filter(|(_, v)| v.0 == blocks.values().map(|x| x.0).max().unwrap_or(0)).map(|(k, _)| k).collect();
-    tips.sort();
-    for tip in tips {
-        let (mut cur, mut walk) = (*tip, vec![]);
-        while let Some((h, parent)) = blocks.get(&cur) {
-            walk.push((cur, *h));
-            cur = *parent;
-        }
-        if cur == last_root && walk.last().map(|w| w.1) == Some(last_h + 1) {
-            canon.extend(walk);
-            return Ok(());
-        }
-    }
-    Ok(())
+    // the store's sequence number has moved past the block: the search ends the run
+    bail!("EXEC_TRY: variants of block {h} evaluated (diagnostic run, stop)")
 }
 
 fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
@@ -379,11 +366,19 @@ fn check_roster_fixture(disk: &DiskState, rosters: &BTreeMap<u64, Vec<B32>>, dw:
 
 fn real_commits(sf: &Path, from: u64, to: u64) -> Result<BTreeMap<u64, Ops>> {
     let mut out = BTreeMap::new();
-    let log = String::from_utf8(read_gz(&sf.join("state-log-commits.jsonl.gz"))?)?;
-    for l in log.lines().skip(1) {
-        let (seq, ops) = crate::diskstate::parse_commit_line(l)?;
-        if seq >= from && seq <= to {
-            out.insert(seq, ops.into_iter().collect());
+    // the first log (37415..38240) and the later export slices (`state-log-commits-<from>-<to>.jsonl.gz`, 41571..42366 and 42595..43288)
+    let mut files = vec![sf.join("state-log-commits.jsonl.gz")];
+    let mut extra: Vec<PathBuf> = std::fs::read_dir(sf).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("state-log-commits-") && n.ends_with(".jsonl.gz"))).collect();
+    extra.sort();
+    files.extend(extra);
+    for f in files {
+        let Ok(raw) = read_gz(&f) else { continue };
+        let log = String::from_utf8(raw)?;
+        for l in log.lines().skip(1) {
+            let (seq, ops) = crate::diskstate::parse_commit_line(l)?;
+            if seq >= from && seq <= to {
+                out.insert(seq, ops.into_iter().collect());
+            }
         }
     }
     Ok(out)
@@ -506,6 +501,11 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let writes_equal = real.get(&h).map(|r| diff_writes(h, &ops, r).is_none()).unwrap_or(false);
         rep.writes_equal += writes_equal as u64;
         rep.ops_applied += ops.len() as u64;
+        if let (Ok(tp), Some(th_h)) = (std::env::var("EXEC_TRY"), std::env::var("EXEC_TRY_H").ok().and_then(|x| x.parse::<u64>().ok())) {
+            if th_h == h {
+                try_variants(&mut disk, &tp, &ops, &hdr, &c.body, &th, &td, &b32, &sched)?;
+            }
+        }
         disk.apply_commit(h, &ops)?;
         parent_slot = Some(hdr.slot);
         // roster(D+1), written by the 22:00 fix of this block, is rebuilt from the new state (keys of 0c13 state 1 with a weighted candidate)
@@ -579,8 +579,28 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     eprintln!("[execute] {h} write {} = {}", hex::encode(k), v.as_ref().map(hex::encode).unwrap_or_else(|| "delete".into()));
                 }
             }
-            rep.first_divergence = Some(d);
-            break;
+            if std::env::var("EXEC_CONTINUE").is_ok() {
+                eprintln!("[execute] diverged at {h}, continuing (EXEC_CONTINUE){}", if real.contains_key(&h) { format!(": {} {} {} {}", d.kind, d.family, d.key, d.detail) } else { String::new() });
+                if rep.first_divergence.is_none() {
+                    rep.first_divergence = Some(d);
+                }
+            } else {
+                rep.first_divergence = Some(d);
+                break;
+            }
+        }
+        if let (Ok(f), Some(at)) = (std::env::var("EXEC_DUMP_FAMILIES"), std::env::var("EXEC_DUMP_AT").ok().and_then(|x| x.parse::<u64>().ok())) {
+            if at == h {
+                let mut out = String::new();
+                for kv in disk.range(&[], None)? {
+                    let (k, v) = kv?;
+                    let extra: Vec<Vec<u8>> = std::env::var("EXEC_DUMP_PFX").map(|x| x.split(',').filter_map(|p| hex::decode(p).ok()).collect()).unwrap_or_default();
+                    if extra.iter().any(|p| k.starts_with(p)) || (extra.is_empty() && matches!(k.get(..2), Some([0x0c, 0x12] | [0x0c, 0x16] | [0x0c, 0x17] | [0x00, 0x01] | [0x09, 0x04] | [0x09, 0x02] | [0x09, 0x10]))) {
+                        out.push_str(&format!("{} {}\n", hex::encode(&k), hex::encode(&v)));
+                    }
+                }
+                std::fs::write(f, out)?;
+            }
         }
     }
     rep.peak_rss_kb = peak_rss_kb().unwrap_or(0);

@@ -249,8 +249,7 @@ pub fn replay_with(data: &Path, source: RosterSource) -> Result<ReplayReport> {
     let mut ccache: HashMap<(u32, u64, B32), Vec<B32>> = HashMap::new();
 
     // 1. votes of every exported block
-    let mut files: Vec<_> = std::fs::read_dir(data.join("bodies-all"))?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
-    files.sort();
+    let files = crate::data::body_chunk_files(data)?;
     let mut vrecs: Vec<VoteRec> = Vec::new();
     for f in files {
         let mut s = String::new();
