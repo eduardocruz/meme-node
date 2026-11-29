@@ -49,7 +49,7 @@ archive are never applied by the updater.
 - `meme-watcher run` is the headless core that the menu-bar app and the systemd units start. It serves the dashboard and
   `GET /api/status` on `127.0.0.1:6540` only (`--port` / `MEME_WATCHER_PORT`), starts the follower when `--socks` and `--peers` are
   given (or `MEME_WATCHER_SOCKS`, `MEME_WATCHER_PEERS`, `<home>/peers.txt`) and the build has `--features live`, and runs the opt-in
-  update checks. Status fields (the contract of `src/watcher_tray.rs`): `state` (starting|following|synced|offline|error), `version`,
+  update checks. Status fields (the contract of `src/watcher_tray.rs`): `state` (starting|following|synced|needs_update|offline|error; `needs_update` = the chain uses rules newer than this build, see docs/LIGHT-MODE.md "Newer chain rules", with `needs_update`, `partially_verified_blocks`, `unknown_tx_blocks`, `first_unsupported_height`, `first_unsupported_reason`, `verification_stopped_at`; the self-updater is unchanged and `update_available` stays reported), `version`,
   `git_sha`, `build_date`, `target`, `verified_height` (tip that passed every hard check of the light-mode verifier), `finalized_height` (height of the
   block the FFG tracker finalized), `head_height` (fork-choice head), `head_slot`, `peer_head_slot`, `light` (the verifier's full report), `update_available`
   (version string or null), `update`, `dashboard_url`, `error`. `synced` means the tip is within 4 slots of the peer's announced head

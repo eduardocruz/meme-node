@@ -14,12 +14,13 @@ The tray polls `GET http://127.0.0.1:6540/api/status` (loopback only; port overr
 ## Menu
 
 ```
-Meme Watcher: Synced            (Starting / Following / Synced / Offline / Error)
+Meme Watcher: Synced            (Starting / Following / Synced / Offline / Error / Needs update \u2014 new chain rules)
 Latest verified height: 12345
 Finalized height: 12300
 Head height: 12345
 Version: 0.2.0
-Update available: 0.3.0         (only when the self-updater found one)
+Update available: 0.3.0         (only when the self-updater found one; stays visible in every state)
+First unsupported: height N, ...  (only in the Needs update state; with no signed update yet: "No signed update found yet: use Check for updates")
 -----
 Open dashboard                  opens http://127.0.0.1:6540/ in the default browser
 Check for updates               runs `meme-watcher update --check` (override: MEME_WATCHER_UPDATE_ARGS)
@@ -31,7 +32,7 @@ Quit Meme Watcher               stops the core it started
 
 Icons (`assets/`, monochrome template images, black on transparent, macOS tints them for light and dark menu bars; `@1x` 22 px and `@2x` 44 px): `watcher-following` (eye, ring pupil), `watcher-synced` (eye, solid pupil), `watcher-error` (eye with slash, also used for Offline), `watcher-update` (eye with up-arrow badge). Regenerate with `python3 tools/gen_watcher_icons.py` (Pillow).
 
-Status JSON contract the tray reads (all fields optional, unknown fields ignored): `state` (starting|following|synced|offline|error), `version`, `verified_height`, `finalized_height`, `head_height`, `update_available` (version string or null), `dashboard_url` (only loopback URLs are honoured), `error`. Aliases `latest_verified_height`, `latest_version`, `update.version` are accepted. Parser and menu model: `src/watcher_tray.rs` (unit-tested on Linux).
+Status JSON contract the tray reads (all fields optional, unknown fields ignored): `state` (starting|following|synced|needs_update|offline|error), `version`, `verified_height`, `finalized_height`, `head_height`, `update_available` (version string or null), `dashboard_url` (only loopback URLs are honoured), `error`. `needs_update` means the chain uses rules newer than this build (unknown transaction types, record versions or rule): blocks are only partially verified or verification is stopped (docs/LIGHT-MODE.md, "Newer chain rules"); the tray then shows the update badge icon, the state line "Needs update \u2014 new chain rules", the problem and `first_unsupported_height` / `first_unsupported_reason`, and offers Install update when the self-updater has one. Aliases `latest_verified_height`, `latest_version`, `update.version` are accepted. Parser and menu model: `src/watcher_tray.rs` (unit-tested on Linux).
 
 ## Build (on the Mac)
 

@@ -1,0 +1,366 @@
+//! Newer chain rules (docs/LIGHT-MODE.md): synthetic, validly signed blocks with things this build does not understand.
+//! No archive needed. The verifier must neither panic nor call such a block fully verified, and must say why.
+use meme_node::body;
+use meme_node::follower::blocks::BlockMessage;
+use meme_node::hash::*;
+use meme_node::header;
+use meme_node::light::compat;
+use meme_node::light::refdata::RefData;
+use meme_node::light::verifier::{BlockReport, LightVerifier, Tip};
+use meme_node::light::{LightNode, NodeCfg};
+
+const DST: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+const TIP_H: u64 = 100;
+const TIP_SLOT: u64 = 5000;
+const TIP_ROOT: B32 = [9; 32];
+
+struct Chain {
+    sk: blst::min_pk::SecretKey,
+    pk: Vec<u8>,
+}
+
+impl Chain {
+    fn new() -> Self {
+        let sk = blst::min_pk::SecretKey::key_gen(&[7u8; 32], &[]).unwrap();
+        let pk = sk.sk_to_pk().to_bytes().to_vec();
+        Chain { sk, pk }
+    }
+    fn verifier(&self) -> LightVerifier {
+        let mut v = LightVerifier::new(RefData::bundled().unwrap());
+        v.tip = Some(Tip { height: TIP_H, slot: TIP_SLOT, root: TIP_ROOT });
+        v.rd.pubkeys.insert(header::key_id(&self.pk), self.pk.clone());
+        v
+    }
+}
+
+fn section(sid: u16, items: &[Vec<u8>]) -> Vec<u8> {
+    let mut o = sid.to_be_bytes().to_vec();
+    o.extend((items.len() as u32).to_be_bytes());
+    for it in items {
+        o.extend((it.len() as u32).to_be_bytes());
+        o.extend(it);
+    }
+    o
+}
+
+fn ctx(slot: u64, rule: u32, parent: &B32) -> Vec<u8> {
+    let ms = 1_794_571_200_000u64 + 30_000 * slot;
+    let mut c = Vec::new();
+    c.extend(slot.to_be_bytes());
+    c.extend(ms.to_be_bytes());
+    c.extend((slot / 8).to_be_bytes());
+    c.extend(((ms / 86_400_000) as u32).to_be_bytes());
+    c.extend(rule.to_be_bytes());
+    c.extend(parent);
+    c.resize(128, 0);
+    c
+}
+
+/// A transaction of an op type this build has no EIP-712 types for (0x0a01 v1), well formed otherwise.
+fn unknown_tx(op: u16) -> Vec<u8> {
+    let mut t = vec![0x40, 0x01, 0x00, 0x01];
+    t.extend(NETWORK_ID);
+    t.extend(1u32.to_be_bytes()); // rule version
+    t.extend([1u8; 32]); // principal
+    t.push(1); // key type
+    t.extend([2u8; 32]); // key id
+    t.push(0); // auth ref absent
+    t.extend(0u32.to_be_bytes()); // lane
+    t.extend(1u64.to_be_bytes()); // nonce
+    t.extend(0u64.to_be_bytes());
+    t.extend(u64::MAX.to_be_bytes());
+    t.push(0); // eth ref absent
+    t.push(0); // fee mode
+    t.push(0); // sponsor absent
+    t.extend(0u128.to_be_bytes());
+    t.extend(0u64.to_be_bytes());
+    t.extend(0u128.to_be_bytes());
+    t.extend(op.to_be_bytes());
+    t.extend(1u16.to_be_bytes());
+    t.extend([0xAA; 40]); // op body in a layout this build does not know
+    t.extend(1u32.to_be_bytes()); // one signature
+    t.push(1);
+    t.push(1);
+    t.extend(65u32.to_be_bytes());
+    t.extend([3u8; 65]);
+    t.extend(0u32.to_be_bytes()); // empty proof
+    t
+}
+
+fn body_bytes(version: u16, sections: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = version.to_be_bytes().to_vec();
+    b.extend((sections.len() as u32).to_be_bytes());
+    for s in sections {
+        b.extend(s);
+    }
+    b
+}
+
+/// Build a block signed by the test key. `body_root`: None computes the real root (only possible with understood content).
+fn block(c: &Chain, parent: &B32, height: u64, rule: u32, body: Vec<u8>, body_root: Option<B32>, empty_results: bool) -> (BlockMessage, Vec<u8>) {
+    let slot = TIP_SLOT + (height - TIP_H);
+    let root_of_body = body_root.unwrap_or_else(|| {
+        let b = body::parse_body(&body).unwrap();
+        body::body_root(&b.sections).unwrap()
+    });
+    let mut h = Vec::new();
+    h.extend(NETWORK_ID);
+    h.extend(rule.to_be_bytes());
+    h.extend(slot.to_be_bytes());
+    h.extend(height.to_be_bytes());
+    h.extend(parent);
+    h.extend(header::key_id(&c.pk));
+    h.extend(c.sk.sign(&header::randao_msg(slot), DST, &[]).to_bytes()); // randao reveal
+    h.extend([0u8; 32]); // state root
+    h.extend(root_of_body);
+    h.extend(if empty_results { EMPTY_RESULTS_ROOT } else { [5u8; 32] });
+    h.extend(((body.len() + 2) as u32).to_be_bytes());
+    h.extend(0u16.to_be_bytes()); // f12
+    h.extend(0u32.to_be_bytes()); // no resources
+    h.extend([0u8; 96]);
+    let root = header::block_root(&header::parse_header(&h).unwrap());
+    let n = h.len();
+    h[n - 96..].copy_from_slice(&c.sk.sign(&header::proposal_msg(slot, &root), DST, &[]).to_bytes());
+    let raw = BlockMessage::encode(&h, &body);
+    (BlockMessage::parse(&raw).unwrap(), raw)
+}
+
+fn plain_body(slot: u64, rule: u32, parent: &B32, extra: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut secs = vec![section(1, &[ctx(slot, rule, parent)])];
+    secs.extend(extra);
+    body_bytes(1, &secs)
+}
+
+fn rule_now(v: &LightVerifier) -> u32 {
+    v.rd.rule_at(TIP_SLOT + 1)
+}
+
+/// Failures other than the two a synthetic chain always has (the test key is in no roster; fork choice has no parent block).
+fn real_failures(rep: &BlockReport) -> Vec<String> {
+    rep.failures.iter().filter(|f| !matches!(f.check.as_str(), "proposer" | "forkchoice")).map(|f| format!("{}: {}", f.check, f.why)).collect()
+}
+
+fn skips(rep: &BlockReport, check: &str) -> usize {
+    rep.skips.iter().filter(|s| s.0 == check).count()
+}
+
+#[test]
+fn control_block_with_understood_content_is_fully_verified() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let rule = rule_now(&v);
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert!(rep.partial.is_empty() && rep.unsupported.is_none());
+    assert_eq!(v.compat, Default::default());
+    assert_eq!(skips(&rep, "body_root"), 0);
+}
+
+#[test]
+fn unknown_tx_type_is_partially_verified_and_flagged() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let rule = rule_now(&v);
+    let txs = section(6, &[unknown_tx(0x0a01), unknown_tx(0x0a01), unknown_tx(0x0b02)]);
+    // the header's body root cannot be reproduced by this build, so any value stands in for the chain's
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![txs]), Some([0x77; 32]), false);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "partially understood blocks advance the chain: {rep:?}");
+    assert_eq!(v.hard_refusals, 0);
+    assert!(real_failures(&rep).is_empty(), "{:?}", rep.failures);
+    assert_eq!(v.tip().unwrap().0, TIP_H + 1);
+    // not claimed verified: body root and results root are skips with the reason, the block is counted as partial
+    assert_eq!(skips(&rep, "body_root"), 1);
+    assert!(rep.skips.iter().any(|s| s.0 == "body_root" && s.1.contains("unknown tx type 0x0a01 v1")));
+    assert_eq!(skips(&rep, "results_root"), 1);
+    assert!(rep.partial.iter().any(|p| p.contains("0x0b02")));
+    assert!(v.compat.needs_update);
+    assert_eq!((v.compat.partially_verified_blocks, v.compat.unknown_tx_blocks, v.compat.unknown_txs), (1, 1, 3));
+    assert_eq!(v.compat.unknown_tx_types.get("0x0a01 v1"), Some(&2));
+    assert_eq!(v.compat.unknown_tx_types.get("0x0b02 v1"), Some(&1));
+    assert_eq!(v.compat.first_unsupported_height, Some(TIP_H + 1));
+    assert!(v.compat.first_unsupported_reason.as_deref().unwrap().contains("unknown tx type"));
+    assert_eq!(v.compat.acc_gap_since, Some(TIP_H + 1));
+    assert_eq!(v.compat.stopped_at, None);
+
+    // the next, fully understood block still extends the chain, but the accumulators and the state root stay unverifiable
+    let rule = rule_now(&v);
+    let (m2, _) = block(&c, &m.root, TIP_H + 2, rule, plain_body(TIP_SLOT + 2, rule, &m.root, vec![]), None, true);
+    let rep2 = v.on_block(&m2);
+    assert!(rep2.accepted, "{rep2:?}");
+    assert!(rep2.partial.is_empty());
+    assert_eq!(skips(&rep2, "beside"), 1);
+    assert_eq!(skips(&rep2, "state_root"), 1);
+    assert!(real_failures(&rep2).is_empty(), "{:?}", rep2.failures);
+    assert_eq!(v.compat.first_unsupported_height, Some(TIP_H + 1), "the first one stays");
+}
+
+#[test]
+fn unknown_envelope_and_unreadable_tx_do_not_panic() {
+    let c = Chain::new();
+    for bad in [vec![0x40, 0x01, 0x00, 0x02, 9, 9, 9], vec![1, 2, 3], vec![], unknown_tx(0x0901)[..300].to_vec()] {
+        let mut v = c.verifier();
+        let rule = rule_now(&v);
+        let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![section(6, &[bad])]), Some([1; 32]), false);
+        let rep = v.on_block(&m);
+        assert!(rep.accepted && v.hard_refusals == 0, "{rep:?}");
+        assert!(v.compat.needs_update && v.compat.unknown_tx_blocks == 1);
+    }
+}
+
+#[test]
+fn unknown_section_and_item_kinds_are_partial_not_refused() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let rule = rule_now(&v);
+    let extra = vec![section(9, &[vec![1, 2, 3]]), section(4, &[vec![0, 7, 1, 2, 3, 4]])];
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, extra), Some([0x42; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert!(real_failures(&rep).is_empty(), "{:?}", rep.failures);
+    assert!(rep.partial.iter().any(|p| p.contains("unknown body section 9")));
+    assert!(rep.partial.iter().any(|p| p.contains("unknown section-4 item kind 7")));
+    assert_eq!(skips(&rep, "body_root"), 1);
+    assert!(v.compat.needs_update);
+    assert_eq!(v.compat.unknown_tx_blocks, 0);
+}
+
+#[test]
+fn tampered_body_of_an_understood_block_is_still_a_hard_refusal() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let rule = rule_now(&v);
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.unsupported.is_none());
+    assert!(rep.failures.iter().any(|f| f.check == "body_root"));
+    assert_eq!(v.hard_refusals, 1);
+    assert!(!v.compat.needs_update, "tampering is not 'newer rules'");
+}
+
+#[test]
+fn unknown_body_version_stops_with_a_reason_and_no_failure() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let rule = rule_now(&v);
+    let body = body_bytes(2, &[section(1, &[ctx(TIP_SLOT + 1, rule, &TIP_ROOT)])]);
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, rule, body, Some([0x55; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.failures.is_empty());
+    assert!(rep.unsupported.as_deref().unwrap().contains("body version 2"));
+    assert_eq!((v.hard_refusals, v.total_failures), (0, 0));
+    assert_eq!(v.tip().unwrap().0, TIP_H, "the chain does not advance");
+    assert_eq!(v.compat.stopped_at, Some(TIP_H + 1));
+    assert!(v.compat.needs_update);
+    // a side block in an unreadable body is not processed either, and never reaches fork choice
+    let rep = v.on_side_block(&m);
+    assert!(rep.unsupported.is_some() && !rep.accepted);
+}
+
+#[test]
+fn rule_newer_than_the_schedule_is_flagged() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let newer = v.max_rule() + 1;
+    let (m, _) = block(&c, &TIP_ROOT, TIP_H + 1, newer, plain_body(TIP_SLOT + 1, newer, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(skips(&rep, "rule"), 1);
+    assert!(rep.partial.iter().any(|p| p.contains("newer than this build")));
+    assert!(v.compat.needs_update);
+    assert_eq!(v.compat.acc_gap_since, Some(TIP_H + 1));
+    assert!(rep.failures.iter().all(|f| f.check != "rule"));
+}
+
+#[test]
+fn bad_signature_under_a_newer_rule_is_refused_and_explained() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let newer = v.max_rule() + 1;
+    let (m, raw) = block(&c, &TIP_ROOT, TIP_H + 1, newer, plain_body(TIP_SLOT + 1, newer, &TIP_ROOT, vec![]), None, true);
+    let mut bad = raw.clone();
+    let n = bad.len();
+    // flip a bit of the proposal signature (it sits before the body, so locate it from the header size)
+    let sig_end = 8 + m.header.size;
+    bad[sig_end - 1] ^= 1;
+    assert_ne!(bad, raw);
+    let _ = n;
+    let rep = v.on_block(&BlockMessage::parse(&bad).unwrap());
+    assert!(!rep.accepted);
+    assert!(rep.failures.iter().any(|f| f.check == "proposal_sig"));
+    assert!(v.compat.needs_update && v.compat.first_unsupported_reason.as_deref().unwrap().contains("rules"));
+}
+
+#[test]
+fn record_versions_unknown_to_this_build_are_classified() {
+    let c = Chain::new();
+    let v = c.verifier();
+    let rule = rule_now(&v);
+    let (_, raw) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![]), None, true);
+    assert_eq!(compat::unsupported_raw(&raw), None);
+    let mut r2 = raw.clone();
+    r2[3] = 2;
+    assert!(compat::unsupported_raw(&r2).unwrap().contains("block record version 0x0002"));
+    assert!(BlockMessage::parse(&r2).is_err());
+    let mut r3 = raw.clone();
+    r3[7] = 5;
+    assert!(compat::unsupported_raw(&r3).unwrap().contains("signed header record version 0x0005"));
+    let mut r4 = raw.clone();
+    let at = 8 + header::parse_header(&raw[8..]).unwrap().size;
+    r4[at + 1] = 9;
+    assert!(compat::unsupported_raw(&r4).unwrap().contains("body record tag"));
+    // truncations and noise never panic
+    for n in 0..raw.len().min(400) {
+        let _ = compat::unsupported_raw(&raw[..n]);
+        let _ = BlockMessage::parse(&raw[..n]);
+    }
+}
+
+#[test]
+fn node_reports_partial_verification_and_never_panics() {
+    let c = Chain::new();
+    let dir = std::env::temp_dir().join(format!("meme-light-newer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut node = LightNode::open(&dir, NodeCfg::default()).unwrap();
+    node.v.tip = Some(Tip { height: TIP_H, slot: TIP_SLOT, root: TIP_ROOT });
+    node.v.rd.pubkeys.insert(header::key_id(&c.pk), c.pk.clone());
+    let rule = node.v.rd.rule_at(TIP_SLOT + 1);
+    let st = node.status();
+    assert!(!st.needs_update && st.unsupported.is_none());
+    let txs = section(6, &[unknown_tx(0x0c01)]);
+    let (m, raw) = block(&c, &TIP_ROOT, TIP_H + 1, rule, plain_body(TIP_SLOT + 1, rule, &TIP_ROOT, vec![txs]), Some([3; 32]), false);
+    let rep = node.on_chain_block(&m, &raw);
+    assert!(rep.accepted);
+    let st = node.status();
+    assert!(st.needs_update);
+    assert!(st.unsupported.as_deref().unwrap().contains("partially verified"), "{:?}", st.unsupported);
+    let j: serde_json::Value = serde_json::from_str(&node.write_status()).unwrap();
+    assert_eq!(j["needs_update"], true);
+    assert_eq!(j["compat"]["unknown_tx_blocks"], 1);
+    assert_eq!(j["compat"]["first_unsupported_height"], TIP_H + 1);
+    assert!(node.drain_log().iter().any(|l| l.contains("PARTIALLY verified")));
+    // a checkpoint keeps the accumulator hole across a restart
+    node.checkpoint().unwrap();
+    drop(node);
+    let node = LightNode::open(&dir, NodeCfg::default()).unwrap();
+    assert_eq!(node.compat().acc_gap_since, Some(TIP_H + 1));
+    // an unreadable record in a by-range answer stops verification with a reason
+    let mut node = node;
+    node.note_unsupported_format(Some(TIP_H + 2), "block record version 0x0002 (this build reads 0x0001)", true);
+    let st = node.status();
+    assert_eq!(st.compat.stopped_at, Some(TIP_H + 2));
+    assert!(st.unsupported.unwrap().contains("verification stopped at height"));
+    // gossip is not authenticated: one or two messages in an unknown format do not flip the state, three do
+    let dir2 = std::env::temp_dir().join(format!("meme-light-newer2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut n2 = LightNode::open(&dir2, NodeCfg::default()).unwrap();
+    for i in 1..=3 {
+        n2.note_unsupported_format(None, "block record version 0x0003 (this build reads 0x0001)", false);
+        assert_eq!(n2.status().needs_update, i == 3);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

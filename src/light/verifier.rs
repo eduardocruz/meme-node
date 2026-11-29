@@ -12,6 +12,7 @@
 //! Hard failures (header, body root, results root, parent, signature, randao) refuse the block: it does not advance
 //! the chain. Soft failures (rule, proposer, votes, grants, ffg, fork choice) are counted and logged loudly but the block
 //! is kept, because their inputs (per-day rosters and weights) are reference data and may be incomplete.
+use super::compat::{self, Compat, RootState};
 use super::refdata::RefData;
 use super::rosters::RosterFeed;
 use super::state_check::StateCheck;
@@ -69,6 +70,10 @@ pub struct BlockReport {
     pub duplicate: bool,
     pub failures: Vec<Failure>,
     pub skips: Vec<(String, String)>,
+    /// The block was not processed because its format is newer than this build (no failure, no refusal is counted).
+    pub unsupported: Option<String>,
+    /// The block was accepted but only partly checked (unknown tx types, sections, rule).
+    pub partial: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,6 +152,8 @@ pub struct LightVerifier {
     pub votes_seen: u64,
     seen_votes: BTreeMap<u64, HashSet<B32>>,
     tx_blocks: u64,
+    /// What this build could not understand (docs/LIGHT-MODE.md, newer chain rules).
+    pub compat: Compat,
 }
 
 const FAIL_RING: usize = 64;
@@ -201,6 +208,7 @@ impl LightVerifier {
             votes_seen: 0,
             seen_votes: BTreeMap::new(),
             tx_blocks: 0,
+            compat: Compat::default(),
         };
         for c in CHECKS {
             v.counters.insert(c.to_string(), Tally::default());
@@ -375,18 +383,21 @@ impl LightVerifier {
                 }
             }
         }
-        let parsed = match m.body_root_matches() {
-            Ok(true) => body::parse_body(&m.body).ok(),
-            Ok(false) => {
-                hard.push(("body_root", "body root mismatch".into()));
-                None
-            }
-            Err(e) => {
-                hard.push(("body_root", format!("body does not parse: {e}")));
-                None
-            }
-        };
-        if let Some(b) = &parsed {
+        let an = compat::analyze(m);
+        if an.unreadable {
+            // The body is in a format this build cannot read: nothing in it can be trusted or checked. Stop here, say why.
+            let why = an.problem.clone().unwrap_or_default();
+            return self.stop_unreadable(rep, h.height, why);
+        }
+        let mut body_unchecked = false;
+        match (&an.problem, &an.root) {
+            (Some(e), _) => hard.push(("body_root", e.clone())),
+            (None, RootState::Mismatch) => hard.push(("body_root", "body root mismatch".into())),
+            (None, RootState::Unknown) => body_unchecked = true,
+            (None, RootState::Match) => {}
+        }
+        let parsed = if an.problem.is_none() { an.body.as_ref() } else { None };
+        if let Some(b) = parsed {
             if h.height > 0 {
                 match b.sections.iter().find(|s| s.0 == 1) {
                     Some((_, it)) if it.len() == 1 && it[0].len() == 128 => {
@@ -433,12 +444,24 @@ impl LightVerifier {
             for (c, w) in &hard {
                 self.rec(&mut rep, c, Ck::Fail, w.clone());
             }
+            if h.rule > self.max_rule() {
+                // A header from rules newer than this build can fail its checks for that reason alone: say so next to the refusal.
+                self.compat.note(Some(h.height), &format!("block claims rule {} but this build knows rules up to {}: the refusal may be because of newer chain rules", h.rule, self.max_rule()));
+            }
             return rep;
         }
         // ---- accepted: the hard checks count as passes
-        let body = parsed.expect("body parsed when the body root matched");
-        for c in ["header", "body_root", "parent"] {
+        let body = parsed.expect("body parsed when no hard check failed");
+        for c in ["header", "parent"] {
             self.rec(&mut rep, c, Ck::Pass, "");
+        }
+        // what this build cannot understand in the block: it is accepted on what can be checked and counted as partial
+        let mut partial: Vec<String> = an.notes.clone();
+        if body_unchecked {
+            let why = if partial.is_empty() { "body not understood".to_string() } else { partial.join("; ") };
+            self.rec(&mut rep, "body_root", Ck::Skip, format!("{why}: the body root cannot be recomputed, the body is not bound to the signed header"));
+        } else {
+            self.rec(&mut rep, "body_root", Ck::Pass, "");
         }
         let has_txs = body.sections.iter().any(|(sid, it)| *sid == SECTION_TXS && !it.is_empty());
         if has_txs {
@@ -447,10 +470,24 @@ impl LightVerifier {
         } else {
             self.rec(&mut rep, "results_root", Ck::Pass, "");
         }
+        if !an.unknown_txs.is_empty() {
+            self.compat.unknown_tx_blocks += 1;
+            self.compat.unknown_txs += an.unknown_txs.len() as u64;
+            for r in &an.unknown_txs {
+                *self.compat.unknown_tx_types.entry(compat::tx_type_key(r)).or_default() += 1;
+            }
+            // the tx history accumulator needs every tx id: it has a hole from here on and the state root cannot be recomputed
+            self.compat.acc_gap_since.get_or_insert(h.height);
+        }
         self.rec(&mut rep, "proposal_sig", sig_res.0, sig_res.1);
         self.rec(&mut rep, "randao", rnd_res.0, rnd_res.1);
         let want_rule = self.rd.rule_at(h.slot);
-        if want_rule == h.rule {
+        if h.rule > self.max_rule() {
+            let why = format!("rule {} is newer than this build knows (up to {}): the rules of this block cannot be checked", h.rule, self.max_rule());
+            self.rec(&mut rep, "rule", Ck::Skip, why.clone());
+            partial.push(why);
+            self.compat.acc_gap_since.get_or_insert(h.height);
+        } else if want_rule == h.rule {
             self.rec(&mut rep, "rule", Ck::Pass, "");
         } else {
             self.rec(&mut rep, "rule", Ck::Fail, format!("rule {} but the schedule gives {want_rule} at slot {}", h.rule, h.slot));
@@ -462,11 +499,11 @@ impl LightVerifier {
             self.fc = Fc::new(self.fc.params, m.root);
             self.install_weights_for(0);
         }
-        self.grants_check(&mut rep, &body, h.slot);
+        self.grants_check(&mut rep, body, h.slot, &mut partial);
         if h.height > 0 {
             self.proposer_check(&mut rep, h, e);
         }
-        let (track, fcv) = self.votes_check(&mut rep, &body, h.slot);
+        let (track, fcv) = self.votes_check(&mut rep, body, h.slot, &mut partial);
         // ---- state advance
         if h.height > 0 {
             self.mix = header::randao_next_mix(&self.mix, &h.randao_reveal);
@@ -483,10 +520,10 @@ impl LightVerifier {
         self.tip = Some(Tip { height: h.height, slot: h.slot, root: m.root });
         self.ffg_step(&mut rep, h, &track);
         self.fc_step(&mut rep, m, &fcv);
-        self.beside_step(&mut rep, &body, h);
+        self.beside_step(&mut rep, body, h);
         self.state_step(&mut rep, h);
         // the accepted block extends the roster replay (it never needs a TDH table now; the roster of a day is built when its table is there)
-        match RosterEvent::from_body(h.height, h.slot, m.root, &h.randao_reveal, Some(&body)) {
+        match RosterEvent::from_body(h.height, h.slot, m.root, &h.randao_reveal, Some(body)) {
             Ok(ev) => self.feed.on_block(ev),
             Err(e) => self.rec(&mut rep, "grants", Ck::Skip, format!("roster derivation could not read the block: {e:#}")),
         }
@@ -494,10 +531,33 @@ impl LightVerifier {
         self.prune(e, h.slot);
         self.blocks_verified += 1;
         rep.accepted = true;
+        if !partial.is_empty() {
+            partial.dedup();
+            self.compat.partially_verified_blocks += 1;
+            for r in &partial {
+                self.compat.note(Some(h.height), r);
+            }
+            rep.partial = partial;
+        }
         rep
     }
 
-    fn grants_check(&mut self, rep: &mut BlockReport, b: &body::Body, slot: u64) {
+    /// Highest rule of the schedule bundled in this build.
+    pub fn max_rule(&self) -> u32 {
+        self.rd.sched_acts.len() as u32
+    }
+
+    /// A block in a format this build cannot read: verification stops here, with the reason. Nothing is counted as a failure or a
+    /// refusal (it is not evidence of tampering), nothing advances, and the same block is simply looked at again after an update.
+    fn stop_unreadable(&mut self, mut rep: BlockReport, height: u64, why: String) -> BlockReport {
+        self.compat.unreadable_blocks += 1;
+        self.compat.note(Some(height), &why);
+        self.compat.stopped_at = Some(height);
+        rep.unsupported = Some(why);
+        rep
+    }
+
+    fn grants_check(&mut self, rep: &mut BlockReport, b: &body::Body, slot: u64, partial: &mut Vec<String>) {
         let salt = unhex32(auth::REGISTRY_DOMAIN).expect("registry domain");
         for (sid, items) in &b.sections {
             if *sid != 4 {
@@ -531,7 +591,16 @@ impl LightVerifier {
                             None => self.rec(rep, "grants", Ck::Skip, "rejoin for an unknown key"),
                         }
                     }
-                    Err(e) => self.rec(rep, "grants", Ck::Fail, format!("auth item does not parse: {e}")),
+                    Err(e) => {
+                        let kind = if it.len() >= 2 { be(&it[..2]) as u16 } else { 0 };
+                        if it.len() >= 2 && !matches!(kind, 2 | 3) {
+                            let why = format!("unknown section-4 item kind {kind}");
+                            self.rec(rep, "grants", Ck::Skip, why.clone());
+                            partial.push(why);
+                        } else {
+                            self.rec(rep, "grants", Ck::Fail, format!("auth item does not parse: {e}"));
+                        }
+                    }
                 }
             }
         }
@@ -577,7 +646,7 @@ impl LightVerifier {
         }
     }
 
-    fn votes_check(&mut self, rep: &mut BlockReport, b: &body::Body, bslot: u64) -> (Vec<TrackVote>, Vec<(VoteMsg, Vec<B32>)>) {
+    fn votes_check(&mut self, rep: &mut BlockReport, b: &body::Body, bslot: u64, partial: &mut Vec<String>) -> (Vec<TrackVote>, Vec<(VoteMsg, Vec<B32>)>) {
         let items: Vec<Vec<u8>> = b.sections.iter().filter(|s| s.0 == SECTION_VOTES).flat_map(|s| s.1.clone()).collect();
         let mut track = Vec::new();
         let mut fcv = Vec::new();
@@ -615,7 +684,15 @@ impl LightVerifier {
                 self.voter_gap.insert(e);
                 continue;
             };
-            if com.len() != v.seats.len() || v.part_version != 1 {
+            if v.part_version != 1 {
+                let why = format!("vote participation version {} (this build reads 1)", v.part_version);
+                self.rec(rep, "votes_bls", Ck::Skip, why.clone());
+                partial.push(why);
+                self.vote_gap = true;
+                self.voter_gap.insert(e);
+                continue;
+            }
+            if com.len() != v.seats.len() {
                 self.rec(rep, "votes_bls", Ck::Fail, format!("vote slot {}: participation does not fit the committee ({} seats vs {})", v.slot, v.seats.len(), com.len()));
                 continue;
             }
@@ -878,9 +955,14 @@ impl LightVerifier {
             return rep;
         }
         let mut bad = None;
+        let an = compat::analyze(m);
+        if an.unreadable {
+            let why = an.problem.clone().unwrap_or_default();
+            return self.stop_side_unreadable(rep, why);
+        }
         if h.network != NETWORK_ID {
             bad = Some(("header", "wrong network id".to_string()));
-        } else if !m.body_root_matches().unwrap_or(false) {
+        } else if an.problem.is_some() || an.root == RootState::Mismatch {
             bad = Some(("body_root", "body root mismatch or body does not parse".to_string()));
         } else if h.height == 0 {
             // a gossip block never is the genesis block
@@ -918,6 +1000,14 @@ impl LightVerifier {
         rep
     }
 
+    /// Same as `stop_unreadable` for a gossip block that is not the next block: counted, never advances anything.
+    fn stop_side_unreadable(&mut self, mut rep: BlockReport, why: String) -> BlockReport {
+        self.compat.unreadable_blocks += 1;
+        self.compat.note(Some(rep.height), &why);
+        rep.unsupported = Some(why);
+        rep
+    }
+
     // ---------------------------------------------------------------- beside, state, pruning
 
     fn beside_step(&mut self, rep: &mut BlockReport, b: &body::Body, h: &header::Header) {
@@ -926,6 +1016,10 @@ impl LightVerifier {
         }
         let sec = |id: u16| b.sections.iter().find(|s| s.0 == id).map(|s| s.1.as_slice()).unwrap_or(&[]);
         let (Some(ctx), txs) = (sec(1).first(), sec(6)) else { return };
+        if let Some(from) = self.compat.acc_gap_since {
+            self.rec(rep, "beside", Ck::Skip, format!("the transaction history accumulator has a hole since height {from} (transactions of an unknown type): not extended"));
+            return;
+        }
         match beside::txs_section_root(txs) {
             Ok(r) => {
                 self.th.push(beside::history_leaf(h.height, ctx, &r, txs.len() as u64));
@@ -942,6 +1036,10 @@ impl LightVerifier {
     }
 
     fn state_step(&mut self, rep: &mut BlockReport, h: &header::Header) {
+        if let Some(from) = self.compat.acc_gap_since {
+            self.rec(rep, "state_root", Ck::Skip, format!("not recomputable since height {from}: transactions of an unknown type or a rule newer than this build"));
+            return;
+        }
         let Some(mut st) = self.state.take() else {
             self.rec(rep, "state_root", Ck::Skip, "no state source configured");
             return;

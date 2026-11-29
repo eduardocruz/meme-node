@@ -38,6 +38,11 @@ pub struct Status {
     pub state_snapshot_verified: Option<bool>,
     /// Day rosters derived from the verified blocks (`light/rosters.rs`): which days are confirmed, what TDH table is awaited.
     pub rosters: super::rosters::FeedStatus,
+    /// This build met chain data newer than it understands (docs/LIGHT-MODE.md, newer chain rules). Blocks are then only partly verified, or verification is stopped.
+    pub needs_update: bool,
+    /// One line for people (menu, log) when `needs_update`.
+    pub unsupported: Option<String>,
+    pub compat: super::compat::Compat,
 }
 
 fn proc_kb(key: &str) -> Option<u64> {
