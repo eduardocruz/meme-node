@@ -377,22 +377,20 @@ const LEASE: i64 = 7 * DAY;
 const ACTIVE: i64 = DAY;
 const WMIN: i64 = 1618;
 const MASK64: u128 = (1u128 << 64) - 1;
-const RULE_START: [(u64, u32); 5] = [(0, 1), (10080, 2), (12960, 3), (18720, 4), (27360, 5)];
 
 fn dayof(slot: u64) -> u32 {
     ((GM + 30000 * slot as i64) / DAY) as u32
 }
+/// Rule in force at `slot`, from the fork schedule (`data/fork-schedule.json`, docs/FORK-SCHEDULE.md). A slot past the end of the
+/// schedule is a loud failure, never "the last rule".
 fn rule_of(slot: u64) -> u32 {
-    let mut r = 1;
-    for (s, v) in RULE_START {
-        if slot >= s {
-            r = v;
-        }
+    match crate::fork_schedule::ForkSchedule::active().rule_at_slot(slot) {
+        Ok(e) => e.version,
+        Err(e) => panic!("{e}"),
     }
-    r
 }
 fn day_first_slot(d: u32) -> u64 {
-    12960 + 2880 * (d as u64 - 20775)
+    crate::fork_schedule::ForkSchedule::active().day_first_slot(d as u64)
 }
 
 type Acct = [u8; 20];
