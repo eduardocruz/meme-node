@@ -38,6 +38,27 @@ pub fn cycle_root(header: &Value) -> Option<B32> {
     ]))
 }
 
+/// The same root from typed fields (the cycle timestamp is `day * 86400`).
+#[allow(clippy::too_many_arguments)]
+pub fn cycle_root_fields(day: u64, rule_id: &B32, cutoff_number: u64, cutoff_hash: &B32, cutoff_timestamp: u64, wallet_root: &B32, wallet_count: u64, identity_count: u64, total_tdh: u64, token_root: &B32, token_count: u64) -> B32 {
+    k(&[
+        &t("6529.TdhCycleRoot.v1"),
+        &domain(),
+        &u(day),
+        &u(day * 86_400),
+        rule_id,
+        &u(cutoff_number),
+        cutoff_hash,
+        &u(cutoff_timestamp),
+        wallet_root,
+        &u(wallet_count),
+        &u(identity_count),
+        &u(total_tdh),
+        token_root,
+        &u(token_count),
+    ])
+}
+
 /// Fields of a section-2 TdhDailyApply item (kind 1) up to the token count; the 108 bytes after it (side-list roots
 /// and counts, not needed for the cycle root) are not decoded yet [BIN layout of the head confirmed on block 35030].
 /// `u16 kind=1 | u32 day | u64 cycle_ts | rule_id | u64 cutoff_number | cutoff_hash | u64 cutoff_ts | wallet_root |
