@@ -395,69 +395,34 @@ fn day_first_slot(d: u32) -> u64 {
 
 type Acct = [u8; 20];
 
-/// `roster_replay.Tdh`: account weight of the applied TDH day.
+/// `roster_replay.Tdh`: account weight of the applied TDH day, from `data/tdh-account-weights-20764-20784.json` of the spec archive: the identity
+/// `final` of every account for days 20764..20784, derived by `tdh_derive_days.py` / `tdh_e2e.py` from the raw Ethereum logs of the four contracts (cycle root,
+/// total_tdh and history_count equal to the on-chain record for 20780..20784). Nothing is forced from a stored `0c17` W any more: account 83ee0458, which is
+/// in no cycle list, has its own row (28,907 / 28,948 / 28,989 / 29,033 on 20781..20784). A day outside the table (20785 and later: TDH of those days is in no
+/// archive file) weighs every account 0, as before.
 struct Tdh {
-    dir: PathBuf,
-    sf: PathBuf,
-    compact: HashMap<u32, HashMap<String, u64>>,
-    cache: HashMap<u32, HashMap<String, u64>>,
+    table: HashMap<u32, HashMap<String, u64>>,
 }
 impl Tdh {
-    fn new(archive: &Path, sf: &Path) -> Result<Tdh> {
-        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(archive.join("tdh-account-weights-20764-20779.json"))?)?;
-        let mut compact = HashMap::new();
-        for (d, m) in j.as_object().ok_or_else(|| anyhow!("compact weights not an object"))? {
+    fn new(archive: &Path) -> Result<Tdh> {
+        let f = archive.join("tdh-account-weights-20764-20784.json");
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?)?;
+        let mut table = HashMap::new();
+        for (d, m) in j.as_object().ok_or_else(|| anyhow!("TDH weight table not an object"))? {
             let mut mm = HashMap::new();
             for (a, w) in m.as_object().ok_or_else(|| anyhow!("bad day map"))? {
                 mm.insert(a.clone(), w.as_u64().ok_or_else(|| anyhow!("weight is not an integer"))?);
             }
-            compact.insert(d.parse()?, mm);
+            table.insert(d.parse()?, mm);
         }
-        Ok(Tdh { dir: archive.to_path_buf(), sf: sf.to_path_buf(), compact, cache: HashMap::new() })
-    }
-    fn day(&mut self, d: u32) -> Result<&HashMap<String, u64>> {
-        if !self.cache.contains_key(&d) {
-            let m = if d < 20780 && self.compact.contains_key(&d) {
-                self.compact[&d].clone()
-            } else if d == 20784 {
-                // derived-20784 is in no table: the account weights the state snapshot 37414 holds (0c12 weight, weight_day 20784)
-                let mut m = HashMap::new();
-                for (k, v) in state::load_snapshot(&self.sf)? {
-                    if k.starts_with(&[0x0c, 0x12]) && v.len() >= 86 && be(&v[82..86]) == 20784 {
-                        m.insert(format!("0x{}", hex::encode(&k[14..34])), be(&v[74..82]) as u64);
-                    }
-                }
-                m
-            } else if d >= 20780 {
-                // derived-d == tdh of cycle-(d+1).json accounts
-                let fnm = self.dir.join(format!("cycle-{}.json", d + 1));
-                let mut m = HashMap::new();
-                if fnm.exists() {
-                    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&fnm)?)?;
-                    for a in j["accounts"].as_array().into_iter().flatten() {
-                        m.insert(a["wallet"].as_str().unwrap_or("").to_string(), a["tdh"].as_u64().ok_or_else(|| anyhow!("tdh not an integer"))?);
-                    }
-                }
-                m
-            } else {
-                bail!("no TDH table for day {d}")
-            };
-            self.cache.insert(d, m);
-        }
-        Ok(&self.cache[&d])
+        Ok(Tdh { table })
     }
     fn weight(&mut self, acct: &Acct, d: u32) -> Result<u64> {
-        // account 83ee0458.. joined at height 26562 (day 20781) and is in no cycle table: its weight is fixed by the W of the real 0c17 records
-        if acct[..] == hex::decode("83ee04581317329bf87181df848918952adde719")?[..] {
-            match d {
-                20781 => return Ok(28907),
-                20782 => return Ok(28948),
-                20783 => return Ok(28989),
-                20784 => return Ok(29033),
-                _ => {}
-            }
+        if d > 20784 {
+            return Ok(0);
         }
-        Ok(self.day(d)?.get(&format!("0x{}", hex::encode(acct))).copied().unwrap_or(0))
+        let m = self.table.get(&d).ok_or_else(|| anyhow!("no TDH table for day {d}"))?;
+        Ok(m.get(&format!("0x{}", hex::encode(acct))).copied().unwrap_or(0))
     }
 }
 
@@ -743,7 +708,7 @@ fn run_chain(testdata: &Path) -> Result<ChainRun> {
 /// Where the roster replay reads its inputs (the archive layout of the spec repo: `spec/data`, `spec/data/anchor.hex`,
 /// `spec/extracted/genesis/roster`, `spec/data/state-full` with the 37414 snapshot and the commit log).
 pub struct RosterInputs {
-    /// Folder with `bodies-all/`, `tdh-account-weights-20764-20779.json` and `cycle-20781..20784.json`.
+    /// Folder with `bodies-all/` and `tdh-account-weights-20764-20784.json`.
     pub archive: PathBuf,
     pub anchor: PathBuf,
     pub genesis: PathBuf,
@@ -775,7 +740,7 @@ fn run_chain_in(inp: &RosterInputs) -> Result<ChainRun> {
     let mixes = Mixes { a0, ep: mix_ep };
     let mix_of = |kk: i64| mixes.of(kk);
     let genesis = std::fs::read(&inp.genesis)?;
-    let mut rr = Replay::new(Tdh::new(&archive, &inp.state)?, &genesis)?;
+    let mut rr = Replay::new(Tdh::new(&archive)?, &genesis)?;
     // (epoch, day) -> committees of the epoch built from that day's roster
     let mut comm_cache: HashMap<(u64, u32), Vec<Vec<Vec<B32>>>> = HashMap::new();
     let mut cps: HashMap<u64, B32> = HashMap::new();

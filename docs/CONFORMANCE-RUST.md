@@ -96,7 +96,9 @@ Differences from the Python tools, none of which changes what a vector greps for
 - The tools exit 0 even on a mismatch in two places (`anchor-mix`, `settlement_check`); the ports exit 1, which the vectors (rc 0) accept only when everything matches.
 
 New data (public chain data only, copied from the spec repo's `data/`): `testdata/archive/bodies-all/*.txt.gz` (all stored blocks, 29 MB),
-`randao-mixes-all.txt`, `tdh-account-weights-20764-20779.json`, `cycle-20781..20784.json` (TDH account weights of the applied days).
+`randao-mixes-all.txt`, `tdh-account-weights-20764-20784.json` (TDH account weights of the applied days 20764..20784).
+
+**C4 note (TDH weight of account 83ee0458).** The roster replay no longer forces any weight from a stored `0c17` W. Account 83ee0458 (joined at height 26562, day 20781) is in no cycle list; the spec archive (PR 75) derived its identity final from ~421k raw Ethereum logs with `tdh_e2e.py` / `tdh_derive_days.py` (cycle root, total_tdh and history_count equal to the on-chain records of 20780..20784): 28,907, 28,948, 28,989, 29,033 for applied days 20781..20784. The raw logs are not committed in the spec archive, so this repo consumes the derived table (`replay::Tdh` reads every weight of days 20764..20784 from it; the old cycle-list, 37414-snapshot and hand-set paths are gone) and does not re-run the log derivation. The Rust TDH engine (`src/tdh`) can compute identity finals from logs, but without the logs there is nothing to check it against for these days.
 
 ## Implemented in the PR 66-69 round
 
