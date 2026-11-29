@@ -338,6 +338,95 @@ pub fn next_base_fee(r: &FeeRes, price: u128, used: u128, elapsed: u128) -> Opti
     Some(if used > tt { MAXP.min(price + 1u128.max(price * (used - tt) / (tt * r.den))) } else { r.min.max(price - price * (tt - used) / (tt * r.den)) })
 }
 
+/// T6, second half: parameters of each rule version (cumulative schedule entries, `params_at`) as effects on the blocks of that version, beyond
+/// the section limits, price floors and tx rules. Every check reads its value from the schedule entry in force at the block's rule and is skipped
+/// for a rule whose entries do not register the parameter (the struct default of the binary is not in the archive). Returns (ok, total, per-effect text).
+fn t6_effects(ents: &[crate::state::SchedEntry], corpus: &[Blk]) -> (u64, u64, String) {
+    let pcache: BTreeMap<u32, BTreeMap<u16, Vec<u8>>> = (1..=ents.len() as u32).map(|r| (r, params_at(ents, r))).collect();
+    let pu = |rule: u32, id: u16| -> Option<u64> { pcache.get(&rule)?.get(&id).filter(|v| !v.is_empty() && v.len() <= 8).map(|v| v.iter().fold(0u64, |a, b| (a << 8) | *b as u64)) };
+    let mut eff: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    let mut add = |name: &'static str, good: bool| {
+        let e = eff.entry(name).or_default();
+        e.1 += 1;
+        e.0 += good as u64;
+    };
+    for b in corpus.iter().filter(|b| b.parsed.is_some() && b.height > 0) {
+        let (Some(h), Some(p)) = (b.hdr.as_ref(), b.parsed.as_ref()) else { continue };
+        let rule = h.rule;
+        let sec = |id: u16| -> Vec<&Vec<u8>> { p.sections.iter().filter(|s| s.0 == id).flat_map(|s| s.1.iter()).collect() };
+        let spe = pu(rule, 0x102);
+        // slotMs 0x101 / slotsPerEpoch 0x102: the section 1 time fields of the block
+        if let (Some(slot_ms), Some(spe)) = (pu(rule, 0x101), spe) {
+            if let Some(s1) = sec(1).first().filter(|i| i.len() == 128) {
+                let (sl, ms, ep) = (be(&s1[0..8]) as u64, be(&s1[8..16]) as u64, be(&s1[16..24]) as u64);
+                add("slotMs+slotsPerEpoch (section 1 ms, epoch)", ms == GENESIS_MS + slot_ms * sl && ep == sl / spe);
+            }
+        }
+        // blockMaxBytes 0x201: the body of every block fits
+        if let Some(mx) = pu(rule, 0x201) {
+            add("blockMaxBytes (body_len)", h.body_len as u64 <= mx);
+        }
+        // votes: committeeCap 0x401 (seats per vote item) and voteInclusionEpochs 0x404 (inclusion epoch - vote epoch)
+        if let Some(spe) = spe {
+            let block_epoch = h.slot / spe;
+            for it in sec(3) {
+                let Ok(v) = crate::votes::parse_vote(it) else { continue };
+                if let Some(cap) = pu(rule, 0x401) {
+                    add("committeeCap (seats per vote)", v.seats.len() as u64 <= cap);
+                }
+                if let Some(w) = pu(rule, 0x404) {
+                    let ve = v.slot / spe;
+                    add("voteInclusionEpochs (vote epoch <= block epoch < vote epoch + n)", ve <= block_epoch && block_epoch < ve + w);
+                }
+            }
+        }
+        // section 4 grants: maxValidatorKeysPerAccount 0x405
+        if let Some(mx) = pu(rule, 0x405) {
+            for it in sec(4).into_iter().filter(|i| i.len() >= 74 && be(&i[0..2]) == 2) {
+                add("maxValidatorKeysPerAccount (keys of a section 4 grant)", be(&it[70..74]) as u64 <= mx);
+            }
+        }
+        // TDH items: tdhAttestItemsMax 0x0a06 per block, tdhAttestKeysMax 0x0a07 (bitmap bits), tdhApplyFromMs 0x0a01 (daily item not before this offset into the UTC day)
+        let s2 = sec(2);
+        let attests: Vec<&&Vec<u8>> = s2.iter().filter(|i| i.len() >= 87 && be(&i[0..2]) == 2).collect();
+        if let Some(mx) = pu(rule, 0x0a06).filter(|_| !attests.is_empty()) {
+            add("tdhAttestItemsMax (kind 2 items per block, blocks that carry one)", attests.len() as u64 <= mx);
+        }
+        if let Some(mx) = pu(rule, 0x0a07) {
+            for it in &attests {
+                add("tdhAttestKeysMax (bitmap bytes * 8 <= max)", be(&it[83..87]) as u64 * 8 <= mx);
+            }
+        }
+        if let (Some(from), Some(s1)) = (pu(rule, 0x0a01), sec(1).first().filter(|i| i.len() == 128)) {
+            let ms = be(&s1[8..16]) as u64;
+            for _ in s2.iter().filter(|i| i.len() >= 6 && be(&i[0..2]) == 1) {
+                add("tdhApplyFromMs (daily item at or after the offset into the UTC day)", ms % 86_400_000 >= from);
+            }
+        }
+    }
+    // schedule values the replays and the proposer code take as constants: each must be what the schedule says in every rule that registers it
+    for rule in 1..=ents.len() as u32 {
+        if let Some(v) = pu(rule, 0x407) {
+            add("rosterFixMs == 22:00 fix of the roster replay", v == 79_200_000);
+        }
+        if let Some(v) = pu(rule, 0x508) {
+            add("leaseMs == 7 days of the roster replay", v == 604_800_000);
+        }
+        if let Some(v) = pu(rule, 0x507) {
+            add("activeWindowMs == 1 day of the roster replay", v == 86_400_000);
+        }
+        let w = pu(rule, 0x40c).unwrap_or(0);
+        add("proposerWindowEpochs: > 0 exactly when the proposer code uses the window, == WINDOW_LEN", (w > 0) == crate::consensus::proposer::window_on(rule) && (w == 0 || w == crate::consensus::proposer::WINDOW_LEN));
+        add("backupDelayMs > 0 exactly when the proposer code has backups", (pu(rule, 0x105).unwrap_or(0) > 0) == crate::consensus::proposer::has_backup_rule(rule));
+        if let Some(v) = pu(rule, 0x404) {
+            add("voteInclusionEpochs == the constant of the proposer window", v == crate::consensus::proposer::VOTE_INCLUSION_EPOCHS);
+        }
+    }
+    let (ok, tot) = eff.values().fold((0, 0), |a, e| (a.0 + e.0, a.1 + e.1));
+    let note = eff.iter().map(|(k, (o, t))| format!("{k} {o}/{t}")).collect::<Vec<_>>().join("; ");
+    (ok, tot, note)
+}
+
 /// T5 (fee market: base fee update replayed over every canonical transition) and T6 (rule params of each version as
 /// effects on blocks). Params come from the embedded schedule, not from constants.
 fn fee_and_rules(want: &dyn Fn(&[&str]) -> bool, ents: &[crate::state::SchedEntry], corpus: &[Blk], rows: &mut Vec<Row>) {
@@ -399,7 +488,8 @@ fn fee_and_rules(want: &dyn Fn(&[&str]) -> bool, ents: &[crate::state::SchedEntr
                 ok += good as u64;
             }
         }
-        rows.push(mk("T6", ok, tot, None, format!("params of rule versions {:?} from the embedded schedule applied cumulatively: {n_sec} section limits (0x211-0x21c), {n_price} header price floors / used bytes (0x711/0x712), {n_tx} tx rules (native asset 0x909, ruleVersion == rule, cap, len); the binary-derived 64-param table of rules_full.py is not in the archive and stays python-only", rules_seen)));
+        let (eo, et, en) = t6_effects(ents, corpus);
+        rows.push(mk("T6", ok + eo, tot + et, None, format!("params of rule versions {:?} from the embedded schedule applied cumulatively: {n_sec} section limits (0x211-0x21c), {n_price} header price floors / used bytes (0x711/0x712), {n_tx} tx rules (native asset 0x909, ruleVersion == rule, cap, len); the binary-derived 64-param table of rules_full.py is not in the archive and stays python-only. Further param effects ({eo}/{et}, values from the schedule entry in force): {en}", rules_seen)));
     }
 }
 
@@ -719,6 +809,9 @@ fn timed(rows: &mut Vec<Row>, from: usize, t0: Instant) {
     }
 }
 
+/// Distinguishes the scratch folders of several `run` calls in one process (parallel tests).
+static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn run(opts: &Opts) -> Result<Report> {
     let data = std::fs::canonicalize(&opts.data).with_context(|| format!("--data {}", opts.data.display()))?;
     let sf = match &opts.sf {
@@ -731,7 +824,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     }
     let only = &opts.only;
     let want = |ids: &[&str]| only.is_empty() || ids.iter().any(|i| only.iter().any(|o| o.eq_ignore_ascii_case(i)));
-    let tmp = TempDir(std::env::temp_dir().join(format!("meme-verify-all-{}", std::process::id())));
+    let tmp = TempDir(std::env::temp_dir().join(format!("meme-verify-all-{}-{}", std::process::id(), RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
     std::fs::create_dir_all(&tmp.0)?;
     let state = merged_state_dir(&tmp.0, sf.as_deref(), &data)?;
     let concat = tmp.0.join("bodies.jsonl");
@@ -740,6 +833,22 @@ pub fn run(opts: &Opts) -> Result<Report> {
     let tc = crate_root().join("testdata/consensus");
     let pick = |names: &[PathBuf]| first_existing(names);
     let chunks = body_chunks(&data);
+    // rosters of every day derived by rule, replayed once and shared by C4 and S5
+    let derived_cell: std::cell::OnceCell<std::result::Result<Vec<crate::replay::DerivedRoster>, String>> = std::cell::OnceCell::new();
+    let derived_rosters = || -> Result<&Vec<crate::replay::DerivedRoster>> {
+        derived_cell
+            .get_or_init(|| {
+                log("roster replay from genesis (rule-derived rosters of every day)");
+                (|| -> Result<Vec<crate::replay::DerivedRoster>> {
+                    let anchor = first_existing(&[data.join("anchor.hex"), tc.join("anchor.hex")]).ok_or_else(|| anyhow!("anchor.hex not found"))?;
+                    let genesis = first_existing(&[data.join("../extracted/genesis/roster"), crate_root().join("testdata/genesis/roster")]).ok_or_else(|| anyhow!("genesis roster file not found"))?;
+                    crate::replay::derive_rosters(&crate::replay::RosterInputs { archive: data.clone(), anchor, genesis, state: state.clone() })
+                })()
+                .map_err(|e| format!("{e:#}"))
+            })
+            .as_ref()
+            .map_err(|e| anyhow!("{e}"))
+    };
 
     // the concatenated body file is needed by most groups; load the corpus when B* or anything else needs it
     let need_corpus = want(&["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "R2", "C3", "R5", "T5", "T6"]);
@@ -876,7 +985,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     if want(&["S5", "T2"]) && have_corpus {
         log("S5/T2 (verify mode on section 2 blocks)");
         let (t0, from) = (Instant::now(), rows.len());
-        let res = (|| -> Result<crate::report::Report> {
+        let res = (|| -> Result<(crate::report::Report, String)> {
             struct Subset(Vec<data::RawBlock>);
             impl data::BlockSource for Subset {
                 fn blocks(&self) -> Result<Vec<data::RawBlock>> {
@@ -889,25 +998,32 @@ pub fn run(opts: &Opts) -> Result<Report> {
                 .map(|b| data::RawBlock { height: b.height, slot: b.slot, rule: b.hdr.as_ref().map(|h| h.rule).unwrap_or(0), header: b.header.clone(), body: b.body.clone() })
                 .collect();
             let api = pick(&[data.join("node-json.txt"), crate_root().join("testdata/node-json.txt")]).map(|p| data::Api::load(&p)).transpose()?;
-            let mut day_rosters = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).map(|p| std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::consensus::rosterfit::rosters_from_text(&t))).transpose()?;
-            // day 20785 is not in the BLS-fit list: its roster is the one derived from the state (310 keys == stored 0c17)
-            if let (Some(m), Ok((ks, n))) = (day_rosters.as_mut(), crate::roster_derive::roster_at_fix(&state, 20785)) {
-                // only when the list has as many keys as the stored 0c17 record says
-                if n == Some(ks.len() as u32) {
-                    m.entry(20785).or_insert(ks);
-                }
+            // rosters of the days by RULE (genesis file + grants + lease + votes + 22:00 fix replayed from the bodies, no BLS fit)
+            let derived = derived_rosters()?;
+            let rule_rosters: BTreeMap<u64, Vec<[u8; 32]>> = derived.iter().map(|d| (d.day as u64, d.keys.clone())).collect();
+            // the BLS-fit list (day-rosters.txt), kept as a second opinion
+            let fit_rosters = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).map(|p| std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::consensus::rosterfit::rosters_from_text(&t))).transpose()?;
+            let pk = pubkeys(&data);
+            let subset = Subset(sub);
+            let mut extra = String::new();
+            if let Some(m) = fit_rosters {
+                let same = derived.iter().filter(|d| m.get(&(d.day as u64)).is_some_and(|k| *k == d.keys)).count();
+                let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(m.clone()) })?;
+                let c: Vec<_> = r.checks.iter().filter(|c| c.family == "tdh.attest_sig").collect();
+                extra = format!("; the rule-derived rosters equal the BLS-fit list of day-rosters.txt on {same} of {} days; with that fitted list instead the count is {}/{}", m.len(), c.iter().filter(|c| c.ok).count(), c.len());
             }
-            crate::verify::verify(&Subset(sub), api.as_ref(), &pubkeys(&data), &crate::verify::Options { bls: true, day_rosters })
+            let r = crate::verify::verify(&subset, api.as_ref(), &pk, &crate::verify::Options { bls: true, day_rosters: Some(rule_rosters) })?;
+            Ok((r, extra))
         })();
         match res {
-            Ok(r) => {
+            Ok((r, extra)) => {
                 let fam = |names: &[&str]| -> (u64, u64) {
                     let c: Vec<_> = r.checks.iter().filter(|c| names.contains(&c.family.as_str())).collect();
                     (c.iter().filter(|c| c.ok).count() as u64, c.len() as u64)
                 };
                 if want(&["S5"]) {
                     let (p, n) = fam(&["tdh.attest_sig"]);
-                    rows.push(mk("S5", p, n, Some("items whose day-b roster is not available (VERIFIER S5 had 111/346 with the live roster only)"), "TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b (day-rosters.txt per day, the roster of day 20785 re-derived from the state at its 22:00 fix commit, 310 keys == stored 0c17)".into()));
+                    rows.push(mk("S5", p, n, None, format!("TdhAttest aggregate over the bitmap keys of the roster of the item's inclusion day b, the roster derived BY RULE (roster_replay: genesis file, section 4 grants and rejoins, lease, vote credit, TDH weights, 22:00 fix; days 20770-20785){extra}")));
                 }
                 if want(&["T2"]) {
                     let (p, n) = fam(&["tdh.daily_apply", "tdh.cycle_root"]);
@@ -1016,8 +1132,9 @@ pub fn run(opts: &Opts) -> Result<Report> {
                     }
                 }
             }
-            let cache = first_existing(&[sf.clone().unwrap_or_default().join("day-rosters.txt"), data.join("day-rosters.txt"), tc.join("day-rosters.txt")]).ok_or_else(|| anyhow!("day-rosters.txt not found"))?;
-            let rosters = crate::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string(cache)?)?;
+            // the rosters of the days by rule (roster_replay), not the BLS-fit list
+            let derived = derived_rosters()?;
+            let rosters: BTreeMap<u64, Vec<[u8; 32]>> = derived.iter().map(|d| (d.day as u64, d.keys.clone())).collect();
             let f = crate::roster_derive::fix_report(&state, &rosters)?;
             let (po, pt) = (f["fix_ops_matched"].as_u64().unwrap_or(0), f["fix_ops_predicted"].as_u64().unwrap_or(0));
             ok += po;
@@ -1033,10 +1150,24 @@ pub fn run(opts: &Opts) -> Result<Report> {
             let missed = f["fix_family_ops_not_predicted"].as_u64().unwrap_or(0);
             tot += 1;
             ok += (other == 0 && missed == 0) as u64;
-            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; other days' rosters come from the BLS fit, not the rule (VERIFIER C4: 7 of 16 days)", other == 0 && missed == 0)))
+            // every day 20770..20785: rosterRoot of the rule-derived roster == the vote field x its voters name, and == the stored 0c17 record where one exists
+            let (mut xd, mut xn, mut rd, mut rn) = (0u64, 0u64, 0u64, 0u64);
+            for d in derived.iter() {
+                if let Some(m) = d.x_match {
+                    xn += 1;
+                    xd += m as u64;
+                }
+                if let Some(m) = d.record_match {
+                    rn += 1;
+                    rd += m as u64;
+                }
+            }
+            ok += xd + rd;
+            tot += xn + rn;
+            Ok((ok, tot, format!("roster(20785) == stored 0c17; 22:00 fix ops {po}/{pt}; stored 0c17 days matching their key lists {dm}/{dn}; no stray fix-family writes: {}; ROSTER BY RULE (genesis file + section 4 grants/rejoins + lease + vote credit + TDH weights + 22:00 fix, replayed from the bodies): {xd}/{xn} days whose rule-derived rosterRoot equals the vote field x of that day, {rd}/{rn} equal the stored 0c17 record; one input is forced from the stored 0c17 W, not from a table: the TDH weight of account 83ee0458 for the applied days 20781-20784", other == 0 && missed == 0)))
         })();
         match r {
-            Ok((p, n, note)) => rows.push(mk("C4", p, n, Some("rosters of other days come from the BLS fit, not derived by rule (VERIFIER C4: 7 of 16 days)"), note)),
+            Ok((p, n, note)) => rows.push(mk("C4", p, n, None, note)),
             Err(e) => rows.push(err_row("C4", &e)),
         }
         timed(&mut rows, from, t0);
