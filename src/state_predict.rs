@@ -182,6 +182,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     }
     let slot = u64::from_be_bytes(ctx[0..8].try_into()?);
     let parent_root: B32 = ctx[32..64].try_into()?;
+    let mut fee_total: Option<u128> = None;
     if let Some(ps) = cx.parent_slot {
         let eb = slot / 8;
         // V2: checkpoints. New epoch: delete 0c18[eb-8] and 0c19[eb-8]. First block with parent.slot <= eb*8 < slot: put 0c18[eb].
@@ -199,51 +200,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             v.extend(parent_root);
             out.push((k, Some(v)));
         }
-        // V3: fee-share windows 0a06 / 0a07 (amount = sum of the slot committee's weights, known for day 20784 only)
-        let amount: Option<u128> = slot_amount(slot, prior, &out, cx);
-        if let Some(amount) = amount {
-            let first = eb != ps / 8;
-            let min_live = if first { slot_floor(eb) } else { 0 };
-            // live entries of the prior state
-            let mut live: BTreeMap<u64, Vec<u8>> = prior
-                .scan(&[0x0a, 0x06])
-                .into_iter()
-                .filter(|(k, _)| k.len() == 10)
-                .map(|(k, v)| (u64::from_be_bytes(k[2..10].try_into().unwrap()), v))
-                .collect();
-            if first {
-                for sl in live.keys().cloned().collect::<Vec<_>>() {
-                    if sl < min_live {
-                        live.remove(&sl);
-                        let mut k = vec![0x0a, 0x06];
-                        k.extend(sl.to_be_bytes());
-                        out.push((k, None));
-                    }
-                }
-            }
-            if let Some((_, tail)) = live.iter_mut().next_back() {
-                let n = tail.len();
-                tail[n - 8..].copy_from_slice(&slot.to_be_bytes());
-            }
-            let mut nv = vec![0x0a, 0x06, 0, 1];
-            nv.extend((first as u128).to_be_bytes());
-            nv.extend(amount.to_be_bytes());
-            nv.extend(0u128.to_be_bytes());
-            nv.extend(0u64.to_be_bytes());
-            live.insert(slot, nv);
-            for (sl, v) in &live {
-                let mut k = vec![0x0a, 0x06];
-                k.extend(sl.to_be_bytes());
-                out.push((k, Some(v.clone())));
-            }
-            let head = *live.keys().next().unwrap();
-            let mut v7 = vec![0x0a, 0x07, 0, 1];
-            v7.extend(head.to_be_bytes());
-            v7.extend(slot.to_be_bytes());
-            // unassigned fees (0a07 third word) are carried: only a transaction fee adds to it (tx_exec), none leaves it in the archive's blocks
-            v7.extend(prior.get(&[0x0a, 0x07]).filter(|p| p.len() == 36).map(|p| p[20..36].to_vec()).unwrap_or_else(|| vec![0u8; 16]));
-            out.push((vec![0x0a, 0x07], Some(v7)));
-        }
+        // V3 / V18: the fee shares 0a06 / 0a07 are written at the block end (`tx_exec::fee_block_end`, after the block's transactions): the
+        // new share's totalWeight is the sum of the slot committee's roster weights
+        fee_total = slot_amount(slot, prior, &out, cx);
     }
     // 0c19 participation: bit i (LSB first) of the epoch's bitmap = i-th key of the key_id-sorted roster of the vote's day,
     // set when a vote of that epoch's committee seat with multiplicity > 0 is included.
@@ -536,6 +495,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         out.push((k, Some(v)));
     }
     let tdh = tdh_items(&b, prior, cx);
+    let retired_for_fees = crate::predict_sys::retired_keys(&b, prior);
     let mut m: crate::predict_sys::Ops = BTreeMap::new();
     for (k, v) in out.into_iter().chain(tdh.iter().cloned()) {
         m.insert(k, v);
@@ -543,12 +503,30 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     let mut ov = crate::predict_sys::Ov { prior, m };
     sys_items(&b, &mut ov, cx, slot, &tdh);
     let txs = b.sections.iter().find(|s| s.0 == crate::body::SECTION_TXS).map(|s| s.1.as_slice()).unwrap_or(&[]);
+    let fee_items: Vec<crate::tx_exec::FeeItem> = credited
+        .iter()
+        .map(|(key, _, vs)| {
+            let mut ck = vec![0x0c, 0x13];
+            ck.extend(key);
+            let rec = prior.get(&ck).filter(|r| r.len() == 92);
+            let account: B32 = rec.as_ref().map(|r| r[4..36].try_into().unwrap()).unwrap_or([0u8; 32]);
+            // a key retired after the block's authorization items earns no unit weight, so no fee weight either [INF: never seen with a live share]
+            let listed = rec.as_ref().map_or(true, |r| r[86] == 1) && !retired_for_fees.contains(key);
+            let weight = cx.dw.get(&crate::consensus::model::day_of_slot(*vs)).map(|d| if listed { *d.w.get(key).unwrap_or(&0) as u128 } else { 0 });
+            crate::tx_exec::FeeItem { slot: *vs, key: *key, account, weight }
+        })
+        .collect();
     let report = if txs.is_empty() {
         None
     } else {
         let height = cx.seq.ok_or_else(|| anyhow!("transactions need the block height"))?;
         Some(crate::tx_exec::execute_txs(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot)?)
     };
+    match fee_total {
+        Some(total) => crate::tx_exec::fee_block_end(&mut ov, slot, total, &fee_items)?,
+        None if report.is_some() => return Err(crate::tx_exec::Unsupported("fee block end: the committee weight of the block's slot is unknown".into()).into()),
+        None => {}
+    }
     Ok((ov.m.into_iter().collect(), report))
 }
 
@@ -853,10 +831,6 @@ fn body_slot(body: &[u8]) -> Option<u64> {
     let b = parse_body(body).ok()?;
     let c = &b.sections.iter().find(|s| s.0 == 1)?.1[0];
     Some(u64::from_be_bytes(c[0..8].try_into().ok()?))
-}
-
-fn slot_floor(eb: u64) -> u64 {
-    eb.saturating_sub(1) * 8
 }
 
 fn out_without_participation(out: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
