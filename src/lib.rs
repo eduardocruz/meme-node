@@ -20,6 +20,7 @@ pub mod eth_ingest;
 pub mod eth_offline;
 pub mod exec;
 pub mod execute;
+pub mod fee_payout;
 pub mod follower;
 pub mod fork_schedule;
 pub mod forward_tail;
