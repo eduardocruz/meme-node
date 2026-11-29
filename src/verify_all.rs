@@ -1115,7 +1115,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
             crate::state_predict::run(&state, &bodies, &rosters, &w, &act)
         })();
         match r {
-            Ok(r) => rows.push(mk("R4", r.fully_predicted as u64, r.commits as u64, Some("the Rust model lacks the named inputs the python tools read from the commit (settlement registrations, TDH clean chunk, scan pace, key weights at join, L); VERIFIER R4 826/826"), format!("commits fully predicted; ops predicted {}/{} (value equal)", r.real_ops_predicted, r.real_ops))),
+            Ok(r) => rows.push(mk("R4", r.fully_predicted as u64, r.commits as u64, Some("two inputs are still read from the real commit: the TDH account weight leaves (joins, roster scan) and the identity-number address; docs/EXECUTOR.md"), format!("commits fully predicted; ops predicted {}/{} (value equal)", r.real_ops_predicted, r.real_ops))),
             Err(e) => rows.push(err_row("R4", &e)),
         }
         timed(&mut rows, from, t0);
