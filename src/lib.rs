@@ -36,6 +36,7 @@ pub mod settle_price;
 pub mod state;
 pub mod state_predict;
 pub mod statestore;
+pub mod triecache;
 pub mod tx;
 pub mod verify;
 pub mod verify_all;

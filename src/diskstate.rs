@@ -14,6 +14,7 @@
 //! a sparse index (every 32nd record: `u32 klen | key | u64 offset`), footer `u64 index_off | u64 records | u64
 //! index_entries | "MSEGEND1"`. Only the sparse index of each segment is resident; a lookup reads one block.
 use crate::hash::{k, B32};
+use crate::triecache::{cached_root, CacheStats, LeafIter, TrieCache};
 use crate::statestore::{is_registration, path_of, stream_root, Kv, KvIter, MemState, Op, Roots, StateStore, APP_TAG, REG_TAG};
 use anyhow::{anyhow, bail, Result};
 use std::cell::RefCell;
@@ -41,11 +42,13 @@ pub struct DiskCfg {
     pub max_segs: usize,
     /// fsync the WAL after every commit.
     pub fsync: bool,
+    /// Byte budget of the incremental trie-hash cache (`triecache`); 0 disables it (every root rehashes all leaves).
+    pub trie_cache_bytes: usize,
 }
 
 impl Default for DiskCfg {
     fn default() -> Self {
-        DiskCfg { mem_limit: 32 << 20, cache_bytes: 16 << 20, max_segs: 4, fsync: true }
+        DiskCfg { mem_limit: 32 << 20, cache_bytes: 16 << 20, max_segs: 4, fsync: true, trie_cache_bytes: 16 << 20 }
     }
 }
 
@@ -391,6 +394,7 @@ pub struct DiskState {
     loading: bool,
     wal: File,
     cache: RefCell<Lru>,
+    tcache: RefCell<TrieCache>,
 }
 
 fn idx_key(key: &[u8]) -> Vec<u8> {
@@ -479,7 +483,7 @@ impl DiskState {
         wal.read_to_end(&mut raw)?;
         let mut o = 0;
         let mut good = 0;
-        let mut me = DiskState { dir: dir.to_path_buf(), cache: RefCell::new(Lru::new(cfg.cache_bytes)), cfg, data, idx, seq, next_id, loading: false, wal: wal.try_clone()? };
+        let mut me = DiskState { dir: dir.to_path_buf(), cache: RefCell::new(Lru::new(cfg.cache_bytes)), tcache: RefCell::new(TrieCache::new(cfg.trie_cache_bytes)), cfg, data, idx, seq, next_id, loading: false, wal: wal.try_clone()? };
         while o + 4 <= raw.len() {
             let len = u32::from_be_bytes(raw[o..o + 4].try_into()?) as usize;
             let Some(body) = raw.get(o + 4..o + 4 + len) else { break };
@@ -503,7 +507,9 @@ impl DiskState {
 
     fn apply_mem(&mut self, ops: &[Op]) {
         for (key, v) in ops {
-            self.idx.put(idx_key(key), v.as_ref().map(|v| k(&[v]).to_vec()));
+            let ik = idx_key(key);
+            self.tcache.get_mut().invalidate(ik[0], &ik[1..].try_into().unwrap());
+            self.idx.put(ik, v.as_ref().map(|v| k(&[v]).to_vec()));
             self.cache.get_mut().remove(key);
             self.data.put(key.clone(), v.clone());
         }
@@ -563,14 +569,34 @@ impl DiskState {
         (self.data.segs.len(), self.idx.segs.len())
     }
 
+    /// Root of one trie through the incremental cache (`triecache::cached_root`): only ranges whose cached node was
+    /// invalidated by a write since the last call are read and rehashed.
     fn tree_root(&self, tree: u8, tag: &str) -> Result<(B32, usize)> {
-        let (s, e) = ([tree], [tree + 1]);
-        stream_root(
-            tag,
-            self.idx.range(&s, Some(&e)).map(|r| {
+        let seek = |start: Option<&B32>| -> LeafIter<'_> {
+            let Some(start) = start else { return Box::new(std::iter::empty()) };
+            let mut s = vec![tree];
+            s.extend(start);
+            let e = [tree + 1];
+            Box::new(self.idx.range(&s, Some(&e)).map(|r| {
                 r.and_then(|(key, v)| Ok((<B32>::try_from(&key[1..])?, <B32>::try_from(v.as_slice())?)))
-            }),
-        )
+            }))
+        };
+        cached_root(tag, tree, &mut self.tcache.borrow_mut(), &seek)
+    }
+
+    /// Statistics of the trie-hash cache: (entries, accounted bytes, counters).
+    pub fn trie_cache_stats(&self) -> (usize, usize, CacheStats) {
+        let c = self.tcache.borrow();
+        (c.len(), c.bytes(), c.stats)
+    }
+
+    /// Both roots by streaming every leaf, ignoring the cache (the reference the cache must equal).
+    pub fn roots_uncached(&self) -> Result<Roots> {
+        let one = |tree: u8, tag: &str| {
+            let (s, e) = ([tree], [tree + 1]);
+            stream_root(tag, self.idx.range(&s, Some(&e)).map(|r| r.and_then(|(key, v)| Ok((<B32>::try_from(&key[1..])?, <B32>::try_from(v.as_slice())?)))))
+        };
+        Ok((one(0, APP_TAG)?, one(1, REG_TAG)?))
     }
 }
 
@@ -614,6 +640,7 @@ impl StateStore for DiskState {
             bail!("load_snapshot into a non-empty store");
         }
         self.loading = true;
+        self.tcache.get_mut().clear();
         for (key, v) in recs {
             self.idx.put(idx_key(&key), Some(k(&[&v]).to_vec()));
             self.data.put(key, Some(v));
@@ -623,6 +650,7 @@ impl StateStore for DiskState {
         }
         self.seq = seq;
         self.loading = false;
+        self.tcache.get_mut().clear();
         self.checkpoint()
     }
 
@@ -745,13 +773,21 @@ pub fn replay_disk_only(dir: &Path, store_dir: &Path, cfg: DiskCfg, root_every: 
     drop(raw);
     let log = String::from_utf8(read_gz(&dir.join("state-log-commits.jsonl.gz"))?)?;
     let mut n = 0;
+    let (mut nroots, mut spent) = (0u32, std::time::Duration::ZERO);
     for l in log.lines().skip(1) {
         let (seq, ops) = parse_commit_line(l)?;
         disk.apply_commit(seq, &ops)?;
         n += 1;
         if root_every > 0 && n % root_every == 0 {
+            let t0 = std::time::Instant::now();
             disk.roots()?;
+            spent += t0.elapsed();
+            nroots += 1;
         }
+    }
+    if nroots > 0 {
+        let (e, b, st) = disk.trie_cache_stats();
+        eprintln!("{nroots} roots in {:.3} s ({:.3} ms each); trie cache {e} entries, {b} bytes, {st:?}", spent.as_secs_f64(), spent.as_secs_f64() * 1e3 / nroots as f64);
     }
     Ok((n, disk.roots()?))
 }
@@ -769,6 +805,11 @@ pub struct SyntheticReport {
     pub disk_bytes: u64,
     pub segments: (usize, usize),
     pub peak_rss_kb: Option<u64>,
+    /// Time of the first (cold) roots call, and the mean of the roots calls after each of the 5 commits (ms).
+    pub cold_root_ms: f64,
+    pub warm_root_ms: f64,
+    pub cache_entries: usize,
+    pub cache_bytes: usize,
 }
 
 /// Fill a fresh store with `n` synthetic records (about 100 bytes each, a quarter in the registration trie), apply a few
@@ -786,23 +827,32 @@ pub fn synthetic(store_dir: &Path, n: u64, cfg: DiskCfg) -> Result<SyntheticRepo
     let mut it = (0..n).filter(|i| i % 4 != 0).chain((0..n).filter(|i| i % 4 == 0)).map(rec);
     disk.load_snapshot(1, &mut it)?;
     let step = (n / 1000).max(1);
+    let t0 = std::time::Instant::now();
+    disk.roots()?;
+    let cold_root_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let mut warm = 0.0;
     for c in 0..5u64 {
         let ops: Vec<Op> = (0..1000u64).map(|j| {
             let (key, mut v) = rec((j * step + c) % n);
             if j % 7 == 0 { (key, None) } else { v[4] ^= c as u8 + 1; (key, Some(v)) }
         }).collect();
         disk.apply_commit(2 + c, &ops)?;
+        let t0 = std::time::Instant::now();
+        disk.roots()?;
+        warm += t0.elapsed().as_secs_f64() * 1e3 / 5.0;
     }
     for j in 0..20_000u64 {
         let _ = disk.get(&rec(j * 7 % n).0)?;
     }
     let (app, reg) = disk.roots()?;
-    Ok(SyntheticReport { records: n, app, reg, disk_bytes: disk.disk_bytes(), segments: disk.segment_counts(), peak_rss_kb: peak_rss_kb() })
+    let (cache_entries, cache_bytes, _) = disk.trie_cache_stats();
+    Ok(SyntheticReport { records: n, app, reg, disk_bytes: disk.disk_bytes(), segments: disk.segment_counts(), peak_rss_kb: peak_rss_kb(), cold_root_ms, warm_root_ms: warm, cache_entries, cache_bytes })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::statestore::stream_root;
 
     fn tmp(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("meme-node-diskstate-{}-{name}", std::process::id()));
@@ -813,7 +863,7 @@ mod tests {
     #[test]
     fn roots_equal_on_all_826_commits() {
         let d = tmp("826");
-        let cfg = DiskCfg { mem_limit: 64 << 10, cache_bytes: 64 << 10, max_segs: 3, fsync: false };
+        let cfg = DiskCfg { mem_limit: 64 << 10, cache_bytes: 64 << 10, max_segs: 3, fsync: false, ..Default::default() };
         let r = compare_replay(Path::new("testdata/state-full"), &d, cfg).unwrap();
         assert_eq!((r.snapshot_seq, r.snapshot_records, r.commits), (37414, 9281, 826));
         assert_eq!(r.root_matches, 826, "first mismatch {:?}", r.first_mismatch);
@@ -831,7 +881,7 @@ mod tests {
         let (sseq, mut it) = snapshot_records(&raw).unwrap();
         let mut mem = MemState::new();
         mem.load_snapshot(sseq, &mut it).unwrap();
-        let cfg = DiskCfg { mem_limit: 256 << 10, cache_bytes: 1 << 10, max_segs: 3, fsync: false };
+        let cfg = DiskCfg { mem_limit: 256 << 10, cache_bytes: 1 << 10, max_segs: 3, fsync: false, ..Default::default() };
         let mut disk = DiskState::open(&d, cfg.clone()).unwrap();
         disk.load_snapshot(sseq, &mut snapshot_records(&raw).unwrap().1).unwrap();
         let log = String::from_utf8(read_gz(&dir.join("state-log-commits.jsonl.gz")).unwrap()).unwrap();
@@ -844,6 +894,7 @@ mod tests {
                 disk = DiskState::open(&d, cfg.clone()).unwrap();
                 assert_eq!(disk.seq(), seq);
                 assert_eq!(disk.roots().unwrap(), mem.roots().unwrap(), "after reopen at {seq}");
+                assert_eq!(disk.roots_uncached().unwrap(), mem.roots().unwrap());
             }
         }
         // point reads agree, including a missing key, and a prefix scan matches
@@ -886,6 +937,157 @@ mod tests {
             leaves.sort();
             let got = stream_root("6529.AppStateRoot.v1", leaves.into_iter().map(Ok)).unwrap();
             assert_eq!(got, crate::state::tree_root("6529.AppStateRoot.v1", &kv), "n={n}");
+        }
+    }
+
+    /// xorshift64* generator for the property tests.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The cached roots equal `stream_root` over all leaves and the in-memory roots after the snapshot and after every
+    /// one of the 826 commits, for several cache budgets (0 = off, tiny = constant eviction, default).
+    #[test]
+    fn cached_roots_equal_stream_and_memory_on_826_commits() {
+        let dir = Path::new("testdata/state-full");
+        let raw = read_gz(&dir.join("state-snapshot-37414.snap.gz")).unwrap();
+        let log = String::from_utf8(read_gz(&dir.join("state-log-commits.jsonl.gz")).unwrap()).unwrap();
+        let budgets = [("off", 0usize), ("tiny", 40 * crate::triecache::ENTRY_COST), ("small", 1 << 14), ("default", 16 << 20)];
+        let (sseq, mut it) = snapshot_records(&raw).unwrap();
+        let mut mem = MemState::new();
+        mem.load_snapshot(sseq, &mut it).unwrap();
+        let mut disks: Vec<(DiskState, PathBuf)> = budgets
+            .iter()
+            .map(|(name, budget)| {
+                let d = tmp(&format!("cached-{name}"));
+                let cfg = DiskCfg { mem_limit: 128 << 10, cache_bytes: 1 << 12, max_segs: 3, fsync: false, trie_cache_bytes: *budget };
+                let mut disk = DiskState::open(&d, cfg).unwrap();
+                disk.load_snapshot(sseq, &mut snapshot_records(&raw).unwrap().1).unwrap();
+                (disk, d)
+            })
+            .collect();
+        let want = mem.roots().unwrap();
+        for ((name, _), (disk, _)) in budgets.iter().zip(&disks) {
+            assert_eq!(disk.roots().unwrap(), want, "{name}: snapshot");
+        }
+        let mut n = 0;
+        for l in log.lines().skip(1) {
+            let (seq, ops) = parse_commit_line(l).unwrap();
+            mem.apply_commit(seq, &ops).unwrap();
+            let want = mem.roots().unwrap();
+            for (i, ((name, _), (disk, _))) in budgets.iter().zip(disks.iter_mut()).enumerate() {
+                disk.apply_commit(seq, &ops).unwrap();
+                assert_eq!(disk.roots().unwrap(), want, "{name}: cached roots at {seq}");
+                if (i == 0 && n % 4 == 0) || n % 32 == 0 || n == 825 {
+                    // the uncached stream is as slow as the old roots(); the in-memory roots above are checked every commit
+                    assert_eq!(disk.roots_uncached().unwrap(), want, "{name}: stream roots at {seq}");
+                }
+            }
+            n += 1;
+        }
+        assert_eq!(n, 826);
+        for ((name, budget), (disk, d)) in budgets.iter().zip(&disks) {
+            let (entries, bytes, st) = disk.trie_cache_stats();
+            assert!(bytes <= *budget, "{name}: {bytes} > {budget}");
+            if *budget >= 1 << 14 {
+                assert!(st.hits > 0 && entries > 0, "{name}: cache unused {st:?}");
+            }
+            if *budget == 0 {
+                assert_eq!(entries, 0);
+            }
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    /// Random insert/update/delete commits (including repeated puts of the same value, deletes of missing keys and keys
+    /// in both tries) against the in-memory model and the streamed roots, with reopen in the middle.
+    #[test]
+    fn random_commits_match_stream_root() {
+        for (seed, budget) in [(1u64, 0usize), (2, 20 * crate::triecache::ENTRY_COST), (3, 1 << 13), (4, 16 << 20), (5, 300 * crate::triecache::ENTRY_COST)] {
+            let d = tmp(&format!("rand-{seed}"));
+            let cfg = DiskCfg { mem_limit: 8 << 10, cache_bytes: 1 << 10, max_segs: 3, fsync: false, trie_cache_bytes: budget };
+            let mut rng = Rng(0x9E3779B97F4A7C15 ^ seed);
+            let mut mem = MemState::new();
+            let mut disk = DiskState::open(&d, cfg.clone()).unwrap();
+            let key = |i: u64| -> Vec<u8> { vec![if i % 3 == 0 { 0x0c } else { 0x09 }, 0x12, (i >> 8) as u8, i as u8] };
+            let space = 600u64;
+            for seq in 1..=120u64 {
+                let nops = rng.below(40) as usize;
+                let ops: Vec<Op> = (0..nops)
+                    .map(|_| {
+                        let kk = key(rng.below(space));
+                        if rng.below(4) == 0 { (kk, None) } else { (kk, Some(vec![0, 0, 0, 1, rng.below(5) as u8])) }
+                    })
+                    .collect();
+                mem.apply_commit(seq, &ops).unwrap();
+                disk.apply_commit(seq, &ops).unwrap();
+                if rng.below(3) != 0 {
+                    let want = mem.roots().unwrap();
+                    assert_eq!(disk.roots().unwrap(), want, "seed {seed} seq {seq}");
+                    assert_eq!(disk.roots_uncached().unwrap(), want, "seed {seed} seq {seq} stream");
+                }
+                if seq % 40 == 0 {
+                    // warm cache, then reopen: the new instance starts cold (WAL replay) and must agree
+                    disk.roots().unwrap();
+                    drop(disk);
+                    disk = DiskState::open(&d, cfg.clone()).unwrap();
+                    assert_eq!(disk.seq(), seq);
+                    assert_eq!(disk.roots().unwrap(), mem.roots().unwrap(), "seed {seed} reopen at {seq}");
+                }
+            }
+            assert_eq!(disk.roots().unwrap(), mem.roots().unwrap());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// The cache on raw leaf sets, including paths that share long prefixes (chains of one-child nodes), against
+    /// `stream_root` and `state::tree_root`-shaped hashing.
+    #[test]
+    fn cached_root_handles_deep_shared_prefixes() {
+        use crate::triecache::{cached_root, LeafIter, TrieCache};
+        for budget in [0usize, 5 * crate::triecache::ENTRY_COST, 1 << 20] {
+            let mut rng = Rng(77 + budget as u64);
+            let mut leaves: BTreeMap<B32, B32> = BTreeMap::new();
+            let mut cache = TrieCache::new(budget);
+            for round in 0..150 {
+                for _ in 0..rng.below(12) {
+                    // paths from a few bases that differ only in low bits, plus fully random ones
+                    let mut p = [0u8; 32];
+                    if rng.below(3) == 0 {
+                        for b in &mut p { *b = rng.next() as u8; }
+                    } else {
+                        p[0] = rng.below(3) as u8 * 0x55;
+                        let w = rng.below(2) as usize + 28;
+                        p[w] = rng.below(4) as u8;
+                        p[31] = rng.below(4) as u8;
+                    }
+                    cache.invalidate(0, &p);
+                    if rng.below(3) == 0 { leaves.remove(&p); } else { leaves.insert(p, [rng.below(3) as u8; 32]); }
+                }
+                let snapshot: Vec<(B32, B32)> = leaves.iter().map(|(a, b)| (*a, *b)).collect();
+                let seek = |start: Option<&B32>| -> LeafIter<'_> {
+                    match start {
+                        None => Box::new(std::iter::empty()),
+                        Some(s) => {
+                            let from = snapshot.partition_point(|x| x.0 < *s);
+                            Box::new(snapshot[from..].iter().map(|x| Ok(*x)))
+                        }
+                    }
+                };
+                let got = cached_root("6529.AppStateRoot.v1", 0, &mut cache, &seek).unwrap();
+                let want = stream_root("6529.AppStateRoot.v1", snapshot.iter().map(|x| Ok(*x))).unwrap();
+                assert_eq!(got, want, "budget {budget} round {round}");
+                assert!(cache.bytes() <= budget);
+            }
         }
     }
 }
