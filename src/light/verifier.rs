@@ -752,21 +752,39 @@ impl LightVerifier {
             return false;
         }
         let mut cur = self.tip.as_ref().map(|t| t.root).unwrap_or([0; 32]);
-        let mut anchor = None;
+        let mut back = None;
         for _ in 0..WINDOW_MAX / 2 {
             match self.fc.window.iter().find(|w| w.root == cur) {
                 Some(w) => {
-                    anchor = Some(w.clone());
+                    back = Some(w.slot);
                     cur = w.parent;
                 }
                 None => break,
             }
         }
-        let Some(a) = anchor else { return false };
-        let fin2 = Checkpoint { epoch: (a.slot / 8).max(fin.epoch), root: a.root };
-        let just2 = if self.fc.window.iter().any(|w| w.root == just.root && w.slot >= a.slot) { just } else { fin2 };
+        // Anchor at the checkpoint root of an epoch about half a window back (the canonical block with the greatest slot at or
+        // below the epoch's first slot, FFG's definition), so that the store's finalized-chain gate walks end at the anchor.
+        let Some(back_slot) = back else { return false };
+        let e2 = (back_slot / self.fc.params.slots_per_epoch).max(fin.epoch + 1);
+        let Some(a) = self.checkpoint_block(e2) else { return false };
+        let fin2 = Checkpoint { epoch: e2, root: a.root };
+        let just2 = if just.epoch >= e2 && self.fc.window.iter().any(|w| w.root == just.root && w.slot >= a.slot) { just } else { fin2 };
         self.fc_rebuild_at(fin2, just2);
         true
+    }
+
+    /// The FFG checkpoint block of `epoch` on the canonical chain held in the window: the block with the greatest slot at or
+    /// below the epoch's first slot, found by walking back from the tip.
+    fn checkpoint_block(&self, epoch: u64) -> Option<WinBlock> {
+        let first = epoch * self.fc.params.slots_per_epoch;
+        let mut cur = self.tip.as_ref()?.root;
+        loop {
+            let w = self.fc.window.iter().find(|w| w.root == cur)?;
+            if w.slot <= first {
+                return Some(w.clone());
+            }
+            cur = w.parent;
+        }
     }
 
     fn fc_apply_block(&mut self, wb: &WinBlock) -> Outcome {
@@ -803,12 +821,29 @@ impl LightVerifier {
     }
 
     pub fn fc_rebuild_at(&mut self, fin: Checkpoint, just: Checkpoint) {
-        let Some(anchor) = self.fc.window.iter().find(|w| w.root == fin.root).or(self.fc.window.front()).cloned() else { return };
+        // The anchor must be a checkpoint block: at or below the first slot of the finalized epoch it carries, because the store's
+        // block gate walks every parent back to that slot, and a base block above it is a walk past the root (every replayed block
+        // refused, then every later block with UnknownParent). If the finalized block is not in the window (a restart over a
+        // trimmed window) the oldest epoch boundary the window covers is used.
+        let spe = self.fc.params.slots_per_epoch;
+        let (anchor, fin) = match self.fc.window.iter().find(|w| w.root == fin.root && w.slot <= fin.epoch * spe).cloned() {
+            Some(a) => (a, fin),
+            None => {
+                let Some(front) = self.fc.window.front().cloned() else { return };
+                let e = front.slot.div_ceil(spe);
+                let Some(a) = self.checkpoint_block(e).filter(|a| a.slot >= front.slot) else { return };
+                let c = Checkpoint { epoch: e, root: a.root };
+                (a, c)
+            }
+        };
+        let just = if just.epoch >= fin.epoch { just } else { fin };
         let p = self.fc.params;
         let Ok(mut st) = Store::new(p, anchor.root, anchor.slot) else { return };
         let old = std::mem::replace(&mut self.fc.store, st_placeholder());
         drop(old);
         st.apply(Event::Tick { now_ms: p.slot_start_ms(anchor.slot) });
+        // the anchor is the finalized and justified checkpoint of its epoch (the engine's restart base block)
+        st.update(fin, fin);
         self.fc.store = st;
         self.install_weights_for(fin.epoch);
         let window: Vec<WinBlock> = self.fc.window.iter().filter(|w| w.slot > anchor.slot).cloned().collect();
