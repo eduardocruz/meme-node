@@ -10,6 +10,10 @@
 //! (start record) is [`Store::new`]. Marks: tag 0 (block-borne evidence) and tag 3 (hold window) exist; tag 2 cannot
 //! exist; tag 1 is only produced by `prune_with`, which is not modelled (no pruning, GAP).
 //! The guard flag (+0x341) is constant off in 0.27.1 (13.4), so `guard_allows` is always true and absent.
+//! Checkpoints (FINALITY 15.9): only [`Store::update`] writes the justified/finalized checkpoints, both only on a strictly
+//! greater epoch; callers are `add` (realized pair always, unrealized pair for a block of an earlier epoch), the epoch
+//! tick (the best unrealized pair, once per epoch boundary crossed) and the bootstrap. BlockInfo +0x30 is the REALIZED
+//! justified checkpoint, +0x80 the UNREALIZED one.
 //! `Store+0` tag: `weights.is_none()` is tag 0 (no weight map installed; the head is then the justified checkpoint
 //! itself, 14.8), `Some` is tag 1.
 
@@ -62,10 +66,13 @@ pub struct NewBlock {
     pub backup: bool,
     /// Local receive time in ms; clamped to the slot start for the boost test.
     pub arrival_ms: u64,
-    /// The block's FFG checkpoints. Which of the two BlockInfo words (+0x30, +0x80) is "unrealized" is [INF].
+    /// The block's four FFG checkpoints (FINALITY 15.9 item 2) [BIN]. `justified`/`finalized` are the REALIZED pair of
+    /// the block's post-state (NewBlock C1/C2, BlockInfo +0x30/+0x58); `unrealized_justified`/`unrealized_finalized` are
+    /// the UNREALIZED pair (what the state would justify/finalize if the epoch ended now; C3/C4, BlockInfo +0x80/+0xa8).
     pub justified: Checkpoint,
-    pub unrealized_justified: Checkpoint,
     pub finalized: Checkpoint,
+    pub unrealized_justified: Checkpoint,
+    pub unrealized_finalized: Checkpoint,
     /// Key lists from `faults::evidence_marks` (14.3.1); each key gets a tag-0 mark with this block's root.
     pub evidence: Vec<Vec<B32>>,
 }
@@ -135,8 +142,9 @@ pub enum Outcome {
 struct Info {
     slot: u64,
     parent: B32,
-    backup: bool,
+    /// BlockInfo +0x30 (C1): realized justified checkpoint.
     justified: Checkpoint,
+    /// BlockInfo +0x80 (C3): unrealized justified checkpoint.
     unrealized: Checkpoint,
 }
 
@@ -145,6 +153,12 @@ pub struct Store {
     clock_ms: u64,
     justified: Checkpoint,
     finalized: Checkpoint,
+    /// Anchor checkpoint (`Store+0x1c0`, epoch 0): replaces an all-zero candidate in `update` [BIN].
+    anchor: Checkpoint,
+    /// Best unrealized justified / finalized pair seen (`Store+0x238` / `+0x260`); raised only by `add`, applied by the
+    /// epoch tick (FINALITY 15.9 items 1 and 2). Never read by anything else.
+    unreal_justified: Checkpoint,
+    unreal_finalized: Checkpoint,
     blocks: HashMap<B32, Info>,
     children: HashMap<B32, Vec<B32>>,
     /// key -> (vote slot, head): one entry per key, replaced only by a strictly greater slot (13.2).
@@ -171,8 +185,8 @@ impl Store {
         }
         let cp = Checkpoint { epoch: 0, root: anchor_root };
         let mut blocks = HashMap::new();
-        blocks.insert(anchor_root, Info { slot: anchor_slot, parent: [0; 32], backup: false, justified: cp, unrealized: cp });
-        Ok(Store { p, clock_ms: p.genesis_ms, justified: cp, finalized: cp, blocks, children: HashMap::new(), latest: BTreeMap::new(), marks: BTreeMap::new(), weights: None, boost: None })
+        blocks.insert(anchor_root, Info { slot: anchor_slot, parent: [0; 32], justified: cp, unrealized: cp });
+        Ok(Store { p, clock_ms: p.genesis_ms, justified: cp, finalized: cp, anchor: cp, unreal_justified: cp, unreal_finalized: cp, blocks, children: HashMap::new(), latest: BTreeMap::new(), marks: BTreeMap::new(), weights: None, boost: None })
     }
 
     pub fn justified(&self) -> Checkpoint {
@@ -180,6 +194,10 @@ impl Store {
     }
     pub fn finalized(&self) -> Checkpoint {
         self.finalized
+    }
+    /// Best unrealized pair seen (`Store+0x238`, `+0x260`).
+    pub fn unrealized(&self) -> (Checkpoint, Checkpoint) {
+        (self.unreal_justified, self.unreal_finalized)
     }
     pub fn clock_ms(&self) -> u64 {
         self.clock_ms
@@ -228,21 +246,11 @@ impl Store {
             cur = i.parent;
         }
     }
-    fn descends_from(&self, b: &B32, anc: &B32) -> bool {
-        let Some(a) = self.blocks.get(anc) else { return false };
-        self.ancestor_at(b, a.slot) == Some(*anc)
-    }
-
     /// The single entry point. Deterministic: the same event sequence always yields the same state.
     pub fn apply(&mut self, ev: Event) -> Outcome {
         match ev {
             Event::Tick { now_ms } => {
-                let old = self.cur_slot();
-                self.clock_ms = now_ms;
-                if self.cur_slot() != old {
-                    self.boost = None; // a tick entering a new slot clears +0x288 and +0x342 [BIN]
-                }
-                self.invalidate_weights();
+                self.tick(now_ms);
                 Outcome::Applied
             }
             Event::Block(b) => self.add_block(*b),
@@ -253,6 +261,29 @@ impl Store {
             }
             Event::Weights(w) => self.install_weights(w),
         }
+    }
+
+    /// Tick arm of `forkchoice::step` (0x102c25cf7, FINALITY 15.9 item 1 iii): for EVERY epoch boundary crossed since the
+    /// last tick (e = epoch(old now)+1 ..= epoch(new now)) the clock is set to that epoch's first slot start and
+    /// `update(unrealized justified, unrealized finalized)` runs (the pull-up of the epoch tick); then the clock takes
+    /// `now_ms`. A tick entering a new slot clears the boost (0x102c25c79) [BIN]. A clock that does not advance only
+    /// re-sets the clock.
+    fn tick(&mut self, now_ms: u64) {
+        let old_slot = self.cur_slot();
+        let old_epoch = self.cur_epoch();
+        if now_ms > self.clock_ms {
+            let new_epoch = self.p.slot_at(now_ms) / self.p.slots_per_epoch;
+            for e in old_epoch + 1..=new_epoch {
+                self.clock_ms = self.p.slot_start_ms(e * self.p.slots_per_epoch);
+                let (j, f) = (self.unreal_justified, self.unreal_finalized);
+                self.update(j, f);
+            }
+        }
+        self.clock_ms = now_ms;
+        if self.cur_slot() != old_slot {
+            self.boost = None;
+        }
+        self.invalidate_weights();
     }
 
     fn mark(&mut self, keys: &[B32], m: Mark) {
@@ -287,21 +318,34 @@ impl Store {
         if !self.blocks.contains_key(&b.parent) {
             return Outcome::Rejected(Reject::UnknownParent);
         }
-        self.blocks.insert(b.root, Info { slot: b.slot, parent: b.parent, backup: b.backup, justified: b.justified, unrealized: b.unrealized_justified });
+        self.blocks.insert(b.root, Info { slot: b.slot, parent: b.parent, justified: b.justified, unrealized: b.unrealized_justified });
         self.children.entry(b.parent).or_default().push(b.root);
         for keys in &b.evidence {
             self.mark(keys, Mark::Block(b.root));
         }
         self.maybe_boost(&b);
-        // [INF] `add` feeds the block's FFG checkpoints to `update` (the caller of `update` is not traced, GAP).
-        self.update(b.unrealized_justified, b.finalized);
+        // FINALITY 15.9 items 1 and 2 [BIN]: `Store::add` keeps the best unrealized pair (strictly greater epochs only)...
+        if b.unrealized_justified.epoch > self.unreal_justified.epoch {
+            self.unreal_justified = b.unrealized_justified;
+        }
+        if b.unrealized_finalized.epoch > self.unreal_finalized.epoch {
+            self.unreal_finalized = b.unrealized_finalized;
+        }
+        // ...calls `update` with the block's REALIZED pair for every added block (0x102c2bde6)...
         self.update(b.justified, b.finalized);
+        // ...and with the UNREALIZED pair only for a block of an earlier epoch (0x102c2c284): the pull-up of past blocks.
+        if b.slot / self.p.slots_per_epoch < self.cur_epoch() {
+            self.update(b.unrealized_justified, b.unrealized_finalized);
+        }
+        self.invalidate_weights();
         Outcome::Applied
     }
 
-    /// 13.3: boost only for a block of the current slot arriving within `voteDeadlineMs * bps / 10000` of the slot
-    /// start; a backup block also needs elapsed >= backupDelay - blockSend; a backup never replaces a primary's boost,
-    /// a primary replaces a backup's. The comparison `<` at the window edge is [INF] (the spec says "within").
+    /// 13.3 / 15.9 item 3 [BIN]: boost only for a block of the current slot (`block.slot == slot_at(clock)`) whose
+    /// `offset = max(arrival, slot start) - slot start` satisfies `offset < floor(voteDeadlineMs * bps / 10000)` in whole
+    /// ms (defaults: offsets 0..=16999 get it, 17000 does not); a backup block also needs `offset >= max(backupDelay -
+    /// blockSend, 0)` = 14500 (inclusive); a backup never replaces an existing boost, a primary replaces a backup's,
+    /// a second primary never replaces the first (first seen wins).
     fn maybe_boost(&mut self, b: &NewBlock) {
         if b.slot != self.cur_slot() {
             return;
@@ -322,29 +366,40 @@ impl Store {
         }
     }
 
-    /// `update(justified, finalized)` (13.4): install a newer finalized checkpoint (epoch strictly greater, block
-    /// known; the guard is off so it always allows) and, if the justified one no longer descends from it, recompute
-    /// it with `best_justified`. Raising the justified checkpoint to a newer candidate is [INF]: the spec does not
-    /// say who raises it, only that `best_justified` picks the highest-epoch checkpoint reachable from a candidate.
+    /// `Store::update(justified candidate, finalized candidate)` (FINALITY 15.9 item 1 [BIN]); the only writer of the
+    /// justified and finalized checkpoints (votes and `note_two_thirds` never raise them). An all-zero candidate is
+    /// replaced by the anchor (epoch 0). (a) The finalized candidate is installed iff its epoch is strictly greater than
+    /// the store's and its block is in the tree; if the store's justified root then no longer has the new finalized
+    /// root as its ancestor at the first slot of the finalized epoch, the justified checkpoint becomes
+    /// `best_justified(finalized)`. (b) The justified candidate is installed (as given, not through `best_justified`)
+    /// iff it descends from the store's finalized root, its epoch is strictly greater than the store's and
+    /// `guard_allows` (constant true, 13.4).
     pub fn update(&mut self, justified: Checkpoint, finalized: Checkpoint) {
+        let (justified, finalized) = (self.non_zero(justified), self.non_zero(finalized));
         if finalized.epoch > self.finalized.epoch && self.blocks.contains_key(&finalized.root) {
             self.finalized = finalized;
+            if !self.on_finalized_chain(&self.justified.root) {
+                self.justified = self.best_justified(self.finalized);
+            }
         }
         if justified.epoch > self.justified.epoch && self.blocks.contains_key(&justified.root) && self.on_finalized_chain(&justified.root) {
-            self.justified = self.best_justified(justified);
-        }
-        if !self.descends_from(&self.justified.root, &self.finalized.root) {
-            self.justified = self.best_justified(self.finalized);
+            self.justified = justified;
         }
         self.invalidate_weights();
     }
 
-    fn on_finalized_chain(&self, r: &B32) -> bool {
-        self.finalized.epoch == 0 || self.descends_from(r, &self.finalized.root)
+    fn non_zero(&self, c: Checkpoint) -> Checkpoint {
+        if c.root == [0; 32] { self.anchor } else { c }
     }
 
-    /// 13.4: out = cand; over every block B descending from cand: out = max(out, B.unrealized) and, if B's slot epoch
-    /// is below the current epoch, also max(out, B.realized); max by (epoch, root bytes).
+    /// `anc` test: `r`'s ancestor at the first slot of the finalized epoch is the finalized root (always true at epoch 0).
+    fn on_finalized_chain(&self, r: &B32) -> bool {
+        self.finalized.epoch == 0 || self.ancestor_at(r, self.finalized.epoch * self.p.slots_per_epoch) == Some(self.finalized.root)
+    }
+
+    /// 13.4 corrected by 15.9 item 2 [BIN]: out = cand; over every block B descending from cand: out = max(out, B.realized
+    /// (+0x30)) and, if B's slot epoch is below the current epoch, also max(out, B.unrealized (+0x80)): the pull-up applies
+    /// to past-epoch blocks only; max by (epoch, root bytes).
     pub fn best_justified(&self, cand: Checkpoint) -> Checkpoint {
         let mut out = cand;
         let cur = self.cur_epoch();
@@ -352,11 +407,11 @@ impl Store {
         let mut stack = vec![cand.root];
         while let Some(r) = stack.pop() {
             if let Some(i) = self.blocks.get(&r) {
-                if cp_key(&i.unrealized) > cp_key(&out) {
-                    out = i.unrealized;
-                }
-                if i.slot / spe < cur && cp_key(&i.justified) > cp_key(&out) {
+                if cp_key(&i.justified) > cp_key(&out) {
                     out = i.justified;
+                }
+                if i.slot / spe < cur && cp_key(&i.unrealized) > cp_key(&out) {
+                    out = i.unrealized;
                 }
             }
             for c in self.children.get(&r).into_iter().flatten() {
@@ -422,12 +477,14 @@ impl Store {
         }
     }
 
-    /// Per-leaf viability (13.1.2, Ethereum `filter_block_tree`). For blocks of the current or a later epoch the
-    /// "+0x30" checkpoint is used, for older epochs "+0x80"; which of the two is unrealized is [INF].
+    /// Per-leaf viability (13.1.2 corrected by 15.9 item 2, Ethereum `filter_block_tree`) [BIN]. A block of the current or
+    /// a later epoch uses BlockInfo +0x30 (the REALIZED justified checkpoint), an older block +0x80 (the UNREALIZED one,
+    /// the pull-up); viable iff store justified epoch is 0, or the checkpoint epoch equals it, or checkpoint epoch + 2 >=
+    /// current epoch.
     fn leaf_viable(&self, r: &B32) -> bool {
         let Some(i) = self.blocks.get(r) else { return false };
         let spe = self.p.slots_per_epoch;
-        let bj = if i.slot / spe >= self.cur_epoch() { i.unrealized } else { i.justified };
+        let bj = if i.slot / spe >= self.cur_epoch() { i.justified } else { i.unrealized };
         let fin_ok = self.finalized.epoch == 0 || self.ancestor_at(r, self.finalized.epoch * spe) == Some(self.finalized.root);
         let just_ok = self.justified.epoch == 0 || bj.epoch == self.justified.epoch || bj.epoch + 2 >= self.cur_epoch();
         fin_ok && just_ok
@@ -502,7 +559,7 @@ mod tests {
         Checkpoint { epoch: e, root: id(n) }
     }
     fn blk(root: u8, parent: u8, slot: u64) -> NewBlock {
-        NewBlock { root: id(root), parent: id(parent), slot, backup: false, arrival_ms: 0, justified: cp(0, 1), unrealized_justified: cp(0, 1), finalized: cp(0, 1), evidence: vec![] }
+        NewBlock { root: id(root), parent: id(parent), slot, backup: false, arrival_ms: 0, justified: cp(0, 1), finalized: cp(0, 1), unrealized_justified: cp(0, 1), unrealized_finalized: cp(0, 1), evidence: vec![] }
     }
     fn wm(epoch: u64, keys: &[(u8, u64)]) -> WeightMap {
         let weights: BTreeMap<B32, u64> = keys.iter().map(|(k, w)| (id(*k), *w)).collect();
@@ -636,9 +693,24 @@ mod tests {
         st.apply(Event::Block(Box::new(at(9, 1, 5, 600, false))));
         assert_eq!(st.boost_root(), Some(id(2))); // first primary keeps the boost
         assert_eq!(st.head(), id(2)); // 400 beats 0 although id(9) is the greater root
-        // late block (>= 17000 ms) gets none
+        // window 0..=16999 ms [BIN 15.9 item 3]: 16999 gets the boost, 17000 none; arrival before the slot start is clamped to 0
+        let mut st = mk();
+        st.apply(Event::Block(Box::new(at(9, 1, 5, 16_999, false))));
+        assert_eq!(st.boost_root(), Some(id(9)));
         let mut st = mk();
         st.apply(Event::Block(Box::new(at(9, 1, 5, 17_000, false))));
+        assert_eq!(st.boost_root(), None);
+        let mut st = mk();
+        st.apply(Event::Block(Box::new(NewBlock { arrival_ms: 0, ..blk(9, 1, 5) })));
+        assert_eq!(st.boost_root(), Some(id(9)));
+        // backup: 14499 none, 14500 yes, 16999 yes, 17000 none (upper edge shared with the primary)
+        let mut st = mk();
+        st.apply(Event::Block(Box::new(at(2, 1, 5, 14_499, true))));
+        assert_eq!(st.boost_root(), None);
+        st.apply(Event::Block(Box::new(at(3, 1, 5, 16_999, true))));
+        assert_eq!(st.boost_root(), Some(id(3)));
+        let mut st = mk();
+        st.apply(Event::Block(Box::new(at(2, 1, 5, 17_000, true))));
         assert_eq!(st.boost_root(), None);
         // backup before 14500 gets none, after it does; a primary replaces a backup's boost, not vice versa
         let mut st = mk();
@@ -756,6 +828,156 @@ mod tests {
         assert_eq!(build(e_last_d0), id(3));
         // checkpoint in day D+1: weights swap -> head is branch 4
         assert_eq!(build(e_first_d1), id(4));
+    }
+
+
+    /// FINALITY 15.9 item 2: `unrealized_*` of a past-epoch block is applied at once (pull-up, call ii), that of a block
+    /// of the current epoch only at the next epoch tick (call iii), through the store's best unrealized pair.
+    #[test]
+    fn pull_up_past_block_at_add_current_block_at_tick() {
+        let p = Params::default();
+        // past block: epoch(slot 8) = 1 < current epoch 10; realized stays 0, unrealized is epoch 1
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(80) });
+        let mut b = blk(2, 1, 8);
+        b.unrealized_justified = cp(1, 2);
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.justified(), cp(1, 2));
+        // current-epoch block: the unrealized pair is only remembered ...
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(20) }); // epoch 2
+        st.apply(Event::Block(Box::new(blk(3, 1, 8))));
+        let mut b = blk(4, 3, 17); // epoch 2 = current epoch
+        b.unrealized_justified = cp(1, 3);
+        b.unrealized_finalized = cp(1, 3);
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.justified(), cp(0, 1));
+        assert_eq!(st.unrealized(), (cp(1, 3), cp(1, 3)));
+        // ... a tick inside the epoch changes nothing ...
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(23) });
+        assert_eq!((st.justified(), st.finalized()), (cp(0, 1), cp(0, 1)));
+        // ... and the tick that crosses the boundary applies it
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(24) });
+        assert_eq!((st.justified(), st.finalized()), (cp(1, 3), cp(1, 3)));
+    }
+
+    /// Only a strictly greater epoch replaces the store's checkpoints; the candidate is installed as given (not through
+    /// `best_justified`); a candidate that is unknown or not on the finalized chain is refused; all-zero = anchor.
+    #[test]
+    fn update_is_strict_and_installs_the_candidate() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(60) }); // epoch 7
+        st.apply(Event::Block(Box::new(blk(2, 1, 8))));
+        let mut b = blk(3, 2, 16);
+        b.justified = cp(2, 3); // a descendant that has a better realized checkpoint
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.justified(), cp(2, 3));
+        // same epoch, other root: not replaced
+        st.update(cp(2, 2), cp(0, 1));
+        assert_eq!(st.justified(), cp(2, 3));
+        // a lower epoch candidate is ignored; a unknown root is ignored
+        st.update(cp(1, 2), cp(0, 1));
+        st.update(cp(5, 99), cp(0, 1));
+        assert_eq!(st.justified(), cp(2, 3));
+        // the candidate is installed as given: cp(4, 4) is block 4's own checkpoint although block 5 below carries (6, 5)
+        let mut b4 = blk(4, 3, 24);
+        b4.justified = cp(2, 3);
+        st.apply(Event::Block(Box::new(b4)));
+        let mut b5 = blk(5, 4, 32);
+        b5.justified = cp(2, 3);
+        st.apply(Event::Block(Box::new(b5)));
+        st.update(cp(4, 4), cp(0, 1));
+        assert_eq!(st.justified(), cp(4, 4));
+        // finalized: strictly greater only, block must be known; the all-zero candidate means (0, anchor) and changes nothing
+        st.update(cp(0, 1), cp(1, 2));
+        assert_eq!(st.finalized(), cp(1, 2));
+        st.update(cp(0, 1), cp(1, 3));
+        assert_eq!(st.finalized(), cp(1, 2));
+        st.update(Checkpoint { epoch: 0, root: [0; 32] }, Checkpoint { epoch: 0, root: [0; 32] });
+        assert_eq!((st.justified(), st.finalized()), (cp(4, 4), cp(1, 2)));
+        // a justified candidate off the finalized chain is refused
+        let mut side = blk(6, 1, 3);
+        side.justified = cp(0, 1);
+        st.apply(Event::Block(Box::new(side)));
+        st.update(cp(6, 6), cp(0, 1));
+        assert_eq!(st.justified(), cp(4, 4));
+    }
+
+    /// Finalizing past the justified checkpoint's branch recomputes the justified checkpoint with `best_justified`.
+    #[test]
+    fn finalized_off_the_justified_branch_recomputes_justified() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(80) }); // epoch 10
+        st.apply(Event::Block(Box::new(blk(2, 1, 8))));
+        st.apply(Event::Block(Box::new(blk(3, 1, 9))));
+        let mut b = blk(4, 3, 17);
+        b.justified = cp(2, 3);
+        st.apply(Event::Block(Box::new(b)));
+        assert_eq!(st.justified(), cp(2, 3));
+        // finalize block 2 (epoch 1): block 3 no longer descends from it, so justified := best_justified(finalized)
+        st.update(cp(0, 1), cp(1, 2));
+        assert_eq!(st.finalized(), cp(1, 2));
+        assert_eq!(st.justified(), cp(1, 2));
+    }
+
+    /// `best_justified`: a descendant's REALIZED checkpoint always counts, its UNREALIZED one only for a block of a past epoch.
+    #[test]
+    fn best_justified_realized_always_unrealized_for_past_epochs() {
+        let p = Params::default();
+        let mut st = Store::new(p, id(1), 0).unwrap();
+        st.apply(Event::Tick { now_ms: p.slot_start_ms(20) }); // epoch 2
+        st.apply(Event::Block(Box::new(blk(2, 1, 1))));
+        let mut past = blk(3, 2, 2); // epoch 0 < 2: unrealized counts
+        past.unrealized_justified = cp(1, 2);
+        st.apply(Event::Block(Box::new(past)));
+        let mut now = blk(4, 2, 17); // epoch 2: only realized counts, unrealized does not
+        now.unrealized_justified = cp(2, 4);
+        st.apply(Event::Block(Box::new(now)));
+        let mut real = blk(5, 2, 18);
+        real.justified = cp(1, 5);
+        st.apply(Event::Block(Box::new(real)));
+        let best = st.best_justified(cp(0, 1));
+        assert_eq!(best, cp(1, 5)); // (1, 0x05..) beats (1, 0x02..) by root bytes; (2, 4) from the current epoch is not used
+    }
+
+    /// FINALITY 15.9 item 2: viability reads +0x30 (realized) for a block of the current epoch and +0x80 (unrealized) for older ones.
+    #[test]
+    fn viability_uses_realized_for_current_epoch_and_unrealized_for_older() {
+        let p = Params::default();
+        // leaves: (root, slot, realized justified epoch, unrealized justified epoch, voting key)
+        let head_of = |leaves: &[(u8, u64, u64, u64, Option<u8>)]| {
+            let mut st = Store::new(p, id(1), 0).unwrap();
+            st.apply(Event::Tick { now_ms: p.slot_start_ms(82) }); // epoch 10
+            let mut j = blk(2, 1, 40);
+            j.justified = cp(5, 2);
+            j.unrealized_justified = cp(5, 2);
+            st.apply(Event::Block(Box::new(j)));
+            assert_eq!(st.justified(), cp(5, 2));
+            let keys: Vec<(u8, u64)> = (10..14).map(|k| (k, 10)).collect();
+            assert_eq!(st.apply(Event::Weights(wm(5, &keys))), Outcome::Applied);
+            let cpe = |e: u64| if e == 5 { cp(5, 2) } else { cp(0, 1) };
+            for (r, slot, rj, uj, _) in leaves {
+                let mut b = blk(*r, 2, *slot);
+                b.justified = cpe(*rj);
+                b.unrealized_justified = cpe(*uj);
+                st.apply(Event::Block(Box::new(b)));
+            }
+            assert_eq!(st.justified(), cp(5, 2));
+            for (r, slot, _, _, v) in leaves {
+                if let Some(k) = v {
+                    let vm = VoteMsg { slot: 81, head: id(*r), tgt_epoch: 10, tgt_root: id(*r) };
+                    let _ = slot;
+                    assert_eq!(st.apply(Event::Vote { keys: vec![id(*k)], vote: vm, own: false }), Outcome::Applied);
+                }
+            }
+            st.head()
+        };
+        // current-epoch leaf 5 (slot 80): realized 5 is viable. Old leaf 6 (slot 42): realized 5 does not count, unrealized 0 -> not viable although it holds the vote.
+        assert_eq!(head_of(&[(5, 80, 5, 0, None), (6, 42, 5, 0, Some(10))]), id(5));
+        // current-epoch leaf 5: realized 0 is not viable although unrealized is 5. Old leaf 7 (slot 43): unrealized 5 is viable (pull-up).
+        assert_eq!(head_of(&[(5, 80, 0, 5, Some(10)), (7, 43, 0, 5, None)]), id(7));
     }
 
     #[test]
