@@ -628,16 +628,16 @@ pub fn run(bodies: &std::path::Path, scan: &std::path::Path, anchor: &std::path:
         for l in &wlog {
             eprintln!("{l}");
         }
-        let voters = epoch_voters(&em, &votes, &prop_rosters);
-        let rep = proposer_report(&chain, &em, &voters, &prop_rosters, &weights, &owners, None);
+        // Proposer check, PROPOSER 16.3b: mix(E-2) of the parent chain and the voter pool of the parent chain (votes included up to the parent).
+        let bv = load_block_votes(bodies, &fm, &em, &prop_rosters)?;
+        let (canon_blocks, side) = pooled_blocks(&fm, &bv);
+        let rep = proposer_report_blocks(&canon_blocks, Some(&em), &prop_rosters, &weights, &owners, None);
         let mut v = serde_json::to_value(rep.iter().map(|(d, r)| (d.to_string(), r)).collect::<BTreeMap<_, _>>())?;
         v["_weights"] = serde_json::json!(wlog);
-        // Stored side blocks: the draw reads the mix of epoch E-2 of the block's PARENT chain (PROPOSER 16.3a), versus the canonical mix.
-        let side = side_blocks_with_parent_mix(&fm);
-        let side_canon: Vec<_> = side.iter().map(|(h, _)| (*h, em.draw_mix(h.slot / 8))).collect();
+        let side_canon: Vec<BlockIn> = side.iter().map(|(h, _, p)| (*h, em.draw_mix(h.slot / 8), p.clone())).collect();
         let tally = |r: &BTreeMap<u64, PropDay>| r.values().fold((0u64, 0u64), |a, d| (a.0 + d.valid_primary + d.valid_backup, a.1 + d.rejected));
-        let (ok_parent, rej_parent) = tally(&proposer_report_blocks(&side, None, &voters, &prop_rosters, &weights, &owners, None));
-        let (ok_canon, rej_canon) = tally(&proposer_report_blocks(&side_canon, None, &voters, &prop_rosters, &weights, &owners, None));
+        let (ok_parent, rej_parent) = tally(&proposer_report_blocks(&side, None, &prop_rosters, &weights, &owners, None));
+        let (ok_canon, rej_canon) = tally(&proposer_report_blocks(&side_canon, None, &prop_rosters, &weights, &owners, None));
         let differs = side.iter().zip(&side_canon).filter(|(a, b)| a.1 != b.1).count();
         v["_side"] = serde_json::json!({"stored": side.len(), "checked": ok_parent + rej_parent, "valid_parent_mix": ok_parent, "rejected_parent_mix": rej_parent, "valid_canonical_mix": ok_canon, "checked_canonical_mix": ok_canon + rej_canon, "mix_differs": differs});
         v
@@ -1017,29 +1017,113 @@ pub fn gone_account(k: &B32) -> Option<B32> {
 }
 
 pub fn proposer_report(chain: &[super::scan::Light], em: &EpochMixes, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
-    let blocks: Vec<(&super::scan::Light, B32)> = chain.iter().filter(|h| h.height >= 1).map(|h| (h, em.draw_mix(h.slot / 8))).collect();
-    proposer_report_blocks(&blocks, Some(em), voters, rosters, weights, owners, only_day)
+    let blocks: Vec<BlockIn> = chain.iter().filter(|h| h.height >= 1).map(|h| (h, em.draw_mix(h.slot / 8), window_of(voters, h.slot / 8))).collect();
+    proposer_report_blocks(&blocks, Some(em), rosters, weights, owners, only_day)
 }
 
-/// Every stored block that is not on the canonical chain, with the mix of epoch E-2 on the chain that ends at its PARENT
-/// (PROPOSER 16.3a: the same rule as for votes). Blocks whose parent is not archived are left out.
-pub fn side_blocks_with_parent_mix<'a>(fm: &'a ForkMixes) -> Vec<(&'a super::scan::Light, B32)> {
-    let mut v: Vec<(&super::scan::Light, B32)> = fm
-        .side_blocks()
-        .filter(|(l, _)| l.height >= 1)
-        .filter_map(|(l, parent)| Some((l, fm.draw_mix(parent, l.slot / 8)?)))
-        .collect();
-    v.sort_by_key(|(l, _)| (l.height, l.slot));
-    v
+/// A voter pool: epoch -> keys seated in votes of that epoch.
+pub type Pool = BTreeMap<u64, BTreeSet<B32>>;
+/// (block, mix(E-2) it draws with, voter pool of epochs E-7..E-4).
+pub type BlockIn<'a> = (&'a super::scan::Light, B32, Pool);
+
+/// The epochs E-7..E-4 of a pool (those present).
+pub fn window_of(pool: &Pool, e: u64) -> Pool {
+    if e < 7 {
+        return Pool::new();
+    }
+    (e - 7..=e - 4).filter_map(|x| pool.get(&x).map(|s| (x, s.clone()))).collect()
 }
 
-/// `proposer_valid` over explicit (block, mix) pairs. `em` (canonical mixes) only feeds the wrong-mix power test and is
+/// Votes of every stored block as (epoch, keys seated), each committee drawn from the mix of the vote's own head chain
+/// (head, else the including block), key = including block root. PROPOSER 16.3b.
+pub fn load_block_votes(bodies: &std::path::Path, fm: &ForkMixes, em: &EpochMixes, rosters: &BTreeMap<u64, Vec<B32>>) -> Result<HashMap<B32, Vec<(u64, Vec<B32>)>>> {
+    let txt = std::fs::read_to_string(bodies)?;
+    let mut cache: HashMap<(u64, u64, B32), Vec<Vec<Vec<B32>>>> = HashMap::new();
+    let mut out: HashMap<B32, Vec<(u64, Vec<B32>)>> = HashMap::new();
+    for l in txt.lines().filter(|l| !l.trim().is_empty()) {
+        let d: serde_json::Value = serde_json::from_str(l)?;
+        let Some(root) = d["root"].as_str().and_then(|r| unhex32(r.trim_start_matches("0x")).ok()) else { continue };
+        let Some(bh) = d["body"].as_str().filter(|b| b.len() >= 12) else { continue };
+        let body = crate::body::parse_body(&unhex(bh)?)?;
+        for (sid, items) in &body.sections {
+            if *sid != crate::body::SECTION_VOTES {
+                continue;
+            }
+            for it in items {
+                let Ok(v) = parse_vote(it) else { continue };
+                let (e, day) = (v.slot / 8, day_of_slot(v.slot));
+                let Some(ids) = rosters.get(&day) else { continue };
+                let mix = fm.draw_mix(&v.head, e).or_else(|| fm.draw_mix(&root, e)).unwrap_or_else(|| em.draw_mix(e));
+                let c = cache.entry((e, day, mix)).or_insert_with(|| {
+                    let mut sorted = ids.clone();
+                    sorted.sort();
+                    construct(&sorted, e, &mix, &NETWORK_ID).into_iter().map(|x| x.into_iter().take(1).collect()).collect()
+                });
+                let Some(com) = c.get((v.slot % 8) as usize).and_then(|x| x.first()) else { continue };
+                if com.len() != v.seats.len() {
+                    continue;
+                }
+                out.entry(root).or_default().push((e, com.iter().zip(&v.seats).filter(|(_, m)| **m != 0).map(|(k, _)| *k).collect()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Canonical blocks (height >= 1) and stored side blocks, each with the mix of its parent chain and the voter pool a node holds
+/// when it checks the header: votes included in blocks of the block's own parent chain up to and including the parent
+/// (PROPOSER 16.3b). Pools carry epochs E-7..E-4 only (empty sets when nothing was included).
+pub fn pooled_blocks<'a>(fm: &'a ForkMixes, bv: &HashMap<B32, Vec<(u64, Vec<B32>)>>) -> (Vec<BlockIn<'a>>, Vec<BlockIn<'a>>) {
+    let win = |cum: &Pool, e: u64| -> Pool { if e < 7 { Pool::new() } else { (e - 7..=e - 4).map(|x| (x, cum.get(&x).cloned().unwrap_or_default())).collect() } };
+    // side blocks by canonical ancestor, with the side path up to the parent (oldest first)
+    let mut by_anc: HashMap<B32, Vec<(&super::scan::Light, B32, Vec<B32>)>> = HashMap::new();
+    for (l, parent) in fm.side_blocks().filter(|(l, _)| l.height >= 1) {
+        let mut path = vec![];
+        let mut k = *parent;
+        while !fm.is_canonical(&k) {
+            let Some(p) = fm.parent_of(&k) else { break };
+            path.push(k);
+            k = p;
+        }
+        if fm.is_canonical(&k) {
+            path.reverse();
+            by_anc.entry(k).or_default().push((l, *parent, path));
+        }
+    }
+    let (mut canon, mut side) = (vec![], vec![]);
+    let mut cum = Pool::new();
+    for (root, l) in fm.chain_roots().iter().zip(fm.canonical_rows()) {
+        if l.height >= 1 {
+            if let Some(m) = fm.draw_mix(&fm.parent_of(root).unwrap_or(*root), l.slot / 8) {
+                canon.push((l, m, win(&cum, l.slot / 8)));
+            }
+        }
+        for (e, ks) in bv.get(root).into_iter().flatten() {
+            cum.entry(*e).or_default().extend(ks.iter().copied());
+        }
+        for (b, parent, path) in by_anc.remove(root).into_iter().flatten() {
+            let mut pool = cum.clone();
+            for p in &path {
+                for (e, ks) in bv.get(p).into_iter().flatten() {
+                    pool.entry(*e).or_default().extend(ks.iter().copied());
+                }
+            }
+            if let Some(m) = fm.draw_mix(&parent, b.slot / 8) {
+                side.push((b, m, win(&pool, b.slot / 8)));
+            }
+        }
+    }
+    side.sort_by_key(|(l, _, _)| (l.height, l.slot));
+    (canon, side)
+}
+
+/// `proposer_valid` over explicit (block, mix, pool) triples. `em` (canonical mixes) only feeds the wrong-mix power test and is
 /// `None` for side blocks.
 #[allow(clippy::too_many_arguments)]
-pub fn proposer_report_blocks(blocks: &[(&super::scan::Light, B32)], em: Option<&EpochMixes>, voters: &BTreeMap<u64, BTreeSet<B32>>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
+pub fn proposer_report_blocks(blocks: &[BlockIn], em: Option<&EpochMixes>, rosters: &BTreeMap<u64, Vec<B32>>, weights: &BTreeMap<u64, BTreeMap<B32, u64>>, owners: &BTreeMap<u64, BTreeMap<B32, [u8; 20]>>, only_day: Option<u64>) -> BTreeMap<u64, PropDay> {
     use super::proposer::{is_roster_slot, makers, proposer_valid, window_on, MakersIn};
     let mut out: BTreeMap<u64, PropDay> = BTreeMap::new();
-    for (h, mix) in blocks.iter().map(|(h, m)| (*h, *m)) {
+    for (h, mix, voters) in blocks.iter().map(|(h, m, v)| (*h, *m, v)) {
         let d = day_of_slot(h.slot);
         if only_day.is_some_and(|x| x != d) {
             continue;

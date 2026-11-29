@@ -73,7 +73,8 @@ pub struct MakersIn<'a> {
     pub weight: &'a dyn Fn(&B32) -> u64,
     /// The 32-byte account word of a key (the key itself when no account is known).
     pub account: &'a dyn Fn(&B32) -> B32,
-    /// Voter pool of epochs E-7..E-4 (rule 3+); `None` when the window is off (rules 1-2).
+    /// Voter pool of epochs E-7..E-4 (rule 3+); `None` when the window is off (rules 1-2). A node holds it as state at the parent:
+    /// keys seated in votes included on the parent chain up to the parent (PROPOSER 16.3b), with `mix` of that chain (16.3a).
     pub pool: Option<&'a std::collections::BTreeSet<B32>>,
     /// randao_mix(E-2), or the anchor mix when E < 2.
     pub mix: B32,
