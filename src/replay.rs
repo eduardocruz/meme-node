@@ -41,6 +41,7 @@ pub fn run(cmd: &[String], testdata: &Path) -> Result<Option<Out>> {
         "section4_apply_check.py" => section4_apply_check(&testdata.join("archive").join("bodies-all"))?,
         "state_root_verify.py" if args.first().map(String::as_str) == Some("anchor-mix") => anchor_mix(&testdata.join("archive"))?,
         "proposer_replay.py" => proposer_replay(testdata)?,
+        "roster_replay.py" => roster_replay(testdata)?,
         "settlement_check.py" => settlement_check(&testdata.join("state-full"))?,
         _ => return Ok(None),
     }))
@@ -342,8 +343,16 @@ pub fn settlement_check(sf: &Path) -> Result<Out> {
     let mut o = Text(String::new());
     o.line("settlement_check: blocks 37874..37886");
     let mut bad = false;
+    // checks and `info:` counters are printed together in name order, as the Python tool does
+    let mut rows: BTreeMap<&str, String> = BTreeMap::new();
     for (n, c) in &r.checks {
-        o.line(format!("  {:<60} {:>4} / {:>4}", n, c.ok, c.total));
+        rows.insert(n, format!("  {:<60} {:>4} / {:>4}", n, c.ok, c.total));
+    }
+    for (n, c) in &r.info {
+        rows.insert(n, format!("  {n}: {c}"));
+    }
+    for l in rows.values() {
+        o.line(l);
     }
     for (n, c) in &r.checks {
         if c.ok != c.total {
@@ -365,6 +374,7 @@ const GM: i64 = 1_794_571_200_000;
 const DAY: i64 = 86_400_000;
 const FIX: i64 = 79_200_000;
 const LEASE: i64 = 7 * DAY;
+const ACTIVE: i64 = DAY;
 const WMIN: i64 = 1618;
 const MASK64: u128 = (1u128 << 64) - 1;
 const RULE_START: [(u64, u32); 5] = [(0, 1), (10080, 2), (12960, 3), (18720, 4), (27360, 5)];
@@ -469,6 +479,10 @@ struct Entry {
     kid: B32,
     acct: Acct,
     w: u64,
+    /// Account not in the previous day's roster (`roster_replay.py` `first`); never set on the genesis days.
+    first: bool,
+    /// The account voted within the last day and is not `first`.
+    active: bool,
 }
 
 /// cap::apportion: floor(w*s/sum) plus one unit to the largest remainders (ties to the smaller key id).
@@ -515,12 +529,14 @@ struct Replay {
     keys: HashMap<B32, KeyRec>,
     cands: Vec<Acct>,
     roster: HashMap<u32, Vec<Entry>>,
+    /// Per fixed day: (lease-removed accounts, largest account share of the roster weight); `roster_replay.py` `rmeta`.
+    meta: HashMap<u32, (usize, f64)>,
     applied: Option<u32>,
     fixed: HashSet<u32>,
 }
 impl Replay {
     fn new(tdh: Tdh, genesis: &[u8]) -> Result<Replay> {
-        let mut r = Replay { tdh, acc: HashMap::new(), keys: HashMap::new(), cands: vec![], roster: HashMap::new(), applied: None, fixed: HashSet::new() };
+        let mut r = Replay { tdh, acc: HashMap::new(), keys: HashMap::new(), cands: vec![], roster: HashMap::new(), meta: HashMap::new(), applied: None, fixed: HashSet::new() };
         for (a, w, ks) in parse_genesis_roster(genesis)? {
             let mut kids = vec![];
             for (pk, share) in ks {
@@ -531,15 +547,17 @@ impl Replay {
             r.acc.insert(a, AcctRec { w, tf: GM, tl: GM, keys: kids });
             r.cands.push(a);
         }
-        let ents = r.build();
+        let ents = r.build(GM, None, true);
         r.roster.insert(20770, ents.clone());
         r.roster.insert(20771, ents);
         r.fixed = HashSet::from([20770, 20771]);
         Ok(r)
     }
     /// Roster entries (key, account, weight) of the candidate accounts: weight > 0, keys in state 1, the account weight split over its keys by
-    /// bps. (The `first` / `active` flags of the spec tool do not enter the proposer draw and are not carried.)
-    fn build(&self) -> Vec<Entry> {
+    /// bps. `first` = the account is not in `prev` (the previous day's roster), `active` = it voted within the last day and is not `first`
+    /// (`roster_replay.py` `Replay.build`); both are 0 on the genesis days. Only weights and key order enter the proposer draw; the flags enter the roster root.
+    fn build(&self, now: i64, prev: Option<&[Entry]>, genesis: bool) -> Vec<Entry> {
+        let prevacc: HashSet<Acct> = prev.map(|p| p.iter().map(|e| e.acct).collect()).unwrap_or_default();
         let mut by: Vec<(Acct, Vec<B32>)> = vec![];
         for a in &self.cands {
             let ac = &self.acc[a];
@@ -555,8 +573,10 @@ impl Replay {
         for (a, ks) in by {
             let ac = &self.acc[&a];
             let ws = split(ac.w, &ks.iter().map(|k| self.keys[k].bps).collect::<Vec<_>>(), &ks);
+            let first = !genesis && !prevacc.contains(&a);
+            let active = !first && ac.tl > 0 && now - ac.tl < ACTIVE;
             for (kid, w) in ks.iter().zip(ws) {
-                out.push(Entry { kid: *kid, acct: a, w });
+                out.push(Entry { kid: *kid, acct: a, w, first, active });
             }
         }
         out.sort_by_key(|e| e.kid);
@@ -566,7 +586,14 @@ impl Replay {
     fn fix(&mut self, d: u32, now: i64) {
         let gone: Vec<Acct> = self.cands.iter().copied().filter(|a| now >= self.acc[a].tf.max(self.acc[a].tl) + LEASE).collect();
         self.cands.retain(|a| !gone.contains(a));
-        let ents = self.build();
+        let ents = self.build(now, self.roster.get(&(d - 1)).map(|v| v.as_slice()), false);
+        let tot: u64 = ents.iter().map(|e| e.w).sum();
+        let mut accw: HashMap<Acct, u64> = HashMap::new();
+        for e in &ents {
+            *accw.entry(e.acct).or_default() += e.w;
+        }
+        let mx = accw.values().copied().max().unwrap_or(0);
+        self.meta.insert(d, (gone.len(), if tot > 0 { mx as f64 / tot as f64 } else { 0.0 }));
         self.roster.insert(d, ents);
     }
     fn grant(&mut self, it: &[u8], ms: i64) -> Result<()> {
@@ -709,9 +736,9 @@ fn draw(ros: &[Entry], dr: &Drawn, slot: u64) -> (Option<B32>, Option<B32>, &'st
     (prim.map(|x| x.kid), bk, mode)
 }
 
-/// `proposer_replay.py`: the proposer check of every canonical block of the days 20770..20785, with the day rosters, vote credit, leases and
-/// weights replayed from genesis; then the proposer check of every non-canonical stored sibling.
-pub fn proposer_replay(testdata: &Path) -> Result<Out> {
+/// The replay both tools share (`roster_replay.Replay` over the canonical chain): rosters with their `first` / `active` flags, vote credit, leases,
+/// voter pools, the vote field `x` of every day and the block that fixed each roster.
+fn run_chain(testdata: &Path) -> Result<ChainRun> {
     let archive = testdata.join("archive");
     let mut rows: Vec<Stored> = vec![];
     for_each_stored(&archive.join("bodies-all"), |r| {
@@ -719,8 +746,6 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
         Ok(())
     })?;
     let chain = canonical(&rows);
-    let mut o = Text(String::new());
-    o.line(format!("canonical blocks {} tip height {} tip slot {} of {} stored headers", chain.len(), rows[*chain.last().unwrap()].height, rows[*chain.last().unwrap()].slot, rows.len()));
     // RANDAO mix per epoch (fold of the canonical reveals from the genesis anchor)
     let anchor = unhex(std::fs::read_to_string(testdata.join("consensus/anchor.hex"))?.trim())?;
     let gfr: B32 = anchor[74..106].try_into()?;
@@ -734,12 +759,8 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
         mix = randao_next_mix(&mix, &rows[i].reveal);
         mix_ep.insert(rows[i].slot / 8, mix);
     }
-    let mix_of = |mut kk: i64| -> B32 {
-        while kk >= 0 && !mix_ep.contains_key(&(kk as u64)) {
-            kk -= 1;
-        }
-        if kk < 0 { a0 } else { mix_ep[&(kk as u64)] }
-    };
+    let mixes = Mixes { a0, ep: mix_ep };
+    let mix_of = |kk: i64| mixes.of(kk);
     let genesis = std::fs::read(testdata.join("genesis/roster"))?;
     let mut rr = Replay::new(Tdh::new(&archive, &testdata.join("state-full"))?, &genesis)?;
     // (epoch, day) -> committees of the epoch built from that day's roster
@@ -747,6 +768,8 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
     let mut cps: HashMap<u64, B32> = HashMap::new();
     let mut credited: HashSet<(u64, B32)> = HashSet::new();
     let mut pools: HashMap<u64, BTreeSet<B32>> = HashMap::new();
+    let mut xs: BTreeMap<u32, BTreeSet<B32>> = BTreeMap::new(); // vote field x (the roster root the voters name) per day
+    let mut fixed_blocks: BTreeMap<u32, (u64, u64)> = BTreeMap::new(); // (height, slot) of the block that fixed each roster
     let (mut last_root, mut last_slot): (Option<B32>, Option<u64>) = (None, None);
     for &i in &chain {
         let r = &rows[i];
@@ -776,6 +799,7 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
             for it in sec(3) {
                 let v = votes::parse_vote(it)?;
                 let (e, d) = (v.slot / 8, dayof(v.slot));
+                xs.entry(d).or_default().insert(v.x);
                 if !rr.roster.contains_key(&d) {
                     continue;
                 }
@@ -815,10 +839,46 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
         if ms >= d as i64 * DAY + FIX && !rr.fixed.contains(&(d + 1)) {
             rr.fixed.insert(d + 1);
             rr.fix(d + 1, ms);
+            fixed_blocks.insert(d + 1, (r.height, slot));
         }
         last_root = Some(r.root);
         last_slot = Some(slot);
     }
+    Ok(ChainRun { rows, chain, rr, mixes, pools, xs, fixed_blocks })
+}
+
+/// Result of the replay of the whole canonical chain (`roster_replay.py` / `proposer_replay.py` `replay`).
+struct ChainRun {
+    rows: Vec<Stored>,
+    chain: Vec<usize>,
+    rr: Replay,
+    mixes: Mixes,
+    pools: HashMap<u64, BTreeSet<B32>>,
+    xs: BTreeMap<u32, BTreeSet<B32>>,
+    fixed_blocks: BTreeMap<u32, (u64, u64)>,
+}
+
+/// RANDAO mix per epoch: the fold of the canonical reveals from the genesis anchor; an epoch without a block takes the latest earlier mix.
+struct Mixes {
+    a0: B32,
+    ep: HashMap<u64, B32>,
+}
+impl Mixes {
+    fn of(&self, mut kk: i64) -> B32 {
+        while kk >= 0 && !self.ep.contains_key(&(kk as u64)) {
+            kk -= 1;
+        }
+        if kk < 0 { self.a0 } else { self.ep[&(kk as u64)] }
+    }
+}
+
+/// `proposer_replay.py`: the proposer check of every canonical block of the days 20770..20785, with the day rosters, vote credit, leases and
+/// weights replayed from genesis; then the proposer check of every non-canonical stored sibling.
+pub fn proposer_replay(testdata: &Path) -> Result<Out> {
+    let ChainRun { rows, chain, rr, mixes, pools, .. } = run_chain(testdata)?;
+    let mix_of = |kk: i64| mixes.of(kk);
+    let mut o = Text(String::new());
+    o.line(format!("canonical blocks {} tip height {} tip slot {} of {} stored headers", chain.len(), rows[*chain.last().unwrap()].height, rows[*chain.last().unwrap()].slot, rows.len()));
     let mut days: Vec<u32> = rr.roster.keys().copied().collect();
     days.sort();
     o.line(format!("rosters {{{}}}", days.iter().map(|d| format!("{}: {}", d, rr.roster[d].len())).collect::<Vec<_>>().join(", ")));
@@ -891,4 +951,68 @@ pub fn proposer_replay(testdata: &Path) -> Result<Out> {
         o.line(format!("MISMATCH {miss} canonical blocks are neither the primary nor the backup maker"));
     }
     Ok(Out { rc: (miss > 0) as i32, stdout: o.0 })
+}
+
+// ------------------------------------------------------------------------------------------------ roster roots (roster_replay.py)
+/// Python `print` of a float: the shortest repr, with `.0` on a whole number.
+fn pyfloat(x: f64) -> String {
+    let s = format!("{x}");
+    if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") { s } else { format!("{s}.0") }
+}
+
+/// The `roster_root` of `roster_x.py` for a day roster built by the replay: `(root, (n, W, X, F))`. The leaf hashes the key id, the 32-byte account
+/// word, the weight and the `first` / `active` flags (`ChainRosterLeaf`), the leaves are folded in key order by the Merkle-sum tree and the root
+/// commits to the day and the four counts (`ChainRosterRoot`); X = weight of active keys, F = weight of first-day keys.
+fn roster_root_of(day: u32, ros: &[Entry]) -> (B32, (u32, u64, u64, u64)) {
+    let es: Vec<crate::roster_derive::Entry> = ros
+        .iter()
+        .map(|e| {
+            let mut acct = [0u8; 32];
+            acct[12..].copy_from_slice(&e.acct);
+            crate::roster_derive::Entry { key_id: e.kid, account: acct, weight: e.w, first: e.first, active: e.active }
+        })
+        .collect();
+    let (_, root, (n, _, w, x, f)) = crate::roster_derive::roster_record(day, &es);
+    (root, (n, w, x, f))
+}
+
+/// `roster_replay.py`: the table of the rosters of every day replayed from genesis, `day N W X F root x_match record_match fix(height,slot)
+/// lease_removed maxshare%`. The roster root is recomputed with the replayed `first` / `active` flags and compared with the vote field x of the
+/// day (`x_match`) and with the stored `0c17` record of `testdata/state-full` (`record_match`, None where the record is not in the export).
+pub fn roster_replay(testdata: &Path) -> Result<Out> {
+    let run = run_chain(testdata)?;
+    // stored 0c17 records: the snapshot plus every commit of the export
+    let (mut st, commits) = state::load_snapshot_and_commits(&testdata.join("state-full"))?;
+    for c in commits {
+        for op in c["ops"].as_array().into_iter().flatten() {
+            let k = unhex(op[0].as_str().unwrap_or(""))?;
+            if k.starts_with(&[0x0c, 0x17]) {
+                if op[1] == "put" {
+                    st.insert(k, unhex(op[2].as_str().unwrap_or(""))?);
+                } else {
+                    st.remove(&k);
+                }
+            }
+        }
+    }
+    let mut o = Text(String::new());
+    o.line("day N W X F root x_match record_match fix(height,slot) lease_removed maxshare%");
+    let mut days: Vec<u32> = run.rr.roster.keys().copied().collect();
+    days.sort();
+    let b = |x: Option<bool>| x.map_or("None".to_string(), |v| if v { "True".into() } else { "False".into() });
+    for d in days {
+        let ros = &run.rr.roster[&d];
+        let (root, (n, w, x, f)) = roster_root_of(d, ros);
+        let okx = run.xs.get(&d).filter(|s| !s.is_empty()).map(|s| s.len() == 1 && s.contains(&root));
+        let mut k17 = vec![0x0c, 0x17];
+        k17.extend(d.to_be_bytes());
+        let okr = st.get(&k17).map(|v| v[4..36] == root);
+        let (removed, share) = match run.rr.meta.get(&d) {
+            Some((r, s)) => (r.to_string(), if *s == 0.0 { "0".to_string() } else { pyfloat(format!("{:.2}", s * 100.0).parse::<f64>()?) }),
+            None => ("None".to_string(), "0".to_string()),
+        };
+        let fx = run.fixed_blocks.get(&d).map_or("None".to_string(), |(h, s)| format!("({h}, {s})"));
+        o.line(format!("{d} {n} {w} {x} {f} {} {} {} {fx} {removed} {share}", &hex::encode(root)[..16], b(okx), b(okr)));
+    }
+    Ok(Out { rc: 0, stdout: o.0 })
 }
