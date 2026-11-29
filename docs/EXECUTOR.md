@@ -13,7 +13,7 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
   `state-log-commits.jsonl.gz`) come from `--sf`, then `<data>/state-full`, then `testdata/state-full`; the rule schedule from
   `<data>/../extracted/genesis/schedule-v1-v5.bin` or `testdata/state-full`.
 - `--from` is the height of the snapshot (37414, the only state the archive has); the first block executed is 37415. `--state-dir` must be new.
-- `--no-borrowed` takes no input at all from the real commits (the proof that the named inputs below are the only ones).
+- `--no-borrowed` does not load the real commits at all (diagnostics only: `write sets equal` reads 0). The result is the same, since no input is borrowed any more.
 - Library entry: `meme_node::execute::run`; test: `tests/execute.rs` (set `MEME_DATA`).
 
 ## Result (2026-11-29, release build, 4-vCPU VM)
@@ -24,7 +24,7 @@ meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240]
 | `state_root` equal to the header, block by block | **826/826** |
 | Derived write set equal to the real commit, op for op | 826/826 blocks, 94,997/94,997 ops |
 | Final tries | 4,606 app leaves, 4,475 registration leaves |
-| Peak RSS | 52.6 MB (`VmHWM`), state on disk 11 MB |
+| Peak RSS | 52.7 MB (`VmHWM`) with the commit log loaded, 37.3 MB with `--no-borrowed`; state on disk 11 MB (13 MB at 38437) |
 | Wall time | about 8 s (snapshot load, chain stream from the gzip chunks, 826 blocks, 826 incremental roots) |
 
 `meme-node verify-all` is unchanged (R4 826/826 PASS, 33 PASS as before).
@@ -63,19 +63,20 @@ without them. This is the one part of "ops via src/exec" that is not wired.
 | Off-roster step charge at day end | the key-0 step of a removed account is the ordinary dispatch (nstate 2, payout charge of its kept kind-4 balance): `14,800 + 22,700 + 5,700 + 14,800 = 58,000`; this gives walk work 1,653,900 at 37886, the figure of `settlement_check.py` | 37886: 17 candidates |
 | Identity numbering keys | `0003[3||0]`, `0004[3||0x00..0||num]`, `0005[3||0x00..0||address]` are built from the counter; only the address is an input | 37882 |
 
-## Inputs still borrowed from the real commit
+## Inputs still borrowed from the real commit: none
 
-Both are TDH-thread values (the Ethereum-derived account weights of a TDH day); the archive holds no raw Ethereum data after day 20784 and the
-`0d03` item holds only roots, so they cannot be derived here. They enter through `predict_sys::Borrowed` (built per block from the commit
-by `Borrowed::from_commit`), are counted, and are the only thing the executor reads from the commit log besides the failure diagnosis.
+Both inputs that were borrowed are now derived from public data (spec PR #78 and #80); the run reads nothing from the commit log
+(`--no-borrowed` does not even load it; with it the figures below are identical).
 
-1. **TDH account weight leaf of the applied day** (`0c12` weight, u64): written to `0c12`/`0c15` at a section-4 join (a new account) and
-   by the roster-scan pass for every candidate (STATE-TRANSITION V11.1, V11.3, V12 input 3). 304 lookups in the 826 blocks (the first
-   at 37874, the first block after the day-20785 apply). Existing accounts keep their old weight in blocks that do not scan.
-2. **Identity-number address** (`0005` key, the address the 010d scan numbers when it finishes): from the day's identity list (V12 input 1).
-   1 lookup (37882). The block that numbers is also identified by the presence of this input.
-
-`--no-borrowed` makes this visible: the run then matches 459 blocks and stops at 37874 with family `0c12` (the weight written at a join).
+1. **TDH account weight leaf of the applied day** (`0c12` weight, u64; joins and the roster-scan pass, V11.1, V11.3): `predict_sys::TdhWeights`
+   reads `spec/data/tdh-account-weights-20785.json` (also kept at `testdata/consensus/`), the `identity_final` per account of the day-20785 TDH
+   table that the spec repo derives from public Ethereum logs (`tools/tdh_derive_days.py`, 307 accounts, totals equal the kind-1 item of 37873);
+   an account absent from the table has weight 0. The Rust side loads that derived table; it does not recompute it from the raw logs. The 304
+   lookups from 37874 all match the real commit (826/826 write sets still equal).
+2. **Identity-number address** (`0003/0004/0005`, V15.1): `numbers::assign` numbers an address at its first credit, so the block numbers every
+   address that receives a `0901 02` balance put and has no kind-3 `0005` record (`predict_sys::numbering`, run after the settlement step). At
+   37882 this is 2c13b2cd.. (the registry account the walk reaches). Credit order is not kept by the overlay (key order is used); the archive has
+   one numbering, so the order is untested.
 
 ## Fixtures that are not the commit (public chain data, read-only)
 
@@ -90,9 +91,15 @@ by `Borrowed::from_commit`), are counted, and are the only thing the executor re
 ## Limits
 
 - Start is the 37414 snapshot; the archive has no state below it (R6).
-- The range ends at 38240, the last commit of the export. Past it there are no borrowed inputs: `--to 39199` still matches every header root up to
-  38436 (196 more blocks, with no commit data at all) and stops at 38437 (slot 42367, 05:03 UTC of day 20785), where the block holds two
-  section-4 grants (joins), whose TDH weight leaves only the commit has; there is no commit to diff there, so no family is named.
+- The commit export ends at 38240, the archive's block data at 39199 (canonical chain). Past 38240 there is no commit and no input from one:
+  `--to 39199` matches every header root up to **38436** (1022 blocks in all, 196 beyond the export) and stops at **38437** (slot 42367, the last
+  slot of epoch 5295, 05:03 UTC of day 20785). The block holds two section-4 joins (accounts c8bc8b83.. and c9ceeabc..), both existing accounts; the
+  derived writes put their weights at 707,976 and 390,059 (equal to their stored weights), 0c13/0c14/0c21/0c24/0c12/0c15 as in the 37705 (retire + new
+  key) and 37874 (new key of an existing account) commits. The root still differs and no commit exists to say which write. Tried without effect:
+  weights of day 20784, skipping either or both joins, t_last of the join taken from the pre-block state / 0 / the block ms, dropping the vote credit
+  of c8's old key (it votes in this block and is retired by the join: the first such case, 37705's retired key did not vote). The incremental trie
+  roots equal the uncached ones. The cause is unknown; the first grant of the archive that retires a key that voted in the same block is the
+  prime suspect. Blocks 38438..39199 (762 more) were not reached.
 - Section 6 transactions (see above), `Rejoin` (section 4 kind 3, no commit in the window) and rule-6 behaviours are not exercised by this range.
 - The retire/removal rule is inferred from three events (two accounts that left the candidate list, one state-2 key of an account that
   stayed); an account or key that leaves the index for another reason is not modelled.
