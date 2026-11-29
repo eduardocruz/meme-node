@@ -26,7 +26,7 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 case "${target:-$(uname -m)}" in aarch64*|arm64) arch=aarch64 ;; x86_64*) arch=x86_64 ;; *) echo "unknown arch" >&2; exit 1 ;; esac
 tflag=(); out=target/release
 if [ -n "$target" ]; then tflag=(--target "$target"); out="target/$target/release"; fi
-[ "$build" = 0 ] || cargo build --release "${tflag[@]}" --features "$features" --bin meme-watcher
+[ "$build" = 0 ] || cargo build --release ${tflag[@]+"${tflag[@]}"} --features "$features" --bin meme-watcher
 [ -x "$out/meme-watcher" ] || { echo "missing $out/meme-watcher" >&2; exit 1; }
 
 name="meme-watcher-${version}-linux-${arch}"
