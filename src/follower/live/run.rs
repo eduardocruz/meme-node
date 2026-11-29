@@ -16,6 +16,8 @@ use libp2p::{identify, identity, Multiaddr, PeerId};
 use futures::StreamExt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use crate::light::{LightNode, NodeCfg};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::{timeout, Instant};
 
@@ -68,7 +70,19 @@ pub struct Config {
     /// Dial attempts over all peers before giving up.
     pub max_dials: u32,
     pub tags: NetworkTags,
+    /// Meme Watcher (light mode): verify every block continuously and persist a checkpoint (docs/LIGHT-MODE.md).
+    pub light: Option<NodeCfg>,
+    /// Pause between catch-up requests (default 2 s). Below 1 s only against the loopback benchmark peer.
+    pub catchup_pace: Duration,
+    /// Loopback-only HTTP status endpoint (127.0.0.1:port), light mode.
+    pub status_port: Option<u16>,
+    /// Checkpoint and status line every this many seconds in the follow loop (light mode).
+    pub status_every_secs: u64,
 }
+
+/// The made-up onion host the loopback benchmark peer is dialed under. It is not a valid onion address, so a run with it
+/// can never reach Tor; only a peers file made of it may use a catch-up pace below one second.
+pub const BENCH_ONION: &str = "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx";
 
 impl Config {
     pub fn new(socks: SocketAddr, peers_file: PathBuf, data_dir: PathBuf) -> Self {
@@ -87,6 +101,10 @@ impl Config {
             poll_floor_secs: 30,
             max_dials: 6,
             tags: NetworkTags::MAINNET,
+            light: None,
+            catchup_pace: CATCHUP_PACE,
+            status_port: None,
+            status_every_secs: 30,
         }
     }
 }
@@ -147,6 +165,9 @@ struct Session {
     cfg: Config,
     sum: Summary,
     stop: bool,
+    light: Option<LightNode>,
+    status_json: Arc<Mutex<String>>,
+    last_status: std::time::Instant,
 }
 
 const DIAL_WAIT: Duration = Duration::from_secs(150);
@@ -200,10 +221,27 @@ pub async fn run(cfg: Config) -> Result<Summary> {
             Pubkeys::new()
         }
     };
+    if cfg.catchup_pace < Duration::from_secs(1) {
+        ensure!(peers.iter().all(|a| a.to_string().contains(BENCH_ONION)), "--catchup-pace below one second is only allowed for the loopback benchmark peer");
+    }
     let store = BlockStore::open(&dir)?;
+    let status_json = Arc::new(Mutex::new(String::new()));
+    let mut light = None;
+    if let Some(nc) = &cfg.light {
+        let mut n = LightNode::open(&dir.root, nc.clone())?;
+        for l in n.drain_log() {
+            log.line(&l);
+        }
+        if let Some(port) = cfg.status_port {
+            let a = crate::light::status::serve(port, status_json.clone())?;
+            log.line(&format!("light: status endpoint on 127.0.0.1:{} (loopback, read only)", a.port()));
+        }
+        light = Some(n);
+    }
     log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
     let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags)?;
-    let mut s = Session { swarm, log, store, keys, cfg, sum: Summary::default(), stop: false };
+    let mut s = Session { swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
+    s.light_flush(true);
     if s.cfg.gossip {
         for t in ChainTopic::ALL {
             net::subscribe(&mut s.swarm, &s.cfg.tags, t)?;
@@ -230,7 +268,8 @@ pub async fn run(cfg: Config) -> Result<Summary> {
             }
         }
     }
-    s.sum.top = s.store.top().map(|t| t.0);
+    s.sum.top = s.top().map(|t| t.0);
+    s.light_flush(true);
     s.log.line(&format!("done: {:?}", s.sum));
     Ok(s.sum)
 }
@@ -240,6 +279,44 @@ fn topic_suffix(t: &str) -> &str {
 }
 
 impl Session {
+    /// Highest accepted block: the light node's tip in light mode, the plain block store otherwise.
+    fn top(&self) -> Option<(u64, crate::hash::B32)> {
+        match &self.light {
+            Some(l) => l.tip(),
+            None => self.store.top(),
+        }
+    }
+
+    /// Light mode: move the node's log lines (failures, refusals) into the session log, refresh status.json and the status
+    /// endpoint, and write the checkpoint when `force` or every `status_every_secs`.
+    fn light_flush(&mut self, force: bool) {
+        let Some(l) = self.light.as_mut() else { return };
+        for line in l.drain_log() {
+            self.log.line(&line);
+        }
+        if force || self.last_status.elapsed().as_secs() >= self.cfg.status_every_secs {
+            if let Err(e) = l.checkpoint() {
+                self.log.line(&format!("light: ERROR checkpoint: {e:#}"));
+            }
+            let j = l.write_status();
+            let hs = l.heights();
+            crate::watcher_status::set_light(crate::watcher_status::Light {
+                verified: hs.verified,
+                finalized: hs.finalized,
+                head: hs.head,
+                tip_slot: hs.tip_slot,
+                peer_head_slot: hs.peer_head_slot,
+                report: serde_json::from_str(&j).unwrap_or(serde_json::Value::Null),
+            });
+            if let Ok(mut g) = self.status_json.lock() {
+                *g = j;
+            }
+            let line = l.status_line();
+            self.log.line(&line);
+            self.last_status = std::time::Instant::now();
+        }
+    }
+
     /// Next event, translated. Gossip events are handled (and answered with Ignore) right here.
     async fn next_ev(&mut self) -> Ev {
         let ev = self.swarm.select_next_some().await;
@@ -283,13 +360,20 @@ impl Session {
                 let short = topic_suffix(&topic).to_string();
                 let verdict = if short == ChainTopic::Block.name() {
                     match BlockMessage::parse(&message.data) {
-                        Ok(m) => format!("h{} {:?}", m.header.height, check_block(&m, &self.keys)),
+                        Ok(m) => match self.light.as_mut() {
+                            Some(l) => {
+                                let r = l.on_gossip_block(&m, &message.data);
+                                format!("h{} light accepted={} failures={}", m.header.height, r.accepted, r.failures.len())
+                            }
+                            None => format!("h{} {:?}", m.header.height, check_block(&m, &self.keys)),
+                        },
                         Err(_) => "unparsable".to_string(),
                     }
                 } else {
                     "-".to_string()
                 };
                 self.sum.gossip_msgs += 1;
+                self.light_flush(false);
                 self.log.line(&format!("gossip topic={short} len={} id={} check={verdict} verdict=ignore", message.data.len(), hex::encode(message_id.0.as_slice())));
                 if self.sum.gossip_msgs <= GOSSIP_STORE_CAP {
                     let _ = self.store.put_gossip(&short, &message_id.0, &message.data);
@@ -419,7 +503,7 @@ impl Session {
         ensure!(blocks.windows(2).all(|w| w[1].header.height == w[0].header.height + 1), "heights in the answer are not consecutive");
         let first = &blocks[0];
         ensure!(first.header.height >= start, "answer starts at {} below the requested {start}", first.header.height);
-        if let Some((th, troot)) = self.store.top() {
+        if let Some((th, troot)) = self.top() {
             if start == th + 1 {
                 ensure!(first.header.height == start && first.header.parent == troot, "answer does not continue our stored chain at height {start}");
             }
@@ -427,6 +511,24 @@ impl Session {
             self.log.line("blocks: store was empty, the first block is not anchored to an earlier one");
         }
         let mut stored = 0;
+        if self.light.is_some() {
+            for (m, raw) in blocks.iter().zip(&items.0) {
+                let l = self.light.as_mut().expect("light");
+                let rep = l.on_chain_block(m, raw);
+                if rep.duplicate {
+                    continue;
+                }
+                if !rep.accepted {
+                    self.sum.rejected += 1;
+                    self.log.line(&format!("block {} REFUSED by the verifier; later blocks of this answer are dropped", m.header.height));
+                    break;
+                }
+                self.sum.verified += 1;
+                stored += 1;
+            }
+            self.light_flush(false);
+            return Ok(stored);
+        }
         for (m, raw) in blocks.iter().zip(&items.0) {
             let v = check_block(m, &self.keys);
             match &v {
@@ -450,14 +552,20 @@ impl Session {
         loop {
             self.sum.polls += 1;
             // Catch up: one request in flight, `count` blocks each, paced.
-            for _ in 0..MAX_CATCHUP_REQUESTS {
-                let top = self.store.top().map(|t| t.0);
-                let behind = top.is_none_or(|t| st.head_slot() > t);
+            let rounds = if self.light.is_some() { u32::MAX } else { MAX_CATCHUP_REQUESTS };
+            for _ in 0..rounds {
+                let top = self.top().map(|t| t.0);
+                // `head_slot` is a slot and slots have gaps (the archive: height 39199 at slot 43144), so compare slots with slots.
+                let behind = match &self.light {
+                    Some(l) => l.tip_slot().is_none_or(|t| st.head_slot() > t),
+                    None => top.is_none_or(|t| st.head_slot() > t),
+                };
                 if !behind {
                     break;
                 }
                 let start = match top {
                     Some(t) => t + 1,
+                    None if self.light.is_some() => 0,
                     None => self.cfg.start_height.unwrap_or_else(|| st.head_slot().saturating_sub(self.cfg.count as u64 - 1).max(1)),
                 };
                 match self.fetch(peer, start).await {
@@ -472,7 +580,8 @@ impl Session {
                         break;
                     }
                 }
-                self.idle(peer, CATCHUP_PACE).await?;
+                let pace = self.cfg.catchup_pace;
+                self.idle(peer, pace).await?;
                 if self.stop {
                     return Ok(());
                 }
@@ -488,6 +597,10 @@ impl Session {
                 Ok(s) => {
                     st = s;
                     self.sum.head = Some(st.head_slot());
+                    if let Some(l) = self.light.as_mut() {
+                        l.peer_head_slot = Some(st.head_slot());
+                    }
+                    self.light_flush(false);
                     fails = 0;
                 }
                 Err(e) => {
