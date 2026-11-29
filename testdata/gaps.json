@@ -1,10 +1,10 @@
 {
  "total_weight": 94,
  "items": 38,
- "reproduced_pct": 79.9,
- "missing_pct": 20.1,
+ "reproduced_pct": 81.7,
+ "missing_pct": 18.3,
  "data_bound_pct": 16.5,
- "closable_pct": 3.6,
+ "closable_pct": 1.8,
  "ceiling_pct": 83.5,
  "open": [
   {
@@ -47,19 +47,6 @@
    "evidence": "roster words x(20770), x(20771) match; asset record (7 values, middle bytes zero) and receivable list (one address per roster entry) now read; lastVoteMs = GENESIS_MS read from apply_genesis (STATE-FAMILIES-B.md 5); root not reproduced in ~57,000 variants"
   },
   {
-   "id": "C4",
-   "group": "Consensus",
-   "check": "Roster membership derived by rule (grants, lapse, lease, admission), not fitted to the oracle",
-   "weight": 3,
-   "reproduced": 0.44,
-   "decoded": 0.78,
-   "gap_points": 1.68,
-   "gap_pct": 1.79,
-   "kind": "closable",
-   "why": "Closable now: 7 of 16 days rule-derived (20770-71 file, 20780-83 X/F exact, 20785 rebuilt)",
-   "evidence": "7 of 16 days rule-derived (20770-71 file, 20780-83 X/F exact, 20785 rebuilt)"
-  },
-  {
    "id": "C9",
    "group": "Consensus",
    "check": "Fork choice (LMD-GHOST, boost, best_justified, reorg)",
@@ -70,7 +57,7 @@
    "gap_pct": 1.6,
    "kind": "data-bound",
    "why": "Boost and tie-break cases never occur in the archived forks.",
-   "evidence": "2 of 4 features exercised: latest-vote subtree weights and reorg over side branches (96/96 forks, 52 same-slot + 44 different-slot, 10 side branches of 2+ blocks, 60 votes on non-canonical heads); boost (smallest margin 13 x boost), tie-break: no data"
+   "evidence": "2 of 4 features exercised: latest-vote subtree weights and reorg over side branches (96/96 forks, 52 same-slot + 44 different-slot, 10 side branches of 2+ blocks, 60 votes on non-canonical heads); boost (smallest margin 13 x boost), tie-break: no data; binary reads closed 2026-11-29 (justified write"
   },
   {
    "id": "T4",
