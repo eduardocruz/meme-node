@@ -17,16 +17,29 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:14px}.goal b{font-size:32px}.goal .gname{font-weight:600;margin:2px 0 8px}.goal.opt{opacity:.75}.goal .bar{margin-bottom:8px}
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+.verbadge{font-size:13px;font-weight:500;color:var(--mut)}#upd:empty{display:none}#upd.avail{color:var(--warn);font-weight:600}
 #detail{margin-top:10px}.scroll{overflow-x:auto}
 </style></head><body><main>
-<h1>meme-node</h1>
+<h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
+<div id="upd" class="sub"></div>
 <div class="sub">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine. <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
 </main>
 <script>
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 let D=null,sel=null;
+async function loadVersion(){
+  try{const v=await (await fetch('/api/version')).json();
+    document.getElementById('prod').textContent=v.product;document.title=v.product+' dashboard';
+    document.getElementById('ver').textContent='v'+v.version+' ('+v.git_sha+', '+v.build_date+')';
+    const u=v.update,e=document.getElementById('upd');
+    if(u&&u.state){e.className='sub'+(u.state==='available'?' avail':'');
+      e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'last check failed'}[u.state]||u.state)+' (checked '+u.checked+')'}
+    else{e.className='sub';e.textContent='Update: not checked yet (meme-watcher update --check)'}
+  }catch(_){}
+}
 async function load(){
+  loadVersion();
   document.getElementById('app').textContent='Running checks…';
   try{const r=await fetch('/api/report');D=await r.json();if(D.error)throw new Error(D.error);render()}
   catch(e){document.getElementById('app').innerHTML='<p class="fail">'+esc(e.message)+'</p>'}

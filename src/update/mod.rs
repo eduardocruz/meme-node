@@ -1,0 +1,394 @@
+//! Meme Watcher self-update: signed releases from GitHub Releases, verified before anything is written over the
+//! running binary, with a rollback path (docs/WATCHER-RELEASES.md).
+//!
+//! Flow: list releases (GitHub API, no auth) -> pick the newest release that has this target's artifact, manifest
+//! and `.sig` -> download manifest + signature, verify the Ed25519 signature with the embedded key list -> policy
+//! (product, target, version, anti-downgrade, `min_version`) -> download the artifact, check size and sha256 against
+//! the signed manifest -> unpack the one binary -> write it next to the running executable, fsync -> keep the old
+//! binary as `meme-watcher.prev` -> atomic rename over the executable. Nothing else is touched: no restart, no other
+//! process, no other file. Update traffic is separate from the 6529 P2P traffic and never carries operator identity.
+pub mod net;
+pub mod sign;
+
+use crate::version::{self, Semver};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sign::{Manifest, ReleaseKey};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const REPO: &str = "eduardocruz/meme-node";
+pub const BIN_NAME: &str = "meme-watcher";
+const MAX_BINARY: u64 = 256 << 20;
+const MAX_ARTIFACT: u64 = 300 << 20;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub api_base: String,
+    pub repo: String,
+    pub proxy: Option<String>,
+    /// The watcher's own home (`~/.meme-watcher`): holds `update/` (status, state, partial downloads).
+    pub data_dir: PathBuf,
+    /// The executable to replace. Normally `current_exe()`.
+    pub exe: PathBuf,
+    pub keys: Vec<ReleaseKey>,
+    pub target: String,
+    pub current: String,
+    /// Allow a downgrade or a reinstall of the same version (never bypasses `min_version` or the signature).
+    pub force: bool,
+    pub prerelease: bool,
+    /// Install exactly this version instead of the newest one.
+    pub to: Option<String>,
+}
+
+pub fn default_home() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var("HOME").map_err(|_| anyhow!("no HOME: pass --data-dir"))?).join(".meme-watcher"))
+}
+
+impl Options {
+    /// Options for the running binary: its own executable, the embedded keys, GitHub.
+    pub fn for_current(data_dir: Option<PathBuf>, proxy: Option<String>, api_base: Option<String>) -> Result<Self> {
+        let data_dir = match data_dir {
+            Some(d) => d,
+            None => default_home()?,
+        };
+        crate::follower::store::guard_path(&data_dir)?;
+        let exe = std::env::current_exe().context("current_exe")?.canonicalize().context("canonicalize current_exe")?;
+        ensure!(exe.file_name().and_then(|n| n.to_str()) == Some(BIN_NAME), "this executable is not named {BIN_NAME} ({}): self-update only replaces a binary called {BIN_NAME}", exe.display());
+        Ok(Self {
+            api_base: api_base.unwrap_or_else(|| net::DEFAULT_API.into()),
+            repo: REPO.into(),
+            proxy,
+            data_dir,
+            exe,
+            keys: sign::embedded_keys()?,
+            target: version::TARGET.into(),
+            current: version::VERSION.into(),
+            force: false,
+            prerelease: false,
+            to: None,
+        })
+    }
+    fn http(&self, secs: u64) -> Result<net::Http> {
+        net::Http::new(&self.api_base, self.proxy.as_deref(), &version::user_agent(), Duration::from_secs(secs))
+    }
+    fn dir(&self) -> PathBuf {
+        self.data_dir.join("update")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub tag: String,
+    pub version: Semver,
+    pub manifest: Manifest,
+    pub artifact_url: String,
+}
+
+#[derive(Debug)]
+pub enum Check {
+    /// Nothing newer than the running version (latest seen, if any).
+    UpToDate { latest: Option<String> },
+    Available(Candidate),
+}
+
+struct Rel {
+    version: Semver,
+    tag: String,
+    urls: [String; 3],
+}
+
+fn list_releases(o: &Options, http: &net::Http) -> Result<Vec<Rel>> {
+    let url = format!("{}/repos/{}/releases?per_page=50", o.api_base.trim_end_matches('/'), o.repo);
+    let body = http.get_bytes(&url, "application/vnd.github+json", 4 << 20)?;
+    let v: Value = serde_json::from_slice(&body).context("release list is not JSON")?;
+    let arr = v.as_array().ok_or_else(|| anyhow!("release list is not an array"))?;
+    let mut out = Vec::new();
+    for r in arr {
+        if r["draft"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let Some(tag) = r["tag_name"].as_str() else { continue };
+        let Some(ver) = tag.strip_prefix('v').and_then(|t| Semver::parse(t).ok()) else { continue };
+        if (ver.is_prerelease() || r["prerelease"].as_bool().unwrap_or(false)) && !o.prerelease {
+            continue;
+        }
+        let art = sign::artifact_name(&ver.to_string(), &o.target);
+        let names = [art.clone(), format!("{art}.manifest.json"), format!("{art}.sig")];
+        let find = |n: &str| r["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(n))).and_then(|x| x["browser_download_url"].as_str()).map(str::to_string);
+        if let (Some(a), Some(m), Some(s)) = (find(&names[0]), find(&names[1]), find(&names[2])) {
+            out.push(Rel { version: ver, tag: tag.to_string(), urls: [a, m, s] });
+        }
+    }
+    out.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(out)
+}
+
+/// Find the newest applicable release and verify its signed manifest. Network reads only.
+pub fn check(o: &Options) -> Result<Check> {
+    let cur = Semver::parse(&o.current)?;
+    let http = o.http(60)?;
+    let rels = list_releases(o, &http)?;
+    let pick = match &o.to {
+        Some(t) => {
+            let want = Semver::parse(t.trim_start_matches('v'))?;
+            rels.into_iter().find(|r| r.version == want).ok_or_else(|| anyhow!("no release {want} with assets for {}", o.target))?
+        }
+        None => match rels.into_iter().next() {
+            Some(r) => r,
+            None => return Ok(Check::UpToDate { latest: None }),
+        },
+    };
+    if pick.version <= cur && !o.force {
+        if pick.version < cur && o.to.is_some() {
+            bail!("refusing downgrade from {cur} to {}: pass --force to allow it", pick.version);
+        }
+        return Ok(Check::UpToDate { latest: Some(pick.version.to_string()) });
+    }
+    let mbytes = http.get_bytes(&pick.urls[1], "application/octet-stream", sign::MANIFEST_MAX as u64)?;
+    let sbytes = http.get_bytes(&pick.urls[2], "application/octet-stream", sign::SIG_MAX as u64)?;
+    let m = sign::verify_manifest(&o.keys, &mbytes, &sbytes)?;
+    // Policy, on the verified manifest only.
+    ensure!(m.product == version::PRODUCT, "manifest is for product {:?}", m.product);
+    ensure!(m.target == o.target, "manifest is for target {:?}, this is {}", m.target, o.target);
+    ensure!(m.version == pick.version.to_string(), "manifest version {} does not match release tag {}", m.version, pick.tag);
+    ensure!(m.artifact == sign::artifact_name(&m.version, &m.target), "manifest names an unexpected artifact {:?}", m.artifact);
+    ensure!(m.size > 0 && m.size <= MAX_ARTIFACT, "manifest size {} out of range", m.size);
+    let mv = Semver::parse(&m.version)?;
+    let min = Semver::parse(&m.min_version)?;
+    ensure!(cur >= min, "this release needs at least version {min} installed (you have {cur}): install it by hand, see docs/WATCHER-RELEASES.md");
+    if mv <= cur {
+        ensure!(o.force, "refusing downgrade from {cur} to {mv}: pass --force to allow it");
+    }
+    Ok(Check::Available(Candidate { tag: pick.tag, version: mv, manifest: m, artifact_url: pick.urls[0].clone() }))
+}
+
+#[derive(Debug)]
+pub struct Applied {
+    pub from: String,
+    pub to: String,
+    pub prev: PathBuf,
+}
+
+fn sibling(exe: &Path, suffix: &str) -> PathBuf {
+    let mut n = exe.file_name().unwrap_or_default().to_os_string();
+    n.push(suffix);
+    exe.with_file_name(n)
+}
+
+fn sha_file(p: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(p).with_context(|| format!("open {}", p.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn sync_dir(p: &Path) {
+    if let Some(d) = p.parent() {
+        if let Ok(f) = std::fs::File::open(d) {
+            let _ = f.sync_all();
+        }
+    }
+}
+
+/// Unpack the one `meme-watcher` entry of the tar.gz to `dest` (mode 0755, fsync).
+fn unpack_binary(artifact: &Path, dest: &Path) -> Result<()> {
+    let f = std::fs::File::open(artifact)?;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    for e in ar.entries()? {
+        let mut e = e?;
+        let path = e.path()?.to_path_buf();
+        let is_bin = path.components().count() == 1 && path.file_name().and_then(|n| n.to_str()) == Some(BIN_NAME);
+        if !is_bin {
+            continue;
+        }
+        ensure!(e.header().entry_type().is_file(), "artifact entry {BIN_NAME} is not a regular file");
+        ensure!(e.size() > 0 && e.size() <= MAX_BINARY, "artifact binary has an unreasonable size {}", e.size());
+        let mut out = {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o755);
+            }
+            o.open(dest).with_context(|| format!("write {} (is the install directory writable?)", dest.display()))?
+        };
+        let n = std::io::copy(&mut e, &mut out)?;
+        ensure!(n == e.size(), "short read from artifact");
+        out.flush()?;
+        out.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))?;
+        }
+        return Ok(());
+    }
+    bail!("artifact contains no {BIN_NAME} entry at its top level")
+}
+
+/// `meme-watcher update`: check, download, verify, swap. Returns None when already up to date.
+pub fn apply(o: &Options) -> Result<Option<Applied>> {
+    let res = apply_inner(o);
+    match &res {
+        Ok(Some(a)) => write_status(o, "installed", Some(&a.to), Some(&format!("updated {} -> {}; restart to run it", a.from, a.to))),
+        Ok(None) => write_status(o, "up-to-date", None, None),
+        Err(e) => write_status(o, "error", None, Some(&format!("{e:#}"))),
+    }
+    res
+}
+
+fn apply_inner(o: &Options) -> Result<Option<Applied>> {
+    let cand = match check(o)? {
+        Check::UpToDate { .. } => return Ok(None),
+        Check::Available(c) => c,
+    };
+    let m = &cand.manifest;
+    let dir = o.dir();
+    std::fs::create_dir_all(&dir)?;
+    let part = dir.join(format!("{}.part", m.artifact));
+    let http = o.http(30 * 60)?;
+    let got = http.download(&cand.artifact_url, &part, m.size)?;
+    if !got.eq_ignore_ascii_case(&m.sha256) {
+        let _ = std::fs::remove_file(&part);
+        bail!("sha256 mismatch: artifact is {got}, the signed manifest says {}: refusing", m.sha256);
+    }
+    // Verified. Only now does anything get written next to the running binary.
+    let new = sibling(&o.exe, ".new");
+    let prev = sibling(&o.exe, ".prev");
+    let r = (|| -> Result<Applied> {
+        unpack_binary(&part, &new)?;
+        let old_sha = sha_file(&o.exe)?;
+        // Keep the running binary as .prev: hard link when possible, copy otherwise; then one atomic rename.
+        let _ = std::fs::remove_file(&prev);
+        if std::fs::hard_link(&o.exe, &prev).is_err() {
+            std::fs::copy(&o.exe, &prev).with_context(|| format!("write {}", prev.display()))?;
+            std::fs::File::open(&prev)?.sync_all()?;
+        }
+        std::fs::rename(&new, &o.exe).with_context(|| format!("replace {}", o.exe.display()))?;
+        sync_dir(&o.exe);
+        write_state(o, &o.current, &old_sha, &cand.version.to_string())?;
+        Ok(Applied { from: o.current.clone(), to: cand.version.to_string(), prev: prev.clone() })
+    })();
+    let _ = std::fs::remove_file(&part);
+    if r.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    r.map(Some)
+}
+
+/// `meme-watcher rollback`: swap the previous binary back (and keep the replaced one as `.prev`, so it toggles).
+pub fn rollback(o: &Options) -> Result<(String, String)> {
+    let prev = sibling(&o.exe, ".prev");
+    let swap = sibling(&o.exe, ".swap");
+    ensure!(prev.is_file(), "no previous binary ({}): nothing to roll back to", prev.display());
+    let st = read_state(o).ok_or_else(|| anyhow!("no update state in {}: refusing to restore an unrecorded binary", o.dir().display()))?;
+    let want = st["prev_sha256"].as_str().ok_or_else(|| anyhow!("update state has no prev_sha256"))?;
+    let have = sha_file(&prev)?;
+    ensure!(have == want, "the previous binary changed on disk since the update (sha256 {have}, recorded {want}): refusing");
+    let cur_sha = sha_file(&o.exe)?;
+    let prev_version = st["prev_version"].as_str().unwrap_or("?").to_string();
+    let _ = std::fs::remove_file(&swap);
+    std::fs::hard_link(&o.exe, &swap).or_else(|_| std::fs::copy(&o.exe, &swap).map(|_| ())).with_context(|| format!("write {}", swap.display()))?;
+    std::fs::rename(&prev, &o.exe).with_context(|| format!("replace {}", o.exe.display()))?;
+    std::fs::rename(&swap, &prev)?;
+    sync_dir(&o.exe);
+    let now_version = st["version"].as_str().unwrap_or("?").to_string();
+    write_state(o, &prev_version, &cur_sha, &now_version)?;
+    write_status(o, "rolled-back", None, Some(&format!("rolled back {now_version} -> {prev_version}; restart to run it")));
+    Ok((now_version, prev_version))
+}
+
+fn state_path(o: &Options) -> PathBuf {
+    o.dir().join("state.json")
+}
+fn read_state(o: &Options) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(state_path(o)).ok()?).ok()
+}
+/// `prev_*` describe the binary kept at `.prev`; `version` is the one now installed.
+fn write_state(o: &Options, prev_version: &str, prev_sha: &str, version: &str) -> Result<()> {
+    atomic_write(&state_path(o), &serde_json::to_vec_pretty(&json!({"version": version, "prev_version": prev_version, "prev_sha256": prev_sha, "updated": crate::civil::iso(now())}))?)
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn atomic_write(p: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = sibling(p, ".tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, p)?;
+    Ok(())
+}
+
+/// Record the outcome of the last update action for the dashboard and the JSON status. Best effort.
+pub fn write_status(o: &Options, state: &str, latest: Option<&str>, message: Option<&str>) {
+    let v = json!({
+        "state": state, "current": o.current, "latest": latest, "checked": crate::civil::iso(now()), "message": message,
+        "update_available": state == "available",
+    });
+    let _ = atomic_write(&o.dir().join("status.json"), v.to_string().as_bytes());
+}
+
+/// Read the status file for the dashboard (no network). `Null` when there is none.
+pub fn read_status(data_dir: &Path) -> Value {
+    std::fs::read(data_dir.join("update").join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
+
+/// `meme-watcher update --check`: one line of outcome, and the status file updated.
+pub fn check_and_record(o: &Options) -> Result<Check> {
+    match check(o) {
+        Ok(c) => {
+            match &c {
+                Check::UpToDate { latest } => write_status(o, "up-to-date", latest.as_deref(), None),
+                Check::Available(k) => write_status(o, "available", Some(&k.version.to_string()), Some(&format!("{} is available (signed, verified)", k.version))),
+            }
+            Ok(c)
+        }
+        Err(e) => {
+            write_status(o, "error", None, Some(&format!("{e:#}")));
+            Err(e)
+        }
+    }
+}
+
+/// Opt-in background check (`--auto-check-hours N`): only checks and logs, and installs only with `auto_update`.
+/// Never restarts anything: a newer binary on disk takes effect when the operator restarts the watcher.
+pub fn spawn_auto(o: Options, hours: u64, auto_update: bool) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let log = |s: &str| eprintln!("[update] {s}");
+        loop {
+            if auto_update {
+                match apply(&o) {
+                    Ok(Some(a)) => log(&format!("installed {} (was {}); the running process keeps the old version until you restart it", a.to, a.from)),
+                    Ok(None) => log(&format!("up to date ({})", o.current)),
+                    Err(e) => log(&format!("update failed, nothing changed: {e:#}")),
+                }
+            } else {
+                match check_and_record(&o) {
+                    Ok(Check::Available(c)) => log(&format!("version {} is available (running {}): run `meme-watcher update` to install it", c.version, o.current)),
+                    Ok(Check::UpToDate { .. }) => log(&format!("up to date ({})", o.current)),
+                    Err(e) => log(&format!("check failed: {e:#}")),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(hours.max(1) * 3600));
+        }
+    })
+}
