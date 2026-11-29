@@ -26,8 +26,8 @@ fn every_state_root_matches_the_header() {
     assert_eq!((r.final_app_leaves, r.final_reg_leaves), (4606, 4475));
 }
 
-/// Past the export there is no commit at all (no input can come from one): the run still matches every header up to 38436 and stops at 38437
-/// (two section-4 joins in the last slot of an epoch; the cause is not found, docs/EXECUTOR.md).
+/// Past the export there is no commit at all (no input can come from one): the run matches every header of the archive, 37415..=39199
+/// (the block 38437 and 38601 / 38651 rules: docs/EXECUTOR.md).
 #[test]
 fn runs_past_the_commit_export_without_any_commit_input() {
     let Some(o) = opts("past", 39199, true) else {
@@ -37,6 +37,6 @@ fn runs_past_the_commit_export_without_any_commit_input() {
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
-    assert_eq!((r.executed, r.matched), (1023, 1022));
-    assert_eq!(r.first_divergence.expect("38437 is not matched yet").height, 38437);
+    assert!(r.first_divergence.is_none(), "{:?}", r.first_divergence);
+    assert_eq!((r.executed, r.matched), (1785, 1785));
 }
