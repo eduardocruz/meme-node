@@ -61,6 +61,11 @@ fn replay_archive_and_resume() {
         assert_eq!(n, 39_200, "the whole archive is replayed");
         assert_eq!(s.blocks_verified, 39_200);
         assert!(fc.pass > 39_000, "forkchoice mostly passes, not skips: {fc:?}");
+        // every non-genesis proposer signature and RANDAO reveal is a real Pass (the two genesis keys come from the roster records)
+        let (ps, rr) = (&s.checks["proposal_sig"], &s.checks["randao"]);
+        eprintln!("proposal_sig {ps:?} randao {rr:?}");
+        assert_eq!((ps.pass, ps.skip, ps.fail), (39_199, 1, 0), "proposal_sig: all but the genesis block are Passes");
+        assert_eq!((rr.pass, rr.skip, rr.fail), (39_199, 1, 0), "randao: all but the genesis block are Passes");
     }
 
     // the three heights of /api/status

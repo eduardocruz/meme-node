@@ -20,6 +20,30 @@ fn blocks_until(d: &std::path::Path, n: u64) -> Vec<Vec<u8>> {
     chain
 }
 
+/// The two genesis keys missing from `validator-pubkeys.txt` come from the roster `.ce` records, and only because their key id recomputes
+/// from the public key (`K(T("6529.KeyId.v1") || U(4) || K(pk))`). Needs no archive.
+#[test]
+fn genesis_keys_from_roster_records_are_bound_to_their_key_id() {
+    let rd = RefData::bundled().unwrap();
+    let hex = |s: &str| -> [u8; 32] { meme_node::hash::unhex32(s).unwrap() };
+    for (id, pk) in [
+        ("b7e26f26cc8dca6bd3b9824fc4e3ba4c279065bbc32ff8061501af11a6756684", "b5e072eb0add00f5cbc7611eb4f24ac946375edb7479bf73049eebc0b72f8063b0302477195ca547249d12895c1f27ef"),
+        ("fbc308d3f8c15ad787abfc8ee62da486d1d72b5bda61d01313908fe52efdd384", "ae11b19d37dd25acb6c7107ed098b2c9a5fe4d48044b4647ec9c8290c43d7c0aec63052d17d47914c9f8c24d11483f31"),
+    ] {
+        let got = rd.pubkeys.get(&hex(id)).expect("key from the roster record");
+        assert_eq!(::hex::encode(got), pk);
+        assert_eq!(meme_node::header::key_id(got), hex(id), "key id binding");
+    }
+    // a record whose pubkey does not hash to its key id is never admitted
+    let mut ce = include_bytes!("../testdata/consensus/rosters/day-20769.ce").to_vec();
+    ce[44 + 40] ^= 1;
+    let recs = meme_node::consensus::roster::ce_pubkeys(&ce).unwrap();
+    assert!(recs.iter().filter(|(id, pk)| meme_node::header::key_id(pk) != *id).count() == 1);
+    // every record of the bundled roster binds (nothing silently dropped)
+    let good = meme_node::consensus::roster::ce_pubkeys(include_bytes!("../testdata/consensus/rosters/day-20769.ce")).unwrap();
+    assert!(good.iter().all(|(id, pk)| meme_node::header::key_id(pk) == *id && rd.pubkeys.get(id) == Some(pk)));
+}
+
 fn without(keys: &[[u8; 32]]) -> RefData {
     let mut rd = RefData::bundled().unwrap();
     for k in keys {
