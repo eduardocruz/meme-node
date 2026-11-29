@@ -114,7 +114,7 @@ The same tags are in the code comments.
 ## Archive replay result
 
 `replay()` feeds all 39,346 stored blocks (forks included, parents-format scan) and the votes of every exported body (76,195 distinct
-aggregates, committees from the chain's RANDAO mixes) in slot order: at the start of slot s the votes of slot s-1, then the blocks of s.
+aggregates, committees from the RANDAO mix of epoch E-2 read from the chain that ends at the vote's head: `ForkMixes::draw_mix`, the last block on that chain with slot/8 <= E-2, a canonical head older than that included; an unarchived head is replaced by the including block) in slot order: at the start of slot s the votes of slot s-1, then the blocks of s.
 The FFG record is followed with `FfgTracker` (FINALITY 15.1 to 15.3, 15.8) and each block carries it as its (realized) justified/finalized
 checkpoints. Event 6 is queued when the store's justified checkpoint moves and delivered at the next slot's call, after its tick and
 block round (15.9 item 4).
@@ -212,3 +212,14 @@ Ignored votes: 41 (unchanged), waiting 43 (unchanged); the only counters that mo
     "primary block missing" and "hold" flag sources; the functions take them as inputs.
 13. **Spec checkout.** Pinned to eduardocruz/6529-validator-binary PR 80 (`FINALITY.md` 13.1, 14.7, 15.8, 15.9, 15.10 incl. 15.10.8; vectors
     `conformance/vectors/prune_keep.json`). Item 8 of 15.10.8 (tag-3 payload `x`, tag-1 producer other than `prune_with`) stays unnamed and has no effect on the head.
+
+## Notes on inputs the port does not interpret
+
+* **Tag-3 marks are dead code in this build.** Event 4 (hold window) can write a tag-3 mark, and `prune_with` turns it into the absorbing
+  tag-1 mark, but nothing in the archive or the replays ever sends event 4 and no gate reads a tag-3 mark; it is implemented for
+  completeness (FINALITY 15.10.5) and not exercised. Nothing is ported beyond what `fc_store.rs` already does.
+* **`Release+0x20` (`StartRecord::word4`) is an opaque u64**: carried through `Event::Start` and returned by `Store::start_record`
+  bit for bit, never interpreted (unit test `release_word_0x20_round_trips_untouched`).
+* **Arrival stamps come from the producer.** A block's arrival time (and the proposer's backup flag) exists only in the node that
+  received it; a header carries none. The replay therefore models them (`duty_timing`, 500 ms after the slot start, no backup
+  boost) and they stay model inputs, not verified data.
