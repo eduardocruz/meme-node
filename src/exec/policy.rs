@@ -4,7 +4,7 @@
 use super::proposal::add_count;
 use super::rec::*;
 use super::{fail, Body, Exec, Rules, R, Res};
-use crate::hash::{k, B32};
+use crate::hash::B32;
 
 const ARG_LEN: [(u8, usize); 11] = [(1, 1), (2, 0), (3, 0), (4, 1), (5, 8), (6, 4), (16, 18), (17, 12), (18, 12), (19, 50), (20, 48)];
 fn arg_len(op: u8) -> Option<usize> { ARG_LEN.iter().find(|x| x.0 == op).map(|x| x.1) }
@@ -19,8 +19,11 @@ pub fn policy_of(b: &Body) -> Policy {
         nodes: b.arr("nodes").iter().map(|n| Node { class: n.u("class") as u8, op: n.u("op") as u8, inputs: n.arr("inputs").iter().map(|x| x.as_u() as u8).collect(), arg: n.bytes("arg") }).collect(),
     }
 }
-/// `policy::hash` MODEL: the preimage of `PolicyHash.v1` is not defined in the spec (AUDIT.md); keccak(tag || encoding) stands in.
-pub fn policy_hash(p: &Policy) -> B32 { k(&[&k(&[b"6529.PolicyHash.v1"]), &p.encoded()]) }
+/// `policy::hash` 0x1031a1890: `PolicyHash.v1` = K(T(tag) || U(seq) || K(encode(Policy))) (OPS-HANDLERS-DERIVED 2), `seq` the 0109 seq of the
+/// in-force view. A policy whose sets are not strictly ascending is an error exit in the binary (status 0xa).
+pub fn policy_hash(p: &Policy, seq: u64) -> Result<B32, Res> {
+    super::ids::policy_hash(p, seq).ok_or(Res::Internal("Policy::encode: a set is not strictly ascending"))
+}
 
 /// `Policy::rules`: runs of consecutive nodes with equal class -> (class, start, end).
 pub fn runs(nodes: &[Node]) -> Vec<(u8, usize, usize)> {
@@ -245,7 +248,7 @@ pub fn recovery_start(ex: &mut Exec, b: &Body) -> R {
 }
 
 /// 0x10a `policy::shared_create` 0x103278430 [BIN partial]. Gaps: the `numbers` scope word (static at 0x104537303; zero used),
-/// the `binding_moved` hook when the new id has its top 12 bytes zero (stops with Gap), `DerivedId.v1` preimage (MODEL).
+/// the `binding_moved` hook when the new id has its top 12 bytes zero (stops with Gap). The new id is `ObjectId.v1` (0x101, index 0).
 pub fn shared_create(ex: &mut Exec, b: &Body) -> R {
     if ex.ctx.actor_tag != 1 { return Err(Res::Internal("a SHARED_CREATE by other than a wallet")); }
     let new_id = super::member::object_id(&ex.ctx.tx_id, 0, 0x101);
@@ -258,7 +261,7 @@ pub fn shared_create(ex: &mut Exec, b: &Body) -> R {
     if new_id[..12] == [0u8; 12] { return Err(Res::Gap("consensus::entries::binding_moved(kind 1) for a new id with zero top bytes")); }
     super::member::numbers_assign(ex, 1, &Z32, &new_id);
     ex.put(key(0x0109, &[&new_id]), AccountPolicy { policy: pol, pending: None, seq: 0 }.enc());
-    ex.note("numbers::assign scope word of SHARED_CREATE unknown (zero used); DerivedId.v1 preimage is a MODEL");
+    ex.note("numbers::assign scope word of SHARED_CREATE unknown (zero used)");
     Ok(())
 }
 
