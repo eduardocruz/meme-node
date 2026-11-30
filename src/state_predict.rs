@@ -566,6 +566,8 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     tdh_clean(ov, day, applied, walk_work.unwrap_or(0).saturating_add(scanned * SCAN_COST));
     if !walk {
         unit_header(ov);
+    } else {
+        unit_header_open(ov);
     }
 }
 
