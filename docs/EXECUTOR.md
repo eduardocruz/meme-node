@@ -9,6 +9,7 @@ of the first diverging write.
 meme-node execute --data <spec/data> --state-dir DIR [--from 37414] [--to 38240] [--report report.json] [--trace trace.tsv.gz] [-v] [--no-borrowed]
 ```
 
+- `--save-resume`: when the run ends consistent (every executed block matched, or it stopped before applying a block it cannot execute), checkpoint the store and write `exec-resume.json` into `--state-dir`. The Meme Watcher's executor level starts from such a directory (docs/LIGHT-MODE.md, "Executor-verified level"). The store may hold identity records (43511+): local only.
 - `--trace FILE`: a deterministic gzip TSV, one row per executed block (height, header and computed `state_root`, match flag, write-set size, deletes, SHA-256 of the ops, ops per family). The 1785-block trace for 37415..39199 (1785/1785 equal) is kept in the spec repo as `spec/data/executor-trace-37415-39199.tsv.gz` (columns in `spec/data/executor-trace-README.md`, checker `spec/tools/executor_trace_check.py`), so the spec side can check the range without running the Rust port.
 
 - `--data`: the spec repo's `spec/data` (needs `bodies-all/*.gz` and `canonical-chain.txt`; the chain data is not stored in this repo, see `docs/CHAIN-DATA.md`; the tests read it from `MEME_DATA`). State fixtures (`state-snapshot-37414.snap.gz`,

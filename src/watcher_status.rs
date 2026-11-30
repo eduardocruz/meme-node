@@ -2,7 +2,8 @@
 //! the menu-bar app (`src/watcher_tray.rs`) and `meme-watcher status`.
 //!
 //! Fields: `state` (starting|following|synced|needs_update|offline|error), `version`, `git_sha`, `build_date`, `target`, `product`,
-//! `verified_height`, `finalized_height`, `head_height`, `update_available` (version string or null), `update` (the
+//! `verified_height`, `finalized_height`, `head_height`, `state_root_check` (off|waiting|tracking|halted|mismatch), `state_root_reexecuted_height`,
+//! `state_root_reexecuted_blocks` (the opt-in executor level, separate from `verified_height`), `update_available` (version string or null), `update` (the
 //! last recorded update status), `dashboard_url`, `error`.
 //!
 //! Heights come from the follower's own store (`<follower-dir>/chain/blocks/<height:012>-<root8>.bin`): the highest stored
@@ -153,6 +154,13 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
         v["peer_head_slot"] = l.peer_head_slot.map(|h| json!(h)).unwrap_or(Value::Null);
         v["light"] = l.report.clone();
     }
+    // Executor level (docs/LIGHT-MODE.md): the state root re-derived from a trusted pre-state. Its own fields, never folded into `verified_height`
+    // (which means header, proposer, FFG and vote checks): `off` unless the watcher was given an executor directory; `tracking`, `waiting`, `halted`
+    // or `mismatch` otherwise. `state_root_reexecuted_height` is the highest height whose root was re-executed and matched, null if none.
+    let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
+    v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
+    v["state_root_reexecuted_height"] = exec["reexecuted_height"].clone();
+    v["state_root_reexecuted_blocks"] = exec["matched"].clone();
     v["update_available"] = update_available;
     v["update"] = upd;
     v["dashboard_url"] = format!("http://127.0.0.1:{port}/").into();
@@ -190,6 +198,12 @@ mod tests {
         assert_eq!(v["light"]["mode"], "light");
         set_light(Light { verified: Some(100), finalized: Some(0), head: Some(100), tip_slot: Some(100), peer_head_slot: Some(43146), report: Value::Null });
         assert_eq!(status_json(Some(&d), 6540, "meme-watcher")["state"], "following");
+        // executor level: absent = off; present = its own fields, and `verified_height` is untouched
+        assert_eq!((status_json(Some(&d), 6540, "meme-watcher")["state_root_check"].as_str(), status_json(Some(&d), 6540, "meme-watcher")["state_root_reexecuted_height"].is_null()), (Some("off"), true));
+        set_light(Light { verified: Some(43900), finalized: Some(43800), head: Some(43900), tip_slot: Some(1), peer_head_slot: Some(1), report: json!({"mode": "light", "exec": {"state": "tracking", "reexecuted_height": 43899, "matched": 24, "mismatched": 0}}) });
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!((v["state_root_check"].as_str(), v["state_root_reexecuted_height"].as_u64(), v["state_root_reexecuted_blocks"].as_u64(), v["verified_height"].as_u64()), (Some("tracking"), Some(43899), Some(24), Some(43900)));
+        set_light(Light { verified: Some(100), finalized: Some(0), head: Some(100), tip_slot: Some(100), peer_head_slot: Some(43146), report: Value::Null });
         // the tray parser reads the same document
         let t = crate::watcher_tray::WatcherStatus::parse(&status_json(Some(&d), 6540, "meme-watcher").to_string()).unwrap();
         assert_eq!((t.verified_height, t.finalized_height, t.head_height), (Some(100), Some(0), Some(100)));
