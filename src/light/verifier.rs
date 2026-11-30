@@ -15,6 +15,7 @@
 use super::compat::{self, Compat, RootState};
 use super::refdata::RefData;
 use super::rosters::RosterFeed;
+use super::exec_check::{ExecCheck, ExecOutcome};
 use super::state_check::StateCheck;
 use crate::beside::{self, ListAcc};
 use crate::body::{self, SECTION_TXS, SECTION_VOTES};
@@ -135,6 +136,8 @@ pub struct LightVerifier {
     pub td: ListAcc,
     pub b32: B32,
     pub state: Option<StateCheck>,
+    /// Executor level (opt in, `light::exec_check`): re-derives each accepted block's state root from a trusted pre-state. Separate from every other check.
+    pub exec: Option<ExecCheck>,
     /// A vote of the block could not be checked or tracked (no roster for its day): FFG is then a Skip for this block.
     vote_gap: bool,
     /// Day rosters derived from the blocks verified so far (days the bundle does not hold).
@@ -194,6 +197,7 @@ impl LightVerifier {
             td: ListAcc::default(),
             b32: [0; 32],
             state: None,
+            exec: None,
             vote_gap: false,
             feed: RosterFeed::new(rd_a0).unwrap_or_else(|e| RosterFeed::unavailable(rd_a0, &format!("{e:#}"))),
             feed_ver: 0,
@@ -528,6 +532,7 @@ impl LightVerifier {
         self.fc_step(&mut rep, m, &fcv);
         self.beside_step(&mut rep, body, h);
         self.state_step(&mut rep, h);
+        self.exec_step(&mut rep, m, &mut partial);
         // the accepted block extends the roster replay (it never needs a TDH table now; the roster of a day is built when its table is there)
         match RosterEvent::from_body(h.height, h.slot, m.root, &h.randao_reveal, Some(body)) {
             Ok(ev) => self.feed.on_block(ev),
@@ -1057,6 +1062,28 @@ impl LightVerifier {
             Ok(Some(false)) => self.rec(rep, "state_root", Ck::Fail, "recomputed state root differs from the header"),
             Ok(None) => self.rec(rep, "state_root", Ck::Skip, "no verified state at this height"),
             Err(e) => self.rec(rep, "state_root", Ck::Fail, format!("state check error: {e:#}")),
+        }
+    }
+
+    /// Executor level: only when an executor store is configured, so a node without one records nothing under `exec_root` (the old behaviour).
+    /// A Match is a Pass; a Mismatch is a counted soft failure (the block stays accepted: its header authenticated on the hard checks); every
+    /// other outcome is a Skip. Skips because the executor lacks a rule, an op or data also make the block partially verified.
+    fn exec_step(&mut self, rep: &mut BlockReport, m: &BlockMessage, partial: &mut Vec<String>) {
+        let Some(mut ex) = self.exec.take() else { return };
+        let was_halted = ex.halted().is_some();
+        let o = ex.on_block(&m.header, &m.root, &m.body);
+        let now_halted = ex.halted().map(str::to_string);
+        self.exec = Some(ex);
+        match o {
+            ExecOutcome::Match => self.rec(rep, "exec_root", Ck::Pass, ""),
+            ExecOutcome::Mismatch(w) => self.rec(rep, "exec_root", Ck::Fail, format!("re-executed state root does not match the header: {w}")),
+            ExecOutcome::Skip { why, unsupported } => {
+                self.rec(rep, "exec_root", Ck::Skip, why.clone());
+                // reported once, when the executor stops: every later block repeats the same reason as a plain Skip
+                if unsupported && !was_halted && now_halted.is_some() {
+                    partial.push(format!("state root not re-executed from here: {why}"));
+                }
+            }
         }
     }
 

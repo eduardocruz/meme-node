@@ -301,6 +301,10 @@ enum Mode {
         /// Directory with a state snapshot and commit log for the state-root check (read only).
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Opt in to the executor level: a directory written by `meme-node execute --save-resume`. Every accepted block is then executed over that
+        /// pre-state and its state root compared with the header's (reported under `light.exec`, separate from the other checks; docs/LIGHT-MODE.md).
+        #[arg(long)]
+        exec_dir: Option<PathBuf>,
         /// Do not subscribe to the chain-block gossip topic (range requests only).
         #[arg(long)]
         no_gossip: bool,
@@ -317,6 +321,9 @@ enum Mode {
         limit: Option<u64>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Executor level (see `watcher --exec-dir`).
+        #[arg(long)]
+        exec_dir: Option<PathBuf>,
     },
     /// Run every VERIFIER.md check that has Rust code over the archived chain data and print one table.
     VerifyAll {
@@ -371,6 +378,10 @@ enum Mode {
         /// Take no input from the real commits (the run must then stop at the first block that needs a borrowed input).
         #[arg(long)]
         no_borrowed: bool,
+        /// Write `exec-resume.json` into --state-dir when the run ends consistent (every block matched, or it stopped before a block it cannot execute), so
+        /// `meme-node watcher --exec-dir DIR` can continue from there (docs/LIGHT-MODE.md, executor-verified level). Stays local: the store may hold identity records.
+        #[arg(long)]
+        save_resume: bool,
     },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     /// Show, check or seal the fork schedule (docs/FORK-SCHEDULE.md): the 0.27.1 Ethereum fork table and rule schedule, as a data file.
@@ -445,10 +456,10 @@ fn main() -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         }
-        Mode::Watcher { socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, no_gossip } => {
+        Mode::Watcher { socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, exec_dir, no_gossip } => {
             #[cfg(not(feature = "live"))]
             {
-                let _ = (socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, no_gossip);
+                let _ = (socks, peers, data_dir, count, poll_secs, catchup_pace_ms, max_polls, status_port, checkpoint_every, state_dir, exec_dir, no_gossip);
                 anyhow::bail!("`watcher` is not compiled in: rebuild with `cargo build --release --features live` (docs/LIGHT-MODE.md)");
             }
             #[cfg(feature = "live")]
@@ -466,7 +477,7 @@ fn main() -> Result<ExitCode> {
                 cfg.max_polls = max_polls;
                 cfg.status_port = status_port;
                 cfg.catchup_pace = std::time::Duration::from_millis(catchup_pace_ms);
-                cfg.light = Some(meme_node::light::NodeCfg { checkpoint_every, state_dir, ..Default::default() });
+                cfg.light = Some(meme_node::light::NodeCfg { checkpoint_every, state_dir, exec_dir, ..Default::default() });
                 if std::env::var("MEME_BENCH_FAST").is_ok() {
                     cfg.poll_floor_secs = 0;
                 }
@@ -476,11 +487,11 @@ fn main() -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         }
-        Mode::LightReplay { data, out, limit, state_dir } => {
+        Mode::LightReplay { data, out, limit, state_dir, exec_dir } => {
             use meme_node::follower::blocks::BlockMessage;
             use meme_node::light::{archive, LightNode, NodeCfg};
             std::fs::create_dir_all(&out)?;
-            let mut node = LightNode::open(&out, NodeCfg { state_dir, ..Default::default() })?;
+            let mut node = LightNode::open(&out, NodeCfg { state_dir, exec_dir, ..Default::default() })?;
             let t0 = std::time::Instant::now();
             let mut n = 0u64;
             let lim = limit.unwrap_or(u64::MAX);
@@ -678,8 +689,8 @@ fn main() -> Result<ExitCode> {
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed } => {
-            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed })?;
+        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume } => {
+            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume })?;
             println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
             println!("no input read from a commit; {} writes applied; final tries {} + {} leaves", r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
             println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
