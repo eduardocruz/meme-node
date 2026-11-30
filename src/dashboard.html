@@ -35,7 +35,7 @@ async function loadVersion(){
     document.getElementById('ver').textContent='v'+v.version+' ('+v.git_sha+', '+v.build_date+')';
     const u=v.update,e=document.getElementById('upd');
     if(u&&u.state){e.className='sub'+(u.state==='available'?' avail':'');
-      e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'last check failed'}[u.state]||u.state)+' (checked '+u.checked+')'}
+      e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'last check failed'+(u.message?': '+u.message:'')+'. Expected while the release repository is private; self-update stays off until it is public'}[u.state]||u.state)+' (checked '+u.checked+')'}
     else{e.className='sub';e.textContent='Update: not checked yet (meme-watcher update --check)'}
   }catch(_){}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
@@ -43,9 +43,25 @@ async function loadVersion(){
 }
 async function load(){
   loadVersion();
+  let W=null;try{const st=await (await fetch('/api/status')).json();if(st.product==='meme-watcher')W=st}catch(_){}
+  if(W){renderWatcher(W);return}
   document.getElementById('app').textContent='Running checks…';
   try{const r=await fetch('/api/report');D=await r.json();if(D.error)throw new Error(D.error);render()}
   catch(e){document.getElementById('app').innerHTML='<p class="fail">'+esc(e.message)+'</p>'}
+}
+function renderWatcher(st){
+  const n=x=>x==null?'n/a':String(x);
+  const ok=st.state==='synced'||st.state==='following';
+  let h='<h2>Live status</h2><div class="cards">'+
+   `<div class="card"><b class="${ok?'pass':st.state==='needs_update'||st.state==='error'?'fail':''}">${esc(st.state)}</b><span>follower state</span></div>`+
+   `<div class="card"><b>${n(st.verified_height)}</b><span>verified height</span></div>`+
+   `<div class="card"><b>${n(st.head_height)}</b><span>head height</span></div>`+
+   `<div class="card"><b>${n(st.finalized_height)}</b><span>finalized height</span></div>`+
+   `<div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div></div>`;
+  if(st.error)h+='<p class="sub fail">'+esc(st.error)+'</p>';
+  h+='<p class="sub">Read-only: this app follows the network through its own Tor, verifies what it receives and never publishes, votes or signs. Reading the chain from the start takes a while; the verified height climbs until it reaches head. This page refreshes every 10 seconds.</p>';
+  document.getElementById('app').innerHTML=h;
+  clearTimeout(window._wt);window._wt=setTimeout(load,10000)
 }
 function blockOf(c){const m=/^block (\d+)\b/.exec(c.subject);return m?+m[1]:null}
 function render(){
