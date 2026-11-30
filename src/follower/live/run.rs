@@ -507,7 +507,14 @@ impl Session {
 
     /// One by-range request from `start`, then verify and store. Returns the number of blocks stored.
     async fn fetch(&mut self, peer: PeerId, start: u64) -> Result<usize> {
-        let req = BlocksRequest::ByRange { start, count: self.cfg.count };
+        // The peer's by-range `start` is a SLOT, not a height: it answers from the first block whose slot is >= start (slots run ahead of
+        // heights, so asking for height+1 made it answer from far below, e.g. 42428 for a request of 46423). With a verified tip, ask for
+        // the slot after it, which makes the answer start at the next height.
+        let req_start = match (&self.light, start) {
+            (Some(l), s) if s > 0 => l.tip_slot().map(|t| t + 1).unwrap_or(s),
+            _ => start,
+        };
+        let req = BlocksRequest::ByRange { start: req_start, count: self.cfg.count };
         let id = net::send_blocks(&mut self.swarm, &peer, &req)?;
         let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
         let raw = resp.map_err(|e| anyhow!("chain-blocks failed: {e}"))?;
