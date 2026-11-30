@@ -35,10 +35,12 @@ fn roster_by_rule_attest_and_param_effects_pass_on_the_archive() {
         assert_eq!(x.status, "PASS", "{id}: {}/{} {}", x.passed, x.total, x.note);
     }
     // 16/16 on the archive alone; with the Mac chain export (day 20786) 17/17
-    let n = if std::path::Path::new(&d).join("roster-current-20786.json").exists() { 17 } else { 16 };
+    // (run 4 export, validator 0.28.0: day 20787 by rule too, 18/18)
+    let has = |day: u32| std::path::Path::new(&d).join(format!("roster-current-{day}.json")).exists();
+    let n = if has(20787) { 18 } else if has(20786) { 17 } else { 16 };
     assert!(row("C4").note.contains(&format!("{n}/{n} days whose rule-derived rosterRoot equals the vote field x")), "{}", row("C4").note);
-    assert!(row("S5").total >= if n == 17 { 523 } else { 416 } && row("S5").passed == row("S5").total);
-    if n == 17 {
+    assert!(row("S5").total >= if n >= 17 { 523 } else { 416 } && row("S5").passed == row("S5").total);
+    if n >= 17 {
         // day 20786 by rule: root == vote x == stored 0c17 (snapshot 41570) == the served roster
         assert!(row("C4").note.contains("8/8 equal the stored 0c17 record") && row("C4").note.contains("20786 ok"), "{}", row("C4").note);
     }

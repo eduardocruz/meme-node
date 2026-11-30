@@ -455,10 +455,15 @@ fn fee_and_rules(want: &dyn Fn(&[&str]) -> bool, ents: &[crate::state::SchedEntr
         let native = |rule: u32| pcache.get(&rule).and_then(|m| m.get(&0x909)).map(|v| hex::encode(v));
         let limits = |rule: u32| -> BTreeMap<u16, (u64, u64)> { pcache.get(&rule).into_iter().flat_map(|m| m.iter()).filter(|(pid, v)| (0x211..=0x21c).contains(*pid) && v.len() >= 14).map(|(pid, v)| (pid - 0x210, (be(&v[0..2]) as u64, be(&v[2..6]) as u64))).collect() };
         let (mut ok, mut tot) = (0u64, 0u64);
-        let (mut n_sec, mut n_price, mut n_tx, mut rules_seen) = (0u64, 0u64, 0u64, std::collections::BTreeSet::new());
+        let (mut n_sec, mut n_price, mut n_tx, mut n_unparam, mut rules_seen) = (0u64, 0u64, 0u64, 0u64, std::collections::BTreeSet::new());
         for b in corpus.iter().filter(|b| b.parsed.is_some() && b.height > 0) {
             let (Some(h), Some(p)) = (b.hdr.as_ref(), b.parsed.as_ref()) else { continue };
             rules_seen.insert(h.rule);
+            // a rule the schedule file does not carry (rule 6, 0.28.0) has no parameters to check against: counted as not checked, not as a failure
+            if !pcache.contains_key(&h.rule) {
+                n_unparam += 1;
+                continue;
+            }
             let lim = limits(h.rule);
             for (sid, items) in &p.sections {
                 tot += 1;
@@ -488,7 +493,7 @@ fn fee_and_rules(want: &dyn Fn(&[&str]) -> bool, ents: &[crate::state::SchedEntr
             }
         }
         let (eo, et, en) = t6_effects(ents, corpus);
-        rows.push(mk("T6", ok + eo, tot + et, None, format!("params of rule versions {:?} from the embedded schedule applied cumulatively: {n_sec} section limits (0x211-0x21c), {n_price} header price floors / used bytes (0x711/0x712), {n_tx} tx rules (native asset 0x909, ruleVersion == rule, cap, len); the binary-derived 64-param table of rules_full.py is not in the archive and stays python-only. Further param effects ({eo}/{et}, values from the schedule entry in force): {en}", rules_seen)));
+        rows.push(mk("T6", ok + eo, tot + et, None, format!("params of rule versions {:?} from the embedded schedule applied cumulatively: {n_sec} section limits (0x211-0x21c), {n_price} header price floors / used bytes (0x711/0x712), {n_tx} tx rules (native asset 0x909, ruleVersion == rule, cap, len), {n_unparam} blocks under rules without parameters in the schedule file (rule 6) not checked; the binary-derived 64-param table of rules_full.py is not in the archive and stays python-only. Further param effects ({eo}/{et}, values from the schedule entry in force): {en}", rules_seen)));
     }
 }
 
@@ -537,7 +542,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
         match schedule(data, state) {
             Err(e) => rows.push(err_row("B4", &e)),
             Ok(ents) => {
-                let acts: Vec<u64> = ents.iter().map(|e| e.a).collect();
+                let acts: Vec<u64> = crate::fork_schedule::activation_slots_with_observed(&ents.iter().map(|e| e.a).collect::<Vec<_>>());
                 let rule_ok = corpus.iter().filter(|b| b.hdr.as_ref().is_some_and(|h| h.rule as usize == acts.iter().filter(|a| **a <= h.slot).count())).count() as u64;
                 let chain = canonical_chain(corpus);
                 let links_total = chain.len().saturating_sub(1) as u64;
