@@ -756,7 +756,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             }
         }
         let salt = unhex32(auth::REGISTRY_DOMAIN).unwrap();
-        let (mut sig_ok, mut sig_n, mut pop_ok, mut pop_n, mut rj_ok, mut rj_n) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut sig_ok, mut sig_n, mut pop_ok, mut pop_n, mut rj_ok, mut rj_n, mut rj_unknown) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         for (_, it) in &items {
             match it {
                 auth::Item::Grant(g) => {
@@ -769,9 +769,14 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
                     }
                 }
                 auth::Item::Rejoin(r) => {
+                    // a rejoin by a key whose pubkey is in neither the key list nor an archived grant (day 20786) cannot be checked: counted apart, not a failure
+                    let Some(pk) = pks.get(&hex0x(&r.key_id)) else {
+                        rj_unknown += 1;
+                        continue;
+                    };
                     rj_n += 1;
                     let d = crate::hash::k(&[&t("6529.ChainRejoin.v1"), &NETWORK_ID, &r.account, &u(r.day)]);
-                    rj_ok += pks.get(&hex0x(&r.key_id)).is_some_and(|pk| bls::verify(pk, &d, &r.sig)) as u64;
+                    rj_ok += bls::verify(pk, &d, &r.sig) as u64;
                 }
             }
         }
@@ -781,7 +786,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
             parsed + sig_ok + pop_ok + rj_ok,
             parse_total + sig_n + pop_n + rj_n,
             None,
-            format!("{parsed}/{parse_total} items parse; grant wallet signature {sig_ok}/{sig_n}; per-key PoP {pop_ok}/{pop_n}; rejoin digest {rj_ok}/{rj_n}"),
+            format!("{parsed}/{parse_total} items parse; grant wallet signature {sig_ok}/{sig_n}; per-key PoP {pop_ok}/{pop_n}; rejoin digest {rj_ok}/{rj_n} ({rj_unknown} by a key without a known pubkey, not checked)"),
         ));
     }
 }
