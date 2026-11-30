@@ -212,6 +212,20 @@ Still open: a value-level difference or a multi-op change inside this block; no 
 - **Next step (needs an oracle that is not the root):** a state snapshot or commit near 40718..40735, or the binary's `bindings::step` item path for the day-20786 changes (13) and actors (3). Ordered by
   my confidence: (1) an identity/principal write of the binding scan at step 10, (2) the unit creation behind an open cursor, (3) the repeated own-seat vote of the previous proposer.
 
+**40718 solved (2026-11-30; STATE-TRANSITION V28, spec PR #107; `docs/EXEC-40718-OPS.md`).** Two changes:
+1. **V28.3 grant rule** (`predict_sys::grant_compact`, used by `grants`): the slots are visited in descending order; a key that is not in the grant, has state 2 and `day + 2 <= block day` (saturating)
+   is dropped by swap-with-last (the last `0c14` record moves into the hole, the moved key's `0c13` slot byte is rewritten, the last `0c14` is deleted, the dropped `0c13` is deleted). The old code handled only
+   dropped rows at the tail and wrote every unlisted already-ended key again with the block's day; an ended key that stays (day + 2 > block day) now keeps its record (only a moved slot byte is rewritten).
+   Same result at 40709 (c07a67f5 goes from 3 records to 1). The 14 `auth.grant_keys` and 7 `auth.grant_slots` vectors of `grant_keys.json` run in the conformance runner (1105 vectors, 0 fail; the file's
+   `replay.cmd` vector has no Rust port, a third one next to `round_finish.json` and `walk_start.json`). Block 40718 has no grant, so this rule does not change its root.
+2. **The missing write was `0916[5489cd03..|326f6817..].b := 20786`** (V28.2, `awards::enroll_in` on an existing `0916`): the unit that 40718 creates behind the open cursor (`0912[20786|326f6817..]`). `unit_header`
+   (V12.1) ran only in blocks without a walk; `unit_header_open` now runs in walk blocks: `b := max(b, d)` and `c := d - 1` only if `c >= d` and `d >= open_day` (the walk's `to_day + 1`, inferred; the `c` branch
+   is not observed). Variants on the 40718 root: `b` only matches; `b` and `c` both 20786, `c` 20784, `a` 0 or 2, `c` only: no. The earlier note that the executor "already writes `b := 20786`" was wrong: in a walk block it
+   wrote nothing for that key.
+
+**Result:** 37415..=40720 all match the header `state_root` (3306 blocks; 40718, 40719 and 40720 included), the trace is byte-identical to `executor-trace-37415-39595.tsv.gz` over its 2181 rows. **Next divergence: block 40721**
+(predicted `1e2ece82..`, header `590b5863..`; V28.1 puts the last phase-1 call of the 010d scan at 40721), not investigated.
+
 **Diagnostic hooks** (environment, no effect when unset; `src/execute.rs`): `EXEC_TRY=<jsonl>` with `EXEC_TRY_H=<height>` evaluates alternative write sets of one block
 (`{"name":..,"ops":[[key_hex, value_hex|null],..]}` per line): each is applied, the root compared with the header's, the store restored; `EXEC_DUMP=<file>` writes the block's derived ops;
 `EXEC_TRY_PAIRS=1` (with `EXEC_TRY`) tries every pair of ops removed together (about 12 minutes for 315 ops); `EXEC_TRY_SCAN=1` (with `EXEC_TRY`) also tries, on the derived write set, removing each op, deleting each other pre-state key and turning each put into a delete; `EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
