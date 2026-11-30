@@ -37,9 +37,10 @@ pub fn run_with(bodies: &[PathBuf], keyfiles: &[PathBuf], extra: BTreeMap<String
     for (id, pk) in extra {
         keys.entry(id).or_insert(pk);
     }
-    let keys = Arc::new(keys);
     // (height, header bytes)
     let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
+    // keys of the section-4 grants of the bodies themselves (pre-scan; files, records and `extra` keep precedence): the key map maintains itself as the chain grows
+    let mut granted: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for f in bodies {
         let mut s = String::new();
         if f.extension().is_some_and(|x| x == "gz") {
@@ -51,9 +52,16 @@ pub fn run_with(bodies: &[PathBuf], keyfiles: &[PathBuf], extra: BTreeMap<String
             let v: serde_json::Value = serde_json::from_str(l)?;
             if let (Some(h), Some(hx)) = (v["height"].as_u64(), v["header"].as_str()) {
                 blocks.push((h, unhex(hx)?));
+                if let Some(body) = v["body"].as_str().and_then(|b| unhex(b).ok()).and_then(|b| crate::body::parse_body(&b).ok()) {
+                    data::learn_grant_keys(&mut granted, &body);
+                }
             }
         }
     }
+    for (id, pk) in granted {
+        keys.entry(id).or_insert(pk);
+    }
+    let keys = Arc::new(keys);
     let blocks = Arc::new(blocks);
     let next = Arc::new(AtomicUsize::new(0));
     let mut hs = Vec::new();

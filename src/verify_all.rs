@@ -757,12 +757,9 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
         }
         let items: Vec<(u64, auth::Item)> = with_body.iter().flat_map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).flat_map(move |s| s.1.iter().map(move |it| (b.height, auth::parse_item(it))))).filter_map(|(h, r)| r.ok().map(|i| (h, i))).collect();
         let parse_total = with_body.iter().map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).map(|s| s.1.len() as u64).sum::<u64>()).sum::<u64>();
-        for (_, it) in &items {
-            if let auth::Item::Grant(g) = it {
-                for k in &g.keys {
-                    pks.insert(hex0x(&auth::key_id(&k.pubkey)), k.pubkey.to_vec());
-                }
-            }
+        // pre-scan of every body's grants (the keys are self-certifying: id = hash of the 48 bytes); the files above stay as the fallback
+        for b in &with_body {
+            data::learn_grant_keys(&mut pks, b.parsed.as_ref().unwrap());
         }
         let salt = unhex32(auth::REGISTRY_DOMAIN).unwrap();
         let (mut sig_ok, mut sig_n, mut pop_ok, mut pop_n, mut rj_ok, mut rj_n, mut rj_unknown) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
@@ -810,6 +807,10 @@ fn pubkeys(data: &Path) -> BTreeMap<String, Vec<u8>> {
         for (k, v) in m {
             pk.entry(k).or_insert(v);
         }
+    }
+    // the id-checked registry-extra and late keys: the fallback for ids that neither the list, the rosters nor a grant of the scanned bodies gives
+    for (k, v) in data::registry_extra_pubkeys(data) {
+        pk.entry(k).or_insert(v);
     }
     pk
 }
@@ -1032,12 +1033,8 @@ pub fn run(opts: &Opts) -> Result<Report> {
             // keys granted after the committed pubkey list (the 11 grants of the Mac export, 40709..41544): the grant item carries the BLS pubkey, and the
             // key id is its hash, so the table entry is self-certifying
             for b in &corpus {
-                for it in b.parsed.iter().flat_map(|p| p.sections.iter()).filter(|s| s.0 == 4).flat_map(|s| s.1.iter()) {
-                    if let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) {
-                        for k in &g.keys {
-                            pk.entry(hex0x(&crate::auth::key_id(&k.pubkey))).or_insert_with(|| k.pubkey.to_vec());
-                        }
-                    }
+                if let Some(p) = &b.parsed {
+                    data::learn_grant_keys(&mut pk, p);
                 }
             }
             let subset = Subset(sub);
