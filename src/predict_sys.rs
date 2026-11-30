@@ -212,6 +212,29 @@ pub fn retired_keys(b: &crate::body::Body, prior: &dyn View) -> std::collections
     out
 }
 
+/// The slot loop of a grant (STATE-TRANSITION V25.1 / V28.3, `auth::write` 0x1031950e0). `held` is the account's keys by slot
+/// `(key id, state, day)`, `grant` the key ids the grant lists. Descending over the slots: a key not in the grant with state 2 and
+/// `day + 2 <= block_day` (saturating) is removed by swap-with-last. Returns `(removed key ids in drop order, moves (key, from slot, to slot), key ids by slot after)`.
+pub fn grant_compact(held: &[(B32, u8, u32)], grant: &[B32], block_day: u32) -> (Vec<B32>, Vec<(B32, usize, usize)>, Vec<B32>) {
+    let mut cur: Vec<B32> = held.iter().map(|h| h.0).collect();
+    let (mut removed, mut moved) = (vec![], vec![]);
+    for sl in (0..held.len()).rev() {
+        let (kid, state, d) = held[sl];
+        if grant.contains(&kid) || state == 1 || d.saturating_add(2) > block_day {
+            continue;
+        }
+        let last = cur.len() - 1;
+        if sl != last {
+            let m = cur[last];
+            cur[sl] = m;
+            moved.push((m, last, sl));
+        }
+        cur.pop();
+        removed.push(kid);
+    }
+    (removed, moved, cur)
+}
+
 /// Section 4 grants (V11.1), 0c16 candidate count.
 pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: u32, f16: &mut [u32; 5]) {
     let ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
@@ -235,36 +258,50 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
             }
         }
         let want: Vec<(B32, &crate::auth::GrantKey)> = g.keys.iter().map(|k| (crate::auth::key_id(&k.pubkey), k)).collect();
-        // STATE-TRANSITION V25.1 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1): a grant
-        // that does not list a key which was already ended (state 2) before it drops that key's 0c13 record and its 0c14 row. Verified only when the dropped
-        // rows are the tail of the account's rows (the case seen); with an interior hole the ended rows are kept as before (not observed).
-        let pre_ended: Vec<u8> = oldkeys.iter().zip(&slots).filter(|((kid, rec), _)| rec.len() > 86 && rec[86] == 2 && !want.iter().any(|w| w.0 == *kid)).map(|(_, (sl, _))| *sl).collect();
-        let tail = !pre_ended.is_empty() && pre_ended.iter().all(|sl| *sl >= total - pre_ended.len() as u8);
-        let dropped: Vec<B32> = if tail { slots.iter().filter(|(sl, _)| pre_ended.contains(sl)).map(|(_, kid)| *kid).collect() } else { vec![] };
-        if tail {
-            for (sl, kid) in &slots {
-                if pre_ended.contains(sl) {
-                    ov.del(key(0x0c13, &[kid]));
-                    ov.del(key(0x0c14, &[&a32, &[*sl]]));
-                }
+        // STATE-TRANSITION V25.1 as corrected by V28.3 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1):
+        // the slots are visited in descending order; a key that is not in the grant, has state 2 and `day + 2 <= block day` is dropped with the swap-with-last of
+        // `list_remove` (the last 0c14 record moves into the hole, the moved key's 0c13 slot byte is rewritten, the last 0c14 is deleted) and its 0c13 is deleted.
+        let held: Vec<(B32, u8, u32)> = oldkeys.iter().map(|(kid, rec)| (*kid, rec.get(86).copied().unwrap_or(1), u32at(rec, 87))).collect();
+        let by_slot: Vec<B32> = slots.iter().map(|(_, kid)| *kid).collect();
+        let contiguous = slots.iter().enumerate().all(|(i, (sl, _))| *sl as usize == i) && slots.len() == total as usize;
+        let want_ids: Vec<B32> = want.iter().map(|w| w.0).collect();
+        let (removed, _moved, cur) = if contiguous { grant_compact(&held, &want_ids, day) } else { (vec![], vec![], by_slot.clone()) };
+        for kid in &removed {
+            ov.del(key(0x0c13, &[kid]));
+        }
+        for (i, kid) in cur.iter().enumerate() {
+            if by_slot.get(i) != Some(kid) {
+                ov.put(key(0x0c14, &[&a32, &[i as u8]]), val(0x0c14, &[kid]));
             }
         }
-        let total = if tail { total - pre_ended.len() as u8 } else { total };
-        let oldkeys: Vec<(B32, Vec<u8>)> = oldkeys.into_iter().filter(|(kid, _)| !dropped.contains(kid)).collect();
+        for i in cur.len()..by_slot.len() {
+            ov.del(key(0x0c14, &[&a32, &[slots[i].0]]));
+        }
+        let total = cur.len() as u8;
+        let new_slot = |kid: &B32| cur.iter().position(|c| c == kid).map(|p| p as u8);
+        let oldkeys: Vec<(B32, Vec<u8>)> = oldkeys.into_iter().filter(|(kid, _)| !removed.contains(kid)).collect();
         let mut listed: Vec<(B32, [u8; 48], u16)> = vec![];
         for (kid, rec) in &oldkeys {
+            let slot = new_slot(kid).unwrap_or(rec[91]);
             if let Some((_, k)) = want.iter().find(|w| w.0 == *kid) {
                 let mut v = rec[..84].to_vec();
                 v.extend(k.bps.to_be_bytes());
                 v.push(1);
-                v.extend(&rec[87..]);
+                v.extend(&rec[87..91]);
+                v.push(slot);
                 ov.put(key(0x0c13, &[kid]), v);
                 listed.push((*kid, k.pubkey, k.bps));
-            } else {
+            } else if rec[86] == 1 {
+                // retired by this grant: state 2 with the block's day, row kept
                 let mut v = rec[..86].to_vec();
                 v.push(2);
                 v.extend(day.to_be_bytes());
-                v.extend(&rec[91..]);
+                v.push(slot);
+                ov.put(key(0x0c13, &[kid]), v);
+            } else if rec[91] != slot {
+                // an ended row that stays (day + 2 > block day) keeps its state and day; only a moved slot byte changes
+                let mut v = rec.clone();
+                v[91] = slot;
                 ov.put(key(0x0c13, &[kid]), v);
             }
         }
@@ -572,6 +609,29 @@ pub fn unit_header(ov: &mut Ov) {
         if let Some(o16) = ov.prior.get(&k16) {
             let mut n = o16;
             n[8..12].copy_from_slice(&k[2..6]);
+            ov.put(k16, n);
+        }
+    }
+}
+
+/// STATE-TRANSITION V28.2 (block 40718, the first unit created while a walk is open; found with the header root): `awards::enroll_in` on an existing `0916` record of a key
+/// that gets a new `0912` unit of day `d` sets `b := max(b, d)` and `c := d - 1` only if `c >= d` and `d >= open_day`. The record is read from the block's own overlay (the walk may
+/// have settled the key in this block). `open_day` is taken as the walk's `to_day + 1` (inferred: at 40718 the unit day 20786 is the open day of a walk over day 20785; the `c` branch is
+/// not observed in the archive). A key without a `0916` record gets nothing here (the registration path writes it).
+pub fn unit_header_open(ov: &mut Ov) {
+    let news: Vec<(Vec<u8>, Vec<u8>)> = ov.m.iter().filter(|(k, v)| k.len() == 38 && k[0] == 0x09 && k[1] == 0x12 && v.is_some() && !ov.prior.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone().unwrap())).collect();
+    let open_day = ov.get(&key(0x0910, &[])).map(|r| u32at(&r, 8).saturating_add(1)).unwrap_or(0);
+    for (k, v) in news {
+        let k16 = key(0x0916, &[&v[4..36], &k[6..38]]);
+        let Some(o16) = ov.get(&k16) else { continue };
+        let d = u32at(&k, 2);
+        let mut n = o16.clone();
+        let (b, c) = (u32at(&n, 8), u32at(&n, 12));
+        n[8..12].copy_from_slice(&b.max(d).to_be_bytes());
+        if c >= d && d >= open_day {
+            n[12..16].copy_from_slice(&(d - 1).to_be_bytes());
+        }
+        if n != o16 {
             ov.put(k16, n);
         }
     }

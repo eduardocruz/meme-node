@@ -1,0 +1,1098 @@
+{
+ "area": "grant-keys",
+ "doc": "STATE-TRANSITION.md V16",
+ "regenerate": "python3 conformance/gen_grant_keys.py",
+ "source_tools": [
+  "tools/grant_keys.py"
+ ],
+ "evidence_legend": {
+  "data": "expected equals the real 0c13 puts of the archived commit",
+  "model": "binary-read rule applied to constructed inputs"
+ },
+ "count": 22,
+ "vectors": [
+  {
+   "name": "block 37705 account 447b79e4: 1 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [
+     {
+      "kid": "07647128da4fbb704b3065ac7d4b3e54c3146c143dbd1a09e646726079bb0c50",
+      "bps": 10000,
+      "state": 1,
+      "day": 20780,
+      "slot": 0
+     }
+    ],
+    "grant": [
+     {
+      "kid": "1e60f945634f4b4786664d6389d8d8340458439babdf25d0ffd978a8bc290a34",
+      "bps": 10000
+     }
+    ],
+    "day": 20784
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "07647128da4fbb704b3065ac7d4b3e54c3146c143dbd1a09e646726079bb0c50",
+      "bps": 10000,
+      "state": 2,
+      "day": 20784,
+      "slot": 0
+     },
+     {
+      "kid": "1e60f945634f4b4786664d6389d8d8340458439babdf25d0ffd978a8bc290a34",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      1,
+      "1e60f945634f4b4786664d6389d8d8340458439babdf25d0ffd978a8bc290a34"
+     ]
+    ],
+    "listed": 1,
+    "records": 2
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "07647128da4fbb704b3065ac7d4b3e54c3146c143dbd1a09e646726079bb0c50",
+     "bps": 10000,
+     "state": 2,
+     "day": 20784,
+     "slot": 0
+    },
+    {
+     "kid": "1e60f945634f4b4786664d6389d8d8340458439babdf25d0ffd978a8bc290a34",
+     "bps": 10000,
+     "state": 1,
+     "day": 20784,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "name": "block 37874 account c1b23d85: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "0bd06c59433a41a53cf8d722366ea17664a71dcd0ced153bbabb62751aa0476c",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "0bd06c59433a41a53cf8d722366ea17664a71dcd0ced153bbabb62751aa0476c",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "0bd06c59433a41a53cf8d722366ea17664a71dcd0ced153bbabb62751aa0476c"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "0bd06c59433a41a53cf8d722366ea17664a71dcd0ced153bbabb62751aa0476c",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37874 account 53828b9f: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "64a6d7c191e4272e554550bde72e9647631252265e77a7e8a62a13714fb67f39",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "64a6d7c191e4272e554550bde72e9647631252265e77a7e8a62a13714fb67f39",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "64a6d7c191e4272e554550bde72e9647631252265e77a7e8a62a13714fb67f39"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "64a6d7c191e4272e554550bde72e9647631252265e77a7e8a62a13714fb67f39",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37874 account 6d0208c3: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "fee23eb081fca5d3c8b22f4f8fe0bb2169a11234cd51ecf7ecd0b887b8e22d68",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "fee23eb081fca5d3c8b22f4f8fe0bb2169a11234cd51ecf7ecd0b887b8e22d68",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "fee23eb081fca5d3c8b22f4f8fe0bb2169a11234cd51ecf7ecd0b887b8e22d68"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "fee23eb081fca5d3c8b22f4f8fe0bb2169a11234cd51ecf7ecd0b887b8e22d68",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37874 account d7f624d0: 1 held key(s), 2 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [
+     {
+      "kid": "1fda60568928a070e3935f9b3c92bd22a05ca3c3d0aec44e771041a9fe530b99",
+      "bps": 10000,
+      "state": 1,
+      "day": 20770,
+      "slot": 0
+     }
+    ],
+    "grant": [
+     {
+      "kid": "1fda60568928a070e3935f9b3c92bd22a05ca3c3d0aec44e771041a9fe530b99",
+      "bps": 5000
+     },
+     {
+      "kid": "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73",
+      "bps": 5000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73",
+      "bps": 5000,
+      "state": 1,
+      "day": 20785,
+      "slot": 1
+     },
+     {
+      "kid": "1fda60568928a070e3935f9b3c92bd22a05ca3c3d0aec44e771041a9fe530b99",
+      "bps": 5000,
+      "state": 1,
+      "day": 20770,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      1,
+      "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73"
+     ]
+    ],
+    "listed": 2,
+    "records": 2
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73",
+     "bps": 5000,
+     "state": 1,
+     "day": 20785,
+     "slot": 1
+    },
+    {
+     "kid": "1fda60568928a070e3935f9b3c92bd22a05ca3c3d0aec44e771041a9fe530b99",
+     "bps": 5000,
+     "state": 1,
+     "day": 20770,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37875 account ad102dac: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37965 account 029d3801: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "d37d466abb203178c01789d9fc07c6b2f1fd9468477c3b773268fd628d0463ff",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "d37d466abb203178c01789d9fc07c6b2f1fd9468477c3b773268fd628d0463ff",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "d37d466abb203178c01789d9fc07c6b2f1fd9468477c3b773268fd628d0463ff"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "d37d466abb203178c01789d9fc07c6b2f1fd9468477c3b773268fd628d0463ff",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 37989 account 1093d72d: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "16046e52ebb8951b9ec675c6594353f4e975e30774291fc75fad8b61ca6cc176",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "16046e52ebb8951b9ec675c6594353f4e975e30774291fc75fad8b61ca6cc176",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "16046e52ebb8951b9ec675c6594353f4e975e30774291fc75fad8b61ca6cc176"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "16046e52ebb8951b9ec675c6594353f4e975e30774291fc75fad8b61ca6cc176",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 38073 account 2f590363: 0 held key(s), 1 in the grant",
+   "kind": "auth.grant_keys",
+   "evidence": "data",
+   "input": {
+    "have": [],
+    "grant": [
+     {
+      "kid": "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      0,
+      "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806"
+     ]
+    ],
+    "listed": 1,
+    "records": 1
+   },
+   "real_changed_0c13": [
+    {
+     "kid": "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806",
+     "bps": 10000,
+     "state": 1,
+     "day": 20785,
+     "slot": 0
+    }
+   ]
+  },
+  {
+   "name": "block 38437 account c8bc8b83 (model; listed/records equal the 38438 snapshot 0c12: 1, 2)",
+   "kind": "auth.grant_keys",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "671557426da1771442aaf3b6188b221562dcd01b97667e7fe2c07dba4128a282",
+      "bps": 10000,
+      "state": 1,
+      "day": 20782,
+      "slot": 0
+     }
+    ],
+    "grant": [
+     {
+      "kid": "1823beb1771341cefa27d44830ffafa8a7479d72b93bb8df1afa6f3a2ccd6925",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "1823beb1771341cefa27d44830ffafa8a7479d72b93bb8df1afa6f3a2ccd6925",
+      "bps": 10000,
+      "state": 1,
+      "day": 20785,
+      "slot": 1
+     },
+     {
+      "kid": "671557426da1771442aaf3b6188b221562dcd01b97667e7fe2c07dba4128a282",
+      "bps": 10000,
+      "state": 2,
+      "day": 20785,
+      "slot": 0
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      1,
+      "1823beb1771341cefa27d44830ffafa8a7479d72b93bb8df1afa6f3a2ccd6925"
+     ]
+    ],
+    "listed": 1,
+    "records": 2
+   }
+  },
+  {
+   "name": "block 38437 account c9ceeabc (model; listed/records equal the 38438 snapshot 0c12: 2, 2)",
+   "kind": "auth.grant_keys",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "8032172d73e4e73498b06d69d9e46ce9349a5fc2921768b95da971e0a4029ad5",
+      "bps": 10000,
+      "state": 1,
+      "day": 20780,
+      "slot": 0
+     }
+    ],
+    "grant": [
+     {
+      "kid": "8032172d73e4e73498b06d69d9e46ce9349a5fc2921768b95da971e0a4029ad5",
+      "bps": 100
+     },
+     {
+      "kid": "a3d0d9adc3a5e8430bcdfe739fe049fd57fa6fa34318aa0d72e90bfaa63f4318",
+      "bps": 9900
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "8032172d73e4e73498b06d69d9e46ce9349a5fc2921768b95da971e0a4029ad5",
+      "bps": 100,
+      "state": 1,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "a3d0d9adc3a5e8430bcdfe739fe049fd57fa6fa34318aa0d72e90bfaa63f4318",
+      "bps": 9900,
+      "state": 1,
+      "day": 20785,
+      "slot": 1
+     }
+    ],
+    "remove": [],
+    "c14": [
+     [
+      1,
+      "a3d0d9adc3a5e8430bcdfe739fe049fd57fa6fa34318aa0d72e90bfaa63f4318"
+     ]
+    ],
+    "listed": 2,
+    "records": 2
+   }
+  },
+  {
+   "name": "model: a state-2 key retired 5 days ago is deleted by a later grant (BIN list_remove + records::remove)",
+   "kind": "auth.grant_keys",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20785
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "remove": [
+     "0000000000000000000000000000000000000000000000000000000000000001"
+    ],
+    "c14": [],
+    "listed": 1,
+    "records": 1
+   }
+  },
+  {
+   "name": "model: a state-2 key retired exactly 2 days ago is deleted (day + 2 <= today)",
+   "kind": "auth.grant_keys",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20782
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "remove": [
+     "0000000000000000000000000000000000000000000000000000000000000001"
+    ],
+    "c14": [],
+    "listed": 1,
+    "records": 1
+   }
+  },
+  {
+   "name": "model: a state-2 key retired 1 day ago is kept",
+   "kind": "auth.grant_keys",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20781
+   },
+   "expected": {
+    "put": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "remove": [],
+    "c14": [],
+    "listed": 1,
+    "records": 2
+   }
+  },
+  {
+   "name": "V28.3 model: 3 records (state 2 ended, state 2 ended, state 1), grant keeps the live one: both ended rows go, the live key ends in slot 0",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 2,
+      "day": 20781,
+      "slot": 1
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 2
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [
+     "0000000000000000000000000000000000000000000000000000000000000002",
+     "0000000000000000000000000000000000000000000000000000000000000001"
+    ],
+    "moved": [
+     [
+      "0000000000000000000000000000000000000000000000000000000000000003",
+      2,
+      1
+     ],
+     [
+      "0000000000000000000000000000000000000000000000000000000000000003",
+      1,
+      0
+     ]
+    ],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000003"
+    ],
+    "c14": [],
+    "listed": 1,
+    "records": 1
+   }
+  },
+  {
+   "name": "V28.3 model: ended row in the middle, swap-with-last moves the last key into its slot and rewrites the slot byte",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 1
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 2
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "moved": [
+     [
+      "0000000000000000000000000000000000000000000000000000000000000003",
+      2,
+      1
+     ]
+    ],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000001",
+     "0000000000000000000000000000000000000000000000000000000000000003"
+    ],
+    "c14": [],
+    "listed": 2,
+    "records": 2
+   }
+  },
+  {
+   "name": "V28.3 model: ended row at the last slot: nothing moves, the slot is simply dropped",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 2
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [
+     "0000000000000000000000000000000000000000000000000000000000000003"
+    ],
+    "moved": [],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000001",
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "c14": [],
+    "listed": 2,
+    "records": 2
+   }
+  },
+  {
+   "name": "V28.3 model: day + 2 > block day (retired 1 day ago): kept, no move",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 2,
+      "day": 20785,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [],
+    "moved": [],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000001",
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "c14": [],
+    "listed": 1,
+    "records": 2
+   }
+  },
+  {
+   "name": "V28.3 model: two ended rows, descending order: slot 2 goes first (last, no move), then slot 0 takes the new last (k2)",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000003",
+      "bps": 10000,
+      "state": 2,
+      "day": 20781,
+      "slot": 2
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [
+     "0000000000000000000000000000000000000000000000000000000000000003",
+     "0000000000000000000000000000000000000000000000000000000000000001"
+    ],
+    "moved": [
+     [
+      "0000000000000000000000000000000000000000000000000000000000000002",
+      1,
+      0
+     ]
+    ],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "c14": [],
+    "listed": 1,
+    "records": 1
+   }
+  },
+  {
+   "name": "V28.3 model: a key in the grant is never dropped even when its stored state is 2 and ended (it is re-activated)",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [],
+    "moved": [],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000001",
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "c14": [],
+    "listed": 2,
+    "records": 2
+   }
+  },
+  {
+   "name": "V28.3 model: new key after compaction takes slot = remaining count",
+   "kind": "auth.grant_slots",
+   "evidence": "model",
+   "input": {
+    "have": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000001",
+      "bps": 10000,
+      "state": 2,
+      "day": 20780,
+      "slot": 0
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000,
+      "state": 1,
+      "day": 20784,
+      "slot": 1
+     }
+    ],
+    "grant": [
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000002",
+      "bps": 10000
+     },
+     {
+      "kid": "0000000000000000000000000000000000000000000000000000000000000004",
+      "bps": 5000
+     }
+    ],
+    "day": 20786
+   },
+   "expected": {
+    "removed": [
+     "0000000000000000000000000000000000000000000000000000000000000001"
+    ],
+    "moved": [
+     [
+      "0000000000000000000000000000000000000000000000000000000000000002",
+      1,
+      0
+     ]
+    ],
+    "slots": [
+     "0000000000000000000000000000000000000000000000000000000000000002"
+    ],
+    "c14": [
+     [
+      1,
+      "0000000000000000000000000000000000000000000000000000000000000004"
+     ]
+    ],
+    "listed": 2,
+    "records": 2
+   }
+  },
+  {
+   "name": "replay: the 9 archived grants and the 2 of 38437",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/grant_keys.py"
+    ]
+   },
+   "expected": {
+    "stdout_contains": [
+     "grant_keys: 11 grants, 0 differ",
+     "grant_keys: ALL PASS"
+    ],
+    "stdout_absent": [
+     "FAIL"
+    ],
+    "rc": 0
+   }
+  }
+ ]
+}
