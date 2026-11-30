@@ -59,6 +59,12 @@ pub fn category_id(name: &str) -> B32 {
     k(&[&t("6529.RepCategory.v1"), &k(&[&lo])])
 }
 
+/// `category_id` over the raw name bytes (the import file's names): ASCII A-Z lowercased, other bytes unchanged.
+pub fn category_id_bytes(name: &[u8]) -> B32 {
+    let lo: Vec<u8> = name.iter().map(|c| c.to_ascii_lowercase()).collect();
+    k(&[&t("6529.RepCategory.v1"), &k(&[&lo])])
+}
+
 // ---------------------------------------------------------------- PolicyHash.v1
 /// `Policy::encode` 0x10332d570: the op-body wire codec of the policy (same bytes as the PolicySet body). `Registry::encode` requires
 /// every set (members, nodes, a node's inputs) strictly ascending by encoded bytes and never sorts: None otherwise.

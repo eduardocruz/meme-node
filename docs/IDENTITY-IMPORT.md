@@ -4,8 +4,8 @@ Source: Mac export run 5 (`6529-validator-binary`, branch `data/chain-exports`, 
 `spec/data/state-full/state-log-commits-42595-43859.jsonl.gz`: 1,265 consecutive commits 42595..=43859, one log line per commit
 (`seq`, `tag`, `ops` = `[key, put|del, value]`). Commit `seq` equals the block height. Everything here is read from key prefixes (the
 first two bytes of a key are its family tag), op counts and value lengths. No key or value content, address, handle or identity is
-reproduced. The values are not modelled (see "What is not known"). A test over the same file is `tests/identity_import.rs`
-(runs with `MEME_DATA`, skips without the file).
+reproduced (this document stays at family level; the code in `src/predict_import.rs` reads the file locally and prints only counts). The write set is modelled
+in "The import model" at the end. A test over the same file is `tests/identity_import.rs` (runs with `MEME_DATA`, skips without the file).
 
 ## Summary
 
@@ -57,8 +57,7 @@ Step 1 (identities) is the heavy phase, about 760 principals per commit. Steps 2
 step can share a commit with its neighbour (43561: 335 principals plus 1,295 delegations; 43565: 337 categories plus 1,663 ratings;
 43609: 1,692 ratings plus 308 raters; 43610: 1,163 raters plus 837 totals).
 
-The row total checks out within 371 rows: 21,732 + 1,589 + 6,043 + 89,355 + 1,471 + 73,792 = 193,982 of the 194,353. The 371 rows
-write no family of this list (for example rows skipped as duplicates or invalid); that is a guess, not read from the log.
+The row total of this table is 193,982 of the 194,353; the other 371 units are 370 reserved handles (`0105` status 2, in 43561 between the last identities and the delegations) and the final scan unit (`0708`), see "The import model".
 
 ### Numbering families `0003` / `0004` / `0005`
 
@@ -94,14 +93,28 @@ and two `0901` Balance puts at 43772 (not a transfer: there is no tx and no `020
 Not present after 43647: any identity family, `0202`, `0904`, `0c13`, `0c14`, `0c16`, `0c17`, `0c21`..`0c24`, and none of the
 rule-6-only delete forms.
 
+## The import model (`src/predict_import.rs`, tests `tests/predict_import.rs`, `tests/execute.rs`)
+
+The file of the import (194,353 units, hash in rule param 0x061b) is not in any archive. `predict_import` derives the write set of every call from the unit **content**, which is read from the state log above as an oracle input, and compares it with the
+real commits. Result over the 137 calls 43511..=43647 (all 24 import families, kinds 1, 4 and 5 of `0003`/`0004`/`0005`): **0 differing records**, 0 missing, 0 extra; the principal id derived for all 21,732 identities equals the log's; the oracle holds exactly 194,353 units.
+The 194,353 split as 21,732 identities + 370 reserved handles + 1,589 delegations + 6,043 categories + 89,355 ratings + 1,471 raters + 73,792 totals + the final scan unit (this closes the 371 rows the first reading could not place: 370 reserved handles and the scan).
+
+| | families | how |
+|---|---|---|
+| **read from the log** (the file's content) | wallet set, legacy id, profile cid, handle of an identity; the `0101` anchor where it is not the lowest wallet (368 of 21,732); reserved handles (370); the `0120` record of a delegation; category names (in number order); the `0701` record of a rating (value, slot index); the rater and its slot (`0707` key); the key of a total (`0704`); which units of a later phase belong to which call | unit content, 24 families' primary records |
+| **derived by rule** | principal id (`derived_id(uuid \|\| 0^16, 0, 0x101)`, or `derived_id(word(lowest wallet), 1, 0x101)` for the identities without a legacy id); unit order of the identities (no legacy id first by lowest wallet, then ascending legacy id); wallet order and index; every record of an identity: `0101` (all fields but the anchor), `0102` (via 7), `0103`, `010a`, `0104` (version 1, cid length, `updatedHeight` = block), `0105` (status 1, `since` = `startMs`), `0108`; the reserved handle record (status 2, `since` = `startMs`, `reservedUntil` = u64 max); numbering `0003`/`0004`/`0005` kinds 1, 4, 5 with every `assignedHeight`; the mirrors `0121`, `0122` of a delegation; the category id (`K(T(RepCategory.v1) \|\| K(lowercase name))`) and `0705`; the mirrors `0702`, `0706` of a rating and its `updatedHeight`; the rater budget `0703` (sum of the \|values\| and number of the rater's ratings in that matter) and its `0707`; the totals `0704` (sum and count of non-zero ratings per target and category, **plus an all-categories total with category word 0xff..ff for every matter-1 target**: 18,847 of the 73,792); `0708` (raters per matter, `finishedDay` = the day of the block); the cursor `0115` and the switch `0119` (public constants: file hash, Ethereum freeze block 26,517,182); the `0117` head chain; the kind-1 and kind-4 counters; the number of units per call (compute meter 1,000 per unit against what the earlier system steps left, write meter 8,188 records [INF], first unit always taken) | rules of STATE-TRANSITION V31 plus the two found here (anchor is a file field, all-categories total) |
+| **ordinary, not the import** | `0003`/`0004`/`0005` kind 3 (an address that receives a balance, 10 of them at 43556/43557, `predict_sys::numbering`); everything the walk of day 20786 and the roster scan write | executor |
+
+Units per call: derived by the meters for all 137 calls when the compute left of a block is given as in `tests/predict_import.rs` (7,200 at 43511..43516, 2,000,000 otherwise, the walk blocks 43544..43559 take the real count); inside the executor the clean of 43511..43543 and the first-unit rule
+give the right count for 43511..43556 and 43558..43559, while **43557 (19 against 8) and 43560 (766 against 767)** need the unmodelled walk and clean state.
+
+Block-level result (the executor, run-5 data folder): header roots 37415..=43543 match, so the import and its rule-6 schedule entry are exact at the root level for 43511..43543 (33 blocks); the next divergence is 43544 (walk of day 20786 and 010d under rule 6, not the import).
+
 ## What is not known
 
-* Values are not decoded or checked. The executor models rule 5 (`fork_schedule::MODELLED_RULE`); rule 6 has no state transition
-  in this repo, and there is no state snapshot after commit 42594 to start from (run 5 has none newer, so snapshot-after-43562 does not
-  exist). Neither the import order nor the per-record layouts of an import (the 0003/0004/0005 numbering of an import, the
-  `0115` file hash, the `0117` counters) are derived.
+* The executor models rule 5 (`fork_schedule::MODELLED_RULE`) for everything but the import; the rest of rule 6 (the walk of day 20786 and its delete forms, the rule-6 binding scan, the day-20787 TDH roots) is not modelled, and there is no state snapshot after
+  commit 42594 to start from (run 5 has none newer). The file content of the import is taken from the log, not derived: the order of the units inside a later phase (delegations, categories, ratings, raters, totals) is not observable and the per-call membership is copied.
 * Whether the `0901` deletes of the settlement walk of 20786 are the identity move of balances ("the identity has its own
   balance") is open.
-* The missing 371 rows (above).
 * A block-level view: no block item drives the import, so a verifier that skips execution (the light verifier) sees the import
   only as state-root changes it cannot recompute. It counts blocks of rule 6 as partially verified (`docs/FORK-SCHEDULE.md`).
