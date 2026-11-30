@@ -116,8 +116,8 @@ fn has_run2(o: &Opts) -> bool {
 
 /// V22 (the settlement walk starts at 40709 with `n_a = n_b = n_c = 287`, the day-roll `n_c`, total 290; the prune of 0922/0923/0924 of day 20785) plus the two
 /// rules found with it (a grant drops the already-ended key rows of an account; a state-2 key that holds a unit of the day is settled, not retired; see
-/// docs/EXECUTOR.md): every header root matches 37415..=40712 (3298 blocks). Block 40713 (the fifth walk block, which also finishes the round (20785, 20786))
-/// is the next divergence. Needs the run-2 export, which also exercises the loader (highest-range chunk, canonical chain extended past 42391).
+/// docs/EXECUTOR.md): every header root matches 37415..=40717 (3303 blocks; the 010d binding scan runs `c1` = the count of the second pair steps per phase, 13 here, not 4).
+/// Block 40718 (the tenth step of the scan, the sixth walk block, cursor (199,1) -> (222,1)) is the next divergence. Needs the run-2 export, which also exercises the loader (highest-range chunk, canonical chain extended past 42391).
 #[test]
 fn walk_start_v22_runs_the_executor_past_40709() {
     let Some(o) = opts("v22", 43316, true) else {
@@ -131,9 +131,9 @@ fn walk_start_v22_runs_the_executor_past_40709() {
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
-    assert!(r.matched >= 3298, "{} blocks matched", r.matched);
+    assert!(r.matched >= 3303, "{} blocks matched", r.matched);
     let d = r.first_divergence.expect("the run cannot reach 43316 yet");
-    assert!(d.height >= 40713, "{:?}", d);
+    assert!(d.height >= 40718, "{:?}", d);
     // a stop is a named divergence, never an error: state_root, 'unsupported:' or 'no data:'
     assert!(d.kind == "state_root" || d.kind.starts_with("unsupported:") || d.kind.starts_with("no data:") || d.kind == "writes", "{}", d.kind);
 }

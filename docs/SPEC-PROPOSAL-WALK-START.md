@@ -36,9 +36,11 @@ voting, and the 41570 snapshot's `0902.issued` pays its share). Its unit `0912[2
 
 ## What is still open after V23
 
-- Block 40713 (slot 44681, the fifth walk block, cursor `(86, 1) -> (108, 1)`; round (20785, 20786) finishes with its single remaining entry; no section 4) still differs
-  (predicted `42da8050..`, header `39ec00f5..`). Excluded on its root: dropping any whole family (21 families, all three modes), 16 shapes of the round finish (`0d0a`, `0d08`, `0d0c`
-  put/delete/kept), 12 walk limits between 1.93 and 2.15 million work (the stop point), and a different `0910` cursor. The cause is a value or a missing write outside those.
+- Block 40713 is closed (it was not the walk or the round finish): the 010d binding scan runs `c1` steps per phase, `c1` = the count of the SECOND pair of the day's item (V13.3 as written; the
+  archive items all have 4, the item of day 20786 has 13). With this, 37415..=40717 match. **V26 proposal:** in V11.5 state that the phase bound is that count in the record, not the constant 4
+  (phase 1 steps 1..c1 then phase 2 steps 1..c1, the same stored `c1`; 010d at 40713..40718 = phase 1, steps 5..10).
+- Block 40718 (cursor `(199, 1) -> (222, 1)`, 23 steps, 010d phase 1 step 10) is the next divergence (predicted `e131a775..`, header `1b99f47b..`). Excluded on its root: any single op removed,
+  any other pre-state key deleted, any put turned into a delete, 010d at other steps, walks of 20..26 steps.
 - The first 40709 walk-start variants that were tried and are wrong: `n_a, n_b, n_c` in {0, 283, 286, 287, 288, 289, 290}^3 against the unfixed block (343 variants of the unfixed block, none matches: the block also needs V23.1; with V23.1 the V22 value 287 is the one the executor uses and the root matches).
 - Cross-check evidence (independent of the root): the 41570 snapshot (652 records, six families) equals the derived state after block 41570 in every record once V22 and V23 are in
   (the derived run is continued past the divergence with `EXEC_CONTINUE`, see docs/EXECUTOR.md), and the derived write sets of 41571..42366 and 42595..43288 equal the real commits
