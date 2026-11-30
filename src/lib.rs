@@ -33,6 +33,7 @@ pub mod header;
 pub mod release;
 pub mod replay;
 pub mod report;
+pub mod predict_import;
 pub mod predict_settle;
 pub mod predict_sys;
 pub mod roster_derive;

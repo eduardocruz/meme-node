@@ -486,7 +486,13 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         c.iter().find(|d| d.join("state-snapshot-37414.snap.gz").exists()).cloned().ok_or_else(|| anyhow!("state-snapshot-37414.snap.gz not found"))?
     };
     let sched_file = first_existing(&[o.data.join("../extracted/genesis/schedule-v1-v5.bin"), sf.join("schedule-v1-v5.bin"), crate_root().join("testdata/state-full/schedule-v1-v5.bin")]).ok_or_else(|| anyhow!("schedule-v1-v5.bin not found"))?;
-    let sched = parse_schedule(&std::fs::read(sched_file)?)?;
+    let mut sched = parse_schedule(&std::fs::read(sched_file)?)?;
+    // The rule-6 entry is not in the 0.27.1 schedule file. Its 11 params are the table `rule_v6_params` of the binary (spec `rule-params.md`) with the import
+    // hash in 0x061b, zero word, activation slot 47520 [INF]: the commitment of block 43511 and every block to 43543 equals the header's `state_root`
+    // with it (`predict_import::rule6_schedule_entry`). It activates at slot 47520, so no earlier block sees it.
+    if sched.last().is_some_and(|e| e.version == 5) {
+        sched.push(crate::predict_import::rule6_schedule_entry());
+    }
     // snapshot into the disk store
     if o.state_dir.join("META").exists() {
         bail!("{} already holds a store; use a new directory", o.state_dir.display());
@@ -516,6 +522,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
+    // the rule-6 import (blocks 43511..=43647): its file is not archived, the unit content is read from the export's state log when it holds those commits
+    let import = if o.no_borrowed { None } else { crate::predict_import::ImportOracle::load(&sf)? };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     let mut trace = String::new();
     for h in first..=o.to {
@@ -536,7 +544,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         }
         let predicted = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h) };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref() };
             predict_tx(&c.body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
