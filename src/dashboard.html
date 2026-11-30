@@ -74,6 +74,7 @@ function renderWatcher(st){
   if(st.state==='needs_update'){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
   else if(st.state==='offline'||st.state==='error'){head='Not connected right now. '+(st.error||'');cls='bad'}
   else if(st.state==='starting'||vh==null){head='Starting up: connecting to the network.'}
+  else if(st.last_block_seconds_ago!=null&&st.last_block_seconds_ago>150&&behind){head='Stalled: no new block for '+ago(st.last_block_seconds_ago).replace(' ago','')+'. Stuck at block '+nf(vh)+' of about '+nf(net||0)+'. The app keeps retrying; this usually means the peer is not answering or the computer was asleep.';cls='warn'}
   else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
   else if(net==null){head='Checking the chain: '+nf(checked)+' blocks checked so far. Measuring how long the full chain is.'}
   else if(behind){const t=eta(vh,net);head='Catching up: checked '+nf(vh)+' of about '+nf(net)+' blocks ('+pct+'%)'+(t?', '+t+' left':'')+'.'}
@@ -97,7 +98,7 @@ function renderWatcher(st){
    <div class="card"><b>${nf(st.head_slot)} / ${nf(st.peer_head_slot)}</b><span>our slot / network slot</span></div>
    <div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div>
    <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
-   <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>blocks per second</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
+   <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>average blocks per second since the app started (not live)</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
   document.getElementById('app').innerHTML=h;
   clearTimeout(window._wt);window._wt=setTimeout(load,10000)
 }
