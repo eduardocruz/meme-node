@@ -83,3 +83,7 @@ Not known:
 * Whether the official network keeps producing blocks (voting) after the horizon; we expect so from the binary's behaviour, but have not seen it.
 
 What we do before the date: watch the signed release list (`releases.json`) for a build with a longer schedule, decode its schedule file and Ethereum struct with the spec tools (static analysis only), and publish the new entries here through this procedure. Until then the node refuses to guess.
+
+## Observed rule 6 (run 4, validator 0.28.0)
+
+The chain runs rule 6 from slot 47520 (first header with rule 6: height 43511, slot 47521; spec STATE-TRANSITION V26.1; the slot is inferred from the day boundary). The 0.27.1 schedule file and `data/fork-schedule.json` are unchanged; `fork_schedule::OBSERVED_RULES` appends rule 6 for the header `rule` checks only (`verify-all` B4, the light verifier). Rules after 6 are not appended and stay "newer than this build". `MODELLED_RULE` (5) marks what the executor and the state root cover.

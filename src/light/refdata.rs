@@ -20,7 +20,7 @@ pub struct RefData {
     /// Weight of each key of the live roster file, 0 for inactive keys. FFG and fork choice use this snapshot for every day
     /// (it reproduces the stored finality steps 54 of 54, `docs/FORKCHOICE-RUST.md` gap 7); exact per-day weights are not archived.
     pub active_w: BTreeMap<B32, u64>,
-    /// Activation slot of each rule schedule entry; rule(slot) = number of entries with `a <= slot`.
+    /// Activation slot of each rule schedule entry of the 0.27.1 file plus the observed rule 6 (`fork_schedule::OBSERVED_RULES`); rule(slot) = number of entries with `a <= slot`.
     pub sched_acts: Vec<u64>,
     pub schedule: Vec<crate::state::SchedEntry>,
     pub anchor_mix: B32,
@@ -97,7 +97,7 @@ impl RefData {
             account_weights: rosterfit::load_account_weights(include_str!("../../testdata/consensus/account-weights.txt")),
             fallback_w,
             active_w,
-            sched_acts: schedule.iter().map(|e| e.a).collect(),
+            sched_acts: crate::fork_schedule::activation_slots_with_observed(&schedule.iter().map(|e| e.a).collect::<Vec<_>>()),
             schedule,
             anchor_mix: crate::consensus::model::anchor_mix(&groot),
         })

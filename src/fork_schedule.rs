@@ -26,6 +26,29 @@ pub const ENV_OVERRIDE: &str = "MEME_FORK_SCHEDULE";
 pub const FORMAT: u32 = 1;
 const DAY_MS: u64 = 86_400_000;
 
+/// Rules the chain has been seen to run that are NOT in the 0.27.1 schedule file (`schedule-v1-v5.bin`), as `(version, first slot)`.
+/// Rule 6 ("identities and award claims", validator 0.28.0): the header `rule` first reads 6 at height 43511 (slot 47521, the last rule-5
+/// header is slot 47519), so it is in force from slot 47520 = first slot of day 20787 = 2026-11-30 00:00 UTC. The exact slot is inferred
+/// (every earlier rule starts on a day boundary); the parameters of rule 6 are not read (spec/RULE-SCHEDULE.md, STATE-TRANSITION V26.1).
+/// This is an observation used to check the header `rule` field, not an activation: nothing here changes what the executor models.
+pub const OBSERVED_RULES: &[(u32, u64)] = &[(6, 47_520)];
+/// Highest rule the executor and the state-root recomputation model. Blocks under a higher rule are only partly verified
+/// (rule 6 starts the identity import; its commits are not modelled, STATE-TRANSITION V26.2).
+pub const MODELLED_RULE: u32 = 5;
+
+/// Activation slots of the file rules followed by the observed rules, in version order: `rule(slot)` = number of entries with `a <= slot`.
+/// An observed rule is appended only if it is the next version after the last one (a gap would make the count lie), so an unknown
+/// rule 7 never appears here and stays "newer than this build".
+pub fn activation_slots_with_observed(file: &[u64]) -> Vec<u64> {
+    let mut v = file.to_vec();
+    for &(ver, slot) in OBSERVED_RULES {
+        if ver as usize == v.len() + 1 && v.last().is_none_or(|l| *l < slot) {
+            v.push(slot);
+        }
+    }
+    v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleError {
     /// The question lies at or past the end of the schedule: the schedule must be extended (docs/FORK-SCHEDULE.md), nothing is guessed.
@@ -599,5 +622,18 @@ mod tests {
         assert!(ForkSchedule::load(Some(&bad)).is_err());
         assert!(ForkSchedule::load(Some(&dir.join("missing.json"))).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn observed_rule_6_extends_the_file_rules_in_order_only() {
+        let file = [0u64, 10080, 12960, 18720, 27360];
+        assert_eq!(activation_slots_with_observed(&file), vec![0, 10080, 12960, 18720, 27360, 47520]);
+        // idempotent on a list that already has rule 6, and never invents a rule after a gap
+        assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520]).len(), 6);
+        assert_eq!(activation_slots_with_observed(&[0, 10080]).len(), 2);
+        let n = |slot: u64| activation_slots_with_observed(&file).iter().filter(|a| **a <= slot).count();
+        assert_eq!((n(47519), n(47520), n(47521)), (5, 6, 6));
+        assert_eq!((47_520 - 1440) % 2880, 0, "rule 6 starts on a UTC day boundary (genesis is at 12:00 UTC, 2880 slots a day), like rule 5 at 27360");
+        assert!(MODELLED_RULE < 6);
     }
 }
