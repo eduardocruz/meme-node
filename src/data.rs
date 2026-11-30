@@ -78,6 +78,19 @@ pub fn load_pubkeys(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(m)
 }
 
+/// Like `load_pubkeys`, but an entry is kept only if its key id recomputes from the 48-byte key (`K(T("6529.KeyId.v1") || U(4) || K(pk))`, the sha256-prefix id of
+/// the spec); a wrong or truncated line is dropped, never trusted.
+pub fn load_pubkeys_checked(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    Ok(load_pubkeys(path)?.into_iter().filter(|(id, pk)| pk.len() == 48 && format!("0x{}", hex::encode(crate::header::key_id(pk))) == *id).collect())
+}
+
+/// The id-checked keys of `validator-pubkeys-registry-extra.txt` (spec data, V25.4: the 37 keys of the `0c13` registry records that `validator-pubkeys.txt` lacks,
+/// among them the rejoin key `3f465f15..` of day 20786): from the data folder when it has the file, else the copy bundled in `testdata/`.
+pub fn registry_extra_pubkeys(data: &Path) -> BTreeMap<String, Vec<u8>> {
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/validator-pubkeys-registry-extra.txt");
+    load_pubkeys_checked(&data.join("validator-pubkeys-registry-extra.txt")).or_else(|_| load_pubkeys_checked(&bundled)).unwrap_or_default()
+}
+
 /// Blocks read straight from `.seg` files under a chain folder (read-only scan; same recognition rule as the spec's
 /// `dump_bodies.py`: network id preceded by `41010001`, plausible rule, a body length that fits). Fork siblings are all
 /// returned, deduplicated by block root; the optional range limits heights.

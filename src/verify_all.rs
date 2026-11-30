@@ -746,6 +746,10 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
     if want(&["B8"]) {
         // pubkeys by key id: the key list plus every key of every grant
         let mut pks: BTreeMap<String, Vec<u8>> = data::load_pubkeys(&data.join("validator-pubkeys.txt")).unwrap_or_default();
+        // the 37 registry keys that the key list lacks (spec V25.4, id-checked; among them the day-20786 rejoin key 3f465f15..)
+        for (id, pk) in data::registry_extra_pubkeys(&data) {
+            pks.entry(id).or_insert(pk);
+        }
         let items: Vec<(u64, auth::Item)> = with_body.iter().flat_map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).flat_map(move |s| s.1.iter().map(move |it| (b.height, auth::parse_item(it))))).filter_map(|(h, r)| r.ok().map(|i| (h, i))).collect();
         let parse_total = with_body.iter().map(|b| b.parsed.as_ref().unwrap().sections.iter().filter(|s| s.0 == 4).map(|s| s.1.len() as u64).sum::<u64>()).sum::<u64>();
         for (_, it) in &items {
@@ -769,7 +773,7 @@ fn blocks_group(want: &dyn Fn(&[&str]) -> bool, data: &Path, state: &Path, corpu
                     }
                 }
                 auth::Item::Rejoin(r) => {
-                    // a rejoin by a key whose pubkey is in neither the key list nor an archived grant (day 20786) cannot be checked: counted apart, not a failure
+                    // a rejoin by a key whose pubkey is in none of the key list, the registry extra list and an archived grant cannot be checked: counted apart, not a failure
                     let Some(pk) = pks.get(&hex0x(&r.key_id)) else {
                         rj_unknown += 1;
                         continue;
