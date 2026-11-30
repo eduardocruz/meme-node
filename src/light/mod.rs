@@ -2,6 +2,7 @@
 //! See docs/LIGHT-MODE.md. Nothing here touches the network; `follower::live` feeds blocks in.
 pub mod archive;
 pub mod compat;
+pub mod exec_check;
 pub mod node;
 pub mod persist;
 pub mod refdata;

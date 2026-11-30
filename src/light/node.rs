@@ -3,6 +3,7 @@
 //! `keep_bodies` blocks below the finalized height). Refused blocks go to `light/rejected/` (capped). The checkpoint
 //! (`light/checkpoint.json`) is written every `checkpoint_every` accepted blocks, on demand and at shutdown.
 use super::compat;
+use super::exec_check::ExecCheck;
 use super::persist::{write_atomic, Ckpt};
 use super::refdata::RefData;
 use super::state_check::StateCheck;
@@ -24,11 +25,14 @@ pub struct NodeCfg {
     pub keep_bodies: u64,
     /// Directory with a state snapshot and commit log for the state-root check (read only).
     pub state_dir: Option<PathBuf>,
+    /// Opt in to the executor level (docs/LIGHT-MODE.md): the directory `meme-node execute --save-resume` wrote (a store at height N and
+    /// `exec-resume.json`). It is only read; the watcher advances its own copy in `light/exec/`. Off by default.
+    pub exec_dir: Option<PathBuf>,
 }
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None }
     }
 }
 
@@ -114,6 +118,17 @@ impl LightNode {
                 Err(e) => log.push(format!("light: state check OFF: {e:#}")),
             }
         }
+        let exec_work = dir.join("exec");
+        if cfg.exec_dir.is_some() || exec_work.join(crate::execute::RESUME_FILE).exists() {
+            let tdh_dirs = vec![dir.clone(), exec_work.clone(), cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
+            match ExecCheck::open(&exec_work, cfg.exec_dir.as_deref(), tdh_dirs) {
+                Ok(e) => {
+                    log.push(format!("light: executor level on (state root re-executed, pre-state at height {}); NOT a check of signatures, proposers, FFG or votes", e.height()));
+                    v.exec = Some(e);
+                }
+                Err(e) => log.push(format!("light: executor level OFF: {e:#}")),
+            }
+        }
         let mut recent: Vec<(u64, PathBuf)> = fs::read_dir(dir.join("recent"))?
             .filter_map(|e| e.ok())
             .filter_map(|e| {
@@ -124,7 +139,30 @@ impl LightNode {
         recent.sort();
         let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None };
         n.refresh_fin();
+        n.exec_catch_up();
         Ok(n)
+    }
+
+    /// After a restart the executor may be behind the verifier's tip: feed it the accepted blocks still in `recent/` (no verifier check is repeated).
+    /// A block missing from the window leaves a gap, which halts the executor at the next block with the reason (a fresh `meme-node execute --save-resume` reseeds it).
+    fn exec_catch_up(&mut self) {
+        let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
+        let (from, mut n) = (ex.height(), 0u64);
+        for (h, p) in self.recent.iter().filter(|(h, _)| *h > from && *h <= tip) {
+            let Ok(raw) = fs::read(p) else { break };
+            let Ok(m) = BlockMessage::parse(&raw) else { break };
+            if m.header.height != *h {
+                break;
+            }
+            ex.on_block(&m.header, &m.root, &m.body);
+            n += 1;
+            if ex.halted().is_some() {
+                break;
+            }
+        }
+        if n > 0 || from < tip {
+            self.log.push(format!("light: executor caught up {n} block(s) from recent/ (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
+        }
     }
 
     pub fn drain_log(&mut self) -> Vec<String> {
@@ -322,6 +360,9 @@ impl LightNode {
         if let Some(s) = self.v.state.as_mut() {
             s.checkpoint()?;
         }
+        if let Some(e) = self.v.exec.as_mut() {
+            e.checkpoint()?;
+        }
         self.refresh_fin();
         if let Some(mut c) = self.v.to_checkpoint(self.hdr_len) {
             c.fin_height = self.fin_height;
@@ -365,6 +406,7 @@ impl LightNode {
             uptime_s: up as u64,
             blocks_per_s: self.verified_this_run as f64 / up,
             state_snapshot_verified: self.v.state.as_ref().map(|s| s.snapshot_verified),
+            exec: self.v.exec.as_ref().map(|e| e.status()),
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
             unsupported: self.v.compat.headline(),
