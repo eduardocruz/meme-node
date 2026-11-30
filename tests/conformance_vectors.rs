@@ -17,7 +17,7 @@ fn spec_vector_pack_has_no_failures() {
     if !have_archive {
         let other: Vec<_> = r.files.iter().flat_map(|f| f.failures.iter().filter(|x| x.kind != "replay.cmd").map(|x| x.name.clone())).collect();
         assert!(other.is_empty(), "non-replay vectors failed: {other:?}");
-        assert_eq!(r.totals.total, 1059);
+        assert_eq!(r.totals.total, 1081);
         eprintln!("testdata/archive/bodies-all not present: replay.cmd vectors not checked");
         return;
     }
