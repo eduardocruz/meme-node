@@ -57,11 +57,16 @@ pub struct WatcherStatus {
     pub error: Option<String>,
     pub first_unsupported_height: Option<u64>,
     pub first_unsupported_reason: Option<String>,
+    /// Blocks verified only in part (new chain rules seen, e.g. rule 6 identity import); shown when non-zero.
+    pub partially_verified_blocks: Option<u64>,
+    /// Executor level: `off`, `tracking`, `waiting`, `halted` or `mismatch`; shown when not `off`.
+    pub state_root_check: Option<String>,
+    pub state_root_reexecuted_height: Option<u64>,
 }
 
 impl WatcherStatus {
     pub fn offline() -> Self {
-        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None, first_unsupported_height: None, first_unsupported_reason: None }
+        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None, first_unsupported_height: None, first_unsupported_reason: None, partially_verified_blocks: None, state_root_check: None, state_root_reexecuted_height: None }
     }
 
     /// Lenient parse: unknown or missing fields are ignored, an unknown `state` becomes Error.
@@ -94,6 +99,9 @@ impl WatcherStatus {
             error: s(&["error"]),
             first_unsupported_height: u(&["first_unsupported_height"]),
             first_unsupported_reason: s(&["first_unsupported_reason"]),
+            partially_verified_blocks: u(&["partially_verified_blocks"]),
+            state_root_check: s(&["state_root_check"]),
+            state_root_reexecuted_height: u(&["state_root_reexecuted_height"]),
         })
     }
 }
@@ -173,6 +181,15 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     m.push(Info(format!("Latest verified height: {}", height(s.verified_height))));
     m.push(Info(format!("Finalized height: {}", height(s.finalized_height))));
     m.push(Info(format!("Head height: {}", height(s.head_height))));
+    if let Some(n) = s.partially_verified_blocks.filter(|n| *n > 0) {
+        m.push(Info(format!("Partly verified blocks (new chain rules): {n}")));
+    }
+    if let Some(c) = s.state_root_check.as_deref().filter(|c| *c != "off") {
+        m.push(Info(match s.state_root_reexecuted_height {
+            Some(h) => format!("State-root check: {c} (re-executed to height {h})"),
+            None => format!("State-root check: {c}"),
+        }));
+    }
     m.push(Info(format!("Version: {}", s.version.as_deref().unwrap_or("unknown"))));
     if let Some(u) = &s.update_available {
         m.push(Info(format!("Update available: {u}")));
@@ -317,6 +334,16 @@ mod tests {
         assert!(off.contains(&MenuItem::Info("Latest verified height: n/a".into())));
         assert!(!off.iter().any(|i| matches!(i, MenuItem::Info(t) if t.starts_with("Update"))));
         assert!(!off.iter().any(|i| matches!(i, MenuItem::Action { action: Action::InstallUpdate, .. })));
+    }
+
+    #[test]
+    fn new_status_fields_in_menu() {
+        let s = WatcherStatus::parse(r#"{"state":"following","verified_height":9,"partially_verified_blocks":3,"state_root_check":"tracking","state_root_reexecuted_height":8}"#).unwrap();
+        let t: Vec<String> = build_menu(&s, false).iter().filter_map(|i| if let MenuItem::Info(t) = i { Some(t.clone()) } else { None }).collect();
+        assert!(t.contains(&"Partly verified blocks (new chain rules): 3".to_string()));
+        assert!(t.contains(&"State-root check: tracking (re-executed to height 8)".to_string()));
+        let z = WatcherStatus::parse(r#"{"state":"following","partially_verified_blocks":0,"state_root_check":"off"}"#).unwrap();
+        assert!(!build_menu(&z, false).iter().any(|i| matches!(i, MenuItem::Info(t) if t.starts_with("Partly") || t.starts_with("State-root"))));
     }
 
     #[test]
