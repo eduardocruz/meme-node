@@ -897,7 +897,7 @@ pub fn run(opts: &Opts) -> Result<Report> {
     if want(&["S1", "S2", "S3"]) {
         log("S1-S3 bls sweep (every block)");
         let (t0, from) = (Instant::now(), rows.len());
-        let r = chunks.as_ref().map_err(|e| anyhow!("{e:#}")).and_then(|c| crate::bls_sweep::run(c, &[data.join("validator-pubkeys.txt")], Some(&data.join("rosters")), opts.threads));
+        let r = chunks.as_ref().map_err(|e| anyhow!("{e:#}")).and_then(|c| crate::bls_sweep::run_with(c, &[data.join("validator-pubkeys.txt")], data::registry_extra_pubkeys(&data), Some(&data.join("rosters")), opts.threads));
         match r {
             Ok(r) => {
                 let n = (r.blocks - r.skipped_genesis) as u64;
