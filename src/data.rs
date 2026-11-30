@@ -96,6 +96,63 @@ pub fn registry_extra_pubkeys(data: &Path) -> BTreeMap<String, Vec<u8>> {
     m
 }
 
+/// The validator keys carried by the section-4 grants of one block body, as `(0x key id, 48-byte key)`. The id is recomputed from the 48 bytes
+/// (`header::key_id`), so an entry is self-certifying; an item that does not parse adds nothing. This does NOT check the grant's wallet signature or
+/// the per-key PoP: a caller that must be fail-closed (the light verifier) learns keys only from grants it has verified
+/// (`light::verifier::grants_check`); offline sweeps over an archived chain pre-scan the bodies with this.
+pub fn grant_keys_of_body(body: &crate::body::Body) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    for (sid, items) in &body.sections {
+        if *sid != 4 {
+            continue;
+        }
+        for it in items {
+            if let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) {
+                for k in &g.keys {
+                    out.push((format!("0x{}", hex::encode(crate::header::key_id(&k.pubkey))), k.pubkey.to_vec()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Adds the grant keys of `body` to `into` for ids it does not hold yet (files and records keep precedence); returns how many were added.
+pub fn learn_grant_keys(into: &mut BTreeMap<String, Vec<u8>>, body: &crate::body::Body) -> usize {
+    let mut n = 0;
+    for (id, pk) in grant_keys_of_body(body) {
+        if let std::collections::btree_map::Entry::Vacant(e) = into.entry(id) {
+            e.insert(pk);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Pre-scan: every section-4 grant key of the bodies in the given chunk files (`bodies-all/*.txt.gz`, or plain JSON-line dumps with a `body` field).
+/// Blocks without a stored body are skipped. Fork siblings are scanned too: a key is self-certifying (its id is its hash), so a sibling's grant
+/// adds no trust to anything but a signature check against that very key.
+pub fn scan_grant_pubkeys(chunks: &[std::path::PathBuf]) -> Result<BTreeMap<String, Vec<u8>>> {
+    use std::io::Read;
+    let mut m = BTreeMap::new();
+    for f in chunks {
+        let mut s = String::new();
+        if f.extension().is_some_and(|x| x == "gz") {
+            flate2::read::GzDecoder::new(std::fs::File::open(f).with_context(|| format!("opening {}", f.display()))?).read_to_string(&mut s)?;
+        } else {
+            s = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+        }
+        for l in s.lines().filter(|l| l.starts_with('{')) {
+            let v: Value = serde_json::from_str(l)?;
+            let Some(hx) = v["body"].as_str() else { continue };
+            if let Ok(body) = unhex(hx).and_then(|b| crate::body::parse_body(&b)) {
+                learn_grant_keys(&mut m, &body);
+            }
+        }
+    }
+    Ok(m)
+}
+
 /// Blocks read straight from `.seg` files under a chain folder (read-only scan; same recognition rule as the spec's
 /// `dump_bodies.py`: network id preceded by `41010001`, plausible rule, a body length that fits). Fork siblings are all
 /// returned, deduplicated by block root; the optional range limits heights.
@@ -272,6 +329,90 @@ mod chunk_tests {
     fn disjoint_chunks_are_all_kept() {
         let d = dir_with("dis", &["bodies-0-4999.txt.gz", "bodies-5000-9999.txt.gz", "bodies-9000-12000.txt.gz"]);
         assert_eq!(body_chunk_files(&d).unwrap().len(), 3);
+        std::fs::remove_dir_all(d).ok();
+    }
+}
+
+#[cfg(test)]
+mod grant_scan_tests {
+    use super::*;
+
+    /// A body with one section-4 grant item per entry (the given 48-byte keys; no wallet signature, never checked here); `junk` adds items that do not parse.
+    fn body_with(grants: &[&[[u8; 48]]], junk: bool) -> crate::body::Body {
+        let mut items: Vec<Vec<u8>> = vec![];
+        for keys in grants {
+            let mut it = 2u16.to_be_bytes().to_vec();
+            it.extend([0xAA; 20]);
+            it.extend(1u64.to_be_bytes());
+            it.extend(0u64.to_be_bytes());
+            it.extend([0u8; 32]);
+            it.extend((keys.len() as u32).to_be_bytes());
+            for k in *keys {
+                it.extend(k);
+                it.extend(10_000u16.to_be_bytes());
+                it.extend([0u8; 96]);
+            }
+            it.extend([0u8; 65]);
+            items.push(it);
+        }
+        if junk {
+            items.push(vec![0, 2, 1, 2, 3]);
+            items.push(vec![0, 9]);
+        }
+        crate::body::Body { version: 1, sections: vec![(1, vec![vec![0; 128]]), (4, items)], trailing: vec![] }
+    }
+
+    #[test]
+    fn grant_keys_resolve_with_their_recomputed_id_and_files_keep_precedence() {
+        let (a, b, c) = ([1u8; 48], [2u8; 48], [3u8; 48]);
+        let body = body_with(&[&[a, b], &[c]], true);
+        let got = grant_keys_of_body(&body);
+        assert_eq!(got.len(), 3, "junk items add nothing");
+        for (id, pk) in &got {
+            assert_eq!(*id, format!("0x{}", hex::encode(crate::header::key_id(pk))), "id recomputes from the 48 bytes");
+        }
+        let mut m = BTreeMap::new();
+        // a key already supplied (a file or a record) is not replaced
+        m.insert(got[0].0.clone(), vec![0xEE; 48]);
+        assert_eq!(learn_grant_keys(&mut m, &body), 2);
+        assert_eq!(m[&got[0].0], vec![0xEE; 48]);
+        assert_eq!(m[&got[1].0], b.to_vec());
+        // a second scan of the same body adds nothing
+        assert_eq!(learn_grant_keys(&mut m, &body), 0);
+        // a body without section 4 adds nothing
+        let none = crate::body::Body { version: 1, sections: vec![(1, vec![vec![0; 128]])], trailing: vec![] };
+        assert!(grant_keys_of_body(&none).is_empty());
+    }
+
+    #[test]
+    fn scan_reads_gz_and_plain_chunks_and_skips_rows_without_a_body() {
+        use std::io::Write;
+        let k = [5u8; 48];
+        let b = body_with(&[&[k]], false);
+        let mut raw = b.version.to_be_bytes().to_vec();
+        raw.extend((b.sections.len() as u32).to_be_bytes());
+        for (sid, items) in &b.sections {
+            raw.extend(sid.to_be_bytes());
+            raw.extend((items.len() as u32).to_be_bytes());
+            for it in items {
+                raw.extend((it.len() as u32).to_be_bytes());
+                raw.extend(it);
+            }
+        }
+        let line = format!("{{\"height\":1,\"body\":\"{}\"}}\n{{\"height\":2}}\n", hex::encode(&raw));
+        let d = std::env::temp_dir().join(format!("meme-grant-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (plain, gz) = (d.join("b.txt"), d.join("b.txt.gz"));
+        std::fs::write(&plain, &line).unwrap();
+        let mut e = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
+        e.write_all(line.as_bytes()).unwrap();
+        e.finish().unwrap();
+        let id = format!("0x{}", hex::encode(crate::header::key_id(&k)));
+        for f in [plain, gz] {
+            let m = scan_grant_pubkeys(&[f]).unwrap();
+            assert_eq!(m.get(&id), Some(&k.to_vec()));
+            assert_eq!(m.len(), 1);
+        }
         std::fs::remove_dir_all(d).ok();
     }
 }

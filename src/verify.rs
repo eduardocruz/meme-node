@@ -32,6 +32,14 @@ fn hexcode(x: &str) -> u128 {
 pub fn verify(src: &dyn BlockSource, api: Option<&Api>, pubkeys: &BTreeMap<String, Vec<u8>>, opt: &Options) -> anyhow::Result<Report> {
     let mut r = Report::default();
     let blocks = src.blocks()?;
+    // the key map maintains itself: keys of the section-4 grants of the blocks being verified (self-certifying ids) join the supplied list, which stays the fallback
+    let mut merged = pubkeys.clone();
+    for b in &blocks {
+        if let Ok(body) = parse_body(&b.body) {
+            crate::data::learn_grant_keys(&mut merged, &body);
+        }
+    }
+    let pubkeys = &merged;
 
     for b in &blocks {
         let h = b.height;
