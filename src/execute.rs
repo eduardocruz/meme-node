@@ -291,30 +291,70 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
     }
     let body = parse_body(body)?;
     let mut fake = 1_000_000_000u64;
+    let mut eval = |disk: &mut DiskState, ops: &[Op]| -> Result<bool> {
+        let inv: Vec<Op> = ops.iter().map(|(k, _)| (k.clone(), disk.get(k).ok().flatten())).collect();
+        fake += 1;
+        disk.apply_commit(fake, ops)?;
+        let ok = (|| -> Result<bool> {
+            let (mut th, mut td, mut b32) = (th0.clone(), td0.clone(), *b320);
+            fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+            let ((t1, _n1), (t2, _n2)) = disk.roots()?;
+            let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
+            let day = day_of_ms(slot_start_ms);
+            let roster = |d: u32| disk.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().map(|v| -> B32 { v[4..36].try_into().unwrap() });
+            let (rd, rd1, nd) = match (roster(day), roster(day + 1)) {
+                (Some(r), Some(r1)) => (r, r1, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
+                (Some(r), None) => (r, [0; 32], 0),
+                (None, _) => return Ok(false),
+            };
+            let rule = sched.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
+            let words = Words { r: NETWORK_ID, tree1: t1, tree2: t2, b80: b32, tdh: listacc_root("6529.TdhCycleAcc.v1", td.count, &td.peaks), roster_d: rd, roster_d1: rd1, txh: listacc_root("6529.TxHistory.v2", th.count, &th.peaks), sched: schedule_root(sched, hdr.slot), height: h, slot_start_ms, epoch: hdr.slot / 8, next_day_slot: nd, rule };
+            Ok(commitment(&words) == hdr.state_root)
+        })().unwrap_or(false);
+        fake += 1;
+        disk.apply_commit(fake, &inv)?;
+        Ok(ok)
+    };
     for l in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
         let v: serde_json::Value = serde_json::from_str(l)?;
         let ops: Vec<Op> = v["ops"].as_array().into_iter().flatten().map(|o| (hex::decode(o[0].as_str().unwrap()).unwrap(), o[1].as_str().map(|x| hex::decode(x).unwrap()))).collect();
-        let inv: Vec<Op> = ops.iter().map(|(k, _)| (k.clone(), disk.get(k).ok().flatten())).collect();
-        fake += 1;
-        disk.apply_commit(fake, &ops)?;
-        let (mut th, mut td, mut b32) = (th0.clone(), td0.clone(), *b320);
-        fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
-        let ((t1, n1), (t2, n2)) = disk.roots()?;
-        let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
-        let day = day_of_ms(slot_start_ms);
-        let roster = |d: u32| disk.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().map(|v| -> B32 { v[4..36].try_into().unwrap() });
-        let (rd, rd1, nd) = match (roster(day), roster(day + 1)) {
-            (Some(r), Some(r1)) => (r, r1, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
-            (Some(r), None) => (r, [0; 32], 0),
-            (None, _) => bail!("no roster record for day {day}"),
-        };
-        let rule = sched.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
-        let words = Words { r: NETWORK_ID, tree1: t1, tree2: t2, b80: b32, tdh: listacc_root("6529.TdhCycleAcc.v1", td.count, &td.peaks), roster_d: rd, roster_d1: rd1, txh: listacc_root("6529.TxHistory.v2", th.count, &th.peaks), sched: schedule_root(sched, hdr.slot), height: h, slot_start_ms, epoch: hdr.slot / 8, next_day_slot: nd, rule };
-        let ok = commitment(&words) == hdr.state_root;
-        let _ = (n1, n2);
+        let ok = eval(disk, &ops)?;
         println!("TRY {} {}", v["name"].as_str().unwrap_or("?"), if ok { "MATCH" } else { "no" });
-        fake += 1;
-        disk.apply_commit(fake, &inv)?;
+    }
+    // EXEC_TRY_SCAN=1: single-op variants of the derived write set: (a) each op removed, (b) each key of the pre-state not written by the block deleted in addition,
+    // (c) each op of the block that is a put gets its key deleted instead
+    if std::env::var("EXEC_TRY_SCAN").is_ok() {
+        let mut hits = 0;
+        for i in 0..base.len() {
+            let mut ops: Vec<Op> = base.to_vec();
+            let k = ops.remove(i).0;
+            if eval(disk, &ops)? {
+                println!("TRY scan remove op {} MATCH", hex::encode(&k));
+                hits += 1;
+            }
+        }
+        let written: std::collections::BTreeSet<Vec<u8>> = base.iter().map(|(k, _)| k.clone()).collect();
+        let keys: Vec<Vec<u8>> = disk.range(&[], None)?.map(|kv| kv.map(|(k, _)| k)).collect::<Result<_>>()?;
+        eprintln!("[try-scan] {} ops, {} pre-state keys", base.len(), keys.len());
+        for k in keys.iter().filter(|k| !written.contains(*k)) {
+            let mut ops: Vec<Op> = base.to_vec();
+            ops.push((k.clone(), None));
+            if eval(disk, &ops)? {
+                println!("TRY scan extra delete {} MATCH", hex::encode(k));
+                hits += 1;
+            }
+        }
+        for i in 0..base.len() {
+            if base[i].1.is_some() {
+                let mut ops: Vec<Op> = base.to_vec();
+                ops[i].1 = None;
+                if eval(disk, &ops)? {
+                    println!("TRY scan put->delete {} MATCH", hex::encode(&base[i].0));
+                    hits += 1;
+                }
+            }
+        }
+        println!("TRY scan done, {hits} matches");
     }
     // the store's sequence number has moved past the block: the search ends the run
     bail!("EXEC_TRY: variants of block {h} evaluated (diagnostic run, stop)")
