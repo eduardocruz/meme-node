@@ -168,6 +168,81 @@ fn key_unit(hdr: Option<(u32, u32)>, day: u32) -> (u8, bool) {
     (cls, esi <= ecx)
 }
 
+/// `settle_bucket` pays the release (vest_range of the pre-state 0920 up to the day) + the kind-4 balance of the bucket owner; `pay_out` is charged only when non-zero.
+pub fn pay_nonzero(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day: u32) -> bool {
+    let be32 = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
+    let mut k16 = vec![0x09, 0x16];
+    k16.extend(a);
+    k16.extend(kid);
+    let frm = rec.get(&k16).map(|r| be32(&r, 12) as u64 + 1).unwrap_or(day as u64);
+    let mut k20 = vec![0x09, 0x20];
+    k20.extend(a);
+    k20.extend(kid);
+    let rel = rec.get(&k20).and_then(|v| parse_entries(&v)).map(|e| vest_range(&e, frm, day as u64).0).unwrap_or(0);
+    let owner: Vec<u8> = if kid == [0u8; 32] { a.to_vec() } else { crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), a, kid]).to_vec() };
+    let mut k4 = vec![0x09, 0x01, 4];
+    k4.extend(owner);
+    k4.extend(hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e").unwrap());
+    let bal = rec.get(&k4).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);
+    rel + bal != 0
+}
+
+/// Work of the key-0 `daily::run_days` of an off-roster account for the span `d0..=last` (STATE-TRANSITION V35.1, [BIN]; the key-0 step has no listed days):
+/// the days before `VEST_FROM` are one unflagged range (free, 1,500 once when it holds 2 or more days), the days from it one flagged range (5,700 once, + 1,500 once when 2 or more days).
+pub fn run_days_key0(d0: u32, last: u32) -> u32 {
+    let mut w = 0;
+    let mut range = |from: u32, to: u32, flagged: bool| {
+        if from > to {
+            return;
+        }
+        if flagged {
+            w += P_RANGE;
+        }
+        if to - from + 1 > 1 {
+            w += P_MULTI;
+        }
+    };
+    if d0 < VEST_FROM {
+        range(d0, (VEST_FROM - 1).min(last), false);
+    }
+    range(VEST_FROM.max(d0), last, true);
+    w
+}
+
+/// `+0x140` (price table A index 12): added once, for the first account of a `Walk::walk` call (V35.2).
+pub const P_FIRST_CALL: u32 = 3_700;
+/// `+0x128` / `+0x190`: once for a multi-day leftover of `run_days` (V35.1).
+pub const P_MULTI: u32 = 1_500;
+/// `SettleRules+0x34` = `Schedule::linear_from`: the first day of the flagged (vest) range, rule v3 (2026-11-18, V35.1).
+pub const VEST_FROM: u32 = 20_775;
+/// `+0x108`: the class price of an account whose receiver is another account (`incident_step` + `fold_own`, no `run_days`; V35.2).
+pub const P_CLASS_OTHER: u32 = 33_300;
+/// `pay_out` charge in claim mode (a `0919` record with mode 2): `+0x148` + `+0x150` (V35.2).
+pub const P_PAY_CLAIM: u32 = 3_700 + 3_700;
+
+/// The work of one off-roster account of `Walk::walk` (V35.2): 14,800 + 3,700 (first account of the call) + the class price (self 22,700 + `run_days` + `pay_out`; another receiver 33,300);
+/// an account with nothing to settle (`c >= day`) pays only the first-step charges. Returns `(total, c, run_days, pay_out)`.
+pub fn offroster_step(rec: &dyn crate::state_predict::View, a: &[u8], day: u32, first_call: bool, receiver_self: bool) -> (u32, u32, u32, u32) {
+    let base = P_ACCT + if first_call { P_FIRST_CALL } else { 0 };
+    let mut k16 = vec![0x09, 0x16];
+    k16.extend(a);
+    k16.extend([0u8; 32]);
+    let c = rec.get(&k16).map(|r| u32::from_be_bytes(r[12..16].try_into().unwrap())).unwrap_or(0);
+    if c >= day && c != 0 {
+        return (base, c, 0, 0);
+    }
+    if !receiver_self {
+        return (base + P_CLASS_OTHER, c, 0, 0);
+    }
+    let d0 = if c == 0 { day } else { c + 1 };
+    let rd = run_days_key0(d0, day);
+    let mut k19 = vec![0x09, 0x19];
+    k19.extend(a);
+    let claim = rec.get(&k19).map(|v| v.len() > 4 && v[4] == 2).unwrap_or(false);
+    let pay = if pay_nonzero(rec, a, &[0u8; 32], day) { if claim { P_PAY_CLAIM } else { P_PAY } } else { 0 };
+    (base + P_UNIT_DAY + rd + pay, c, rd, pay)
+}
+
 /// Work of one step (without the per-account `P_ACCT`) of account `a`, bucket `kid` (zero = key 0) on `day`, from the pre-state `rec`.
 /// `nstate` = 0914 key count (1 = no key buckets).
 pub fn step_cost(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day: u32, nstate: u32) -> u32 {
@@ -176,20 +251,7 @@ pub fn step_cost(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day
     k16.extend(a);
     k16.extend(kid);
     let hdr = rec.get(&k16).map(|r| (be32(&r, 8), be32(&r, 12)));
-    // settle_bucket pays the release (vest_range of the pre-state 0920 up to the day) + the kind-4 balance of the bucket owner; pay_out is charged only when non-zero
-    let pay = || -> bool {
-        let frm = rec.get(&k16).map(|r| be32(&r, 12) as u64 + 1).unwrap_or(day as u64);
-        let mut k20 = vec![0x09, 0x20];
-        k20.extend(a);
-        k20.extend(kid);
-        let rel = rec.get(&k20).and_then(|v| parse_entries(&v)).map(|e| vest_range(&e, frm, day as u64).0).unwrap_or(0);
-        let owner: Vec<u8> = if kid == [0u8; 32] { a.to_vec() } else { crate::hash::k(&[&crate::hash::t("6529.KeyBucket.v1"), a, kid]).to_vec() };
-        let mut k4 = vec![0x09, 0x01, 4];
-        k4.extend(owner);
-        k4.extend(hex::decode("805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e").unwrap());
-        let bal = rec.get(&k4).filter(|x| x.len() >= 20).map(|x| u128::from_be_bytes(x[x.len() - 16..].try_into().unwrap())).unwrap_or(0);
-        rel + bal != 0
-    };
+    let pay = || pay_nonzero(rec, a, kid, day);
     let bucket = || P_RANGE + if pay() { P_PAY } else { 0 };
     if kid == [0u8; 32] {
         return if nstate == 1 { P_NOOP } else { P_UNIT_DAY + bucket() };
