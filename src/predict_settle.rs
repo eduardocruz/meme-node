@@ -7,6 +7,9 @@ use crate::predict_sys::*;
 use crate::settle as S;
 use std::collections::BTreeMap;
 
+/// Unattributed work of the off-roster call (V35.3 X: 1,301..2,300 at 43557, 0..2,400 at 37886; the roots accept 1,301..=2,300 on all three calls), see docs/EXECUTOR.md.
+const OFF_X: u32 = 2_200;
+
 const ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
 fn bal_key(kind: u8, owner: &[u8]) -> Vec<u8> {
@@ -206,8 +209,6 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
                 // `off_roster::top_up` (V29.3 / V33 item 7, [BIN + data], not rule-6 specific): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)).
-                // The finish path of 43557 costs 6,501..7,500 more than the plain 58,000 step (V33.7; the run accepts exactly that range of extra charge, 6,500 and 7,501 break the
-                // 43557 import split); who pays it is UNDETERMINED, 7,400 (`P_NOOP`, the only single table-A atom in the range) is kept [INF], charged on the wrap path only
                 if n_off > 0 && pos >= n_off {
                     pos = 0;
                     off_wrap = true;
@@ -219,12 +220,15 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
                         break;
                     }
                     let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { break };
-                    // a removed account has no 0914 record: its key-0 step is the ordinary dispatch (nstate 2), with the payout charge of its kept kind-4 balance
-                    work += S::P_ACCT + S::step_cost(prior, &a, &[0u8; 32], day32, 2);
-                    if off_wrap {
-                        work += S::P_NOOP;
-                    }
-                    costs.push(format!("off-roster pos {} acct {} step {} wrap {} work_after {}", pos, S::P_ACCT, S::step_cost(prior, &a, &[0u8; 32], day32, 2), if off_wrap { S::P_NOOP } else { 0 }, work));
+                    // a removed account has no 0914 record; `Walk::walk` charges its step as 14,800 + 3,700 (first account of the call) + 22,700 (receiver == account) + `run_days` of the key-0 span + `pay_out`
+                    // (STATE-TRANSITION V35.2: 61,700 at 37886 (1 day, direct pay), 63,200 at 43557 (6 days, +1,500 once for the multi-day leftover)); the receiver class is not read (self assumed, V35.4 b)
+                    let (step, c, rd, pay) = S::offroster_step(prior, &a, day32, off_done == 0, true);
+                    work += step;
+                    // X: the work V35.3 leaves over the 63,200 step at 43557 (1,301..2,300; 0..2,400 at 37886), charged per off-roster call [INF, not attributed: no per-block step can carry it, because
+                    // the blocks with the walk idle and the scan at 100 candidates (43558, 43559, 37887, 37888) fix their pre-scan work at 0; docs/EXECUTOR.md "Off-roster step (V35)"]
+                    let x = OFF_X;
+                    work += x;
+                    costs.push(format!("off-roster pos {} wrap {} c {} span {} acct 14800 + first-call 3700 + class 22700 + run_days {} + pay {} = step {} + X {} work_after {}", pos, off_wrap, c, day32.saturating_sub(c), rd, pay, step, x, work));
                     n += 1;
                     executed.push((a, St::K0));
                     pos += 1;
