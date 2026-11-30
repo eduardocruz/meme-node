@@ -49,7 +49,25 @@ fn plain_kind(op: u16) -> String {
 /// Called by the follower for each block the verifier accepted: remembers what happened in it (counts per kind of transaction).
 pub fn note_block(m: &crate::follower::blocks::BlockMessage) {
     LAST_BLOCK_AT.store(now(), Ordering::SeqCst);
-    let Ok(body) = crate::body::parse_body(&m.body) else { return };
+    let body = crate::body::parse_body(&m.body).ok();
+    let ntx: u64 = body.as_ref().map(|b| b.sections.iter().filter(|(sid, _)| *sid == crate::body::SECTION_TXS).map(|(_, i)| i.len() as u64).sum()).unwrap_or(0);
+    if m.header.height > DAYS_HI.load(Ordering::SeqCst) {
+        DAYS_HI.store(m.header.height, Ordering::SeqCst);
+        let mut d = DAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let a = d.entry(chain_day(m.header.slot)).or_default();
+        if a.blocks == 0 {
+            a.first = m.header.height;
+        }
+        a.last = m.header.height;
+        a.blocks += 1;
+        a.txs += ntx;
+        let save = m.header.height % 25 == 0;
+        drop(d);
+        if save {
+            save_days();
+        }
+    }
+    let Some(body) = body else { return };
     let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
     for (sid, items) in &body.sections {
         if *sid != crate::body::SECTION_TXS {
@@ -130,7 +148,53 @@ pub fn set_follower(s: Follower, note: Option<String>) {
 }
 
 pub fn set_follower_dir(p: PathBuf) {
+    load_days(&p);
     let _ = DIR.set(p);
+}
+
+/// What was checked on one chain day (UTC calendar day; `day = 20770 + (slot + 1440) / 2880`, genesis at 12:00 UTC of day 20770).
+#[derive(Clone, Debug, Default)]
+struct DayAgg {
+    first: u64,
+    last: u64,
+    blocks: u64,
+    txs: u64,
+}
+static DAYS: Mutex<BTreeMap<u32, DayAgg>> = Mutex::new(BTreeMap::new());
+/// Highest height already counted in `DAYS` (a restart re-meets blocks after the last checkpoint: never count one twice).
+static DAYS_HI: AtomicU64 = AtomicU64::new(0);
+
+pub fn chain_day(slot: u64) -> u32 {
+    (20770 + (slot + 1440) / 2880) as u32
+}
+
+fn days_file(dir: &Path) -> PathBuf {
+    dir.join("days.json")
+}
+
+fn load_days(dir: &Path) {
+    let Ok(t) = std::fs::read_to_string(days_file(dir)) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
+    let mut m = DAYS.lock().unwrap_or_else(|e| e.into_inner());
+    for d in v["days"].as_array().into_iter().flatten() {
+        if let (Some(day), Some(f), Some(l), Some(b), Some(x)) = (d["day"].as_u64(), d["first"].as_u64(), d["last"].as_u64(), d["blocks"].as_u64(), d["txs"].as_u64()) {
+            m.insert(day as u32, DayAgg { first: f, last: l, blocks: b, txs: x });
+        }
+    }
+    DAYS_HI.store(v["hi"].as_u64().unwrap_or(0), Ordering::SeqCst);
+}
+
+fn days_json() -> Vec<Value> {
+    DAYS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, a)| json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs})).collect()
+}
+
+fn save_days() {
+    let Some(dir) = DIR.get() else { return };
+    let doc = json!({"hi": DAYS_HI.load(Ordering::SeqCst), "days": days_json()});
+    let tmp = dir.join("days.json.tmp");
+    if std::fs::write(&tmp, doc.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, days_file(dir));
+    }
 }
 
 /// Highest stored height and the mtime (unix secs) of the newest block file.
@@ -228,6 +292,7 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     let nh = NET_HEIGHT.load(Ordering::SeqCst);
     v["network_height"] = if nh > 0 { json!(nh) } else { Value::Null };
     v["activity"] = FEED.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().take(15).map(|a| json!({"height": a.height, "seconds_ago": now().saturating_sub(a.at), "txs": a.txs.iter().map(|(k, n)| json!({"kind": k, "count": n})).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
+    v["days"] = days_json().into();
     v["activity_totals"] = json!(*TOTALS.lock().unwrap_or_else(|e| e.into_inner()));
     v["update_available"] = update_available;
     v["update"] = upd;

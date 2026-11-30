@@ -18,7 +18,7 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .verbadge{font-size:13px;font-weight:500;color:var(--mut)}#upd:empty{display:none}#upd.avail{color:var(--warn);font-weight:600}
-#detail{margin-top:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
+#detail{margin-top:10px}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
@@ -63,7 +63,38 @@ function eta(h,net){
 }
 function ago(s){if(s==null)return 'n/a';if(s<10)return 'just now';if(s<90)return s+' seconds ago';if(s<5400)return Math.round(s/60)+' minutes ago';return Math.round(s/3600)+' hours ago'}
 function words(txs){return txs.map(t=>t.count+' '+t.kind+(t.count>1&&!/s$/.test(t.kind)?'s':'')).join(', ')}
+const G0=20770*86400+43200;
+const slotMs=sl=>(G0+30*sl)*1000;
+const dayOf=sl=>20770+Math.floor((sl+1440)/2880);
+const dayStart=d=>d===20770?0:2880*(d-20770)-1440;
+const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Recife',month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const dayFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long',month:'long',day:'numeric',year:'numeric'});
+const monFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long',year:'numeric'});
+let selDay=null,DAYS={};
+function dayState(d,tip){const a=dayStart(d),b=dayStart(d+1);if(tip>=b-1)return 'done';if(tip>=a)return 'part';return 'todo'}
+function pickDay(d){selDay=d;const st=window._st;if(st)document.getElementById('calapp').innerHTML=calendar(st);}
+function calendar(st){
+  const tip=st.head_slot,peer=st.peer_head_slot||tip;if(tip==null)return '';
+  const first=20770,last=dayOf(Math.max(tip,peer));
+  DAYS={};for(const x of st.days||[])DAYS[x.day]=x;
+  let h='<div class="legend"><i class="sw done"></i>checked <i class="sw part"></i>in progress <i class="sw todo"></i>not yet</div>';
+  const firstMs=first*86400000,months=[];
+  for(let d=first;d<=last;d++){const dt=new Date(d*86400000),k=dt.getUTCFullYear()*12+dt.getUTCMonth();if(!months.length||months[months.length-1].k!==k)months.push({k,dt,days:[]});months[months.length-1].days.push(d)}
+  h+='<div class="months">';
+  for(const m of months){
+    const lead=new Date(m.days[0]*86400000).getUTCDay();
+    h+=`<div class="month"><div class="mh">${monFmt.format(m.dt)}</div><div class="mg">`+['S','M','T','W','T','F','S'].map(x=>`<b>${x}</b>`).join('')+'<span></span>'.repeat(lead)+m.days.map(d=>`<button class="dc ${dayState(d,tip)}${selDay===d?' sel':''}" onclick="pickDay(${d})">${new Date(d*86400000).getUTCDate()}</button>`).join('')+'</div></div>';
+  }
+  h+='</div>';
+  if(selDay!=null){
+    const a=DAYS[selDay],s=dayState(selDay,tip),name=dayFmt.format(new Date(selDay*86400000));
+    const lab={done:'Fully checked',part:'Being checked now',todo:'Not checked yet'}[s];
+    h+=`<div class="daybox"><b>${esc(name)}</b>: ${lab}. `+(a?`Blocks ${nf(a.first)} to ${nf(a.last)} (${nf(a.blocks)} blocks), ${nf(a.txs)} transactions checked.`:(s==='todo'?'':'The block and transaction counts for this day were not recorded (checked before this view existed).'))+'</div>';
+  }
+  return h;
+}
 function renderWatcher(st){
+  window._st=st;
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
   const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),vh=st.verified_height,net=st.network_height;
   const checked=L.blocks_verified!=null?L.blocks_verified:vh;
@@ -81,12 +112,14 @@ function renderWatcher(st){
   else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
   let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
   if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked (block ${nf(vh)} of about ${nf(net)}).</div>`;
+  if(st.head_slot!=null)h+=`<div class="sub" style="margin-top:6px">Checked everything up to <b>${esc(fmt.format(new Date(slotMs(st.head_slot))))}</b> (your time).</div>`;
   h+='</div>';
   h+='<div class="cards">'+
    `<div class="card"><b class="${bad?'fail':'pass'}">${bad?'Problems found':'Yes'}</b><span>Is the chain honest so far?<br>${bad?nf(bad)+' failed checks':nf(checked)+' blocks checked, none failed'}</span></div>`+
    `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
    `<div class="card"><b>${esc(ago(st.last_block_seconds_ago))}</b><span>Last block seen<br>block ${nf(vh)}</span></div></div>`;
   const A=st.activity||[],T=st.activity_totals||{},tk=Object.entries(T);
+  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div>';
   h+='<h2>What is happening on the chain</h2>';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
