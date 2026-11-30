@@ -165,7 +165,7 @@ Spec PR #101 (V22) pins `SettleCursor::begin`: `n_a := n_b := n` with `n = n_c` 
 `from_day`, `total` and `n_c` are not touched and `0c17` is not read. At 40709: `(from 20784, to 20785, total 290, n_a = n_b = n_c = 287)`; the walk covers `idx < min(total, n_a)`.
 `predict_settle::settle` takes `n_c` of the idle 0910 (it read `0c17[day].accounts` = 290 before; the old reading kept 37874 only because both were 286). `predict_sys::walk_ready`,
 `walk_range_end`, `walk_begin` are the gate and the cursor model, run by the 22 vectors of `walk_start.json` (`walkstart.ready` 10, `walkstart.range` 4, `walkstart.begin` 7; the
-`replay.cmd` vector is the one more kind without a Rust port: 1081 vectors, 0 fail, 2 not implemented). V22 alone does **not** restore the root of 40709. Two further rules were found with the
+`replay.cmd` vector is the one more kind without a Rust port: 1081 vectors, 0 fail, 2 not implemented; with the 2 vectors of spec PR #104, `rf.clean` blocks 40709 and 40713, 1083). V22 alone does **not** restore the root of 40709. Two further rules were found with the
 header root as the only oracle (`try_variants`, below); each is a candidate write set tried against the real `state_root`, one hash per candidate:
 
 1. **A grant drops the key rows that were already ended** (block 40709, account `c07a67f5..`: rows 0 live, 1 and 2 ended since day 20781; the grant lists the live key again). The old rule
@@ -190,9 +190,31 @@ shapes, 12 walk limits.
 turning any put into a delete (`EXEC_TRY_SCAN=1`, 0 matches), 010d at steps 8, 9, 11, 12, 13 or phase 2 step 1 or not written, walk stopping after 20, 21, 22, 24, 25, 26 steps (the rule gives 23).
 Still open: a value-level difference or a multi-op change inside this block; no real commit exists for it (the export has none between 37879 and 41570).
 
+**Family-level diff note on 40718 (time-boxed search, 2026-11-30; not solved).** Re-checked after PR #82: the trace of 37415..=40717 is byte-identical (decompressed) to `executor-trace-37415-39199.tsv.gz` and
+`-39595.tsv.gz`, and all 3303 header roots 37415..=40717 match; 40718 is the first mismatch. What 40718 does that no matched walk block (40709..40717) did, family by family:
+- **0912/0913/0911: the first new settlement unit while a walk is open.** 40709..40717 create no unit (the day-20786 count in `0911` stays `0xea` from 40708 to 40717); 40718 creates `0912[20786|326f6817..]`
+  (account `5489cd03..`, idx 195, weight 1,469, index `0xea`, `0913[20786|0xea]`, `0911` count `0xeb`, `0911` sum += the block's share weight 0x02fd1479) and, by V12.1, `0916[acct|key].b := 20786` on a key
+  that the walk had already settled in 40717 (`b = c = 20785`, `nxt` false then). V12.1 was verified on blocks that settle nothing; a unit created behind an open cursor is new. Variants tried on the root (all `no`): the
+  0916 record unchanged / `c` = 20784 / 20786 / `a` = 0 / 2, the unit with weight 0 / doubled / one proposal, `0911` count unchanged / +2, no new unit at all.
+- **Votes (0c12 0c15 0c19 0c1a 0912 0911):** one vote item (slot 44683, 28 non-zero seats, 27 credited); the repeated seat is `f9f5edea..`, the proposer of 40716/40717, whose own single-seat vote for that slot was
+  in 40717. Crediting that seat again does not match either (predicted `39404346..`). Repeated seats are common in matched blocks, so this is not a new rule by itself. The 27 `0c12` / `0c15` writes all change the
+  same bytes as in 40717 (t_last), the proposer `a1a358d0..` only gains one proposal.
+- **0901 0916 0920 0913 (walk):** idx 199 key 0, idx 200..222 key 1 (23 steps, work 2,018,300 as at 40715); no state-2 key, no lapsed account, no skipped (`c >= D`) bucket, no removal in the range; one step has a
+  unit of weight 0 (`47f20b5d..`, x = 0), which also occurred at 40713. 0901 kind 2/3 puts 23 + 23, kind 4 deletes 13 (balance paid) + 33 (absent), no kind-4 put (the fee shares are 1 or 2 wei, payouts floor to 0).
+- **010d:** phase 1 step 10, the first step past 9; the item of day 20786 is the first with non-zero third and fourth pairs (1,260 pairs, 3 actors; 20785 had 1,258 and 0) and 13 changes. `bindings::step` (items:
+  `Day::members`, `binding_of`, 0101 principal writes, `numbers::next`) and `bindings::merge::step` (run after it each block) are not modelled beyond the `010d` counter; a write of those families (0101, 0003..0005
+  kind 1, merge work records) at step 10 would be a missing write, which none of the removal scans can find.
+- **Search done on the root:** every single op removed, every other pre-state key deleted (9,281), every put turned into a delete, **every pair of ops removed together (49,455 variants, `EXEC_TRY_PAIRS=1`, 0 matches)**,
+  the 13 value variants above, plus the earlier lists (010d at steps 8..13, walks of 20..26 steps). So the difference is a value that is not a copy of a pre-state value, or a write the executor does not emit.
+- **Spec-thread hypotheses (PR #106, V27) tested:** (1) the unit creation behind the cursor writes `0916.b := 20786` and keeps `c`: this is what the executor already does (variants above); (2) the pivot key `4885fa65..`
+  gets no +1 (strict compare in `settle::share`): applied everywhere it breaks 37874 (the real commits 37874.. diverge in `0901`), so the pivot rule is right in general; a rule limited to this block was not tried;
+  (3) kind-4 `w2` of `f7de9075..` (idx 201) and `a126b2ae..` (idx 222): `w2` is the pre-state kind-4 balance as in all matched blocks, no variant tried beyond that.
+- **Next step (needs an oracle that is not the root):** a state snapshot or commit near 40718..40735, or the binary's `bindings::step` item path for the day-20786 changes (13) and actors (3). Ordered by
+  my confidence: (1) an identity/principal write of the binding scan at step 10, (2) the unit creation behind an open cursor, (3) the repeated own-seat vote of the previous proposer.
+
 **Diagnostic hooks** (environment, no effect when unset; `src/execute.rs`): `EXEC_TRY=<jsonl>` with `EXEC_TRY_H=<height>` evaluates alternative write sets of one block
 (`{"name":..,"ops":[[key_hex, value_hex|null],..]}` per line): each is applied, the root compared with the header's, the store restored; `EXEC_DUMP=<file>` writes the block's derived ops;
-`EXEC_TRY_SCAN=1` (with `EXEC_TRY`) also tries, on the derived write set, removing each op, deleting each other pre-state key and turning each put into a delete; `EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
+`EXEC_TRY_PAIRS=1` (with `EXEC_TRY`) tries every pair of ops removed together (about 12 minutes for 315 ops); `EXEC_TRY_SCAN=1` (with `EXEC_TRY`) also tries, on the derived write set, removing each op, deleting each other pre-state key and turning each put into a delete; `EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
 the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a block, for comparison with a snapshot (`state-snap-*-families.txt`).
 
 ## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
@@ -278,4 +300,4 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
 - The pre-state of a retire test is read at the start of the block, so a lapse sweep and a retire of the same account in one block would be
   ordered by the model, not by the binary (not observed).
 
-Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and fails 0; `verify_all` B1-B8 pass on the 43477-block archive. One run-2 rejoin (day 20786, key `3f465f15..`) is by a key whose pubkey is in neither `validator-pubkeys.txt` nor an archived grant, so B8 counts it apart ("not checked") instead of failing.
+Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and fails 0; `verify_all` B1-B8 pass on the 43477-block archive. One run-2 rejoin (day 20786, key `3f465f15..`) is by a key whose pubkey is in neither `validator-pubkeys.txt` nor an archived grant; its key is in the spec's `validator-pubkeys-registry-extra.txt` (V25.4, 37 keys of the `0c13` registry records), which B8 (`data::registry_extra_pubkeys`, from the data folder or the copy in `testdata/`) and the light key map (`light::refdata`) now load; a line is kept only if its key id recomputes from the 48-byte key. B8 still counts a rejoin by a key without any known pubkey apart.

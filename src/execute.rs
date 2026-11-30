@@ -323,6 +323,20 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
     }
     // EXEC_TRY_SCAN=1: single-op variants of the derived write set: (a) each op removed, (b) each key of the pre-state not written by the block deleted in addition,
     // (c) each op of the block that is a put gets its key deleted instead
+    if std::env::var("EXEC_TRY_PAIRS").is_ok() {
+        // every pair of ops removed together (n^2/2 variants)
+        let mut hits = 0;
+        for i in 0..base.len() {
+            for j in i + 1..base.len() {
+                let ops: Vec<Op> = base.iter().enumerate().filter(|(x, _)| *x != i && *x != j).map(|(_, o)| o.clone()).collect();
+                if eval(disk, &ops)? {
+                    println!("TRY pair remove {} {} MATCH", hex::encode(&base[i].0), hex::encode(&base[j].0));
+                    hits += 1;
+                }
+            }
+        }
+        println!("TRY pairs done, {hits} matches");
+    }
     if std::env::var("EXEC_TRY_SCAN").is_ok() {
         let mut hits = 0;
         for i in 0..base.len() {
