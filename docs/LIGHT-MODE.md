@@ -72,6 +72,18 @@ incomplete). Nothing is dropped silently: Skips are counted too, with their reas
   structure. Liveness cost: a legitimately new proposer whose join sits in a block this node has not verified yet is refused until that join
   arrives; the follower re-requests, so in-order sync recovers on its own, but a gossip side block is simply dropped. A key that is published
   nowhere stalls the chain at that block until its key is supplied (`pubkeys.txt` in the data dir).
+- **The key map maintains itself; the bundled files are the fallback.** Keys come from three sources, merged by key id with `or_insert` (a key
+  already supplied is never replaced): (1) the section-4 grants of the blocks (the grant item carries the 48-byte key; 17 of the 330 day-20787
+  roster keys exist only there), (2) the `0c13` registry records and roster `.ce` records, (3) the bundled lists (`validator-pubkeys.txt`,
+  `-registry-extra.txt`, `-late.txt`, and `<data-dir>/light/pubkeys.txt`), which go stale as the chain grows and now only fill what the chain
+  data does not give. Every entry must recompute: `header::key_id(pk)` equals its id. **The light verifier** learns grant keys as it goes and only
+  from a grant of a block it has accepted (all hard checks pass) whose wallet signature and per-key PoP verify (`grants_check`); a grant in a refused
+  block, with a bad PoP or signature, or in a gossip side block teaches nothing, and the learned keys are not usable for the block that carries
+  them (the proposer check runs first). Test: `tests/light_grant_keys.rs` (synthetic signed grants: learned and then authenticating; bad PoP, bad
+  signature, refused block and unknown proposer teach nothing). **Offline runs** (verify-all B8 and S1-S5, the BLS sweep, `verify`) pre-scan every
+  body's grants first (`data::scan_grant_pubkeys`, `data::learn_grant_keys`; an archived chain is not an attack surface for key ids, which are
+  self-certifying). With `MEME_DATA` set, `tests/key_map_from_chain.rs` resolves the late keys and (with the Mac export) all 330 day-20787 roster
+  keys from bodies and records with `validator-pubkeys-late.txt` left out.
 - **Two genesis keys from the roster records.** The public keys of `b7e26f26...` and `fbc308d3...` are not in `validator-pubkeys.txt`, but the
   roster `.ce` records carry a public key beside every key id (152-byte record: key id 0..32, public key 32..80), and the bundled genesis roster
   (`testdata/consensus/rosters/day-20769.ce`) lists both. The key map is built from the key list, the registry and these records; a pair is admitted
