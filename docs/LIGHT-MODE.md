@@ -22,6 +22,8 @@ meme-node watcher --data-dir DIR --peers peers.txt [--socks 127.0.0.1:9250] [--s
 | `head_slot`, `peer_head_slot` | slot of our tip, and the head slot announced by the peer in `chain-status` (field E, a slot: slots have gaps, the archive ends at height 39199 = slot 43144) |
 | `state` | `synced` when the tip is within 4 slots of `peer_head_slot`, else `following`; `starting`, `error`, `offline` as before |
 | `light` | the full verifier report (per-check pass/fail/skip, failures, RSS, rate) |
+| `state_root_check` | the opt-in executor level (below): `off` (default), `waiting`, `tracking`, `halted` or `mismatch`. **Not part of `verified_height`** |
+| `state_root_reexecuted_height`, `state_root_reexecuted_blocks` | highest height whose state root was re-executed from a trusted pre-state and equals the header's, and how many blocks matched in this run (null / 0 when off) |
 
 (`src/watcher_status.rs`; the tray parser `src/watcher_tray.rs` reads the first three and `state`.)
 
@@ -55,6 +57,7 @@ Checks per block (`src/light/verifier.rs`); each ends Pass, Fail or Skip, all th
 | `forkchoice` | LMD-GHOST store: block inserted, votes admitted, head | counted, kept; Skip while the justified epoch's day has no confirmed weights |
 | `beside` | TxHistory and TdhCycleAcc accumulators extended per block | counted, kept |
 | `state_root` | with `--state-dir` (verified snapshot plus commit log): snapshot commitment equals the header state root at its height, then every commit's recomputed root equals the header's | counted; Skip without state |
+| `exec_root` | **opt-in executor level, a separate claim** (next section): the block was executed over a trusted pre-state and the re-derived state root equals the header's. Recorded only when the level is on | Fail counted and kept (never refuses); Skip with the reason |
 
 A refused block does not advance the chain; it is logged (`light: FAIL block N check C: reason`,
 `REFUSED`), kept in `light/rejected/` (capped at 100 files) and the follower keeps going (it asks again on the next
@@ -135,6 +138,73 @@ The status document (`/api/status`, `light/status.json`) adds `needs_update`, `p
 `first_unsupported_height`, `first_unsupported_reason`, `verification_stopped_at` at the top level, and the full `light.compat` object
 (`unknown_tx_types`, `unknown_txs`, `unreadable_blocks`, `unsupported_gossip`, `acc_gap_since`, `reasons`). Synthetic-block tests:
 `tests/light_newer_rules.rs`.
+
+## Executor-verified level: the state root re-executed on live blocks (opt in)
+
+Status: **implemented; the executor (`ExecCheck`) is tested on the archive (blocks 38501..38580, with a restart in the middle and an injected root change) and the
+verifier wiring on synthetic chains; never run on the live network and not yet on any block past 43875.** Off unless you ask for it; with it off nothing here is recorded
+and the status document has no `exec` object (`tests/light_exec.rs::off_by_default_nothing_is_recorded`).
+
+**Two different claims, never merged.** `verified_height`, the `checks` table and `finalized_height` say: header, proposer, FFG, votes and
+fork choice checked. The executor level says one thing only: *the header's `state_root` was re-derived by running the block's body over the
+previous state* (`state_predict::predict_tx`, the code behind `meme-node execute`, docs/EXECUTOR.md). It reports under its own names
+(`light.exec`, the `exec_root` check, `state_root_check`, `state_root_reexecuted_height` / `_blocks`) and never raises `verified_height`. It
+also never lowers it: a block is still accepted or refused on the hard checks alone.
+
+**The pre-state problem and the choice made.** The follower holds no full state, no live peer serves a snapshot, the archive snapshot is at
+37414 and the newest state log slice ends at 43288 (the 43511..=43647 identity import needs the export's state log), and raw identity-phase
+state (43511+) is local-only data that must not ship. So the executor cannot start from the network. It starts from a directory the operator
+produces locally from the chain export:
+
+```
+meme-node execute --data spec/data --state-dir /private/exec-43875 --to 43875 --save-resume   # writes exec-resume.json next to the store
+MEME_WATCHER_EXEC_DIR=/private/exec-43875 meme-watcher run ...        # or: meme-node watcher ... --exec-dir /private/exec-43875
+```
+
+`--save-resume` writes `exec-resume.json` (height, root of the last block, Beside accumulators, day rosters and key weights, parent slot) and
+checkpoints the store, only when no block was applied without matching (an "unsupported" or "no data" stop before a block is fine). The watcher
+copies the seed into `<data-dir>/light/exec/` and advances the copy; the seed is only read. The seed may hold identity records: keep it on the
+machine that made it, never commit or share it. The pre-state is *trusted* in exactly one way: it is the output of an executor run whose every
+block matched its header, and it is bound to a chain by the root of its last block (the next block's `parent` must equal it, else the executor
+halts with "the pre-state is not on this chain").
+
+**Per accepted block** (chain blocks in order; gossip side blocks are not executed): the executor predicts the writes, applies them to its own
+store, folds the Beside accumulators, computes both trie roots and the 18-word commitment, and compares with `header.state_root` (and, for blocks
+with transactions, the executed resources and results root with the header's). Outcomes:
+
+| Outcome | `exec_root` | What it means |
+|---|---|---|
+| Match | Pass | re-executed root equals the header's; `reexecuted_height` advances |
+| Mismatch | Fail (soft: counted, logged, kept in `last_failures`; the block stays accepted) | executed and different. The store is no longer a chain state: the executor halts for good and writes `exec-diverged.json`, a restart then refuses the store (log: `executor level OFF`) |
+| Skip, block at or below the pre-state | Skip | blocks the node verified before the seed's height; nothing to do |
+| Skip, anything else | Skip, and the block is counted **partially verified** (`partially_verified_blocks`, `needs_update`), once, at the stop | the executor lacks something: header rule above 6, the rule-6 import window 43511..=43647, a TDH weights table of an applied day, a transaction it does not model (any op but BalanceTransfer from a bare secp256k1 wallet to an address, every failure path, a tip), a vote whose key weights are unknown, a gap or a different parent, an unreadable body, a store error, a panic (caught) |
+
+After any stop the executor stays halted for the process: a block it did not execute leaves its store one block behind, so later blocks cannot be
+compared, and each later block is a counted Skip "executor halted: <reason>". Nothing here can produce a Pass without an equal root, and no outcome
+sets anything to "verified".
+
+**Restart.** The store and `exec-resume.json` are updated after every matched block. At start the executor checks that the store's sequence number
+equals the record's height (an interrupted write is refused, not guessed), then replays the blocks still in `light/recent/` above its height
+(`exec_catch_up`), so a restart inside the recent window (finalized height - 64) loses nothing. A longer outage, or a halted executor, is repaired
+by running `execute --save-resume` over the missing blocks into a new directory and reseeding (delete `light/exec/`).
+
+**TDH weights.** Each daily apply needs `tdh-account-weights[-all]-<day>.json` (the same files `execute` reads from `spec/data`). The executor looks in
+`<data-dir>/light/`, `light/exec/` and the seed directory; the first block that applies a day without a table halts it ("no data: TDH weights of day D");
+dropping the file in and restarting resumes through the catch-up.
+
+**Live-block replay (run-6 data).** Once a chain export past 43875 lands in `MEME_DATA` (docs/EXPORT-MAC.md), `MEME_DATA=... cargo test --release --test
+light_exec blocks_beyond_43875 -- --nocapture` executes up to 43875, carries on into the new blocks through the node's executor and prints where it
+stops and why; it fails only on a Mismatch. `archive_blocks_match_through_the_light_executor_across_a_restart` does the same from 38500 (or 40000 with
+the 2026-11-29 export), restarts in the middle and injects a changed state root.
+
+**What remains (not done, in order of value).**
+1. Nothing has run on live blocks: the executor beyond 43875 is untested, so expect `Skip` stops until run-6 data shows which rule 6 / rule 7 steps are missing.
+2. No snapshot over the network: a seed must be produced offline and moved to the watcher machine; a pre-state served by peers (or checkpointed by the chain) would remove it.
+3. The 43511..=43647 import window is not runnable in the node (no oracle); seeds must start at 43648 or later, which needs the export's state log for the `execute` run.
+4. No queue or retry: a block that stops the executor is not revisited except through restart plus the `recent/` window; a table-missing stop is the common case.
+5. Tip path, non-BalanceTransfer ops, transaction failure paths, rule 7: not modelled (docs/EXECUTOR.md lists them).
+6. `results_root` of a block with transactions stays a Skip in the verifier; the executor compares it internally (`tx_blocks_matched`) but it does not upgrade that check.
+7. Only blocks of the verifier's chain are executed; reorgs of executed blocks are not handled (a store is a single line; the parent check halts it).
 
 ## Roster derivation from verified blocks (`src/light/rosters.rs`)
 
@@ -262,7 +332,7 @@ the `light` object and the three heights present in `/api/status` and parsed by 
    day-20786 roster of the Mac chain export is derived by rule: rosterRoot equals the vote field x, the stored `0c17` record (state snapshot 41570)
    and the roster the node served (`roster-current-20786.json`, 319 keys, 299 active). The served cycle record of 20785 omits account 83ee0458
    (weight 29,073), which is why the earlier tables gave 318 keys.
-3. State roots: a live node has no commit source (the light verifier, unlike `docs/EXECUTOR.md`'s `execute`, does not execute blocks; the executor needs
+3. State roots (see "Executor-verified level" for the opt-in re-execution; the paragraph below describes the commit-source check): a live node has no commit source (the light verifier, unlike `docs/EXECUTOR.md`'s `execute`, does not execute blocks; the executor needs
    a snapshot of the live height, which no live peer serves yet, and borrows two TDH-derived inputs from the commit log) (executing blocks is a later phase). The state check is exercised on
    the archive snapshot and commit log only. Blocks with transactions have no results-root check until execution exists.
 4. Reorg and fork behaviour on the live chain (the archive has only the canonical chain plus 147 stored fork blocks;

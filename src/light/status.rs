@@ -36,6 +36,10 @@ pub struct Status {
     pub uptime_s: u64,
     pub blocks_per_s: f64,
     pub state_snapshot_verified: Option<bool>,
+    /// Executor level (opt in, `light::exec_check`): the state root re-derived from a trusted pre-state, per block. Absent when the level is off.
+    /// Independent of `checks` (header, proposer, FFG, votes): `exec_root` there is the same per-block verdict as a counter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec: Option<super::exec_check::ExecStatus>,
     /// Day rosters derived from the verified blocks (`light/rosters.rs`): which days are confirmed, what TDH table is awaited.
     pub rosters: super::rosters::FeedStatus,
     /// This build met chain data newer than it understands (docs/LIGHT-MODE.md, newer chain rules). Blocks are then only partly verified, or verification is stopped.

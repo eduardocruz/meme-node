@@ -37,6 +37,10 @@ pub struct Opts {
     pub verbose: bool,
     /// Do not read the real commit log at all (it is only a diagnostic now: nothing is derived from it).
     pub no_borrowed: bool,
+    /// After a run that left the state consistent (every executed block matched, or the run stopped before applying a block it could not
+    /// execute), write `exec-resume.json` into `state_dir` and checkpoint the store, so the light node's executor mode (`light::exec_check`)
+    /// can continue from that height. Off by default (docs/LIGHT-MODE.md, "Executor-verified level").
+    pub save_resume: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -154,7 +158,7 @@ pub fn missing_tdh_day(body: &Body, tables: &TdhTables) -> Option<u32> {
 
 /// The executed transactions against the header: resources used (bytes, RU) and the results root f10. A block without transactions must
 /// carry the empty results root and zero use; the check on those is the state root itself, so only blocks with transactions are compared.
-fn tx_header_check(h: u64, hdr: &Header, r: Option<&TxReport>) -> Option<Divergence> {
+pub fn tx_header_check(h: u64, hdr: &Header, r: Option<&TxReport>) -> Option<Divergence> {
     let r = r?;
     let used = |id: u8| hdr.resources.iter().find(|x| x.0 == id).map(|x| x.1);
     let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: "the header's resources/results root disagree with the executed transactions (tx_exec)".into() });
@@ -374,7 +378,7 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
     bail!("EXEC_TRY: variants of block {h} evaluated (diagnostic run, stop)")
 }
 
-fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
+pub fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
     let sec = |id: u16| body.sections.iter().find(|s| s.0 == id).map(|s| s.1.as_slice()).unwrap_or(&[]);
     let ctx = sec(1).first().ok_or_else(|| anyhow!("block {h}: no section 1"))?;
     let txs = sec(6);
@@ -526,6 +530,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let import = if o.no_borrowed { None } else { crate::predict_import::ImportOracle::load(&sf)? };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     let mut trace = String::new();
+    // (height, block root, header state root) of the last block that matched; `dirty`: a block was applied whose root did not match
+    let mut last_ok: Option<(u64, B32, B32)> = None;
+    let mut dirty = false;
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("the archive's block data ends before {h} (canonical-chain.txt and bodies-all/*.gz); ingest a fresh chain export (scripts/export_chain_mac.sh, docs/EXPORT-MAC.md) and re-run") });
@@ -620,6 +627,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         rep.final_reg_leaves = n2;
         if commitment(&words) == hdr.state_root {
             rep.matched += 1;
+            last_ok = Some((h, block_root(&hdr), hdr.state_root));
             if o.verbose {
                 eprintln!("[execute] {h} ok, {} writes, state_root {}", ops.len(), hex::encode(hdr.state_root));
             }
@@ -645,6 +653,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     eprintln!("[execute] {h} write {} = {}", hex::encode(k), v.as_ref().map(hex::encode).unwrap_or_else(|| "delete".into()));
                 }
             }
+            dirty = true;
             if std::env::var("EXEC_CONTINUE").is_ok() {
                 eprintln!("[execute] diverged at {h}, continuing (EXEC_CONTINUE){}", if real.contains_key(&h) { format!(": {} {} {} {}", d.kind, d.family, d.key, d.detail) } else { String::new() });
                 if rep.first_divergence.is_none() {
@@ -669,6 +678,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
         }
     }
+    if o.save_resume && !dirty {
+        if let Some((height, root, state_root)) = last_ok.filter(|l| l.0 == disk.seq()) {
+            disk.checkpoint()?;
+            Resume { height, block_root: root, state_root, th: th.clone(), td: td.clone(), b32, rosters: rosters.clone(), dw: dw.clone(), parent_slot }.save(&o.state_dir)?;
+        }
+    }
     rep.peak_rss_kb = peak_rss_kb().unwrap_or(0);
     rep.disk_bytes = disk.disk_bytes();
     rep.seconds = t0.elapsed().as_secs_f64();
@@ -682,4 +697,103 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         std::fs::write(p, serde_json::to_string_pretty(&rep)? + "\n")?;
     }
     Ok(rep)
+}
+
+
+/// File name of the resume record inside an executor state directory.
+pub const RESUME_FILE: &str = "exec-resume.json";
+
+/// Everything besides the store that the executor needs to continue after block `height` (`light::exec_check` reads it): the Beside
+/// accumulators, the day rosters and key weights it derived, the parent slot, and the root of the last block (the next block's `parent` must
+/// equal it: that binds the pre-state to a chain). Public chain data only (key ids, weights, accumulator peaks); no identity records.
+#[derive(Clone)]
+pub struct Resume {
+    pub height: u64,
+    pub block_root: B32,
+    pub state_root: B32,
+    pub th: ListAcc,
+    pub td: ListAcc,
+    pub b32: B32,
+    pub rosters: BTreeMap<u64, Vec<B32>>,
+    pub dw: BTreeMap<u64, DayW>,
+    pub parent_slot: Option<u64>,
+}
+
+fn acc_json(a: &ListAcc) -> serde_json::Value {
+    serde_json::json!({"count": a.count, "peaks": a.peaks.iter().map(hex::encode).collect::<Vec<_>>()})
+}
+
+fn acc_from(v: &serde_json::Value) -> Result<ListAcc> {
+    let peaks = v["peaks"].as_array().ok_or_else(|| anyhow!("peaks"))?.iter().map(|p| unhex32(p.as_str().unwrap_or(""))).collect::<Result<Vec<B32>>>()?;
+    Ok(ListAcc { count: v["count"].as_u64().ok_or_else(|| anyhow!("count"))?, peaks })
+}
+
+fn wmap_json(m: &BTreeMap<B32, u64>) -> serde_json::Value {
+    serde_json::Value::Array(m.iter().map(|(k, w)| serde_json::json!([hex::encode(k), w])).collect())
+}
+
+fn wmap_from(v: &serde_json::Value) -> Result<BTreeMap<B32, u64>> {
+    v.as_array().ok_or_else(|| anyhow!("weight list"))?.iter().map(|e| Ok((unhex32(e[0].as_str().unwrap_or(""))?, e[1].as_u64().ok_or_else(|| anyhow!("weight"))?))).collect()
+}
+
+impl Resume {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "height": self.height,
+            "block_root": hex::encode(self.block_root),
+            "state_root": hex::encode(self.state_root),
+            "th": acc_json(&self.th),
+            "td": acc_json(&self.td),
+            "b32": hex::encode(self.b32),
+            "parent_slot": self.parent_slot,
+            "rosters": self.rosters.iter().map(|(d, ids)| (d.to_string(), serde_json::json!(ids.iter().map(hex::encode).collect::<Vec<_>>()))).collect::<serde_json::Map<_, _>>(),
+            "dw": self.dw.iter().map(|(d, w)| (d.to_string(), serde_json::json!({"w": wmap_json(&w.w), "act": wmap_json(&w.act)}))).collect::<serde_json::Map<_, _>>(),
+        })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Result<Resume> {
+        if v["version"] != 1 {
+            bail!("exec-resume.json: unknown version {}", v["version"]);
+        }
+        let mut rosters = BTreeMap::new();
+        for (d, ids) in v["rosters"].as_object().ok_or_else(|| anyhow!("rosters"))? {
+            rosters.insert(d.parse::<u64>()?, ids.as_array().ok_or_else(|| anyhow!("roster"))?.iter().map(|x| unhex32(x.as_str().unwrap_or(""))).collect::<Result<Vec<B32>>>()?);
+        }
+        let mut dw = BTreeMap::new();
+        for (d, w) in v["dw"].as_object().ok_or_else(|| anyhow!("dw"))? {
+            dw.insert(d.parse::<u64>()?, DayW { w: wmap_from(&w["w"])?, act: wmap_from(&w["act"])? });
+        }
+        Ok(Resume {
+            height: v["height"].as_u64().ok_or_else(|| anyhow!("height"))?,
+            block_root: unhex32(v["block_root"].as_str().unwrap_or(""))?,
+            state_root: unhex32(v["state_root"].as_str().unwrap_or(""))?,
+            th: acc_from(&v["th"])?,
+            td: acc_from(&v["td"])?,
+            b32: unhex32(v["b32"].as_str().unwrap_or(""))?,
+            parent_slot: v["parent_slot"].as_u64(),
+            rosters,
+            dw,
+        })
+    }
+
+    /// Write `<dir>/exec-resume.json` atomically (temporary file, then rename).
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let tmp = dir.join(format!("{RESUME_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(&self.to_json())?)?;
+        std::fs::rename(&tmp, dir.join(RESUME_FILE))?;
+        Ok(())
+    }
+
+    pub fn load(dir: &Path) -> Result<Resume> {
+        let b = std::fs::read(dir.join(RESUME_FILE)).with_context(|| format!("reading {}/{RESUME_FILE} (write it with `meme-node execute --save-resume`)", dir.display()))?;
+        Resume::from_json(&serde_json::from_slice(&b)?)
+    }
+}
+
+/// The canonical blocks `from..=to` of a data folder as (header bytes, body bytes), for offline replays into the light node's executor mode.
+/// Needs every canonical body from 1 on (the Beside accumulators are folded on the way), like `run`.
+pub fn canonical_blocks(data: &Path, from: u64, to: u64) -> Result<BTreeMap<u64, (Vec<u8>, Vec<u8>)>> {
+    let (_, _, _, chain) = load_chain(data, from.saturating_sub(1), to)?;
+    Ok(chain.into_iter().map(|(h, c)| (h, (c.header, c.body))).collect())
 }
