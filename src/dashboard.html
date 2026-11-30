@@ -51,41 +51,50 @@ async function load(){
 }
 const nf=x=>x==null?'n/a':Number(x).toLocaleString('en-US');
 const samples=[];
-function eta(slot,peer){
-  const now=Date.now();samples.push([now,slot]);while(samples.length>18)samples.shift();
-  if(samples.length<3||peer<=slot)return null;
+function eta(h,net){
+  const now=Date.now();samples.push([now,h]);while(samples.length>18)samples.shift();
+  if(samples.length<3||net<=h)return null;
   const a=samples[0],b=samples[samples.length-1],r=(b[1]-a[1])/((b[0]-a[0])/1000);
   if(!(r>0))return null;
-  const sec=(peer-slot)/r;
+  const sec=(net-h)/r;
   if(sec<90)return 'about a minute';
   if(sec<5400)return 'about '+Math.round(sec/60)+' minutes';
   return 'about '+(sec/3600).toFixed(sec<36000?1:0)+' hours';
 }
+function ago(s){if(s==null)return 'n/a';if(s<10)return 'just now';if(s<90)return s+' seconds ago';if(s<5400)return Math.round(s/60)+' minutes ago';return Math.round(s/3600)+' hours ago'}
+function words(txs){return txs.map(t=>t.count+' '+t.kind+(t.count>1&&!/s$/.test(t.kind)?'s':'')).join(', ')}
 function renderWatcher(st){
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
-  const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),checked=L.blocks_verified!=null?L.blocks_verified:st.verified_height;
-  const slot=st.head_slot,peer=st.peer_head_slot;
-  const pct=(slot!=null&&peer)?Math.min(100,Math.floor(100*slot/peer)):null;
-  const behind=pct!=null&&peer-slot>60;
+  const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),vh=st.verified_height,net=st.network_height;
+  const checked=L.blocks_verified!=null?L.blocks_verified:vh;
+  const pct=(vh!=null&&net)?Math.min(100,Math.floor(100*vh/net)):null;
+  const behind=net?(net-vh>3):true;
   const connected=st.state==='following'||st.state==='synced'||st.state==='needs_update';
   let head,cls='';
   if(st.state==='needs_update'){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
   else if(st.state==='offline'||st.state==='error'){head='Not connected right now. '+(st.error||'');cls='bad'}
-  else if(st.state==='starting'||slot==null){head='Starting up: connecting to the network.'}
+  else if(st.state==='starting'||vh==null){head='Starting up: connecting to the network.'}
   else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
-  else if(behind){const t=eta(slot,peer);head='Catching up: checked '+nf(checked)+' blocks ('+pct+'% of the chain)'+(t?', '+t+' left':'')+'.'}
+  else if(net==null){head='Checking the chain: '+nf(checked)+' blocks checked so far. Measuring how long the full chain is.'}
+  else if(behind){const t=eta(vh,net);head='Catching up: checked '+nf(vh)+' of about '+nf(net)+' blocks ('+pct+'%)'+(t?', '+t+' left':'')+'.'}
   else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
   let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
-  if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked. The network is at about slot ${nf(peer)}; we are at slot ${nf(slot)}.</div>`;
+  if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked (block ${nf(vh)} of about ${nf(net)}).</div>`;
   h+='</div>';
   h+='<div class="cards">'+
    `<div class="card"><b class="${bad?'fail':'pass'}">${bad?'Problems found':'Yes'}</b><span>Is the chain honest so far?<br>${bad?nf(bad)+' failed checks':nf(checked)+' blocks checked, none failed'}</span></div>`+
    `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
-   `<div class="card"><b>${nf(st.verified_height)}</b><span>Newest block checked<br>block number</span></div></div>`;
+   `<div class="card"><b>${esc(ago(st.last_block_seconds_ago))}</b><span>Last block seen<br>block ${nf(vh)}</span></div></div>`;
+  const A=st.activity||[],T=st.activity_totals||{},tk=Object.entries(T);
+  h+='<h2>What is happening on the chain</h2>';
+  if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
+  if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
+  else h+='<p class="sub">Nothing with transactions yet. Many blocks are empty; entries appear here as blocks with transfers, ratings or profile changes are checked.</p>';
   h+=`<details><summary>Details for engineers</summary><div class="cards">
    <div class="card"><b>${esc(st.state)}</b><span>follower state</span></div>
    <div class="card"><b>${nf(st.head_height)}</b><span>head height (our verified tip)</span></div>
    <div class="card"><b>${nf(st.finalized_height)}</b><span>finalized height</span></div>
+   <div class="card"><b>${nf(st.head_slot)} / ${nf(st.peer_head_slot)}</b><span>our slot / network slot</span></div>
    <div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div>
    <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
    <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>blocks per second</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
