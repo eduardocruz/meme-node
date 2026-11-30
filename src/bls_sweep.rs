@@ -22,12 +22,20 @@ pub struct SweepReport {
 }
 
 pub fn run(bodies: &[PathBuf], keyfiles: &[PathBuf], rosters: Option<&Path>, threads: usize) -> Result<SweepReport> {
+    run_with(bodies, keyfiles, BTreeMap::new(), rosters, threads)
+}
+
+/// Like `run`, with extra id-checked keys (`data::registry_extra_pubkeys`) added for ids the key files and rosters lack.
+pub fn run_with(bodies: &[PathBuf], keyfiles: &[PathBuf], extra: BTreeMap<String, Vec<u8>>, rosters: Option<&Path>, threads: usize) -> Result<SweepReport> {
     let mut keys: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for f in keyfiles {
         keys.extend(data::load_pubkeys(f)?);
     }
     if let Some(d) = rosters {
         keys.extend(crate::consensus::roster::pubkeys_from_dir(d)?);
+    }
+    for (id, pk) in extra {
+        keys.entry(id).or_insert(pk);
     }
     let keys = Arc::new(keys);
     // (height, header bytes)
