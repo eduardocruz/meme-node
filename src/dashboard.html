@@ -18,12 +18,12 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .verbadge{font-size:13px;font-weight:500;color:var(--mut)}#upd:empty{display:none}#upd.avail{color:var(--warn);font-weight:600}
-#detail{margin-top:10px}.scroll{overflow-x:auto}
+#detail{margin-top:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
 <div id="nu" class="sub fail" style="font-weight:600"></div>
-<div class="sub">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine. <button onclick="load()">Refresh</button></div>
+<div class="sub"><span id="intro">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine.</span> <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
 </main>
 <script>
@@ -35,7 +35,7 @@ async function loadVersion(){
     document.getElementById('ver').textContent='v'+v.version+' ('+v.git_sha+', '+v.build_date+')';
     const u=v.update,e=document.getElementById('upd');
     if(u&&u.state){e.className='sub'+(u.state==='available'?' avail':'');
-      e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'last check failed'+(u.message?': '+u.message:'')+'. Expected while the release repository is private; self-update stays off until it is public'}[u.state]||u.state)+' (checked '+u.checked+')'}
+      e.textContent='Update: '+({'up-to-date':'up to date','available':'version '+u.latest+' available (run meme-watcher update)','installed':'installed '+u.latest+', restart to run it','rolled-back':'rolled back, restart to run it','error':'automatic updates are off for now (the download page is private)'}[u.state]||u.state)+''; e.title=u.message||''}
     else{e.className='sub';e.textContent='Update: not checked yet (meme-watcher update --check)'}
   }catch(_){}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
@@ -49,17 +49,46 @@ async function load(){
   try{const r=await fetch('/api/report');D=await r.json();if(D.error)throw new Error(D.error);render()}
   catch(e){document.getElementById('app').innerHTML='<p class="fail">'+esc(e.message)+'</p>'}
 }
+const nf=x=>x==null?'n/a':Number(x).toLocaleString('en-US');
+const samples=[];
+function eta(slot,peer){
+  const now=Date.now();samples.push([now,slot]);while(samples.length>18)samples.shift();
+  if(samples.length<3||peer<=slot)return null;
+  const a=samples[0],b=samples[samples.length-1],r=(b[1]-a[1])/((b[0]-a[0])/1000);
+  if(!(r>0))return null;
+  const sec=(peer-slot)/r;
+  if(sec<90)return 'about a minute';
+  if(sec<5400)return 'about '+Math.round(sec/60)+' minutes';
+  return 'about '+(sec/3600).toFixed(sec<36000?1:0)+' hours';
+}
 function renderWatcher(st){
-  const n=x=>x==null?'n/a':String(x);
-  const ok=st.state==='synced'||st.state==='following';
-  let h='<h2>Live status</h2><div class="cards">'+
-   `<div class="card"><b class="${ok?'pass':st.state==='needs_update'||st.state==='error'?'fail':''}">${esc(st.state)}</b><span>follower state</span></div>`+
-   `<div class="card"><b>${n(st.verified_height)}</b><span>verified height</span></div>`+
-   `<div class="card"><b>${n(st.head_height)}</b><span>head height</span></div>`+
-   `<div class="card"><b>${n(st.finalized_height)}</b><span>finalized height</span></div>`+
-   `<div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div></div>`;
-  if(st.error)h+='<p class="sub fail">'+esc(st.error)+'</p>';
-  h+='<p class="sub">Read-only: this app follows the network through its own Tor, verifies what it receives and never publishes, votes or signs. Reading the chain from the start takes a while; the verified height climbs until it reaches head. This page refreshes every 10 seconds.</p>';
+  document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
+  const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),checked=L.blocks_verified!=null?L.blocks_verified:st.verified_height;
+  const slot=st.head_slot,peer=st.peer_head_slot;
+  const pct=(slot!=null&&peer)?Math.min(100,Math.floor(100*slot/peer)):null;
+  const behind=pct!=null&&peer-slot>60;
+  const connected=st.state==='following'||st.state==='synced'||st.state==='needs_update';
+  let head,cls='';
+  if(st.state==='needs_update'){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
+  else if(st.state==='offline'||st.state==='error'){head='Not connected right now. '+(st.error||'');cls='bad'}
+  else if(st.state==='starting'||slot==null){head='Starting up: connecting to the network.'}
+  else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
+  else if(behind){const t=eta(slot,peer);head='Catching up: checked '+nf(checked)+' blocks ('+pct+'% of the chain)'+(t?', '+t+' left':'')+'.'}
+  else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
+  let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
+  if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked. The network is at about slot ${nf(peer)}; we are at slot ${nf(slot)}.</div>`;
+  h+='</div>';
+  h+='<div class="cards">'+
+   `<div class="card"><b class="${bad?'fail':'pass'}">${bad?'Problems found':'Yes'}</b><span>Is the chain honest so far?<br>${bad?nf(bad)+' failed checks':nf(checked)+' blocks checked, none failed'}</span></div>`+
+   `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
+   `<div class="card"><b>${nf(st.verified_height)}</b><span>Newest block checked<br>block number</span></div></div>`;
+  h+=`<details><summary>Details for engineers</summary><div class="cards">
+   <div class="card"><b>${esc(st.state)}</b><span>follower state</span></div>
+   <div class="card"><b>${nf(st.head_height)}</b><span>head height (our verified tip)</span></div>
+   <div class="card"><b>${nf(st.finalized_height)}</b><span>finalized height</span></div>
+   <div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div>
+   <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
+   <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>blocks per second</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
   document.getElementById('app').innerHTML=h;
   clearTimeout(window._wt);window._wt=setTimeout(load,10000)
 }
