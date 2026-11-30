@@ -98,7 +98,11 @@ fn body_bytes(version: u16, sections: &[Vec<u8>]) -> Vec<u8> {
 
 /// Build a block signed by the test key. `body_root`: None computes the real root (only possible with understood content).
 fn block(c: &Chain, parent: &B32, height: u64, rule: u32, body: Vec<u8>, body_root: Option<B32>, empty_results: bool) -> (BlockMessage, Vec<u8>) {
-    let slot = TIP_SLOT + (height - TIP_H);
+    block_at(c, parent, height, TIP_SLOT + (height - TIP_H), rule, body, body_root, empty_results)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block_at(c: &Chain, parent: &B32, height: u64, slot: u64, rule: u32, body: Vec<u8>, body_root: Option<B32>, empty_results: bool) -> (BlockMessage, Vec<u8>) {
     let root_of_body = body_root.unwrap_or_else(|| {
         let b = body::parse_body(&body).unwrap();
         body::body_root(&b.sections).unwrap()
@@ -270,6 +274,58 @@ fn rule_newer_than_the_schedule_is_flagged() {
     assert!(rep.partial.iter().any(|p| p.contains("newer than this build")));
     assert!(v.compat.needs_update);
     assert_eq!(v.compat.acc_gap_since, Some(TIP_H + 1));
+    assert!(rep.failures.iter().all(|f| f.check != "rule"));
+}
+
+/// A live v28 block: header rule 6 at slot 47521 (first rule-6 header on the chain, height 43511). The rule check passes against the
+/// observed schedule (rule 6 from slot 47520); the state transitions of rule 6 are not modelled, so the block is only partly verified
+/// and the state root is off from there. Never a `rule` failure.
+#[test]
+fn rule_6_block_passes_the_rule_check_and_is_partial() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    assert_eq!(v.max_rule(), 6);
+    assert_eq!(v.rd.rule_at(47_519), 5);
+    assert_eq!(v.rd.rule_at(47_520), 6);
+    let (tip_h, tip_slot) = (43_510u64, 47_519u64);
+    v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+    let slot = 47_521;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 6, plain_body(slot, 6, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(skips(&rep, "rule"), 0);
+    assert!(rep.failures.iter().all(|f| f.check != "rule"), "{:?}", rep.failures);
+    assert!(rep.partial.iter().any(|p| p.contains("rule 6") && p.contains("not modelled")), "{:?}", rep.partial);
+    assert_eq!(v.compat.acc_gap_since, Some(tip_h + 1));
+    assert!(v.compat.needs_update);
+}
+
+/// A rule-5 header at a rule-6 slot is a real mismatch and still fails; the schedule is not just widened.
+#[test]
+fn rule_5_header_at_a_rule_6_slot_fails_the_rule_check() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let (tip_h, tip_slot) = (43_510u64, 47_519u64);
+    v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+    let slot = 47_521;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 5, plain_body(slot, 5, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.failures.iter().any(|f| f.check == "rule"), "{:?}", rep.failures);
+}
+
+/// Rule 7 is not in the schedule: still "newer than this build" (Skip, partial), never a failure.
+#[test]
+fn rule_7_stays_newer_than_the_schedule() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let (tip_h, tip_slot) = (43_510u64, 47_519u64);
+    v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+    let slot = 47_521;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 7, plain_body(slot, 7, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(skips(&rep, "rule"), 1);
+    assert!(rep.partial.iter().any(|p| p.contains("newer than this build")));
     assert!(rep.failures.iter().all(|f| f.check != "rule"));
 }
 

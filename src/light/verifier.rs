@@ -489,6 +489,12 @@ impl LightVerifier {
             self.compat.acc_gap_since.get_or_insert(h.height);
         } else if want_rule == h.rule {
             self.rec(&mut rep, "rule", Ck::Pass, "");
+            if h.rule > crate::fork_schedule::MODELLED_RULE {
+                // the header rule is checked against the observed schedule, but the state transitions of this rule are not modelled
+                // (rule 6: identity import commits), so the state root and the tx-history accumulator cannot be followed from here
+                partial.push(format!("rule {} is in the schedule but its state transitions are not modelled by this build (up to rule {}): state root not recomputed", h.rule, crate::fork_schedule::MODELLED_RULE));
+                self.compat.acc_gap_since.get_or_insert(h.height);
+            }
         } else {
             self.rec(&mut rep, "rule", Ck::Fail, format!("rule {} but the schedule gives {want_rule} at slot {}", h.rule, h.slot));
         }
