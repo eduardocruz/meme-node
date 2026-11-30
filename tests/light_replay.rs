@@ -137,6 +137,22 @@ fn extended_export_is_replayed_without_panics() {
         eprintln!("  {k}: pass {} skip {} fail {}", t.pass - b.pass, t.skip - b.skip, t.fail - b.fail);
     }
     assert!(refused.iter().all(|(h, _)| *h > ARCHIVE_TIP), "no refusal inside the archive range: {refused:?}");
+    // Rule 6 (from block 43511, Mac export runs 4 and 5): the blocks are accepted, none refused or failed, each is counted as partially
+    // verified (its state transitions, the IdentityImport, are not modelled), and verification never stops on them.
+    let c = &s.compat;
+    eprintln!(
+        "compat: partial {} needs_update {} unreadable {} stopped_at {:?} first {:?} {:?} acc_gap_since {:?}",
+        c.partially_verified_blocks, c.needs_update, c.unreadable_blocks, c.stopped_at, c.first_unsupported_height, c.first_unsupported_reason, c.acc_gap_since
+    );
+    if tip >= 43_511 {
+        assert!(refused.is_empty(), "no block of the export may be refused: {refused:?}");
+        assert_eq!(s.verify_failures, 0, "{:?}", s.last_failures);
+        assert_eq!(c.unreadable_blocks, 0);
+        assert!(c.stopped_at.is_none(), "verification must not stop on rule 6");
+        assert_eq!(c.first_unsupported_height, Some(43_511), "rule 6 starts at 43511");
+        assert_eq!(c.partially_verified_blocks, tip - 43_511 + 1, "every canonical rule-6 block is counted partial");
+        assert!(c.needs_update, "rule 6 sets needs_update");
+    }
     let (ps, rr) = (&s.checks["proposal_sig"], &s.checks["randao"]);
     let b = |k: &str| before.get(k).cloned().unwrap_or_default();
     assert_eq!(ps.fail - b("proposal_sig").fail, 0, "proposal_sig on the export: {ps:?}");
