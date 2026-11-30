@@ -43,8 +43,10 @@ async function loadVersion(){
 }
 async function load(){
   loadVersion();
-  let W=null;try{const st=await (await fetch('/api/status')).json();if(st.product==='meme-watcher')W=st}catch(_){}
-  if(W){renderWatcher(W);return}
+  let W=null;clearTimeout(window._wt);try{const st=await (await fetch('/api/status')).json();if(st.product==='meme-watcher')W=st}catch(_){}
+  if(W||window._isW){window._isW=true;window._wt=setTimeout(load,10000)}
+  if(W){try{renderWatcher(W)}catch(e){document.getElementById('app').innerHTML='<p class="fail">Page error: '+esc(e.message)+'. Retrying in 10 seconds.</p>'}return}
+  if(window._isW){document.getElementById('app').innerHTML='<p class="fail">Cannot reach the watcher right now. Retrying in 10 seconds.</p>';return}
   document.getElementById('app').textContent='Running checks…';
   try{const r=await fetch('/api/report');D=await r.json();if(D.error)throw new Error(D.error);render()}
   catch(e){document.getElementById('app').innerHTML='<p class="fail">'+esc(e.message)+'</p>'}
@@ -132,8 +134,7 @@ function renderWatcher(st){
    <div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div>
    <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
    <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>average blocks per second since the app started (not live)</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
-  document.getElementById('app').innerHTML=h;
-  clearTimeout(window._wt);window._wt=setTimeout(load,10000)
+  document.getElementById('app').innerHTML=h
 }
 function blockOf(c){const m=/^block (\d+)\b/.exec(c.subject);return m?+m[1]:null}
 function render(){
