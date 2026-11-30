@@ -86,7 +86,7 @@ pub fn load_pubkeys_checked(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 
 /// The id-checked keys of `validator-pubkeys-registry-extra.txt` (spec data, V25.4: the 37 keys of the `0c13` registry records that `validator-pubkeys.txt` lacks,
 /// among them the rejoin key `3f465f15..` of day 20786): from the data folder when it has the file, else the copy bundled in `testdata/`; plus, always, the
-/// bundled `testdata/validator-pubkeys-late.txt` (the four keys registered after those lists were cut, proposers of blocks up to 43581; id-checked).
+/// bundled `testdata/validator-pubkeys-late.txt` (the five keys registered after those lists were cut, proposers of blocks up to 43775; id-checked; the fifth, 98414e63.., is in no state log: its 48 bytes are in the body of block 40709).
 pub fn registry_extra_pubkeys(data: &Path) -> BTreeMap<String, Vec<u8>> {
     let td = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
     let mut m = load_pubkeys_checked(&data.join("validator-pubkeys-registry-extra.txt")).or_else(|_| load_pubkeys_checked(&td.join("validator-pubkeys-registry-extra.txt"))).unwrap_or_default();
@@ -282,7 +282,7 @@ mod late_keys_tests {
     fn bundled_late_keys_recompute_their_ids() {
         // `load_pubkeys_checked` drops a key whose id does not recompute, so presence in the merged list proves the id check
         let m = super::registry_extra_pubkeys(std::path::Path::new("/nonexistent"));
-        for id in ["1823beb1771341cefa27d44830ffafa8a7479d72b93bb8df1afa6f3a2ccd6925", "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73", "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033", "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806"] {
+        for id in ["1823beb1771341cefa27d44830ffafa8a7479d72b93bb8df1afa6f3a2ccd6925", "17a01dfee72389ac90dc9de3b9c81a3b00e88ad1258cd667265d299091452c73", "1fce12a08e7f7b681b86ed1a8ca714ba876c7f49a69da991075bf7b4d3ec0033", "5907e3dd2a2a67a1d1127dc4f7b4f690bc058a6601a776b53c40fc3911b9c806", "98414e63ac77957c03fc5a72997b8c1dfae277ae3c8f07c2105170d7e10cea75"] {
             assert!(m.contains_key(&format!("0x{id}")), "{id}");
         }
     }
