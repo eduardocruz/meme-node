@@ -12,7 +12,7 @@
   "bin": "read from the binary, no data case",
   "model": "binary-read rule on constructed inputs"
  },
- "count": 30,
+ "count": 32,
  "vectors": [
   {
    "name": "40678: last slot of 7, cursor at 5 (slot 6 is not walked): no move, walk (6, 5, 0)",
@@ -4368,6 +4368,144 @@
     ],
     "ops_head": [
      "put 0d0a[20785|20785] = 246"
+    ]
+   }
+  },
+  {
+   "name": "block 40713 (derived, V25.3): 1 entry left of (20785,20786) (the walk of day 20785 runs since 40709: budget 0, one entry per block), applied 20786 = day: finish, 0d0c = [(20786,20786)], spent 74,200",
+   "kind": "rf.clean",
+   "evidence": "derived",
+   "input": {
+    "rounds": [
+     {
+      "a": 20785,
+      "b": 20786,
+      "entries": [
+       [
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ]
+      ]
+     },
+     {
+      "a": 20786,
+      "b": 20786,
+      "entries": []
+     }
+    ],
+    "applied": 20786,
+    "day": 20786,
+    "budget": 0
+   },
+   "expected": {
+    "counts": {
+     "del 0d05": 1,
+     "del 0d06": 1,
+     "del 0d07": 1,
+     "del 0d08": 1,
+     "del 0d0a": 1,
+     "del 0d0b": 1,
+     "put 0d0c": 1
+    },
+    "list_after": [
+     [
+      20786,
+      20786
+     ]
+    ],
+    "spent": 74200,
+    "done": [
+     [
+      20785,
+      20786,
+      1,
+      true
+     ]
+    ],
+    "ops_head": [
+     "del 0d0a[20785|20786]",
+     "del 0d08[20785|20786]",
+     "put 0d0c = [(20786,20786)]"
+    ]
+   }
+  },
+  {
+   "name": "block 40709 (derived, V25.3): 5 entries of (20785,20786) due since the apply of 20786, walk starting: first entry only, 0d0a := 4, 0d0c untouched",
+   "kind": "rf.clean",
+   "evidence": "derived",
+   "input": {
+    "rounds": [
+     {
+      "a": 20785,
+      "b": 20786,
+      "entries": [
+       [
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ],
+       [
+        "0000000000000000000000000000000000000000000000000000000000000002",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ],
+       [
+        "0000000000000000000000000000000000000000000000000000000000000003",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ],
+       [
+        "0000000000000000000000000000000000000000000000000000000000000004",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ],
+       [
+        "0000000000000000000000000000000000000000000000000000000000000005",
+        "abababababababababababababababababababababababababababababababab",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+       ]
+      ]
+     },
+     {
+      "a": 20786,
+      "b": 20786,
+      "entries": []
+     }
+    ],
+    "applied": 20786,
+    "day": 20786,
+    "budget": 0
+   },
+   "expected": {
+    "counts": {
+     "del 0d05": 1,
+     "del 0d06": 1,
+     "del 0d07": 1,
+     "del 0d0b": 1,
+     "put 0d0a": 1
+    },
+    "list_after": [
+     [
+      20785,
+      20786
+     ],
+     [
+      20786,
+      20786
+     ]
+    ],
+    "spent": 42400,
+    "done": [
+     [
+      20785,
+      20786,
+      1,
+      false
+     ]
+    ],
+    "ops_head": [
+     "put 0d0a[20785|20786] = 4"
     ]
    }
   },
