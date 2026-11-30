@@ -55,7 +55,7 @@ impl RefData {
                 }
             }
         }
-        // the four keys registered after the lists above were cut (proposers of blocks up to 43581: 1823beb1.., 17a01dfe.., 1fce12a0.., 5907e3dd..; spec grant-38437-writeset.json and state-log 0c13 puts)
+        // the five keys registered after the lists above were cut (proposers of blocks up to 43775: 1823beb1.., 17a01dfe.., 1fce12a0.., 5907e3dd..; spec grant-38437-writeset.json and state-log 0c13 puts; 98414e63.. from the body of block 40709)
         for l in include_str!("../../testdata/validator-pubkeys-late.txt").lines().filter(|l| !l.trim().is_empty()) {
             let mut it = l.split_whitespace();
             if let (Some(a), Some(b)) = (it.next(), it.next()) {
