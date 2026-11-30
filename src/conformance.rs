@@ -649,6 +649,59 @@ fn k_rf_clean(i: &Value) -> Result<Value> {
         ("ops_head", json!(head)),
     ]))
 }
+/// `auth.grant_keys` / `auth.grant_slots` (STATE-TRANSITION V16 / V25.1 / V28.3, `tools/grant_keys.py`): the slot loop of a section-4 grant, `predict_sys::grant_compact`.
+fn k_grant(kind: &str, i: &Value) -> Result<Value> {
+    let day = u64f(i, "day")? as u32;
+    let have = field(i, "have")?.as_array().ok_or_else(|| anyhow!("have"))?;
+    let grant = field(i, "grant")?.as_array().ok_or_else(|| anyhow!("grant"))?;
+    let mut by_slot: Vec<(B32, u64, u8, u32)> = vec![];
+    for h in have {
+        by_slot.push((h32(h, "kid")?, u64f(h, "bps")?, u64f(h, "state")? as u8, u64f(h, "day")? as u32));
+    }
+    let held: Vec<(B32, u8, u32)> = by_slot.iter().map(|h| (h.0, h.2, h.3)).collect();
+    let mut want: Vec<(B32, u64)> = vec![];
+    for g in grant {
+        want.push((h32(g, "kid")?, u64f(g, "bps")?));
+    }
+    let want_ids: Vec<B32> = want.iter().map(|w| w.0).collect();
+    let (removed, moved, cur) = crate::predict_sys::grant_compact(&held, &want_ids, day);
+    let new_keys: Vec<&(B32, u64)> = want.iter().filter(|w| !held.iter().any(|h| h.0 == w.0)).collect();
+    let c14: Vec<Value> = new_keys.iter().enumerate().map(|(n, k)| json!([cur.len() + n, hex::encode(k.0)])).collect();
+    let records = cur.len() + new_keys.len();
+    if kind == "auth.grant_slots" {
+        return Ok(obj(vec![
+            ("removed", json!(removed.iter().map(hex::encode).collect::<Vec<_>>())),
+            ("moved", json!(moved.iter().map(|m| json!([hex::encode(m.0), m.1, m.2])).collect::<Vec<_>>())),
+            ("slots", json!(cur.iter().map(hex::encode).collect::<Vec<_>>())),
+            ("c14", Value::Array(c14)),
+            ("listed", json!(want.len())),
+            ("records", json!(records)),
+        ]));
+    }
+    // grant_keys: the 0c13 puts (slot = the row's slot before the compaction), sorted by key id
+    let mut puts: Vec<(B32, Value)> = vec![];
+    for (sl, (kid, bps, state, d)) in by_slot.iter().enumerate() {
+        if removed.contains(kid) {
+            continue;
+        }
+        if let Some(w) = want.iter().find(|w| w.0 == *kid) {
+            puts.push((*kid, json!({"kid": hex::encode(kid), "bps": w.1, "state": 1, "day": d, "slot": sl})));
+        } else if *state == 1 {
+            puts.push((*kid, json!({"kid": hex::encode(kid), "bps": bps, "state": 2, "day": day, "slot": sl})));
+        }
+    }
+    for (n, k) in new_keys.iter().enumerate() {
+        puts.push((k.0, json!({"kid": hex::encode(k.0), "bps": k.1, "state": 1, "day": day, "slot": cur.len() + n})));
+    }
+    puts.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(obj(vec![
+        ("put", Value::Array(puts.into_iter().map(|p| p.1).collect())),
+        ("remove", json!(removed.iter().map(hex::encode).collect::<Vec<_>>())),
+        ("c14", Value::Array(c14)),
+        ("listed", json!(want.len())),
+        ("records", json!(records)),
+    ]))
+}
 fn k_fee_pool_split(i: &Value) -> Result<Value> {
     let flag = field(i, "routing_word_nonzero")?.as_bool().ok_or_else(|| anyhow!("routing_word_nonzero"))?;
     let (p, k) = crate::fee_payout::pool_split(num(i, "base")?, num(i, "tip")?, flag);
@@ -1145,6 +1198,7 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "dayroll.called" => k_dayroll_called(i),
         "dayroll.clean_eligible" => k_dayroll_eligible(i),
         "dayroll.clean_chunks" => k_dayroll_clean_chunks(i),
+        "auth.grant_keys" | "auth.grant_slots" => k_grant(kind, i),
         "rf.walk_remove" => k_rf_walk_remove(i),
         "rf.offroster" => k_rf_offroster(i),
         "rf.register" => k_rf_register(i),
