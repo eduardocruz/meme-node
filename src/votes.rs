@@ -179,6 +179,27 @@ mod apply_tests {
         v[88] ^= 0xff; // target root
         assert_eq!(apply_check(&[v], 4901 * 8, &rn), Ok(()));
     }
+
+    /// Rule-6 blocks 43511..43581 (slots 47521..47591) carry votes with 40..42 seats: the committee layout does not depend on the
+    /// rule, only on the roster size of the vote's day (319 keys on day 20786, 330 on day 20787, `roster-current-2078x.json`).
+    #[test]
+    fn rule6_committees_of_40_to_42_seats() {
+        let rn = |s: u64| Some(if s / 8 < 47520 / 8 { 319 } else { 330 });
+        let mut seen = std::collections::BTreeSet::new();
+        // vote slots 47519 (day 20786, last slot) and 47520..=47590 (day 20787), included in a rule-6 block one epoch later
+        for vs in std::iter::once(47519u64).chain(47520..=47590) {
+            let n = rn(vs).unwrap();
+            let seats = committee_size(n, vs);
+            assert!((40..=42).contains(&seats), "slot {vs}: {seats} seats");
+            seen.insert(seats);
+            let (e, block_slot) = (vs / 8, (vs / 8 + 1) * 8 + 1);
+            let good = item(vs, e - 1, e, seats);
+            assert_eq!(apply_check(&[good], block_slot, &rn), Ok(()), "slot {vs}");
+            assert_eq!(apply_check(&[item(vs, e - 1, e, seats + 1)], block_slot, &rn).unwrap_err().code, VOTE_COUNTS);
+            assert_eq!(apply_check(&[item(vs, e - 1, e, seats - 1)], block_slot, &rn).unwrap_err().code, VOTE_COUNTS);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![40, 41, 42]);
+    }
 }
 
 /// `Inbound::votes_answer` (0x102a0cac0) paging: whole groups only; stop at the first group that would push the vote count over

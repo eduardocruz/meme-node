@@ -55,6 +55,15 @@ impl RefData {
                 }
             }
         }
+        // the four keys registered after the lists above were cut (proposers of blocks up to 43581: 1823beb1.., 17a01dfe.., 1fce12a0.., 5907e3dd..; spec grant-38437-writeset.json and state-log 0c13 puts)
+        for l in include_str!("../../testdata/validator-pubkeys-late.txt").lines().filter(|l| !l.trim().is_empty()) {
+            let mut it = l.split_whitespace();
+            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                if let (Ok(id), Ok(pk)) = (unhex32(a), unhex(b)) {
+                    add(id, pk);
+                }
+            }
+        }
         // Roster `.ce` records carry the 48-byte public key beside the key id (bytes 32..80 of each 152-byte record). Two genesis keys
         // (b7e26f26..., fbc308d3...) are in no other list; each key is accepted only if its id recomputes from the key (`add`).
         for ce in [&include_bytes!("../../testdata/consensus/rosters/day-20769.ce")[..]] {
