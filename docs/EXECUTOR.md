@@ -176,25 +176,23 @@ header root as the only oracle (`try_variants`, below); each is a candidate writ
    as an ordinary key step. `retires()` now also requires `0912[day|key]` absent. Cross-check independent of the root: with the retire that skipped the share, `0902.issued` at 41570 was short by
    exactly this amount; with the rule the 41570 snapshot is equal in all 652 records. Merging the share into key 0 at the retire (several shapes) does not match the root of 40711.
 
-**Result** (data folder = spec main `spec/data` plus the export branch contents, `bodies-39200-43316`): **37415..=40712 match the header `state_root`** (3298 blocks, 28 s, peak RSS 98 MB);
-the trace is still byte-identical to `executor-trace-37415-39199.tsv.gz` and `-39595.tsv.gz`. The next divergence is **block 40713** (slot 44681, the fifth walk block, cursor (86,1) -> (108,1),
-which also finishes the round (20785, 20786); no section 4): predicted `42da8050..`, header `39ec00f5..`. Excluded on its root: dropping any whole family or only its puts or only its deletes
-(21 families), 16 shapes of the round finish (`0d0a`/`0d08`/`0d0c` kept, put 0/1, deleted), 12 different walk limits (stop points between 1.93 and 2.15 million work).
-No root is available for later blocks, so the run stops there; with `EXEC_CONTINUE=1` (diagnostic: keep applying the derived writes after a root mismatch) the rest can still be compared with the
-independent evidence of the real commits:
+**Result** (data folder = spec main `spec/data` plus the export branch contents, `bodies-39200-43316`): **37415..=40717 match the header `state_root`** (3303 blocks, 30 s, peak RSS 73 MB);
+the trace is still byte-identical to `executor-trace-37415-39199.tsv.gz` and `-39595.tsv.gz`.
 
-| Independent evidence | Result with the derived state (run continued past 40713) |
-|---|---|
-| state snapshot 41570 (six families, 652 records) | equal, 0 differences (0902 `issued`, 0c12, 0c16, 0c17, 0904, 0001) |
-| state snapshot 42594 (run 2, 652 records) | equal, 0 differences |
-| real commits 41571..42366 (796) and 42595..43288 (694) | derived write set equal to the real commit **op for op in 1,490/1,490 blocks** |
+**The 40713 cause was not the walk and not the round finish: it was the 010d binding scan** (V11.5/V13.3). A phase runs while `step < c1`, with `c1` = the count of the SECOND pair of the day's
+item (`scan.rs::bs_call`: `s.step < s.pairs[1].1`). The archive items all have `c1` = 4, so the executor hard-coded 4 steps per phase (`predict_sys::bind_scan`). The item of day 20786 has
+`c1` = 13 (0x0d), so at 40713 the scan must stay in phase 1 (step 4 -> 5, ...), not go to phase 2 step 1. `bind_scan` now reads `c1` from the record (`pairs[68..72]`). With it 40713..40717 match
+(010d at 40713..40718 = phase 1 step 5..10); the spec's finish write set of V21.2/V25 was right all along. Excluded on the way (all on the root of 40713): 21 whole families, 16 round-finish
+shapes, 12 walk limits.
 
-So the state after the walk of day 20785 is right in every family the snapshots hold; the open difference at 40713 is a write that neither snapshot nor any later commit shows (a family the walk
-leaves untouched afterwards), or a value that the later blocks overwrite. Post-walk `0910` of the derived state: `(from 20785, to 0, total 291, n_a 0, n_b 287, n_c 287)`.
+**Next divergence: block 40718** (slot of the sixth walk block of day 20785, cursor (199,1) -> (222,1), 23 steps, work 2,018,300; 010d step 10; derived 315 writes: 0901 x116, 0912 x50, 0c12/0c15 x27,
+0913 x23, 0916/0920 x23, 0a06 x15, 0910 0911 0902 0c10 0c11 0c19 0c1a 010d 0a07 0a05). Predicted `e131a775..`, header `1b99f47b..`. Excluded on its root: removing any one derived op, deleting any other pre-state key,
+turning any put into a delete (`EXEC_TRY_SCAN=1`, 0 matches), 010d at steps 8, 9, 11, 12, 13 or phase 2 step 1 or not written, walk stopping after 20, 21, 22, 24, 25, 26 steps (the rule gives 23).
+Still open: a value-level difference or a multi-op change inside this block; no real commit exists for it (the export has none between 37879 and 41570).
 
 **Diagnostic hooks** (environment, no effect when unset; `src/execute.rs`): `EXEC_TRY=<jsonl>` with `EXEC_TRY_H=<height>` evaluates alternative write sets of one block
 (`{"name":..,"ops":[[key_hex, value_hex|null],..]}` per line): each is applied, the root compared with the header's, the store restored; `EXEC_DUMP=<file>` writes the block's derived ops;
-`EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
+`EXEC_TRY_SCAN=1` (with `EXEC_TRY`) also tries, on the derived write set, removing each op, deleting each other pre-state key and turning each put into a delete; `EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
 the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a block, for comparison with a snapshot (`state-snap-*-families.txt`).
 
 ## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
