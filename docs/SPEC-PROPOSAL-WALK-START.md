@@ -1,0 +1,51 @@
+# Spec proposal: the walk start at 40709 and two rules found behind it (for the spec thread to adopt as V23)
+
+Status: proposal from the executor side (meme-node), written while the spec thread was out of usage. Everything below was found by static analysis of public chain
+data with the header `state_root` as the only oracle (one hash per candidate write set; `execute::try_variants`, see docs/EXECUTOR.md). Nothing was run from the official
+validator. V22 (spec PR #101) is taken as given: `SettleCursor::begin` writes `n_a = n_b := n_c`; at 40709 the walk starts with `(from 20784, to 20785, total 290, n 287)`.
+With V22 alone the executor still diverges at 40709 (predicted `ec6a872d..`, header `89d85598..`), and then at 40711 and 40713. Two rules close 40709..40712.
+
+## V23.1 A grant drops the key rows that were already ended before it
+
+Block 40709 carries two section-4 grants (kind 2). The second is for account `c07a67f5..` (authVersion 6 -> 8): one key (`80fbe4c3..`, bps 10,000) that is already the
+account's live key at slot 0. Before the block the account has three rows: slot 0 live (`cc588238..`), slots 1 and 2 ended since day 20781 (`0c4ef8b1..`, `3866b74b..`,
+`0c13` state 2, end day 0x512d). The earlier rule (V16.2/V11.1: every unlisted key is rewritten with state 2 and the block's day) wrote both ended rows again with end day 20786
+and left `0c12.listed` at 3. The state at 41570 (six families, run 1) and the real commits 41581, 41591, ... (every `0c12` write of this account) say `0c12 = keys 1, listed 1`.
+
+Rule (matches the header root of 40709 exactly, and 40710, which has one join):
+- A grant that does not list a key whose `0c13` record is already state 2 **removes** that key: `del 0c13[key_id]` and `del 0c14[account|slot]`. A key that is live and not listed is
+  still ended as before (state 2, day = the block's day, row kept; verified at 38437). A key listed again is rewritten live as before.
+- `0c12.listed` is the number of rows left (here 1) and `0c15` keeps `keys`.
+- Observed only with the dropped rows at the tail of the account's rows (slots 1, 2 of 3). What happens to an interior hole (compaction or renumbering of the later slots) is not
+  observed; the executor leaves the rows in place in that case (old behaviour) and the spec thread should read `consensus::auth::list_remove` for the slot rule.
+
+Evidence: header root of 40709 and 40710 match with the rule and not without it; one variant grid on the 40709 write set (drop the two `0c13` puts and delete the two `0c14` rows,
+`0c12.listed` = 1) is the only shape that matches (2 of 8 variants, which differ only in whether the two `0c13` puts are dropped or written as deletes: the same state); the 41570 snapshot `0c12` of the account is then equal.
+
+## V23.2 A state-2 key that holds a unit of the settled day is settled like any key; only a key without a unit retires
+
+The retire rule of SETTLEMENT.md 10 / V14.3 ("a key retires when its `0c13` record is state 2, or its account left the candidate list") was inferred from three events, all keys
+without a unit of the settled day. The walk of day 20785 meets the first state-2 key that has one: `67155742..` of account `c8bc8b83..af096605` (retired by the grant of 38437; it kept
+voting, and the 41570 snapshot's `0902.issued` pays its share). Its unit `0912[20785|67155742..]` (weight 53,046,975, no proposals) is worth **1,022,794,738,574,991,884,104** wei.
+- The model that retires it without paying (V12.4 zeroing and V22.3's sum X taken as given) is short by exactly that amount in `0902.issued` at 41570
+  (119,906,759,449,542,284,612,149,568 real, 119,905,736,654,803,709,620,265,464 derived): the retire does not skip the share.
+- Settling it as an ordinary key step (share added to the entries and the kind-3 bucket, `0916` header rewritten, unit and `0913` deleted, **no retire**) matches the header root of
+  40711 and 40712, and `0902` at 41570 is then equal to the snapshot. A retire that merges the share into key 0 (the retire path with the unit added) does not match the root of 40711.
+- So the retire has a condition that the three archived events all satisfied and this one does not: the key has no unit for the day. The binary's trigger is not decoded; the
+  executor's rule is `state 2 (or account off the candidate list) and no unit 0912[day|key]`. The key then stays listed under the account until a walk finds it without a unit.
+
+## What is still open after V23
+
+- Block 40713 (slot 44681, the fifth walk block, cursor `(86, 1) -> (108, 1)`; round (20785, 20786) finishes with its single remaining entry; no section 4) still differs
+  (predicted `42da8050..`, header `39ec00f5..`). Excluded on its root: dropping any whole family (21 families, all three modes), 16 shapes of the round finish (`0d0a`, `0d08`, `0d0c`
+  put/delete/kept), 12 walk limits between 1.93 and 2.15 million work (the stop point), and a different `0910` cursor. The cause is a value or a missing write outside those.
+- The first 40709 walk-start variants that were tried and are wrong: `n_a, n_b, n_c` in {0, 283, 286, 287, 288, 289, 290}^3 against the unfixed block (343 variants of the unfixed block, none matches: the block also needs V23.1; with V23.1 the V22 value 287 is the one the executor uses and the root matches).
+- Cross-check evidence (independent of the root): the 41570 snapshot (652 records, six families) equals the derived state after block 41570 in every record once V22 and V23 are in
+  (the derived run is continued past the divergence with `EXEC_CONTINUE`, see docs/EXECUTOR.md), and the derived write sets of 41571..42366 and 42595..43288 equal the real commits
+  op for op (the one exception is `0c12` of `c07a67f5..` before V23.1).
+
+## Suggested spec text
+
+> **V23.1** `consensus::auth::apply_items` (grant): for each key of the account's rows that is not listed by the grant: if its `0c13` status is 1 it becomes 2 with the grant's day
+> (row kept); if it is already 2 its `0c13` record and its `0c14` row are deleted. `0c12.listed` is the row count after the grant.
+> **V23.2** `settle`: a key bucket retires only if (status 2 or the account is off the candidate list) and `0912[day|key]` is absent. A key with a unit is settled as an ordinary key.

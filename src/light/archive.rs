@@ -15,13 +15,9 @@ pub fn for_each_canonical(data: &Path, f: impl FnMut(u64, Vec<u8>) -> Result<()>
 
 /// Like `for_each_canonical` but stops before height `until` (and does not read later files).
 pub fn for_each_canonical_until(data: &Path, until: u64, mut f: impl FnMut(u64, Vec<u8>) -> Result<()>) -> Result<u64> {
-    let canon: HashSet<B32> = std::fs::read_to_string(data.join("canonical-chain.txt"))?
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .filter_map(|l| unhex32(l.split_whitespace().nth(2)?).ok())
-        .collect();
-    let mut files: Vec<_> = std::fs::read_dir(data.join("bodies-all"))?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "gz")).collect();
-    files.sort_by_key(|p| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("bodies-")?.split('-').next()?.parse::<u64>().ok()).unwrap_or(0));
+    // canonical-chain.txt, extended past its last row by the parent walk over the chunks of a later chain export (docs/EXECUTOR.md, data folder)
+    let canon: HashSet<B32> = crate::data::canonical_heights(data, until.saturating_sub(1))?.into_keys().collect();
+    let files = crate::data::body_chunk_files(data)?;
     let mut n = 0;
     for p in files {
         if p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("bodies-")?.split('-').next()?.parse::<u64>().ok()).unwrap_or(0) >= until {

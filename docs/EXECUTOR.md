@@ -157,18 +157,60 @@ The 30 vectors of `spec/conformance/vectors/round_finish.json` are in `testdata/
 vector (`round_finish.py --check`, 52 checks over the 38240-era commit log in the Python state model); the test allows exactly that kind to be not implemented. Its subject
 (clean steps 37838..37877, the registrations, the off-roster pushes) is covered by the executor, whose write sets equal the real commits op for op on 37415..38240.
 
-**The run stops at block 40709** (the first block after the day-20786 TDH apply of 40708, and the first settlement walk since 38240): 1,081 writes (717 deletes), families
-`010d 0901:115 0902 0910 0911 0912:50 0913:25 0916:25 0920:25 0922:2 0923:336 0924:336 0a05 0a06 0a07 0c10 0c11 0c12:23 0c13:7 0c14 0c15:23 0c19 0c1a 0c21:2 0c24:2 0d05 0d06 0d07:40 0d0a:2 0d0b:40`;
-predicted `212ea9d3..`, header `89d85598..`; no commit exists to diagnose with. Probed and not the cause: the walk-start counters `n_a = n_b = n_c` of `0910` (now `0c17[20785].accounts` = 290, the
-inferred V12.2 reading from the single event 37874): `total` (289) and old `n_b` fail already at 37874, old `n_c` (287, the value the day roll stored) keeps 37874 and 40678 matching but does not restore the 40709 root;
-using it only for the walk bound changes nothing. The open question stays in the spec (V12.2: what the walk start stores when `total`, `n_c` and `0c17.accounts` differ).
+**Block 40709** (the first settlement walk since 38240) is the divergence of this section; see the next one for what restores it.
+
+## The walk start at 40709 (STATE-TRANSITION V22) and two rules found behind it (`docs/SPEC-PROPOSAL-WALK-START.md`)
+
+Spec PR #101 (V22) pins `SettleCursor::begin`: `n_a := n_b := n` with `n = n_c` (the account count the day roll stored; `n_b` only for a batch of several days), `to_day := D`, `idx := flag := 0`;
+`from_day`, `total` and `n_c` are not touched and `0c17` is not read. At 40709: `(from 20784, to 20785, total 290, n_a = n_b = n_c = 287)`; the walk covers `idx < min(total, n_a)`.
+`predict_settle::settle` takes `n_c` of the idle 0910 (it read `0c17[day].accounts` = 290 before; the old reading kept 37874 only because both were 286). `predict_sys::walk_ready`,
+`walk_range_end`, `walk_begin` are the gate and the cursor model, run by the 22 vectors of `walk_start.json` (`walkstart.ready` 10, `walkstart.range` 4, `walkstart.begin` 7; the
+`replay.cmd` vector is the one more kind without a Rust port: 1081 vectors, 0 fail, 2 not implemented). V22 alone does **not** restore the root of 40709. Two further rules were found with the
+header root as the only oracle (`try_variants`, below); each is a candidate write set tried against the real `state_root`, one hash per candidate:
+
+1. **A grant drops the key rows that were already ended** (block 40709, account `c07a67f5..`: rows 0 live, 1 and 2 ended since day 20781; the grant lists the live key again). The old rule
+   rewrote the two ended rows with the new end day and kept `0c12.listed` = 3. The root matches only if the two `0c13` records and the `0c14` rows 1 and 2 are deleted and `0c12.listed` = 1
+   (`predict_sys::grants`, tail rows only; an interior hole keeps the old behaviour, not observed). Cross-check independent of the root: `0c12` of the account at 41570 and in every real commit
+   that rewrites it (41581, 41591, ...).
+2. **A state-2 key that holds a unit of the settled day does not retire** (block 40711, key `67155742..` of account `af096605..`, unit worth 1,022,794,738,574,991,884,104 wei): it is settled
+   as an ordinary key step. `retires()` now also requires `0912[day|key]` absent. Cross-check independent of the root: with the retire that skipped the share, `0902.issued` at 41570 was short by
+   exactly this amount; with the rule the 41570 snapshot is equal in all 652 records. Merging the share into key 0 at the retire (several shapes) does not match the root of 40711.
+
+**Result** (data folder = spec main `spec/data` plus the export branch contents, `bodies-39200-43316`): **37415..=40712 match the header `state_root`** (3298 blocks, 28 s, peak RSS 98 MB);
+the trace is still byte-identical to `executor-trace-37415-39199.tsv.gz` and `-39595.tsv.gz`. The next divergence is **block 40713** (slot 44681, the fifth walk block, cursor (86,1) -> (108,1),
+which also finishes the round (20785, 20786); no section 4): predicted `42da8050..`, header `39ec00f5..`. Excluded on its root: dropping any whole family or only its puts or only its deletes
+(21 families), 16 shapes of the round finish (`0d0a`/`0d08`/`0d0c` kept, put 0/1, deleted), 12 different walk limits (stop points between 1.93 and 2.15 million work).
+No root is available for later blocks, so the run stops there; with `EXEC_CONTINUE=1` (diagnostic: keep applying the derived writes after a root mismatch) the rest can still be compared with the
+independent evidence of the real commits:
+
+| Independent evidence | Result with the derived state (run continued past 40713) |
+|---|---|
+| state snapshot 41570 (six families, 652 records) | equal, 0 differences (0902 `issued`, 0c12, 0c16, 0c17, 0904, 0001) |
+| state snapshot 42594 (run 2, 652 records) | equal, 0 differences |
+| real commits 41571..42366 (796) and 42595..43288 (694) | derived write set equal to the real commit **op for op in 1,490/1,490 blocks** |
+
+So the state after the walk of day 20785 is right in every family the snapshots hold; the open difference at 40713 is a write that neither snapshot nor any later commit shows (a family the walk
+leaves untouched afterwards), or a value that the later blocks overwrite. Post-walk `0910` of the derived state: `(from 20785, to 0, total 291, n_a 0, n_b 287, n_c 287)`.
+
+**Diagnostic hooks** (environment, no effect when unset; `src/execute.rs`): `EXEC_TRY=<jsonl>` with `EXEC_TRY_H=<height>` evaluates alternative write sets of one block
+(`{"name":..,"ops":[[key_hex, value_hex|null],..]}` per line): each is applied, the root compared with the header's, the store restored; `EXEC_DUMP=<file>` writes the block's derived ops;
+`EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
+the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a block, for comparison with a snapshot (`state-snap-*-families.txt`).
+
+## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
+
+The chain export is cumulative: run 1 is `bodies-all/bodies-39200-42391.txt.gz` + `headers-39200-42391.txt`, run 2 (commit `115edad` of the data/chain-exports branch) adds blocks 42392..43316 as the
+superset `bodies-39200-43316.txt.gz` + `headers-39200-43316.txt` (the first run's files stay next to it). `MEME_DATA` = the spec repo's `spec/data` plus the contents of the export branch.
+All readers (`execute`, the light replay `light::archive`, `verify-all`, the fork-choice replay) take their chunks from `data::body_chunk_files`, which drops a chunk whose range lies inside
+another chunk's range (the highest range wins, no block is read twice), and the canonical chain from `data::canonical_heights`: `canonical-chain.txt` (the export branch's ends at 42391),
+extended past its last row by the parent walk over the chunks that reach beyond it (used only if the walk lands on the last listed root at height + 1; otherwise the follower reports `no data:`).
+`canonical-chain.txt` therefore does not need regenerating for a new export run. State logs: the commit diagnostics read `state-log-commits.jsonl.gz` and every
+`state-log-commits-<from>-<to>.jsonl.gz` (41571..42366, 42595..43288).
 
 ## Canonical chain past the archive
 
-`canonical-chain.txt` ends at 39199. For bodies chunks that start after its last height (the export's `bodies-39200-42391`, fork siblings
-included) `execute::extend_canonical` derives the canonical chain by the parent walk from the highest block (at most `--to`) and uses it only if the
-walk lands on the last listed root. The 2026-11-29 export branch's own `canonical-chain.txt` is stale (ends at 37826), so use main's file with the
-export's bodies; the walk over the 3,203 records gives 39200..42391 uniquely.
+`canonical-chain.txt` ends at 39199 in spec main (42391 on the export branch). `data::canonical_heights` (used by every reader, see "Data folder" above) derives the chain past its last row by the parent walk
+from the highest block (at most `--to`) over the chunks that reach past it, and uses it only if the walk lands on the last listed root. Run 1 gives 39200..42391 uniquely (3,203 records), run 2 42392..43316.
 
 ## Inputs derived in this change (formerly read from the real commit)
 
@@ -237,3 +279,5 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
   stayed); an account or key that leaves the index for another reason is not modelled.
 - The pre-state of a retire test is read at the start of the block, so a lapse sweep and a retire of the same account in one block would be
   ordered by the model, not by the binary (not observed).
+
+Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and fails 0; `verify_all` B1-B8 pass on the 43477-block archive. One run-2 rejoin (day 20786, key `3f465f15..`) is by a key whose pubkey is in neither `validator-pubkeys.txt` nor an archived grant, so B8 counts it apart ("not checked") instead of failing.

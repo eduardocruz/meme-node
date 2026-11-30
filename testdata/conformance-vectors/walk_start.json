@@ -1,0 +1,472 @@
+{
+ "area": "walk-start",
+ "doc": "STATE-TRANSITION.md V22",
+ "regenerate": "python3 conformance/gen_walk_start.py",
+ "source_tools": [
+  "tools/walk_start.py",
+  "tools/day_roll.py"
+ ],
+ "evidence_legend": {
+  "data": "archived state commits 37873/37874",
+  "derived": "derived from the archived bodies and the 38240 state (no commit exists for 40708/40709)",
+  "bin": "read from the binary, no data case",
+  "model": "binary-read rule on constructed inputs"
+ },
+ "count": 22,
+ "vectors": [
+  {
+   "name": "archive 37874: walk open? no, 091a absent, slot 41797 closed day 20784 (epoch gate 5221), applied 20785 > D: ready, D = 20784 (the first walk of the archive)",
+   "kind": "walkstart.ready",
+   "evidence": "data",
+   "input": {
+    "to_day": 0,
+    "from_day": 20783,
+    "now_slot": 41797,
+    "applied": 20785
+   },
+   "expected": {
+    "ready": true,
+    "day": 20784,
+    "last": 20784
+   }
+  },
+  {
+   "name": "archive 37873: same slot range but applied 20784 (the kind-1 apply of 37873 comes later in the block): D = 20784 is not < Z, not ready",
+   "kind": "walkstart.ready",
+   "evidence": "data",
+   "input": {
+    "to_day": 0,
+    "from_day": 20783,
+    "now_slot": 41796,
+    "applied": 20784
+   },
+   "expected": {
+    "ready": false,
+    "day": 20784,
+    "last": null
+   }
+  },
+  {
+   "name": "block 40709 (derived): slot 44677 (epoch 5584 >= 5579 + 2), applied 20786 (kind-1 apply of 40708): ready, D = 20785 = last",
+   "kind": "walkstart.ready",
+   "evidence": "derived",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44677,
+    "applied": 20786
+   },
+   "expected": {
+    "ready": true,
+    "day": 20785,
+    "last": 20785
+   }
+  },
+  {
+   "name": "block 40708 (derived): applied still 20785 before its own apply: D = 20785 is not < Z, not ready",
+   "kind": "walkstart.ready",
+   "evidence": "derived",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44676,
+    "applied": 20785
+   },
+   "expected": {
+    "ready": false,
+    "day": 20785,
+    "last": null
+   }
+  },
+  {
+   "name": "epoch gate: last slot of day 20785 = 44639 (epoch 5579); slot 44647 is epoch 5580 < 5581",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44647,
+    "applied": 20786
+   },
+   "expected": {
+    "ready": false,
+    "day": 20785,
+    "last": null
+   }
+  },
+  {
+   "name": "epoch gate: slot 44648 is epoch 5581 = 5579 + 2: ready",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44648,
+    "applied": 20786
+   },
+   "expected": {
+    "ready": true,
+    "day": 20785,
+    "last": 20785
+   }
+  },
+  {
+   "name": "a walk is open (to_day != 0): not ready",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 20785,
+    "from_day": 20784,
+    "now_slot": 44700,
+    "applied": 20786
+   },
+   "expected": {
+    "ready": false,
+    "day": 20785,
+    "last": null
+   }
+  },
+  {
+   "name": "091a under_way (currency switch) present: not ready",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44700,
+    "applied": 20786,
+    "under_way": true
+   },
+   "expected": {
+    "ready": false,
+    "day": 20785,
+    "last": null
+   }
+  },
+  {
+   "name": "rule version < 5 (no agree hook): D < Z not required",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 0,
+    "from_day": 20784,
+    "now_slot": 44677,
+    "applied": 20785,
+    "agree": false
+   },
+   "expected": {
+    "ready": true,
+    "day": 20785,
+    "last": 20785
+   }
+  },
+  {
+   "name": "first walk ever: from_day 0 -> D = issuanceStartDay 20770",
+   "kind": "walkstart.ready",
+   "evidence": "bin",
+   "input": {
+    "to_day": 0,
+    "from_day": 0,
+    "now_slot": 44677,
+    "applied": 20786
+   },
+   "expected": {
+    "ready": true,
+    "day": 20770,
+    "last": 20785
+   }
+  },
+  {
+   "name": "single day: day 20785 closed at slot 44677, day 20786 is not (last slot 47519, epoch 5939)",
+   "kind": "walkstart.range",
+   "evidence": "derived",
+   "input": {
+    "day": 20785,
+    "now_slot": 44677,
+    "applied": 20786
+   },
+   "expected": {
+    "last_slot": 44639,
+    "closed": true,
+    "last": 20785
+   }
+  },
+  {
+   "name": "catch-up: slot 47700 closes day 20786 too (epoch 5962 >= 5939 + 2), applied 20788 allows it",
+   "kind": "walkstart.range",
+   "evidence": "model",
+   "input": {
+    "day": 20785,
+    "now_slot": 47700,
+    "applied": 20788
+   },
+   "expected": {
+    "last_slot": 44639,
+    "closed": true,
+    "last": 20786
+   }
+  },
+  {
+   "name": "catch-up capped at Z - 1 under the agree hook (applied 20786 -> last 20785)",
+   "kind": "walkstart.range",
+   "evidence": "model",
+   "input": {
+    "day": 20785,
+    "now_slot": 47700,
+    "applied": 20786
+   },
+   "expected": {
+    "last_slot": 44639,
+    "closed": true,
+    "last": 20785
+   }
+  },
+  {
+   "name": "no agree hook: no cap by Z",
+   "kind": "walkstart.range",
+   "evidence": "model",
+   "input": {
+    "day": 20785,
+    "now_slot": 47700,
+    "applied": 20786,
+    "agree": false
+   },
+   "expected": {
+    "last_slot": 44639,
+    "closed": true,
+    "last": 20786
+   }
+  },
+  {
+   "name": "archive 37874: n_a = n_b = n_c (286) not total (289) and not n_b (285); idx 0, flag 0, 16384 credits, no 091b",
+   "kind": "walkstart.begin",
+   "evidence": "data",
+   "input": {
+    "cursor": {
+     "from_day": 20783,
+     "to_day": 0,
+     "total": 289,
+     "n_a": 0,
+     "n_b": 285,
+     "n_c": 286,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20784,
+    "last": 20784,
+    "cd": 20785
+   },
+   "expected": {
+    "cursor": {
+     "from_day": 20783,
+     "to_day": 20784,
+     "total": 289,
+     "n_a": 286,
+     "n_b": 286,
+     "n_c": 286,
+     "idx": 0,
+     "flag": 0
+    },
+    "credits": 16384,
+    "walk_last": 20784,
+    "writes_091b": false
+   }
+  },
+  {
+   "name": "block 40709 (derived): total 290, n_c 287 -> n_a = n_b = n_c = 287; 0c17[20785].accounts = 290 is not read",
+   "kind": "walkstart.begin",
+   "evidence": "derived",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 290,
+     "n_a": 0,
+     "n_b": 283,
+     "n_c": 287,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20785,
+    "last": 20785,
+    "cd": 20786
+   },
+   "expected": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 20785,
+     "total": 290,
+     "n_a": 287,
+     "n_b": 287,
+     "n_c": 287,
+     "idx": 0,
+     "flag": 0
+    },
+    "credits": 16384,
+    "walk_last": 20785,
+    "writes_091b": false
+   }
+  },
+  {
+   "name": "multi-day catch-up ending before the current day (last + 1 < cd): n = n_b; 091b written; credits x 2",
+   "kind": "walkstart.begin",
+   "evidence": "model",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 290,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20785,
+    "last": 20786,
+    "cd": 20790
+   },
+   "expected": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 20785,
+     "total": 300,
+     "n_a": 290,
+     "n_b": 290,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "credits": 32768,
+    "walk_last": 20786,
+    "writes_091b": true
+   }
+  },
+  {
+   "name": "multi-day ending the day before the current one (last + 1 == cd): n = n_c",
+   "kind": "walkstart.begin",
+   "evidence": "model",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 290,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20785,
+    "last": 20786,
+    "cd": 20787
+   },
+   "expected": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 20785,
+     "total": 300,
+     "n_a": 295,
+     "n_b": 295,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "credits": 32768,
+    "walk_last": 20786,
+    "writes_091b": true
+   }
+  },
+  {
+   "name": "error: a walk is open",
+   "kind": "walkstart.begin",
+   "evidence": "bin",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 20785,
+     "total": 300,
+     "n_a": 5,
+     "n_b": 5,
+     "n_c": 5,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20785,
+    "last": 20785,
+    "cd": 20786
+   },
+   "expected": {
+    "err": "err 0x1c"
+   }
+  },
+  {
+   "name": "error: day is not next_day(from_day)",
+   "kind": "walkstart.begin",
+   "evidence": "bin",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 290,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20786,
+    "last": 20786,
+    "cd": 20790
+   },
+   "expected": {
+    "err": "err 0x16"
+   }
+  },
+  {
+   "name": "error: last < day",
+   "kind": "walkstart.begin",
+   "evidence": "bin",
+   "input": {
+    "cursor": {
+     "from_day": 20784,
+     "to_day": 0,
+     "total": 300,
+     "n_a": 0,
+     "n_b": 290,
+     "n_c": 295,
+     "idx": 0,
+     "flag": 0
+    },
+    "day": 20785,
+    "last": 20784,
+    "cd": 20790
+   },
+   "expected": {
+    "err": "err 0x16"
+   }
+  },
+  {
+   "name": "replay: the archived walk start 37874 (ready flips exactly there in all 826 commits, begin fields, 0922/0923/0924 prune) against the model",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/walk_start.py",
+     "--check"
+    ]
+   },
+   "expected": {
+    "rc": 0,
+    "stdout_contains": [
+     "walk-start checks: 829 ok, 0 bad"
+    ],
+    "stdout_absent": [
+     "MISMATCH"
+    ]
+   }
+  }
+ ]
+}
