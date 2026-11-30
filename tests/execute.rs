@@ -147,14 +147,16 @@ fn walk_start_v22_runs_the_executor_past_40709() {
 /// `state_root` (and the write set of every commit, op for op). The import file is not archived: the unit content is read from the run-5 state log
 /// (`state-full/state-log-commits-42595-43859.jsonl.gz`), everything else is derived. Needs the run-5 data folder; skipped otherwise. 43544 is the next
 /// divergence: the settlement walk of day 20786 and the 010d binding scan under rule 6 are not modelled (docs/IDENTITY-IMPORT.md).
+/// Now the whole run-5 range: the walk of day 20786 (43544..43557), the rule-6 010d pass, the roster scan and the grants of 43586 are modelled, so every header
+/// root 37415..=43875 matches (the bodies of run 5 reach 43875).
 #[test]
 fn rule6_import_matches_the_header_roots_43511_to_43543() {
-    let Some(o) = opts("rule6", 43543, false) else {
+    let Some(o) = opts("rule6", 43875, false) else {
         eprintln!("MEME_DATA not set: skipping the archive run");
         return;
     };
     let log = std::fs::read_dir(o.data.join("state-full")).ok().into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with("-43859.jsonl.gz"));
-    if !log || !o.data.join("bodies-all/bodies-43444-43581.txt.gz").exists() || !o.data.join("tdh-account-weights-all-20787.json").exists() {
+    if !log || !o.data.join("bodies-all/bodies-43582-43875.txt.gz").exists() || !o.data.join("tdh-account-weights-all-20787.json").exists() {
         eprintln!("no run-5 export (state log to 43859, bodies to 43581, TDH table of day 20787) in the data folder: skipping");
         return;
     }
@@ -162,5 +164,5 @@ fn rule6_import_matches_the_header_roots_43511_to_43543() {
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
     assert!(r.first_divergence.is_none(), "{:?}", r.first_divergence);
-    assert_eq!(r.matched, 43543 - 37414, "{} blocks matched", r.matched);
+    assert_eq!(r.matched, 43875 - 37414, "{} blocks matched", r.matched);
 }
