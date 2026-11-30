@@ -43,7 +43,7 @@ enum St {
 
 /// Returns the work the walk spent when the block executes settlement work (None otherwise), and how much of it is the off-roster step (STATE-TRANSITION V29: not part of
 /// the budget `bindings::step` sees).
-pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<Vec<u8>>)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -124,7 +124,6 @@ pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<V
         nact: u32,
     }
     let plan = |gone: &[Vec<u8>]| -> Plan {
-        let rule6 = rule6;
         let n_gone = gone.len() as u32;
         let nact = if pre_idle { nacc - n_gone } else { u32at(&pre10, 16) };
         let gone_idx: Vec<u32> = gone.iter().filter_map(|a| prior.get(&key(0x0914, &[a])).map(|v| u32at(&v, 4))).collect();
@@ -149,15 +148,23 @@ pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<V
             let mut steps: Vec<(St, u32)> = vec![];
             for nn in (1..nk).rev() {
                 let kid: Vec<u8> = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| e[4..36].to_vec()).unwrap_or(vec![0; 32]);
-                let mut c = S::step_cost(prior, &a, &kid, day32, nk);
-                // a retire that moves the last key into the freed slot (swap-remove) costs one more no-op charge [INF: block 43546 needs 900 or more, 7,400 = `P_NOOP` is the
-                // smallest table-A atom; the retires of the archive (37876, 37881, 37886) all took the last slot and are unchanged]
-                if retires(&a, &kid) && (nn + 1..nk).any(|m| prior.get(&key(0x0917, &[&a, &m.to_be_bytes()])).is_some_and(|e| !retires(&a, &e[4..36]))) {
-                    c += S::P_NOOP;
-                }
+                let c = S::step_cost(prior, &a, &kid, day32, nk);
+                // a retiring key is a class-0 key without a unit: the fold, 41,000 (`step_cost`), whether or not the swap-remove moves another key (V33 item 3: no 7,400 atom is on the path)
                 steps.push((St::Key(nn), c));
             }
-            steps.push((St::K0, S::step_cost(prior, &a, &[0u8; 32], day32, nk)));
+            let mut c0 = S::step_cost(prior, &a, &[0u8; 32], day32, nk);
+            // key-0 step of an account whose buckets retire in this walk and which keeps other keys (state >= 2 after the retires): an ordinary settle that releases the merged entries
+            // (V33 item 4), so its pay_out is charged when the merged release is not zero (V33.1 `k0pay`); the pre-state `step_cost` does not see the merge
+            if nk >= 2 && c0 == S::P_UNIT_DAY + S::P_RANGE && acct_retires(&a) && !acct_empties(&a) {
+                let mut m: Vec<S::Entry> = prior.get(&key(0x0920, &[&a, &[0u8; 32]])).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
+                for kid in buckets_of(&a).iter().filter(|kid| retires(&a, kid)) {
+                    m = merge_entries(&m, &prior.get(&key(0x0920, &[&a, kid])).and_then(|v| S::parse_entries(&v)).unwrap_or_default());
+                }
+                if S::vest_range(&m, d_t as u64, d_t as u64).0 > 0 {
+                    c0 += S::P_PAY;
+                }
+            }
+            steps.push((St::K0, c0));
             // the resumed account continues at step `flag` of its step list (the flag is the number of steps still to run in the account, not a bit: the archive's (86, 1) = K0 left, rule 6's (86, 2) at 43547; the spec's V32.2 reading "steps already executed" gives 2 for the archive's block 37877, whose root says 1)
             let full = steps.len() as u32;
             let off = if *idx == start.0 && start.1 >= 1 && !*rep { full.saturating_sub(start.1) } else { 0 };
@@ -188,9 +195,10 @@ pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<V
         if got.is_none() {
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
-                // `off_roster::top_up` (V29.3): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)); the wrap path is charged one more
-                // no-op [INF: the data put the finish path at 64,501..65,500 against 58,000 for the plain step; 58,000 + 7,400 = 65,400, V32.3 (i)]
-                if rule6 && n_off > 0 && pos >= n_off {
+                // `off_roster::top_up` (V29.3 / V33 item 7, [BIN + data], not rule-6 specific): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)).
+                // The finish path of 43557 costs 6,501..7,500 more than the plain 58,000 step (V33.7; the run accepts exactly that range of extra charge, 6,500 and 7,501 break the
+                // 43557 import split); who pays it is UNDETERMINED, 7,400 (`P_NOOP`, the only single table-A atom in the range) is kept [INF], charged on the wrap path only
+                if n_off > 0 && pos >= n_off {
                     pos = 0;
                     off_wrap = true;
                 }
@@ -305,9 +313,11 @@ pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<V
             if !acct_retires(a) && !gone.contains(a) {
                 continue;
             }
-            // key 0 of an account that had a bucket retire in this walk: its 0920 holds the merged entries; a release of them is an ordinary settle (block 43546)
+            // key 0 of an account that had a bucket retire in this walk: its 0920 holds the merged entries. [V33 item 4, BIN + data, not rule-6 specific] A key-0 step of an account that
+            // keeps other keys is the ordinary settle and releases them (43546); the key-0 step of an account left with no key bucket (state 1, `gone`: the 7,400 no-op) pays nothing and writes the
+            // `(0, 0, D-1)` record (the three removals of the archive, 37876 / 37881: each has a non-zero merged release that the real chain does not pay)
             let (rel, es) = ov.get(&k20).and_then(|v| S::parse_entries(&v)).map(|e| S::vest_range(&e, d_t as u64, d_t as u64)).unwrap_or((0, vec![]));
-            if rule6 && rel > 0 {
+            if !gone.contains(a) && rel > 0 {
                 let w2 = amt(&prior.get(&bal_key(4, &owner)));
                 ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &d_t.to_be_bytes(), &0u128.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
                 if !es.is_empty() {
@@ -352,7 +362,9 @@ pub fn settle(ov: &mut Ov, applied: u32, rule6: bool) -> Option<(u32, u32, Vec<V
             eprintln!("STEP {} {} x {} rel {} w2 {} unit {} nxt {} old_n {} new_n {} frm {} pre16 {}", hex::encode(&a[28..]), hex::encode(&kid[..4]), x, rel, w2, unit.is_some(), nxt, old.len(), es.len(), frm, pre16.is_some());
         }
         ov.put(k16, val(0x0916, &[&ha.to_be_bytes(), &hb.to_be_bytes(), &d_t.to_be_bytes(), &x.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
-        if !es.is_empty() || prior.get(&k20).is_some() || !rule6 {
+        // 0920 is written when the new entry list is not empty or the record existed (V33 item 4: the archive's 37886 key-0 put holds one entry; 43549 has neither); the archive never has an
+        // empty list without a record, so the data cannot say whether rule 5 differs
+        if !es.is_empty() || prior.get(&k20).is_some() {
             ov.put(k20, S::encode_entries(&es));
         }
         *bal2.entry(a.clone()).or_default() += rel + w2;
