@@ -158,6 +158,7 @@ enum Ev {
 }
 
 struct Session {
+    last_tip_probe: Option<std::time::Instant>,
     swarm: FollowSwarm,
     log: SessionLog,
     store: BlockStore,
@@ -240,7 +241,7 @@ pub async fn run(cfg: Config) -> Result<Summary> {
     }
     log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
     let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags)?;
-    let mut s = Session { swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
+    let mut s = Session { last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
     s.light_flush(true);
     if s.cfg.gossip {
         for t in ChainTopic::ALL {
@@ -506,6 +507,26 @@ impl Session {
     }
 
     /// One by-range request from `start`, then verify and store. Returns the number of blocks stored.
+    /// Ask the peer for its head block (by-range start is a slot) to learn the network's real tip height, at most once a minute.
+    /// One passive request, answer parsed and dropped; failures are ignored.
+    async fn probe_tip(&mut self, peer: PeerId, head_slot: u64) {
+        if self.last_tip_probe.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        self.last_tip_probe = Some(std::time::Instant::now());
+        let req = BlocksRequest::ByRange { start: head_slot, count: 1 };
+        let Ok(id) = net::send_blocks(&mut self.swarm, &peer, &req) else { return };
+        let Ok(resp) = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await else { return };
+        let Ok(raw) = resp else { return };
+        if let Ok(items) = BlocksResponse::decode_frame(&raw) {
+            if let Ok(b) = items.parse_linked() {
+                if let Some(x) = b.last() {
+                    crate::watcher_status::set_network_height(x.header.height);
+                }
+            }
+        }
+    }
+
     async fn fetch(&mut self, peer: PeerId, start: u64) -> Result<usize> {
         // The peer's by-range `start` is a SLOT, not a height: it answers from the first block whose slot is >= start (slots run ahead of
         // heights, so asking for height+1 made it answer from far below, e.g. 42428 for a request of 46423). With a verified tip, ask for
@@ -601,6 +622,7 @@ impl Session {
                 }
                 self.sum.verified += 1;
                 stored += 1;
+                crate::watcher_status::note_block(m);
             }
             self.light_flush(false);
             return Ok(stored);
@@ -630,6 +652,7 @@ impl Session {
             // Catch up: one request in flight, `count` blocks each, paced.
             let rounds = if self.light.is_some() { u32::MAX } else { MAX_CATCHUP_REQUESTS };
             for _ in 0..rounds {
+                self.probe_tip(peer, st.head_slot()).await;
                 let top = self.top().map(|t| t.0);
                 // `head_slot` is a slot and slots have gaps (the archive: height 39199 at slot 43144), so compare slots with slots.
                 let behind = match &self.light {
