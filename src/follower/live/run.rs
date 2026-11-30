@@ -554,6 +554,17 @@ impl Session {
             return Ok(0);
         }
         ensure!(blocks.windows(2).all(|w| w[1].header.height == w[0].header.height + 1), "heights in the answer are not consecutive");
+        // A peer may answer from below the requested height (it starts at its own batch boundary). The blocks are consecutive, so drop the
+        // leading ones we already have or did not ask for and use the rest; only an answer that ends before `start` is useless.
+        let skip = start.saturating_sub(blocks[0].header.height) as usize;
+        if skip > 0 {
+            self.log.line(&format!("blocks: answer starts at {} below the requested {start}, dropping its first {skip} block(s)", blocks[0].header.height));
+            if skip >= blocks.len() {
+                return Ok(0);
+            }
+        }
+        let blocks = &blocks[skip..];
+        let raws = &items.0[skip..];
         let first = &blocks[0];
         ensure!(first.header.height >= start, "answer starts at {} below the requested {start}", first.header.height);
         if let Some((th, troot)) = self.top() {
@@ -565,7 +576,7 @@ impl Session {
         }
         let mut stored = 0;
         if self.light.is_some() {
-            for (m, raw) in blocks.iter().zip(&items.0) {
+            for (m, raw) in blocks.iter().zip(raws) {
                 let l = self.light.as_mut().expect("light");
                 let rep = l.on_chain_block(m, raw);
                 if rep.duplicate {
@@ -587,7 +598,7 @@ impl Session {
             self.light_flush(false);
             return Ok(stored);
         }
-        for (m, raw) in blocks.iter().zip(&items.0) {
+        for (m, raw) in blocks.iter().zip(raws) {
             let v = check_block(m, &self.keys);
             match &v {
                 Verdict::Bad(why) => {
