@@ -279,3 +279,5 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
   stayed); an account or key that leaves the index for another reason is not modelled.
 - The pre-state of a retire test is read at the start of the block, so a lapse sweep and a retire of the same account in one block would be
   ordered by the model, not by the binary (not observed).
+
+Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and fails 0; `verify_all` B1-B8 pass on the 43477-block archive. One run-2 rejoin (day 20786, key `3f465f15..`) is by a key whose pubkey is in neither `validator-pubkeys.txt` nor an archived grant, so B8 counts it apart ("not checked") instead of failing.
