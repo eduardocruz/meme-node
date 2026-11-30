@@ -225,14 +225,32 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         let old = ov.get(&k12);
         let total = old.as_ref().map(|o| o[69]).unwrap_or(0);
         let mut oldkeys: Vec<(B32, Vec<u8>)> = vec![];
+        let mut slots: Vec<(u8, B32)> = vec![];
         for sl in 0..total {
             let Some(r14) = ov.get(&key(0x0c14, &[&a32, &[sl]])) else { continue };
             let kid: B32 = r14[4..36].try_into().unwrap();
             if let Some(r13) = ov.get(&key(0x0c13, &[&kid])) {
                 oldkeys.push((kid, r13));
+                slots.push((sl, kid));
             }
         }
         let want: Vec<(B32, &crate::auth::GrantKey)> = g.keys.iter().map(|k| (crate::auth::key_id(&k.pubkey), k)).collect();
+        // STATE-TRANSITION V23 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1): a grant
+        // that does not list a key which was already ended (state 2) before it drops that key's 0c13 record and its 0c14 row. Verified only when the dropped
+        // rows are the tail of the account's rows (the case seen); with an interior hole the ended rows are kept as before (not observed).
+        let pre_ended: Vec<u8> = oldkeys.iter().zip(&slots).filter(|((kid, rec), _)| rec.len() > 86 && rec[86] == 2 && !want.iter().any(|w| w.0 == *kid)).map(|(_, (sl, _))| *sl).collect();
+        let tail = !pre_ended.is_empty() && pre_ended.iter().all(|sl| *sl >= total - pre_ended.len() as u8);
+        let dropped: Vec<B32> = if tail { slots.iter().filter(|(sl, _)| pre_ended.contains(sl)).map(|(_, kid)| *kid).collect() } else { vec![] };
+        if tail {
+            for (sl, kid) in &slots {
+                if pre_ended.contains(sl) {
+                    ov.del(key(0x0c13, &[kid]));
+                    ov.del(key(0x0c14, &[&a32, &[*sl]]));
+                }
+            }
+        }
+        let total = if tail { total - pre_ended.len() as u8 } else { total };
+        let oldkeys: Vec<(B32, Vec<u8>)> = oldkeys.into_iter().filter(|(kid, _)| !dropped.contains(kid)).collect();
         let mut listed: Vec<(B32, [u8; 48], u16)> = vec![];
         for (kid, rec) in &oldkeys {
             if let Some((_, k)) = want.iter().find(|w| w.0 == *kid) {
@@ -758,4 +776,55 @@ mod tests {
         assert_eq!(t.weight_of(20785, &k), Some(644_601u64.to_be_bytes()));
         assert_eq!(t.weight_of(20786, &k), Some(645_871u64.to_be_bytes()));
     }
+}
+
+// ------------------------------------------------------------------ settlement walk start (STATE-TRANSITION V22, `tools/walk_start.py`)
+/// `voteInclusionEpochs` (Rules+0x3d4) and `issuanceStartDay` (Rules+0x3b0).
+pub const VOTE_LAG_EPOCHS: u64 = 2;
+pub const MAX_SETTLE_CREDITS: u64 = 16384;
+
+/// `Schedule::slot_at_ms` of a day boundary, minus 1 (saturating): the last slot of day `d`.
+pub fn last_slot_of_day(d: u64) -> u64 {
+    ((d + 1) * 86_400_000).saturating_sub(crate::state::GENESIS_MS).div_euclid(crate::state::SLOT_MS).saturating_sub(1)
+}
+/// Day `d` is closed once the epoch of `now_slot` is at least `voteInclusionEpochs` past the epoch of its last slot.
+pub fn day_closed(d: u64, now_slot: u64) -> bool {
+    now_slot / 8 >= last_slot_of_day(d) / 8 + VOTE_LAG_EPOCHS
+}
+/// `SettleCursor::next_day`.
+pub fn walk_next_day(from_day: u32) -> u64 {
+    (from_day as u64 + 1).max(crate::settle::ISSUANCE_START_DAY)
+}
+/// `settle::ready_under`: (walk starts, the day D it settles). `applied` = the applied TDH day Z (rule 5 agree mode: D < Z).
+pub fn walk_ready(to_day: u32, from_day: u32, under_way: bool, now_slot: u64, applied: u32, agree: bool) -> (bool, u64) {
+    let d = walk_next_day(from_day);
+    if to_day != 0 || under_way || !day_closed(d, now_slot) || (agree && d >= applied as u64) {
+        return (false, d);
+    }
+    (true, d)
+}
+/// `range_end_under`: the last day of the batch (single day unless later days are closed too; capped at Z - 1 in agree mode).
+pub fn walk_range_end(d: u64, now_slot: u64, applied: u32, agree: bool) -> u64 {
+    let mut last = d;
+    while day_closed(last + 1, now_slot) && !(agree && last + 1 > (applied as u64).saturating_sub(1)) {
+        last += 1;
+    }
+    last
+}
+/// `SettleCursor::begin(D, last, cd)` on the 8 u32 fields of 0910 (value offsets 4..36): `n_a := n_b := n` with `n = n_b` if `last + 1 < cd` else `n_c`; `to_day := D`,
+/// `idx := flag := 0`; `from_day`, `total` and `n_c` are not touched and 0c17 is not read. Errors: `0x1c` a walk is open, `0x16` a bad range or day.
+/// Returns the settle credits of the walk.
+pub fn walk_begin(rec: &mut [u8], d: u64, last: u64, cd: u64) -> Result<u64, u8> {
+    let f = |r: &[u8], j: usize| u32::from_be_bytes(r[4 + 4 * j..8 + 4 * j].try_into().unwrap());
+    if f(rec, 1) != 0 {
+        return Err(0x1c);
+    }
+    if last < d || d != walk_next_day(f(rec, 0)) {
+        return Err(0x16);
+    }
+    let n = if last + 1 < cd { f(rec, 4) } else { f(rec, 5) };
+    for (j, v) in [(1usize, d as u32), (3, n), (4, n), (6, 0), (7, 0)] {
+        rec[4 + 4 * j..8 + 4 * j].copy_from_slice(&v.to_be_bytes());
+    }
+    Ok((MAX_SETTLE_CREDITS * (last - d + 1)).min(u32::MAX as u64))
 }

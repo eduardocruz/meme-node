@@ -373,6 +373,38 @@ fn k_fee_block_end(i: &Value) -> Result<Value> {
         ]),
     })
 }
+/// `walkstart.*` (STATE-TRANSITION V22, `tools/walk_start.py`): the gate that starts the settlement walk and the 0910 fields `SettleCursor::begin` writes.
+fn k_walkstart(kind: &str, i: &Value) -> Result<Value> {
+    use crate::predict_sys as P;
+    let agree = i.get("agree").and_then(|x| x.as_bool()).unwrap_or(true);
+    Ok(match kind {
+        "walkstart.ready" => {
+            let (now, applied) = (u64f(i, "now_slot")?, u64f(i, "applied")? as u32);
+            let (r, d) = P::walk_ready(u64f(i, "to_day")? as u32, u64f(i, "from_day")? as u32, i.get("under_way").and_then(|x| x.as_bool()).unwrap_or(false), now, applied, agree);
+            obj(vec![("ready", json!(r)), ("day", json!(d)), ("last", if r { json!(P::walk_range_end(d, now, applied, agree)) } else { Value::Null })])
+        }
+        "walkstart.range" => {
+            let (d, now, applied) = (u64f(i, "day")?, u64f(i, "now_slot")?, u64f(i, "applied")? as u32);
+            obj(vec![("last_slot", json!(P::last_slot_of_day(d))), ("closed", json!(P::day_closed(d, now))), ("last", json!(P::walk_range_end(d, now, applied, agree)))])
+        }
+        _ => {
+            const F: [&str; 8] = ["from_day", "to_day", "total", "n_a", "n_b", "n_c", "idx", "flag"];
+            let cur = field(i, "cursor")?;
+            let mut raw = vec![0u8; 4];
+            for f in F {
+                raw.extend((u64f(cur, f)? as u32).to_be_bytes());
+            }
+            let (d, last, cd) = (u64f(i, "day")?, u64f(i, "last")?, u64f(i, "cd")?);
+            match P::walk_begin(&mut raw, d, last, cd) {
+                Err(e) => obj(vec![("err", json!(format!("err 0x{e:x}")))]),
+                Ok(credits) => {
+                    let out: Map<String, Value> = F.iter().enumerate().map(|(j, f)| (f.to_string(), json!(u32::from_be_bytes(raw[4 + 4 * j..8 + 4 * j].try_into().unwrap())))).collect();
+                    obj(vec![("cursor", Value::Object(out)), ("credits", json!(credits)), ("walk_last", json!(last)), ("writes_091b", json!(last > d))])
+                }
+            }
+        }
+    })
+}
 /// `dayroll.cursor` (STATE-TRANSITION V20.2): the 8 u32 fields of 0910 in and out.
 fn k_dayroll_cursor(i: &Value) -> Result<Value> {
     const F: [&str; 8] = ["from_day", "to_day", "total", "n_a", "n_b", "n_c", "idx", "flag"];
@@ -1108,6 +1140,7 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "fee.tx_fee" => k_tx_fee(i),
         "fee.block_end" => k_fee_block_end(i),
         "fee.pool_split" => k_fee_pool_split(i),
+        "walkstart.ready" | "walkstart.range" | "walkstart.begin" => k_walkstart(kind, i),
         "dayroll.cursor" => k_dayroll_cursor(i),
         "dayroll.called" => k_dayroll_called(i),
         "dayroll.clean_eligible" => k_dayroll_eligible(i),
