@@ -544,14 +544,18 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     grants(b, ov, cx, slot, applied, &mut f16);
-    let b10 = bind_scan(ov, applied);
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
     zero_units(ov, tdh);
-    let walk_work = crate::predict_settle::settle(ov, applied);
+    let (walk_work, off_work) = match crate::predict_settle::settle(ov, applied) {
+        Some((w, o)) => (Some(w), o),
+        None => (None, 0),
+    };
+    // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
+    let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work));
     numbering(ov, cx);
-    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), walk_work);
+    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_work.unwrap_or(0) + bind_spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
         for x in f16 {
@@ -563,7 +567,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     let walk = walk_work.is_some();
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
-    tdh_clean(ov, day, applied, walk_work.unwrap_or(0).saturating_add(scanned * SCAN_COST));
+    tdh_clean(ov, day, applied, walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(scanned * SCAN_COST));
     if !walk {
         unit_header(ov);
     } else {
