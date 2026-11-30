@@ -14,10 +14,72 @@
 //! within `SYNC_SLOTS` slots of the peer's head (light) or a block was stored in the last 3 minutes; `following` otherwise.
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const DEFAULT_PORT: u16 = 6540;
+
+/// One block with transactions, in plain words, for the page's activity feed.
+#[derive(Clone, Debug)]
+struct Activity {
+    height: u64,
+    at: u64,
+    txs: Vec<(String, u32)>,
+}
+const FEED_MAX: usize = 40;
+static FEED: Mutex<VecDeque<Activity>> = Mutex::new(VecDeque::new());
+static TOTALS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+/// Unix time (this machine's clock) of the last block this process accepted.
+static LAST_BLOCK_AT: AtomicU64 = AtomicU64::new(0);
+/// The network's real tip height as the peer served it, and when (unix).
+static NET_HEIGHT: AtomicU64 = AtomicU64::new(0);
+static NET_HEIGHT_AT: AtomicU64 = AtomicU64::new(0);
+
+fn plain_kind(op: u16) -> String {
+    match op {
+        0x901 => "transfer".into(),
+        0x701 => "rating".into(),
+        0x102 => "profile change".into(),
+        0x301 | 0x302 | 0x303 => "capability change".into(),
+        o => crate::ops::lookup(o).map(|(n, _)| n.to_ascii_lowercase().replace('_', " ")).unwrap_or_else(|| format!("operation 0x{o:x}")),
+    }
+}
+
+/// Called by the follower for each block the verifier accepted: remembers what happened in it (counts per kind of transaction).
+pub fn note_block(m: &crate::follower::blocks::BlockMessage) {
+    LAST_BLOCK_AT.store(now(), Ordering::SeqCst);
+    let Ok(body) = crate::body::parse_body(&m.body) else { return };
+    let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
+    for (sid, items) in &body.sections {
+        if *sid != crate::body::SECTION_TXS {
+            continue;
+        }
+        for t in items {
+            let k = crate::tx::parse_tx(t).map(|x| plain_kind(x.op_type)).unwrap_or_else(|_| "other".into());
+            *kinds.entry(k).or_default() += 1;
+        }
+    }
+    if kinds.is_empty() {
+        return;
+    }
+    {
+        let mut t = TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, n) in &kinds {
+            *t.entry(k.clone()).or_default() += *n as u64;
+        }
+    }
+    let mut f = FEED.lock().unwrap_or_else(|e| e.into_inner());
+    f.push_back(Activity { height: m.header.height, at: now(), txs: kinds.into_iter().collect() });
+    while f.len() > FEED_MAX {
+        f.pop_front();
+    }
+}
+
+pub fn set_network_height(h: u64) {
+    NET_HEIGHT.store(h, Ordering::SeqCst);
+    NET_HEIGHT_AT.store(now(), Ordering::SeqCst);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Follower {
@@ -161,6 +223,12 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
     v["state_root_reexecuted_height"] = exec["reexecuted_height"].clone();
     v["state_root_reexecuted_blocks"] = exec["matched"].clone();
+    let lb = LAST_BLOCK_AT.load(Ordering::SeqCst);
+    v["last_block_seconds_ago"] = if lb > 0 { json!(now().saturating_sub(lb)) } else { Value::Null };
+    let nh = NET_HEIGHT.load(Ordering::SeqCst);
+    v["network_height"] = if nh > 0 { json!(nh) } else { Value::Null };
+    v["activity"] = FEED.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().take(15).map(|a| json!({"height": a.height, "seconds_ago": now().saturating_sub(a.at), "txs": a.txs.iter().map(|(k, n)| json!({"kind": k, "count": n})).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
+    v["activity_totals"] = json!(*TOTALS.lock().unwrap_or_else(|e| e.into_inner()));
     v["update_available"] = update_available;
     v["update"] = upd;
     v["dashboard_url"] = format!("http://127.0.0.1:{port}/").into();
