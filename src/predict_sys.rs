@@ -235,7 +235,7 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
             }
         }
         let want: Vec<(B32, &crate::auth::GrantKey)> = g.keys.iter().map(|k| (crate::auth::key_id(&k.pubkey), k)).collect();
-        // STATE-TRANSITION V23 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1): a grant
+        // STATE-TRANSITION V25.1 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1): a grant
         // that does not list a key which was already ended (state 2) before it drops that key's 0c13 record and its 0c14 row. Verified only when the dropped
         // rows are the tail of the account's rows (the case seen); with an interior hole the ended rows are kept as before (not observed).
         let pre_ended: Vec<u8> = oldkeys.iter().zip(&slots).filter(|((kid, rec), _)| rec.len() > 86 && rec[86] == 2 && !want.iter().any(|w| w.0 == *kid)).map(|(_, (sl, _))| *sl).collect();

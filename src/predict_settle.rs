@@ -103,7 +103,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
     // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
     let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
     let retires = |a: &[u8], kid: &[u8]| -> bool {
-        // V23 (block 40711): a state-2 key that holds a unit of the day is settled like any other key (its share x is issued, nothing is merged); only
+        // V25.2 (block 40711; the spec says the binary tests `0916.b >= D`, the account-level form of this test): a state-2 key that holds a unit of the day is settled like any other key (its share x is issued, nothing is merged); only
         // a key without a unit retires. 0902.issued at 41570 shows the share is paid (1,022.79 tokens of the key 67155742.. of account af096605..)
         kid != [0u8; 32]
             && prior.get(&unit_k(kid)).is_none()

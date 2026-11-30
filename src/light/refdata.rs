@@ -46,6 +46,15 @@ impl RefData {
                 }
             }
         }
+        // the 37 keys of the registry records that the list above lacks (spec V25.4; includes the day-20786 rejoin key 3f465f15..); `add` keeps a key only if its id recomputes
+        for l in include_str!("../../testdata/validator-pubkeys-registry-extra.txt").lines().filter(|l| !l.trim().is_empty()) {
+            let mut it = l.split_whitespace();
+            if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                if let (Ok(id), Ok(pk)) = (unhex32(a), unhex(b)) {
+                    add(id, pk);
+                }
+            }
+        }
         // Roster `.ce` records carry the 48-byte public key beside the key id (bytes 32..80 of each 152-byte record). Two genesis keys
         // (b7e26f26..., fbc308d3...) are in no other list; each key is accepted only if its id recomputes from the key (`add`).
         for ce in [&include_bytes!("../../testdata/consensus/rosters/day-20769.ce")[..]] {
