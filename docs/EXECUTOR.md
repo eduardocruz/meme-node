@@ -283,7 +283,40 @@ The fixes, in the order the header roots forced them. Rule 6 is detected by `slo
 
 Constants checked against STATE-TRANSITION V33 (this change): swap charge 7,400 removed (no effect on any root), key-0 pay_out of the merged release added (14,800), key-0 release condition `!gone` instead of `rule6`, 0920 rule uniform, wrap applied in every rule; the trace of 37415..=43875 is byte-identical to the one before (all 6,461 rows, header roots 6461/6461).
 
+STATE-TRANSITION V34 (applied on top of V33): the key-0 step runs in the 0914 state the walk's retires leave. **State 1** (no key bucket left, `acct_retires && acct_empties`) is the no-op: 7,400 (`P_NOOP`), record `(0, 0, D-1, 0, 0, 0)`, no release, no 0920 put; the archive has exactly three (37876, 37881, 37886) and the code's condition selects exactly them. A removed account's own step is therefore 14,800 + 7,400 = **22,200** (the spec's `REMOVAL_EXTRA`; the code has no such constant, the step is simulated; the earlier model priced it 14,800 + 28,400 = 43,200 and the roots and trace do not change with either value, no removal block is near its walk stop). **State >= 2** is `settle_bucket` of key 0 (22,700 + 5,700, + 14,800 when the merged release + kind-4 balance != 0 = k0pay, required: at 43546 W - L is 13,900 with it, -900 without), record `(0, 0, D, 0, release, kind-4)` and a 0920 put whenever the list is non-empty or existed (none when absent before and after, 43549); the step no longer needs `release > 0` to take that form. Retire trigger (V25.2 / V34.3): the key's `0c13` is state 2 and it holds no `0912` unit of the day; its account stays a candidate (the arm "account left the candidate list", 0c12 number 0, is the 37876 / 37881 removals). Regrant 43586 (V34.6): the old `0c12` is the state-snap-42594 record, `t_last` is kept (`predict_sys::rejoin` and the section-4 grant both keep it; no other regrant differs); spec caveat: that record's `t_last` equals its `t_first`, so "kept" and "old `t_first`" are not separated.
+
 Not exercised and unverified: the second 0910 field `n_a/n_b` after a rule-6 walk beyond the single end at 43557 (matches the root), the wrap charge for a list longer than 7 (`left = ceil(count/7)` accounts per walk end is not modelled; one account per end is), more than one swap in a walk, and the rule-6 pass of day 20788 (the next apply is after 43875).
+
+## Work at the 43557 walk end (numbers for the spec thread; `SETTLE_COSTS=1`)
+
+`SETTLE_COSTS=1 meme-node execute ...` prints, per settlement call, each step as `idx, step, first-step charge (P_ACCT), step cost, running work` and the off-roster step. The call of **43557** (day 20786, limit L = 2,000,000, resumed at cursor (288, 0), the day ends in it):
+
+| part | work |
+|---|---|
+| base (`P_BASE`, once per block) | 18,500 |
+| account walk idx 288..296 (9 accounts, 18 steps) | 133,200 first-step charges (9 x 14,800) + 614,800 steps = 748,000 |
+| walk subtotal (work before the off-roster step) | **766,500** |
+| off-roster step (slot 0 of `091d`, key 0) | **65,400** = 14,800 `P_ACCT` + 43,200 + 7,400 (wrap) |
+| total | **831,900** |
+
+Steps of the account walk (price, count): key step 43,200 x 6 and 28,400 x 3; key-0 step 28,400 x 8 and 43,200 x 1 (idx 288, the account whose key 0 pays). 28,400 = `P_UNIT_DAY` 22,700 + `P_RANGE` 5,700; 43,200 = 28,400 + `P_PAY` 14,800 (`pay_out` 3,700 + 11,100, charged when release + kind-4 balance != 0). Per account: 288 key1 28,400 + k0 43,200; 289 43,200 + 28,400; 290 28,400 + 28,400; 291..295 43,200 + 28,400 each; 296 28,400 + 28,400 (each first step also carries 14,800).
+
+**Off-roster finish steps, model values** (one account per walk end; `top_up` and the cursor wrap are arithmetic and charge nothing, V34.5):
+
+| walk end | slot | step | extra | work of the step |
+|---|---|---|---|---|
+| 37886 (archive) | 4 | 14,800 + 43,200 | 0 | 58,000 |
+| 40721 | 5 | 14,800 + 43,200 | 0 | 58,000 |
+| **43557** | 0 (wrap) | 14,800 + 43,200 | **7,400** | **65,400** |
+
+So `top_up` itself is not charged; the 14,800 is the account's first-step `P_ACCT`, the 43,200 is `settle_bucket` of key 0 as an ordinary 1-day step (22,700 + 5,700 + pay 14,800), and 7,400 is our whole model of the span. The root check cannot separate the extra: any value in the window (6,500, 7,500] gives the same scan and import counts at 43557, and 43560 then takes its 767 from the write meter.
+
+**The 6,501..7,500 extra as `run_days`** (span D - c = 6 days for the slot-0 key-0 record c = 20780, D = 20786, against the 1-day 58,000): our one-day step already holds the flagged range once (`P_RANGE` 5,700), so the extra is what the further days add, from table A per-day entries 500 / 1,000 / 3,700 / 1,500 / 1,500. The code does not simulate `run_days`; these are the combinations of those atoms that land in the window, for the spec thread to test against its loop reading:
+- uniform per further day, 5 further days (6-day span): 1,500 per day = 7,500 (a 1,500 entry per day, or 500 + 1,000 per day);
+- uniform per day over all 7 calendar days 20780..20786: 1,000 per day = 7,000;
+- a second flagged range: 5,700 + 1,000 = 6,700, 5,700 + 1,500 = 7,200, 5,700 + 500 + 1,000 = 7,200;
+- two 3,700 entries = 7,400 (the single table-A atom `+0x118` we use; 2 x 3,700 is the same number).
+7,400 is therefore not unique: 7,000, 7,200, 7,400 and 7,500 all fit and none is excluded by the roots.
 
 ## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
 
