@@ -233,7 +233,7 @@ the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a
 
 ## 40721 and beyond: the 010d call is budgeted, the off-roster step is not in its budget, the kind-3 Rejoin (STATE-TRANSITION V29, V11.7)
 
-**Result:** 37415..=43510 all match the header `state_root` (6096 blocks, 57 s, peak RSS 167 MB); the trace is byte-identical to `executor-trace-37415-39595.tsv.gz` over its 2181 rows. Next divergence: 43511 (rule-6 identity import, V26, not modelled).
+**Result:** 37415..=43510 all match the header `state_root` (6096 blocks, 57 s, peak RSS 167 MB); the trace is byte-identical to `executor-trace-37415-39595.tsv.gz` over its 2181 rows. Next divergence: 43511 (rule-6 identity import, V26; modelled since, see "Rule 6" below: 37415..=43543 match, the next divergence is 43544).
 
 1. **40721: the 010d call is a budgeted loop (V13.3 "loop control", `tools/binding_scan.py bs_call`), not one item per block.** The walk of day 20785 ends in 40721 (work 1,745,300), leaving 254,700 of the 2,000,000 system budget to
    `bindings::step`. An item costs 14,800 + 7,400 x (members - 1) (0 members: no work), an iteration repeats while the remaining budget is >= 22,200, a phase change or end of pass always repeats, the first iteration is unconditional.
@@ -245,6 +245,26 @@ the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a
    (weight, listed count, t_last of the `0c12`), `0c16` count + 1 (`predict_sys::rejoin`). Modelled from this one commit (the export has the real commit for 43301); only the removed-account case (number 0, item day = block day) writes.
 
 Diagnostics added: `EXEC_DIFF_ALL=1` prints every key that differs from the real commit (not only the first).
+
+## Rule 6: the identity import, 43511..=43543 match (STATE-TRANSITION V31, `src/predict_import.rs`, docs/IDENTITY-IMPORT.md)
+
+**Result (run-5 data folder):** every header `state_root` 37415..=**43543** matches (6129 blocks, 65 s), the write set equals the real commit op for op in all 2,571 blocks that have a commit (43511..43543 included), the trace of 37415..=43510 is
+byte-identical to the one before this change. The next divergence is **43544**, and it is not the import: the settlement walk of day 20786 and the 010d binding scan under rule 6 (new delete forms of `0901`/`0912`/`0913`/`0916`/`0917`/`0920`, `0c12`/`0c15`/`0c16`
+of the roster scan, `010d`), none modelled. Test: `tests/execute.rs::rule6_import_matches_the_header_roots_43511_to_43543` (skips without the run-5 folder).
+
+What changed in the executor:
+
+1. **`predict_import::step`** runs after the last system step (`sys_items`, after `tdh_clean`) when `Ctx::import` holds an `ImportOracle`, and takes what the earlier steps left of the 2,000,000 budget (the clean of 43511..43516 leaves 7,200: 7 units).
+   The oracle is loaded by `execute::run` from `state-full/state-log-commits-<a>-<b>.jsonl.gz` with `b >= 43647` and is `None` otherwise (no import, blocks before 43511 and `--no-borrowed` runs are untouched).
+2. **The import file is not archived, so its unit content is an oracle input read from that state log** (the primary record of each unit: wallets, legacy id, profile cid, handle, reserved handles, delegation records, category names, rating records, rater slots, total keys,
+   and the `0101` anchor where it is not the lowest wallet). Everything else is derived by rule, see docs/IDENTITY-IMPORT.md "The import model". `EXEC_IMPORT_SPLIT=log` takes the units per call from the log instead of the meters.
+3. **Rule-6 schedule entry** (`predict_import::rule6_schedule_entry`, appended to the 0.27.1 schedule when it ends at rule 5): version 6, the 11 params of the binary's `rule_v6_params` table (0x605, 0x606, 0x607, 0x608, 0x609, 0x60a, 0x613, 0x61b = the import hash, 0x61c, 0x61d, 0x90d),
+   natural widths, zero word, activation slot 47520. Found with the header root as oracle (a search over all 2,048 subsets of the 11 rows, two widths, two slots, two words: exactly this one matches); the schedule root commits it and the rule word is 6.
+4. **`0911` of a day's first block counts the slots from the day's first slot** (not from the block's slot): day 20787 opens with the empty slot 47520, so the first total includes its committee weight (89,920,348 more than before). Unchanged for every earlier day (the trace of 37415..=43510 is the same).
+
+Where the import is checked: `tests/predict_import.rs` replays all 137 calls 43511..=43647 over a plain in-memory state: 24 families, 0 differing records (see docs/IDENTITY-IMPORT.md). Inside the executor the units per call come from the meters in 43511..43556 and 43558..43559
+(the first-unit rule gives the 1-unit calls of the walk); **43557 (19 units against 8) and 43560 (766 against 767)** are not derived because the compute left depends on the unmodelled walk and the clean state after it, and every later call is then shifted;
+with `EXEC_IMPORT_SPLIT=log` the executor's import-family write set equals the real commit in all of 43511..43647 except the 10 kind-3 account numberings of 43556/43557 (the ordinary `numbering` of the unmodelled walk credits).
 
 ## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
 

@@ -121,6 +121,9 @@ pub struct Ctx<'a> {
     pub tdh: Option<&'a crate::predict_sys::TdhTables>,
     /// Commit sequence number (= block height).
     pub seq: Option<u64>,
+    /// Rule-6 identity import with its file content taken from the state log of an export (`predict_import`); None = the import is not modelled
+    /// (every block before 43511 and any run without that log).
+    pub import: Option<&'a crate::predict_import::ImportOracle>,
 }
 
 pub fn predict(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
@@ -372,7 +375,8 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             out.extend(recs);
             // 0911 = tag | u128 sum of the committee weights of every slot of the day since the previous block | u32 count
             if let Some(ps) = cx.parent_slot {
-                let lo = if prior.contains_key(&k11(day_now)) { ps + 1 } else { slot };
+                // a day's first 0911 counts the slots from the day's first slot (rule 6 / 43511: the day opens with an empty slot 47520, its weight is in the first total)
+                let lo = if prior.contains_key(&k11(day_now)) { ps + 1 } else { (ps + 1).max(crate::consensus::scan::day_first_slot(day_now as u64)).min(slot) };
                 let mut delta = Some(0u128);
                 for sl in lo..=slot {
                     if crate::consensus::model::day_of_slot(sl) != day_now {
@@ -567,12 +571,32 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     let walk = walk_work.is_some();
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
-    tdh_clean(ov, day, applied, walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(scanned * SCAN_COST));
+    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(scanned * SCAN_COST);
+    let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
+    // the rule-6 identity import runs after the system steps and takes what they left of the block's budget (V31.2)
+    if let (Some(oracle), Some(h)) = (cx.import, cx.seq) {
+        let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
+        let step = crate::predict_import::step(oracle, &|k| ov.get(k), h, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, left, import_forced_units(oracle, h));
+        if step.log_units.is_some_and(|l| l != step.units) {
+            eprintln!("[import] block {h}: {} units by the meters, {} in the real call (compute left {left})", step.units, step.log_units.unwrap());
+        }
+        for (k, v) in step.ops {
+            match v {
+                Some(v) => ov.put(k, v),
+                None => ov.del(k),
+            }
+        }
+    }
     if !walk {
         unit_header(ov);
     } else {
         unit_header_open(ov);
     }
+}
+
+/// `EXEC_IMPORT_SPLIT=log`: take the number of units of an import call from the real log instead of the meters (diagnostic).
+fn import_forced_units(o: &crate::predict_import::ImportOracle, h: u64) -> Option<usize> {
+    if std::env::var("EXEC_IMPORT_SPLIT").is_ok_and(|v| v == "log") { o.log_units.get(&h).copied() } else { None }
 }
 
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
@@ -894,7 +918,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq) }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
