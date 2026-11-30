@@ -106,13 +106,13 @@ The 194,353 split as 21,732 identities + 370 reserved handles + 1,589 delegation
 | **ordinary, not the import** | `0003`/`0004`/`0005` kind 3 (an address that receives a balance, 10 of them at 43556/43557, `predict_sys::numbering`); everything the walk of day 20786 and the roster scan write | executor |
 
 Units per call: derived by the meters for all 137 calls when the compute left of a block is given as in `tests/predict_import.rs` (7,200 at 43511..43516, 2,000,000 otherwise, the walk blocks 43544..43559 take the real count); inside the executor the clean of 43511..43543 and the first-unit rule
-give the right count for 43511..43556 and 43558..43559, while **43557 (19 against 8) and 43560 (766 against 767)** need the unmodelled walk and clean state.
+give the right count for 43511..43556 and 43558..43559, and, with the walk of day 20786 modelled (docs/EXECUTOR.md "Rule 6 continued"), 43557 (8 units) and 43560 (767) now come out of the meters too.
 
-Block-level result (the executor, run-5 data folder): header roots 37415..=43543 match, so the import and its rule-6 schedule entry are exact at the root level for 43511..43543 (33 blocks); the next divergence is 43544 (walk of day 20786 and 010d under rule 6, not the import).
+Block-level result (the executor, run-5 data folder): header roots 37415..=43875 match; the import and its rule-6 schedule entry are exact at the root level for 43511..43647, and the walk of day 20786 (43544..43557) is modelled.
 
 ## What is not known
 
-* The executor models rule 5 (`fork_schedule::MODELLED_RULE`) for everything but the import; the rest of rule 6 (the walk of day 20786 and its delete forms, the rule-6 binding scan, the day-20787 TDH roots) is not modelled, and there is no state snapshot after
+* The executor models rule 5 (`fork_schedule::MODELLED_RULE`) plus what 43511..43875 showed of rule 6 (the import, the walk of day 20786, the empty 010d pass, the roster scan); rules of rule 6 that no block of that range exercises are not modelled, and there is no state snapshot after
   commit 42594 to start from (run 5 has none newer). The file content of the import is taken from the log, not derived: the order of the units inside a later phase (delegations, categories, ratings, raters, totals) is not observable and the per-call membership is copied.
 * Whether the `0901` deletes of the settlement walk of 20786 are the identity move of balances ("the identity has its own
   balance") is open.

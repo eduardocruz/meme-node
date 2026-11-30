@@ -366,7 +366,13 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
             ov.put(key(0x0904, &[&g.account]), val(0x0904, &[]));
         } else {
             let o = old.as_ref().unwrap();
-            num = u32at(o, 70);
+            // an account that left the candidate list (number 0, removed by a walk) is numbered again by its grant: count + 1 (block 43586; as the kind-3 Rejoin of 43301)
+            num = if u32at(o, 70) == 0 {
+                f16[3] += 1;
+                f16[3]
+            } else {
+                u32at(o, 70)
+            };
             tl = o[94..102].try_into().unwrap();
         }
         let v12 = val(0x0c12, &[&g.version.to_be_bytes(), &day.to_be_bytes(), &g.account, &[0u8; 32], &[listed.len() as u8, nxt], &num.to_be_bytes(), &wt, &applied.to_be_bytes(), &ms.to_be_bytes(), &tl]);
@@ -374,7 +380,7 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         let k15 = key(0x0c15, &[&(num - 1).to_be_bytes()]);
         let o15 = ov.get(&k15);
         let flag = o15.as_ref().map(|o| o[45]).unwrap_or(1);
-        let t_last: [u8; 8] = o15.as_ref().map(|o| o[54..62].try_into().unwrap()).unwrap_or([0; 8]);
+        let t_last: [u8; 8] = o15.as_ref().map(|o| o[54..62].try_into().unwrap()).unwrap_or(tl);
         ov.put(k15, val(0x0c15, &[&a32, &wt, &[listed.len() as u8, flag], &ms.to_be_bytes(), &t_last, &[0; 4]]));
     }
 }
@@ -396,7 +402,7 @@ pub fn bind_members(day: u32, step: u64) -> u32 {
 /// 010d binding scan (V11.5, V13.3; `tools/binding_scan.py bs_call`): one call of `bindings::step::step`, a loop of iterations over the record.
 /// `budget` = system work the earlier steps of the block left (2,000,000 minus the walk's work). Returns the new 010d value if it is written
 /// and the work the call spent (items only).
-pub fn bind_scan(ov: &mut Ov, applied: u32, budget: u32) -> (Option<Vec<u8>>, u32) {
+pub fn bind_scan(ov: &mut Ov, applied: u32, budget: u32, rule6: bool) -> (Option<Vec<u8>>, u32) {
     let k10d = key(0x010d, &[]);
     let Some(o) = ov.prior.get(&k10d) else { return (None, 0) };
     let (mut d0, mut ph, mut stp, mut done) = (u32at(&o, 4), o[8], u64at(&o, 9), u32at(&o, 17));
@@ -412,6 +418,12 @@ pub fn bind_scan(ov: &mut Ov, applied: u32, budget: u32) -> (Option<Vec<u8>>, u3
                 break;
             }
             let Some(it) = ov.get(&key(0x0d03, &[&nxt.to_be_bytes()])) else { break };
+            if rule6 {
+                // rule 6 [INF, block 43544: the real 010d is idle with doneDay = the applied day 20787 although the day's item has 9 + 9 members]: the
+                // binding pass of a day is not run, `doneDay := day` at once (the identity import replaces the bindings)
+                done = nxt;
+                continue;
+            }
             let o_ = 2 + 4 + 8 + 32 + 8 + 32 + 8 - 2;
             pairs = it[o_..o_ + 36].to_vec();
             pairs.extend(&it[it.len() - 108..]);
@@ -637,9 +649,11 @@ pub fn off_roster_remove(ov: &mut Ov, acct: &[u8]) -> Option<Vec<(Vec<u8>, Optio
 /// Identity numbering (0003/0004/0005, STATE-TRANSITION V15.1): `numbers::assign` numbers an address at its first credit, i.e. every address
 /// that the block credits (puts a `0901 02` balance row) and that has no kind-3 `0005` record yet gets the next number. Credit order is not
 /// kept by the overlay (key order is used); the archive has exactly one numbering (37882, one address).
-pub fn numbering(ov: &mut Ov, cx: &Ctx) {
+pub fn numbering(ov: &mut Ov, cx: &Ctx, walk_order: &[Vec<u8>]) {
     let Some(seq) = cx.seq else { return };
-    let credited: Vec<Vec<u8>> = ov.m.iter().filter(|(k, v)| k.len() == 67 && k[..3] == [0x09, 0x01, 0x02] && v.is_some()).map(|(k, _)| k[3..35].to_vec()).collect();
+    let mut credited: Vec<Vec<u8>> = ov.m.iter().filter(|(k, v)| k.len() == 67 && k[..3] == [0x09, 0x01, 0x02] && v.is_some()).map(|(k, _)| k[3..35].to_vec()).collect();
+    // new numbers are handed out in the order the walk credits the accounts (block 43556), then by key for any other credit
+    credited.sort_by_key(|a| walk_order.iter().position(|w| w == a).unwrap_or(usize::MAX));
     let mut seen = std::collections::BTreeSet::new();
     for acct in credited {
         if !seen.insert(acct.clone()) {
