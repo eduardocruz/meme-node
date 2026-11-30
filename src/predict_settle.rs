@@ -104,8 +104,9 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
     // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
     let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
     let retires = |a: &[u8], kid: &[u8]| -> bool {
-        // V25.2 (block 40711; the spec says the binary tests `0916.b >= D`, the account-level form of this test): a state-2 key that holds a unit of the day is settled like any other key (its share x is issued, nothing is merged); only
-        // a key without a unit retires. 0902.issued at 41570 shows the share is paid (1,022.79 tokens of the key 67155742.. of account af096605..)
+        // V25.2 / V34.3 (block 40711; the spec says the binary tests `0916.b >= D`, the account-level form of this test): a key whose `0c13` is state 2 and that holds no `0912` unit of the
+        // day retires (its account stays a candidate: 43546); a state-2 key with a unit of the day is settled like any other key (its share x is issued, nothing is merged).
+        // The second arm is the keys of an account that left the candidate list (0c12 number 0; 37876, 37881). 0902.issued at 41570 shows the share is paid (1,022.79 tokens of the key 67155742.. of account af096605..)
         kid != [0u8; 32]
             && prior.get(&unit_k(kid)).is_none()
             && (prior.get(&key(0x0c13, &[kid])).map(|r| r.len() > 86 && r[86] == 2).unwrap_or(false)
@@ -122,6 +123,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         work: u32,
         off_work: u32,
         nact: u32,
+        costs: Vec<String>,
     }
     let plan = |gone: &[Vec<u8>]| -> Plan {
         let n_gone = gone.len() as u32;
@@ -141,6 +143,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         let mut work_before_last = 0u32;
         let mut last: Option<(u32, Option<u32>)> = None;
         let mut executed: Vec<(Vec<u8>, St)> = vec![];
+        let mut costs: Vec<String> = vec![];
         let mut got: Option<(u32, u32)> = None;
         'walk: for (idx, rep) in &order {
             let a = idx2a[idx].clone();
@@ -164,6 +167,11 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
                     c0 += S::P_PAY;
                 }
             }
+            // V34.1: an account left with no key bucket runs its key-0 step in state 1: the no-op (7,400, no release, no 0920 put; archive: 37876, 37881, 37886). Its own step is then
+            // 14,800 + 7,400 = 22,200 (the spec's REMOVAL_EXTRA; the earlier 28,400 priced a settle_bucket that does not run)
+            if acct_retires(&a) && acct_empties(&a) {
+                c0 = S::P_NOOP;
+            }
             steps.push((St::K0, c0));
             // the resumed account continues at step `flag` of its step list (the flag is the number of steps still to run in the account, not a bit: the archive's (86, 1) = K0 left, rule 6's (86, 2) at 43547; the spec's V32.2 reading "steps already executed" gives 2 for the archive's block 37877, whose root says 1)
             let full = steps.len() as u32;
@@ -179,8 +187,10 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
                     break 'walk;
                 }
                 work_before_last = work;
-                work += if j == 0 || single { S::P_ACCT } else { 0 };
+                let acct_part = if j == 0 || single { S::P_ACCT } else { 0 };
+                work += acct_part;
                 work += cost;
+                costs.push(format!("idx {} {} acct {} step {} work_after {}", idx, match st { St::Key(n) => format!("key{}", n), St::K0 => "k0".into() }, acct_part, cost, work));
                 n += 1;
                 let done = off + j as u32 + 1;
                 last = Some((*idx, if done < full { Some(full - done) } else { None }));
@@ -214,6 +224,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
                     if off_wrap {
                         work += S::P_NOOP;
                     }
+                    costs.push(format!("off-roster pos {} acct {} step {} wrap {} work_after {}", pos, S::P_ACCT, S::step_cost(prior, &a, &[0u8; 32], day32, 2), if off_wrap { S::P_NOOP } else { 0 }, work));
                     n += 1;
                     executed.push((a, St::K0));
                     pos += 1;
@@ -222,7 +233,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
             }
         }
         if std::env::var("SETTLE_DEBUG").is_ok() && got.is_some() { eprintln!("  work_before_last_step {} work_after {} limit {}", work_before_last, work, limit); }
-        Plan { executed, got, off_done, off_start, work, off_work: work - work_walk, nact }
+        Plan { executed, got, off_done, off_start, work, off_work: work - work_walk, nact, costs }
     };
     // removed accounts: those whose key-0 step runs with no bucket left (an account already off the index has no 0914 record). The removal changes the
     // walk order (the replacement account follows), so iterate to a fixpoint.
@@ -241,7 +252,13 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         gone = g;
         pl = plan(&gone);
     }
-    let Plan { executed, got, off_done, off_start, work: walk_work, off_work, nact } = pl;
+    let Plan { executed, got, off_done, off_start, work: walk_work, off_work, nact, costs } = pl;
+    if std::env::var("SETTLE_COSTS").is_ok() {
+        eprintln!("SETTLE day {} base {} limit {} got {:?} total {} off {}", d_t, S::P_BASE, limit, got, walk_work, off_work);
+        for c in &costs {
+            eprintln!("  {}", c);
+        }
+    }
     let n_gone = gone.len() as u32;
     if std::env::var("SETTLE_DEBUG").is_ok() {
         eprintln!("settle day {} start {:?} nact {} got {:?} gone {} work {} off {}", d_t, start, nact, got, gone.len(), walk_work, off_done);
@@ -317,7 +334,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
             // keeps other keys is the ordinary settle and releases them (43546); the key-0 step of an account left with no key bucket (state 1, `gone`: the 7,400 no-op) pays nothing and writes the
             // `(0, 0, D-1)` record (the three removals of the archive, 37876 / 37881: each has a non-zero merged release that the real chain does not pay)
             let (rel, es) = ov.get(&k20).and_then(|v| S::parse_entries(&v)).map(|e| S::vest_range(&e, d_t as u64, d_t as u64)).unwrap_or((0, vec![]));
-            if !gone.contains(a) && rel > 0 {
+            if !gone.contains(a) {
                 let w2 = amt(&prior.get(&bal_key(4, &owner)));
                 ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &d_t.to_be_bytes(), &0u128.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
                 if !es.is_empty() {
