@@ -534,6 +534,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
     Ok((ov.m.into_iter().collect(), report))
 }
 
+/// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
+pub const RULE6_SLOT: u64 = 47520;
+
 fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
     use crate::predict_sys::*;
     let prior = ov.prior;
@@ -552,13 +555,13 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
     zero_units(ov, tdh);
-    let (walk_work, off_work) = match crate::predict_settle::settle(ov, applied) {
-        Some((w, o)) => (Some(w), o),
-        None => (None, 0),
+    let (walk_work, off_work, walk_order) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT) {
+        Some((w, o, ord)) => (Some(w), o, ord),
+        None => (None, 0, vec![]),
     };
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
-    let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work));
-    numbering(ov, cx);
+    let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work), slot >= RULE6_SLOT);
+    numbering(ov, cx, &walk_order);
     let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_work.unwrap_or(0) + bind_spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
