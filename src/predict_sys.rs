@@ -329,7 +329,8 @@ pub fn bind_scan(ov: &mut Ov, applied: u32) -> Option<Vec<u8>> {
         ph = 1;
         stp = 1;
     } else if d0 != 0 {
-        if stp < 4 {
+        let c1 = if pairs.len() >= 72 { u32::from_be_bytes(pairs[68..72].try_into().unwrap()) as u64 } else { 4 };
+        if stp < c1 {
             stp += 1;
         } else if ph == 1 {
             ph = 2;

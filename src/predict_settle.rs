@@ -135,6 +135,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
             i += 1;
         }
         let (mut work, mut n) = (S::P_BASE, 0u32);
+        let mut work_before_last = 0u32;
         let mut last: Option<(u32, bool)> = None;
         let mut executed: Vec<(Vec<u8>, St)> = vec![];
         let mut got: Option<(u32, u32)> = None;
@@ -157,6 +158,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
                     got = Some(if lk { (li, 1) } else { (li + 1, 0) });
                     break 'walk;
                 }
+                work_before_last = work;
                 work += if j == 0 || single { S::P_ACCT } else { 0 };
                 work += cost;
                 n += 1;
@@ -184,6 +186,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
                 }
             }
         }
+        if std::env::var("SETTLE_DEBUG").is_ok() && got.is_some() { eprintln!("  work_before_last_step {} work_after {} limit {}", work_before_last, work, limit); }
         Plan { executed, got, off_done, work, nact }
     };
     // removed accounts: those whose key-0 step runs with no bucket left (an account already off the index has no 0914 record). The removal changes the
@@ -283,6 +286,9 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
             None => (1, 1),
         };
         let w2 = amt(&prior.get(&bal_key(4, &owner)));
+        if std::env::var("SETTLE_DEBUG2").is_ok() && d_t == 20785 {
+            eprintln!("STEP {} {} x {} rel {} w2 {} unit {} nxt {} old_n {} new_n {} frm {} pre16 {}", hex::encode(&a[28..]), hex::encode(&kid[..4]), x, rel, w2, unit.is_some(), nxt, old.len(), es.len(), frm, pre16.is_some());
+        }
         ov.put(k16, val(0x0916, &[&ha.to_be_bytes(), &hb.to_be_bytes(), &d_t.to_be_bytes(), &x.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
         ov.put(k20, S::encode_entries(&es));
         *bal2.entry(a.clone()).or_default() += rel + w2;
