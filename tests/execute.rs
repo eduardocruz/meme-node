@@ -104,9 +104,9 @@ fn run_past_the_day_roll_matches_to_40708() {
     let dir = o.state_dir.clone();
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
-    assert!(r.matched >= 3294, "{} blocks matched", r.matched);
-    let d = r.first_divergence.expect("the run cannot reach 42391 yet");
-    assert!(d.height >= 40709, "{:?}", d);
+    // since 40721 (budgeted 010d call), 43301 (Rejoin) the whole range 37415..=42391 matches
+    assert!(r.first_divergence.is_none(), "{:?}", r.first_divergence);
+    assert_eq!(r.matched, 42391 - 37414, "{} blocks matched", r.matched);
 }
 
 /// The export run 2 (2026-11-29, `bodies-all/bodies-39200-43316.txt.gz`, blocks 42392..43316) is in the data folder; its `canonical-chain.txt` may end at 42391.
@@ -132,8 +132,13 @@ fn walk_start_v22_runs_the_executor_past_40709() {
     let r = run(&o).expect("run");
     std::fs::remove_dir_all(dir).ok();
     assert!(r.matched >= 3303, "{} blocks matched", r.matched);
-    let d = r.first_divergence.expect("the run cannot reach 43316 yet");
-    assert!(d.height >= 40718, "{:?}", d);
-    // a stop is a named divergence, never an error: state_root, 'unsupported:' or 'no data:'
-    assert!(d.kind == "state_root" || d.kind.starts_with("unsupported:") || d.kind.starts_with("no data:") || d.kind == "writes", "{}", d.kind);
+    // 37415..=43510 match since 40721 (budgeted 010d call) and 43301 (Rejoin); 43511 is the rule-6 identity import
+    match r.first_divergence {
+        Some(d) => {
+            assert!(d.height >= 43511, "{:?}", d);
+            // a stop is a named divergence, never an error: state_root, 'unsupported:' or 'no data:'
+            assert!(d.kind == "state_root" || d.kind.starts_with("unsupported:") || d.kind.starts_with("no data:") || d.kind == "writes", "{}", d.kind);
+        }
+        None => assert_eq!(r.matched, 43316 - 37414, "{} blocks matched", r.matched),
+    }
 }

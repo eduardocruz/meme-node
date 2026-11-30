@@ -451,6 +451,10 @@ fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
     for k in keys {
         let (p, r) = (pm.get(k).map(|x| (*x).clone()), real.get(k).cloned());
         if p != r {
+            if std::env::var("EXEC_DIFF_ALL").is_ok() {
+                eprintln!("[diff {h}] {} pred {:?} real {:?}", hex::encode(k), p.as_ref().map(|x| x.as_ref().map(hex::encode)), r.as_ref().map(|x| x.as_ref().map(hex::encode)));
+                continue;
+            }
             let kind = match (&p, &r) {
                 (Some(_), None) => "extra predicted write",
                 (None, Some(_)) => "missing predicted write",

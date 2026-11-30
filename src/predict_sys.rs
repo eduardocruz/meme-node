@@ -235,13 +235,42 @@ pub fn grant_compact(held: &[(B32, u8, u32)], grant: &[B32], block_day: u32) -> 
     (removed, moved, cur)
 }
 
+/// Kind-3 Rejoin of an account that left the candidate list (0c12 number 0), STATE-TRANSITION V11.7; the first one with a commit is block 43301 (account 08f1f366.., removed by the
+/// settlement walk of 40721 and listed again): `0c12` authDay := the item day, number := the next candidate number (0c16 count + 1), t_first := the block's slot start;
+/// `0c15[number - 1]` is appended with the account's weight and its t_last (= the 0c12 t_last); `0c16` count + 1. The key's `0c13` and the other fields are untouched.
+/// Only the removed-account case is modelled (day = block day, number 0); anything else writes nothing.
+fn rejoin(ov: &mut Ov, r: &crate::auth::Rejoin, ms: u64, day: u32, f16: &mut [u32; 5]) {
+    let k12 = key(0x0c12, &[&r.account]);
+    let Some(o) = ov.get(&k12) else { return };
+    if o.len() != 102 || u32at(&o, 70) != 0 || r.day != day {
+        return;
+    }
+    f16[3] += 1;
+    let num = f16[3];
+    let mut v = o.clone();
+    v[12..16].copy_from_slice(&day.to_be_bytes());
+    v[70..74].copy_from_slice(&num.to_be_bytes());
+    v[86..94].copy_from_slice(&ms.to_be_bytes());
+    ov.put(k12, v);
+    let k15 = key(0x0c15, &[&(num - 1).to_be_bytes()]);
+    let flag = ov.get(&k15).map(|x| x[45]).unwrap_or(1);
+    ov.put(k15, val(0x0c15, &[&r.account, &o[74..82], &[o[69], flag], &ms.to_be_bytes(), &o[94..102], &[0; 4]]));
+}
+
 /// Section 4 grants (V11.1), 0c16 candidate count.
 pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: u32, f16: &mut [u32; 5]) {
     let ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
     let day = (ms / 86_400_000) as u32;
     let Some(items) = b.sections.iter().find(|s| s.0 == 4) else { return };
     for it in &items.1 {
-        let Ok(crate::auth::Item::Grant(g)) = crate::auth::parse_item(it) else { continue };
+        let g = match crate::auth::parse_item(it) {
+            Ok(crate::auth::Item::Grant(g)) => g,
+            Ok(crate::auth::Item::Rejoin(r)) => {
+                rejoin(ov, &r, ms, day, f16);
+                continue;
+            }
+            _ => continue,
+        };
         let mut a32 = [0u8; 32];
         a32[12..].copy_from_slice(&g.account);
         let k12 = key(0x0c12, &[&a32]);
@@ -350,41 +379,75 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
     }
 }
 
-/// 010d binding scan and 0001 are handled in `state_predict` (0001) and here (010d). Returns the new 010d value if it is written.
-pub fn bind_scan(ov: &mut Ov, applied: u32) -> Option<Vec<u8>> {
+/// Work of a binding-scan item (`Prices+0xc0`, `+0xc8`): 14,800 for the first member, 7,400 for each further one, 0 members: no work (V13.3).
+pub fn bind_item_cost(members: u32) -> u32 {
+    if members == 0 { 0 } else { 14_800 + 7_400 * (members - 1) }
+}
+/// The loop of one `bindings::step::step` call continues after an item only while the remaining budget is at least this (V13.3).
+pub const BIND_MIN: u32 = 22_200;
+
+/// Members of item `step` of the binding scan (`Day::members`: the identity group of the changed wallet in the day's wallet list, the wallet alone when absent).
+/// Derived by the spec thread for the day-20786 item (`data/binding-scan-20786.json` members_per_item); 1 for any other day.
+pub fn bind_members(day: u32, step: u64) -> u32 {
+    const M20786: [u32; 13] = [1, 1, 1, 1, 1, 3, 3, 1, 1, 1, 1, 1, 3];
+    if day == 20786 { M20786.get(step as usize).copied().unwrap_or(1) } else { 1 }
+}
+
+/// 010d binding scan (V11.5, V13.3; `tools/binding_scan.py bs_call`): one call of `bindings::step::step`, a loop of iterations over the record.
+/// `budget` = system work the earlier steps of the block left (2,000,000 minus the walk's work). Returns the new 010d value if it is written
+/// and the work the call spent (items only).
+pub fn bind_scan(ov: &mut Ov, applied: u32, budget: u32) -> (Option<Vec<u8>>, u32) {
     let k10d = key(0x010d, &[]);
-    let o = ov.prior.get(&k10d)?;
+    let Some(o) = ov.prior.get(&k10d) else { return (None, 0) };
     let (mut d0, mut ph, mut stp, mut done) = (u32at(&o, 4), o[8], u64at(&o, 9), u32at(&o, 17));
     let mut pairs = o[21..].to_vec();
-    if d0 == 0 && applied > done {
-        // start the block after the apply: phase 1 step 1, roots copied from the day's item (0d03[applied] = tag | item[6..])
-        let it = ov.get(&key(0x0d03, &[&applied.to_be_bytes()]))?;
-        let o_ = 2 + 4 + 8 + 32 + 8 + 32 + 8 - 2;
-        pairs = it[o_..o_ + 36].to_vec();
-        pairs.extend(&it[it.len() - 108..]);
-        d0 = applied;
-        ph = 1;
-        stp = 1;
-    } else if d0 != 0 {
-        let c1 = if pairs.len() >= 72 { u32::from_be_bytes(pairs[68..72].try_into().unwrap()) as u64 } else { 4 };
-        if stp < c1 {
-            stp += 1;
-        } else if ph == 1 {
-            ph = 2;
-            stp = 1;
-        } else {
-            done = d0;
-            d0 = 0;
-            ph = 0;
+    let before = (d0, ph, stp, done);
+    let mut spent = 0u32;
+    for _ in 0..100_000 {
+        let mut did = false;
+        if d0 == 0 {
+            // idle: the pass of day done + 1 starts when it is not past the applied day; roots copied from the day's item (0d03[day] = tag | item[6..])
+            let nxt = done + 1;
+            if nxt > applied {
+                break;
+            }
+            let Some(it) = ov.get(&key(0x0d03, &[&nxt.to_be_bytes()])) else { break };
+            let o_ = 2 + 4 + 8 + 32 + 8 + 32 + 8 - 2;
+            pairs = it[o_..o_ + 36].to_vec();
+            pairs.extend(&it[it.len() - 108..]);
+            d0 = nxt;
+            ph = 1;
             stp = 0;
-            pairs = vec![0; pairs.len()];
+        } else if ph == 1 || ph == 2 {
+            let c1 = if pairs.len() >= 72 { u32::from_be_bytes(pairs[68..72].try_into().unwrap()) as u64 } else { 4 };
+            if stp < c1 {
+                spent += bind_item_cost(bind_members(d0, stp));
+                stp += 1;
+                did = true;
+            } else if ph == 1 {
+                ph = 2;
+                stp = 0;
+            } else {
+                // end_pass (phase 3 only for a pass day divisible by 7: not modelled)
+                done = d0;
+                d0 = 0;
+                ph = 0;
+                stp = 0;
+                pairs = vec![0; pairs.len()];
+            }
+        } else {
+            break;
         }
-    } else {
-        return None;
+        if did && budget.saturating_sub(spent) < BIND_MIN {
+            break;
+        }
+    }
+    if (d0, ph, stp, done) == before {
+        return (None, spent);
     }
     let v = val(0x010d, &[&d0.to_be_bytes(), &[ph], &stp.to_be_bytes(), &done.to_be_bytes(), &pairs]);
     ov.put(k10d, v.clone());
-    Some(v)
+    (Some(v), spent)
 }
 
 /// Work of one account of the roster scan (V13.2): `Prices+0x60 + wallets x Prices+0x68` = 12,600 + 7,400 x wallets; every candidate is an address account.

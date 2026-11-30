@@ -41,8 +41,9 @@ enum St {
     K0,
 }
 
-/// Returns the work the walk spent when the block executes settlement work (None otherwise).
-pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
+/// Returns the work the walk spent when the block executes settlement work (None otherwise), and how much of it is the off-roster step (STATE-TRANSITION V29: not part of
+/// the budget `bindings::step` sees).
+pub fn settle(ov: &mut Ov, applied: u32) -> Option<(u32, u32)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -118,6 +119,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
         got: Option<(u32, u32)>,
         off_done: u32,
         work: u32,
+        off_work: u32,
         nact: u32,
     }
     let plan = |gone: &[Vec<u8>]| -> Plan {
@@ -168,6 +170,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
         }
         // the day's walk is over: the off-roster list (091d, removed accounts) is walked from position 091f.b with the same budget, key-0 step only
         let mut off_done = 0u32;
+        let work_walk = work;
         if got.is_none() {
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
@@ -187,7 +190,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
             }
         }
         if std::env::var("SETTLE_DEBUG").is_ok() && got.is_some() { eprintln!("  work_before_last_step {} work_after {} limit {}", work_before_last, work, limit); }
-        Plan { executed, got, off_done, work, nact }
+        Plan { executed, got, off_done, work, off_work: work - work_walk, nact }
     };
     // removed accounts: those whose key-0 step runs with no bucket left (an account already off the index has no 0914 record). The removal changes the
     // walk order (the replacement account follows), so iterate to a fixpoint.
@@ -206,7 +209,7 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
         gone = g;
         pl = plan(&gone);
     }
-    let Plan { executed, got, off_done, work: walk_work, nact } = pl;
+    let Plan { executed, got, off_done, work: walk_work, off_work, nact } = pl;
     let n_gone = gone.len() as u32;
     if std::env::var("SETTLE_DEBUG").is_ok() {
         eprintln!("settle day {} start {:?} nact {} got {:?} gone {} work {} off {}", d_t, start, nact, got, gone.len(), walk_work, off_done);
@@ -432,5 +435,5 @@ pub fn settle(ov: &mut Ov, applied: u32) -> Option<u32> {
         }
     }
     ov.put(k10, new);
-    Some(walk_work)
+    Some((walk_work, off_work))
 }

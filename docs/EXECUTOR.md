@@ -231,6 +231,21 @@ Still open: a value-level difference or a multi-op change inside this block; no 
 `EXEC_TRY_PAIRS=1` (with `EXEC_TRY`) tries every pair of ops removed together (about 12 minutes for 315 ops); `EXEC_TRY_SCAN=1` (with `EXEC_TRY`) also tries, on the derived write set, removing each op, deleting each other pre-state key and turning each put into a delete; `EXEC_CONTINUE=1` keeps going after a mismatch (and prints, for blocks with a real commit, the first differing write); `EXEC_DUMP_AT=<height>`, `EXEC_DUMP_FAMILIES=<file>`, `EXEC_DUMP_PFX=<hex,hex>` dump
 the store's families (default: 0c12, 0c16, 0c17, 0001, 0904, 0902, 0910) after a block, for comparison with a snapshot (`state-snap-*-families.txt`).
 
+## 40721 and beyond: the 010d call is budgeted, the off-roster step is not in its budget, the kind-3 Rejoin (STATE-TRANSITION V29, V11.7)
+
+**Result:** 37415..=43510 all match the header `state_root` (6096 blocks, 57 s, peak RSS 167 MB); the trace is byte-identical to `executor-trace-37415-39595.tsv.gz` over its 2181 rows. Next divergence: 43511 (rule-6 identity import, V26, not modelled).
+
+1. **40721: the 010d call is a budgeted loop (V13.3 "loop control", `tools/binding_scan.py bs_call`), not one item per block.** The walk of day 20785 ends in 40721 (work 1,745,300), leaving 254,700 of the 2,000,000 system budget to
+   `bindings::step`. An item costs 14,800 + 7,400 x (members - 1) (0 members: no work), an iteration repeats while the remaining budget is >= 22,200, a phase change or end of pass always repeats, the first iteration is unconditional.
+   With the members of the 13 changed wallets of day 20786 (`[1,1,1,1,1,3,3,1,1,1,1,1,3]`, spec `data/binding-scan-20786.json`, `predict_sys::bind_members`; 1 for any other day) 40721 runs phase-1 item 12, the phase change and phase-2 items 0..11 and leaves
+   **phase 2, step 12** (found with the header root as oracle first: phase 2 step 12 was the only one of ph2 steps 1..14 and ph3 0..2 that matched); 40722 runs phase-2 item 12, `end_pass` (done := 20786) and the roster scan starts in the same block with the rest of the budget (98 candidates).
+   `predict_sys::bind_scan` is now a port of `bs_call` (it runs after the settlement walk in `sys_items`), returns the work it spent, and that work is added to what `scan_pass` and `tdh_clean` see.
+2. **The off-roster step of the walk finish is not part of the budget `bindings::step` sees**: `predict_settle::settle` returns `(walk work, off-roster work)`; the budget is 2,000,000 minus the first (1,745,300 at 40721, not 1,803,300). The scan pace keeps using the total (37886 unchanged).
+3. **43301: Rejoin (section 4 kind 3) of an account that had left the candidate list** (08f1f366.., removed by the walk of 40721): `0c12` day := item day, number := `0c16` count + 1, t_first := the block's slot start, `0c15[number-1]` appended
+   (weight, listed count, t_last of the `0c12`), `0c16` count + 1 (`predict_sys::rejoin`). Modelled from this one commit (the export has the real commit for 43301); only the removed-account case (number 0, item day = block day) writes.
+
+Diagnostics added: `EXEC_DIFF_ALL=1` prints every key that differs from the real commit (not only the first).
+
 ## Data folder: export runs (`data::body_chunk_files`, `data::canonical_heights`)
 
 The chain export is cumulative: run 1 is `bodies-all/bodies-39200-42391.txt.gz` + `headers-39200-42391.txt`, run 2 (commit `115edad` of the data/chain-exports branch) adds blocks 42392..43316 as the
