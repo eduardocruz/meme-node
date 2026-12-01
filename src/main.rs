@@ -382,6 +382,9 @@ enum Mode {
         /// `meme-node watcher --exec-dir DIR` can continue from there (docs/LIGHT-MODE.md, executor-verified level). Stays local: the store may hold identity records.
         #[arg(long)]
         save_resume: bool,
+        /// Start from this snapshot file (6529STATE1, plain or gzip; local use only, never commit it) instead of the 37414 snapshot; the first block executed is its height + 1.
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
     },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     /// Show, check or seal the fork schedule (docs/FORK-SCHEDULE.md): the 0.27.1 Ethereum fork table and rule schedule, as a data file.
@@ -689,8 +692,8 @@ fn main() -> Result<ExitCode> {
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume } => {
-            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume })?;
+        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot } => {
+            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot })?;
             println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
             println!("no input read from a commit; {} writes applied; final tries {} + {} leaves", r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
             println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
