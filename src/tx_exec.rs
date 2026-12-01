@@ -58,6 +58,9 @@ pub enum FeeCover {
     ByRule,
     Signer,
     Anchor,
+    /// STATE-TRANSITION V51.2 (rule 7, plain wallet): the signer pays unless its kind-1 funds are below the fee, then the principal's anchor pays. The kind
+    /// debited afterwards is open (V51.4): kind 2 is taken (V48.6). Modes 0x12 (list, kind 0xf) and 0x14 (delivery) are not modelled (never a 0x301 payer).
+    Waves,
 }
 impl FeeCover {
     /// The payer rule for a tx of rule version `rule`.
@@ -73,6 +76,7 @@ impl FeeCover {
             "by-rule" | "default" => FeeCover::ByRule,
             "signer" => FeeCover::Signer,
             "anchor" => FeeCover::Anchor,
+            "waves" => FeeCover::Waves,
             _ => return None,
         })
     }
@@ -88,6 +92,11 @@ pub struct FeeHint {
     /// the wallet whose kind-2 balance was debited
     pub payer: [u8; 20],
     pub mode: FeeCover,
+    /// signer's 0901 kind-1, kind-2 and kind-0xf balances and the fee, for the report (V51: funds of a plain wallet are kind 1, a list payer's kind 0xf)
+    pub signer_kind1: u128,
+    pub signer_kind2: u128,
+    pub signer_kind_f: u128,
+    pub fee: u128,
 }
 
 /// 0901 key (family, kind, holder word, asset) -> holder's address when it is an address word.
@@ -124,11 +133,13 @@ pub fn describe_fee_keys(pred: &[(Vec<u8>, Option<Vec<u8>>)], real: &std::collec
                 }
                 tags.dedup();
                 let t = if tags.is_empty() { "neither signer nor anchor".to_string() } else { format!("equals the {}", tags.join(" + ")) };
-                format!("holder {} {t}", redact(&a))
+                let kinds = hints.iter().filter(|h| h.signer == a).map(|h| format!(" [signer balances kind1 {} kind2 {} kind0xf {}, fee {}]", h.signer_kind1, h.signer_kind2, h.signer_kind_f, h.fee)).next().unwrap_or_default();
+                let km = match kind { 1 => "kind 1 (wallet funds, V51 class 4)", 2 => "kind 2 (single payer 0x13 / V48.6)", 0x0f => "kind 0xf (list payer 0x12)", _ => "other kind" };
+                format!("{km} holder {} {t}{kinds}", redact(&a))
             }
         };
         let val = |v: &Option<Option<Vec<u8>>>| match v { Some(Some(b)) if b.len() == 20 => u128::from_be_bytes(b[4..20].try_into().unwrap()).to_string(), Some(None) => "delete".into(), None => "absent".into(), _ => "?".into() };
-        out.push(format!("0901 kind {kind} {who}: predicted {} real {}", val(&p), val(&r)));
+        out.push(format!("0901 {who}: predicted {} real {}", val(&p), val(&r)));
     }
     out
 }
@@ -306,13 +317,20 @@ fn grant_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
-    // fee payer (V48.6)
+    // fee payer (V48.6, V51): signer, anchor, or (waves) the anchor when the signer's kind-1 funds are below the fee
+    let kbal = |kind: u8, a: &[u8; 20]| bal(ov, &key(0x0901, &[&[kind], &addr_word(a), &native])).unwrap_or(0);
+    let (k1, k2, kf) = (kbal(1, &signer20), kbal(2, &signer20), kbal(0x0f, &signer20));
+    let base_fee = tx.len() as u128 * prices.0 + ru as u128 * prices.1;
     let mode = fee_cover.resolve(e.rule_version);
-    let payer20 = if mode == FeeCover::Anchor { pr.anchor } else { signer20 };
+    let payer20 = match mode {
+        FeeCover::Anchor => pr.anchor,
+        FeeCover::Waves if k1 < base_fee => pr.anchor,
+        _ => signer20,
+    };
     let pk = key(0x0901, &[&[2], &addr_word(&payer20), &native]);
     let Some(pbal) = bal(ov, &pk) else { return unsupported("fee payer has no kind-2 balance (failure 0x1007)") };
     let fee = charge_fee(ov, pk, pbal, e, tx.len(), ru, prices)?;
-    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode }))
+    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }))
 }
 
 /// Execute the block's transactions over the overlay `ov` (which already holds the block's system writes). `height` is the assignedHeight of new numbers, `slot_ms` = slot start time,
@@ -419,7 +437,7 @@ pub fn execute_txs_with(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
         }
         let fee = charge_fee(ov, sk, after_amount, e, tx.len(), ru, (p1, p2))?;
-        rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer });
+        rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer, signer_kind1: 0, signer_kind2: sb, signer_kind_f: 0, fee });
         rep.used_bytes += tx.len() as u64;
         rep.used_ru += ru;
         rep.fee_total += fee;

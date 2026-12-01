@@ -209,7 +209,7 @@ fn fee_cover_switch_moves_the_debit_and_the_report_names_the_wallet() {
     let lines = describe_fee_keys(&pred, &real, &hints);
     let txt = lines.join("\n");
     assert_eq!(lines.len(), 2, "{txt}");
-    assert!(txt.contains(&format!("holder {}.. equals the signer", hex::encode(&c.signer[..4]))), "{txt}");
+    assert!(txt.contains(&format!("kind 2 (single payer 0x13 / V48.6) holder {}.. equals the signer", hex::encode(&c.signer[..4]))), "{txt}");
     assert!(txt.contains(&format!("holder {}.. equals the anchor + charged payer", hex::encode(&anchor[..4]))), "{txt}");
     assert!(!txt.contains(&hex::encode(&c.signer[..5])) && !txt.contains(&hex::encode(anchor)), "full address leaked: {txt}");
 }
@@ -259,4 +259,22 @@ fn rule7_work_table_keeps_the_rule6_values() {
     for (op, w) in [(0x301u16, 57_000u64), (0x101, 61_300), (0x102, 37_300), (0x303, 46_400), (0x701, 71_600), (0x901, 55_300)] {
         assert_eq!(meme_node::exec::base_op_work(op, 7), Some(w));
     }
+}
+
+/// V51.2 waves mode: the signer pays only with kind-1 funds >= the fee; else the anchor's kind-2 balance is debited.
+#[test]
+fn waves_mode_covers_a_short_signer_from_the_anchor() {
+    let vs = vectors();
+    let c = case(vs[0]["input"]["tx"].as_str().unwrap());
+    let anchor = [0xabu8; 20];
+    let native = native_asset();
+    let (sk, ak) = (key(0x0901, &[&[2], &word(&c.signer), &native]), key(0x0901, &[&[2], &word(&anchor), &native]));
+    let mut m = pre_state(&c, 0, false, false, anchor);
+    let (r, ov) = run(&m, &c, FeeCover::Waves);
+    let fee = r.unwrap().fee_total;
+    assert_eq!((bal_of(&ov.m, &m, &sk), bal_of(&ov.m, &m, &ak)), (BAL, BAL - fee));
+    m.0.insert(key(0x0901, &[&[1], &word(&c.signer), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
+    let (r, ov) = run(&m, &c, FeeCover::Waves);
+    let fee = r.unwrap().fee_total;
+    assert_eq!((bal_of(&ov.m, &m, &sk), bal_of(&ov.m, &m, &ak)), (BAL - fee, BAL));
 }

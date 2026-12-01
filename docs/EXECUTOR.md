@@ -73,7 +73,7 @@ signature of a wallet bound to the principal, fee mode 3). Same order as above, 
 `exec::run::apply` on the keys it reads (`Op::check` first), writing `0301`, `0201`, `0101` (sessionKeys + 1, grants + 1), `0003/0004/0005` of kinds 6 and 7,
 and the queue-1 item (`1102` {0x0f31, expiresAt, grantId}, `1104`, `1101`, per STATE-FAMILIES-DECODED 1.2). RU = 90,000 + 57,000 (+ 12 x len(`0109`)) + 50 x new
 bytes (incl. the 146-byte `0202` of nonce 0). The 7 archived rule-6 grants (vectors `testdata/grant-vectors/grant_enroll.json`, `tests/grant_exec.rs`) reproduce
-RU, fee, txId and the results leaf. **Fee payer (V48.6, open):** `--fee-cover signer|anchor|by-rule` (default `by-rule` = the principal's anchor wallet at
+RU, fee, txId and the results leaf. **Fee payer (V48.6, open):** `--fee-cover signer|anchor|waves|by-rule` (waves = V51.2: signer unless its kind-1 funds < fee; the report names the 0901 kind 1, 2 or 0xf and signer/anchor for each differing key) (default `by-rule` = the principal's anchor wallet at
 rule 7 and above, the signer wallet below); on a divergence the report prints, for every differing `0901` key, whether its holder (first 4 bytes only) is the
 signer or the anchor. Still refused with `unsupported:`: a session-key signer (keyType 2/3: ed25519 message, `lanesUsed` bump of the signer's `0201`), an
 unbound signer wallet, a co-signed policy account, kinds 1 and 15 of the fee-cover read, a failed handler (0x2204, 0x2301, ...), a grant to a principal.
