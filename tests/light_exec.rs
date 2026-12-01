@@ -325,7 +325,7 @@ fn feed(e: &mut ExecCheck, blocks: &BTreeMap<u64, (Vec<u8>, Vec<u8>)>, range: st
 }
 
 fn exec_opts(data: &Path, state_dir: PathBuf, to: u64) -> Opts {
-    Opts { data: data.to_path_buf(), sf: None, state_dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed: true, save_resume: true }
+    Opts { data: data.to_path_buf(), sf: None, state_dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed: true, save_resume: true, snapshot: None }
 }
 
 /// Archive blocks through the light executor, from a state `meme-node execute --save-resume` left: every root matches, a restart in the middle
