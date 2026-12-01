@@ -67,6 +67,10 @@ pub fn serve(c: Config) -> Result<()> {
         let (status, ctype, body) = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["GET", "/" | "/index.html", ..] => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
             ["GET", p, ..] if p.starts_with("/api/status") => ("200 OK", "application/json", crate::watcher_status::status_json(c.home.as_deref(), c.port, c.product).to_string()),
+            ["GET", p, ..] if p.starts_with("/api/day") => {
+                let d = p.split("d=").nth(1).and_then(|x| x.split('&').next()).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+                ("200 OK", "application/json", crate::watcher_status::day_json(d).to_string())
+            }
             ["GET", p, ..] if p.starts_with("/api/version") => ("200 OK", "application/json", version_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/report") => match build(&c) {
                 Ok(v) => ("200 OK", "application/json", v.to_string()),

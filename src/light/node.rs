@@ -109,6 +109,7 @@ impl LightNode {
         let hdr = OpenOptions::new().create(true).append(true).open(&hpath)?;
         hdr.set_len(hdr_len.min(hdr.metadata()?.len()))?;
         let hdr_len = hdr.metadata()?.len();
+        crate::watcher_status::backfill_headers(hpath.clone(), hdr_len);
         if let Some(sd) = &cfg.state_dir {
             match StateCheck::open(sd, &dir.join("state")) {
                 Ok(s) => {
@@ -293,6 +294,7 @@ impl LightNode {
             self.log.push(format!("light: block {} PARTIALLY verified: {r}", m.header.height));
         }
         if !rep.accepted {
+            crate::watcher_status::note_refused(m.header.slot, m.header.height);
             self.log.push(format!("light: block {} REFUSED (not stored in the chain, kept in rejected/)", m.header.height));
             let rj = self.dir.join("rejected");
             if fs::read_dir(&rj).map(|d| d.count()).unwrap_or(0) < REJECTED_CAP {
