@@ -5,7 +5,7 @@
  "source_tools": [
   "tools/rule7_v72.py"
  ],
- "count": 23,
+ "count": 24,
  "evidence_legend": {
   "bin": "read from the 0.29.0 binary, no tx of these kinds on chain yet",
   "data": "committed 0612 / 0911 rows of commits 46364..46522",
@@ -230,7 +230,7 @@
    }
   },
   {
-   "name": "V72.3 [BIN] pauses::opening: (0,100) ended before time 150 -> removed; (50, open) is open; (200,300) not yet; opened = 1, pauseId 4, livePauses before = 3",
+   "name": "V72.3 [BIN] pauses::opening: (0,100) ended before time 150 -> removed by swap-remove (the last row 9 moves to index 0: kept order 9, 4); (50, open) is open; (200,300) not yet; opened = 1, pauseId 4, livePauses before = 3",
    "kind": "r7.pause_open",
    "evidence": "bin",
    "doc": "STATE-TRANSITION V72",
@@ -262,8 +262,8 @@
      7
     ],
     "kept_ids": [
-     4,
-     9
+     9,
+     4
     ]
    }
   },
@@ -320,6 +320,50 @@
     "removed_ids": [],
     "kept_ids": [
      1
+    ]
+   }
+  },
+  {
+   "name": "V75.5 [BIN] pauses::remove is a swap-remove: row 1 ended, rows 2, 3, 4 open-ended -> row 4 moves into index 0, kept order [4, 2, 3], pauseId 2",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      0,
+      5,
+      1
+     ],
+     [
+      0,
+      0,
+      2
+     ],
+     [
+      0,
+      0,
+      3
+     ],
+     [
+      0,
+      0,
+      4
+     ]
+    ],
+    "time": 10
+   },
+   "expected": {
+    "opened": 1,
+    "pause_id": 2,
+    "live_before": 4,
+    "removed_ids": [
+     1
+    ],
+    "kept_ids": [
+     4,
+     2,
+     3
     ]
    }
   },
