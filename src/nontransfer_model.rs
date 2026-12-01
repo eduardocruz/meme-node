@@ -350,3 +350,37 @@ pub fn solve(txs: &[Vec<u8>], rule: u32, p1: u128, p2: u128, used_ru: u64, targe
         None => Solved { status: SolveStatus::NeedState, picks: vec![], nodes },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const P1: u128 = 1_600_000_000_000;
+    const P2: u128 = 16_000_000_000;
+    #[test]
+    fn charge_cases() {
+        // the verified transfer fee: 342 bytes, 145,300 RU, no tip
+        assert_eq!(charge(342, 145_300, P1, P2, 10u128.pow(30), 0, 185_300, 0), Some((342 * P1 + 145_300 * P2, 145_300)));
+        assert_eq!(charge(342, 5, 1, 1, 10u128.pow(30), 0, 185_300, WORK_EXHAUSTED), Some((342 + 185_300, 185_300)));
+        assert_eq!(charge(342, 0, 1, 1, 10u128.pow(30), 0, 185_300, 0), None);
+        assert_eq!(charge(342, 185_301, 1, 1, 10u128.pow(30), 0, 185_300, 0), None);
+        assert_eq!(charge(10, 10, 1, 1, 100, 3, 50, 0), Some((20 + 30, 10))); // tip = min((100-20)/10, 3) * 10
+        assert_eq!(charge(10, 10, 1, 1, 19, 3, 50, 0), None); // maxFee below base
+    }
+    #[test]
+    fn transfer_ru_set_from_shared_parts() {
+        // sigWork + 0x901 base + 50 x (envelope + recipient bytes) reproduces the verified RU values
+        let ru = |nonce, new_rec: bool, unproven: bool| SIG_SECP256K1 + base_op_work(0x901, 5).unwrap() + STATE_RU_PER_BYTE * (envelope_bytes(nonce, 1, true, !unproven) + if new_rec { 453 } else { 0 });
+        assert_eq!(ru(1, false, false), 145_300);
+        assert_eq!(ru(0, false, false), 152_600);
+        assert_eq!(ru(0, true, false), 175_250);
+        assert_eq!(ru(1, true, false), 167_950);
+        assert_eq!(ru(1, false, true), 157_100);
+    }
+    #[test]
+    fn base_work_rule_split() {
+        assert_eq!(base_op_work(0x101, 5), Some(27_300));
+        assert_eq!(base_op_work(0x101, 6), Some(61_300));
+        assert_eq!(base_op_work(0x10f, 5), None);
+        assert_eq!(base_op_work(0x104, 6), None);
+    }
+}
