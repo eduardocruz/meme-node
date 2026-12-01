@@ -51,11 +51,16 @@ pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 
-/// 0x102 `profile::replace` 0x10320eb00.
+/// 0x102 `profile::replace` 0x10320eb00. An absent `0104` reads as `Profile { version 0, doc empty }` [INF, block 47396 (V77 candidate)]: the principal there was
+/// created natively with an empty `profileDocCid` (no `0104` row), the tx carries `expectedVersion` 0, and the header RU (142,300 = 90,000 + 37,300 + 50 x (146 + 154))
+/// is that of a fresh 154-byte `0104` (64 + 34 key + 56 value), not of a rewrite. A stored row keeps the typed-get path (version compare, NO_CHANGE).
 pub fn profile_replace(ex: &mut Exec, b: &Body) -> R {
     let pid = ex.ctx.principal;
     if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() && !ex.ctx.grant_scopes.iter().any(|s| s.0 == 0x101 && s.1 == pid) { return fail(0x1005, 0); }
-    let mut p = ex.get(&key(0x0104, &[&pid])).and_then(|v| Profile::dec(v)).ok_or(Res::State("typed get of an absent 0104"))?;
+    let mut p = match ex.get(&key(0x0104, &[&pid])) {
+        Some(v) => Profile::dec(v).ok_or(Res::State("typed get of an undecodable 0104"))?,
+        None => Profile { version: 0, doc: Vec::new(), updated: 0 },
+    };
     if p.version as u128 != b.u("expectedVersion") { return fail(0x1001, 0x10000); }
     let doc = b.bytes("docCid");
     if doc == p.doc { return fail(0x100c, 0x20000); }
