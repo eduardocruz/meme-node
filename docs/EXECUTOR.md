@@ -68,6 +68,16 @@ The executor checks the tally against the header: resource 1 and 2 `used` and th
 IDENTITY_CREATE` (any other op), `unsupported: BALANCE_TRANSFER of a principal-bound tx`, other envelope/key/fee modes, a recipient of kind 1
 or one bound to a principal, and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
 
+**0x301 CAPABILITY_GRANT** (STATE-TRANSITION V48, `tx_exec::grant_tx`): a key grant (granteeKind 1) of a principal-bound tx (keyType 1, one 65-byte secp256k1
+signature of a wallet bound to the principal, fee mode 3). Same order as above, with no `0904` marker; the handler is `exec::grant::grant` run by
+`exec::run::apply` on the keys it reads (`Op::check` first), writing `0301`, `0201`, `0101` (sessionKeys + 1, grants + 1), `0003/0004/0005` of kinds 6 and 7,
+and the queue-1 item (`1102` {0x0f31, expiresAt, grantId}, `1104`, `1101`, per STATE-FAMILIES-DECODED 1.2). RU = 90,000 + 57,000 (+ 12 x len(`0109`)) + 50 x new
+bytes (incl. the 146-byte `0202` of nonce 0). The 7 archived rule-6 grants (vectors `testdata/grant-vectors/grant_enroll.json`, `tests/grant_exec.rs`) reproduce
+RU, fee, txId and the results leaf. **Fee payer (V48.6, open):** `--fee-cover signer|anchor|by-rule` (default `by-rule` = the principal's anchor wallet at
+rule 7 and above, the signer wallet below); on a divergence the report prints, for every differing `0901` key, whether its holder (first 4 bytes only) is the
+signer or the anchor. Still refused with `unsupported:`: a session-key signer (keyType 2/3: ed25519 message, `lanesUsed` bump of the signer's `0201`), an
+unbound signer wallet, a co-signed policy account, kinds 1 and 15 of the fee-cover read, a failed handler (0x2204, 0x2301, ...), a grant to a principal.
+
 | Block | Result |
 |---|---|
 | 39596 (one 342-byte transfer, nonce 2, new recipient) | RU 167,950, fee 3,234,400,000,000,000, results root = f10, **state root = f8** (vector `tx_live_39596.json`; the write families of the trace row are `0003:1 0004:1 0005:1 0202:1 0901:3` plus the block-level ones) |
