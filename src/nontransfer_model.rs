@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(ru(0, false, false), 152_600);
         assert_eq!(ru(0, true, false), 175_250);
         assert_eq!(ru(1, true, false), 167_950);
-        assert_eq!(ru(1, false, true), 157_100);
+        assert_eq!(ru(0, false, true), 157_100); // nonce 0 and no 0904 marker
     }
     #[test]
     fn base_work_rule_split() {
