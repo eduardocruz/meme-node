@@ -1957,6 +1957,69 @@
    ]
   },
   {
+   "id": 1543,
+   "name": "POLL_CREATE",
+   "primary": "PollCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "optionsHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "optionCount",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "maxChoices",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "closeTime",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "minTdh",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "onlyPosters",
+     [
+      "bool"
+     ]
+    ],
+    [
+     "snapshotDay",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 1552,
    "name": "DECISION_CREATE",
    "primary": "DecisionCreate",

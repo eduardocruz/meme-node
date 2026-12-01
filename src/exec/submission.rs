@@ -133,7 +133,7 @@ fn rating_evidence(ex: &Exec, member: &B32, rater: &B32, cat: &B32) -> String {
 /// `waves::membership::Reader::is_member` 0x103394db0 in the order of V63.4. Every `present`, `wallets` and metered `clause_value` is one `Meter::add` of 3,700; the
 /// group-definition read is the first. A zero group id is open (0 reads); an absent definition is charged and false. A clause metric that is not decoded
 /// (metric 1 `Reader::cap` without the `rating_cap` hook, metric 4 precomputed, metric 2 with a zero rater) is a `Res::Gap` carrying the evidence dump.
-fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn Fn(&Exec) -> String) -> Result<bool, Res> {
+pub fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn Fn(&Exec) -> String) -> Result<bool, Res> {
     if *g == Z32 { return Ok(true) }
     // a GroupRef of version 0 reads the group record 0401 first (`keys::group` read, 0x103394db0 `edx == 0` branch): one metered read [INF: metered; with it the
     // Mac's 47059 is 3 reads = 0401 + 0402 + the one metric-2 clause]
