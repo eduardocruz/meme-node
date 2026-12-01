@@ -142,23 +142,91 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
 pub const VOTER_BUDGET_VOTER_FIRST: bool = true;
 pub fn budget_key(dec: &B32, voter: &B32) -> Vec<u8> { if VOTER_BUDGET_VOTER_FIRST { key(0x0609, &[voter, dec]) } else { key(0x0609, &[dec, voter]) } }
 
-/// 0x60a `vote::release` (V66.2): (1) 0609 absent 0x1002 d 0x20000; (2) `vote::reducing` 0x261c (a 0611 job of the voter) [not evaluated: the 0611 key is not a per-voter key]; (3) 0601; (4) `votes::walk`
-/// over the voter's 060e rows, each vote removed from 0607 and the 060e list swap-removed; (5) `charge_walk`; (6) `budget_store` rewrites 0609, nothing released is 0x100c. V73.4 / V73.5 pin the constants (`release_walk_charge`, `MAX_VOTES_PER_VOTER`, `VoterBudget`) and the 0609 key `voter | decision`; **V70.5: no principal check**. What the walk still needs is the
-/// removal itself (0607 / 060e key orders, the vote's weight and entry effects, the entry byte that keeps a vote): the handler refuses with a `Gap` after the 0609 existence check.
-pub fn vote_release(ex: &mut Exec, b: &Body) -> R {
-    let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
-    if !ex.has(&budget_key(&dec, &voter)) { return fail(0x1002, 0x20000); }
-    ex.note("0x60a: `vote::reducing` (0x261c) is not evaluated; whether another principal may release `voter`'s votes is open (V66.2)");
-    Err(Res::Gap("0x60a VOTE_RELEASE: the walk's vote removal (0607 / 060e keys, the vote weight and the entry byte of the keep test, leave_list) is not decoded; V73 pinned the constants (charge_walk, cap 256) and the 0609 record only"))
+/// 0607 vote, 060e vote_at, 060f voter_at and 0612 vote_scan keys and values (V76.2): keys are voter first, then decision. 0607 `voter | decision | entry` value (i64 amount, u64 version, u32 index; 24 bytes
+/// with the header), 060e `voter | decision | BE32 index` value = entryId, 060f `BE32 slot` value (voter b32, decision b32) [INF: the slot key is the bare u32], 0612 value (voters u32, scanDay u32,
+/// scanMatter u8, scanNext u32, finishedDay u32).
+pub fn vote_key(voter: &B32, dec: &B32, entry: &B32) -> Vec<u8> { key(0x0607, &[voter, dec, entry]) }
+pub fn vote_at_key(voter: &B32, dec: &B32, idx: u32) -> Vec<u8> { key(0x060e, &[voter, dec, &idx.to_be_bytes()]) }
+pub fn vote_value(amount: i64, version: u64, index: u32) -> Vec<u8> { W::rec(0x0607).u64(amount as u64).u64(version).u32(index).done() }
+pub fn vote_dec(v: &[u8]) -> Option<(i64, u64, u32)> { let mut r = Rd::val(v)?; Some((r.u64()? as i64, r.u64()?, r.u32()?)) }
+pub fn voter_at_key(slot: u32) -> Vec<u8> { key(0x060f, &[&slot.to_be_bytes()]) }
+pub fn scan_key() -> Vec<u8> { key(0x0612, &[]) }
+pub fn scan_value(r: (u32, u32, u8, u32, u32)) -> Vec<u8> { W::rec(0x0612).u32(r.0).u32(r.1).u8(r.2).u32(r.3).u32(r.4).done() }
+pub fn scan_dec(v: &[u8]) -> Option<(u32, u32, u8, u32, u32)> { let mut r = Rd::val(v)?; Some((r.u32()?, r.u32()?, r.u8()?, r.u32()?, r.u32()?)) }
+
+/// `leave_list` (V76.2): swap-remove of 060f `slot`: the last row moves in and its 0609 f3 becomes the slot; 0612 voters = n - 1 and scanNext = min(n - 1, scanNext). An empty list or a slot
+/// beyond the end is an error.
+pub fn leave_list(ex: &mut Exec, slot: u32) -> R {
+    let mut sc = ex.get(&scan_key()).and_then(|v| scan_dec(v)).ok_or(Res::State("0612 vote scan record"))?;
+    let n = sc.0;
+    if n == 0 || slot >= n { return Err(Res::Internal("slot beyond the list")); }
+    let last = n - 1;
+    if slot != last {
+        let row = ex.get(&voter_at_key(last)).cloned().ok_or(Res::State("060f last row"))?;
+        let (mv, md): (B32, B32) = (row[4..36].try_into().map_err(|_| Res::State("060f row"))?, row[36..68].try_into().map_err(|_| Res::State("060f row"))?);
+        ex.put(voter_at_key(slot), row);
+        let mut mb = ex.get(&budget_key(&md, &mv)).and_then(|v| VoterBudget::dec(v)).ok_or(Res::State("0609 of the moved voter"))?;
+        mb.f3 = slot;
+        ex.put(budget_key(&md, &mv), mb.enc());
+    }
+    ex.del(&voter_at_key(last));
+    sc.0 = last;
+    sc.3 = sc.3.min(last);
+    ex.put(scan_key(), scan_value(sc));
+    Ok(())
 }
 
+/// 0x60a `vote::release` [BIN V66.2, V73.4, V76.2]. Body decisionId b32, voter b32; **no principal check** (V70.5). Order: (1) 0609 `voter | decision` absent 0x1002 d 0x20000; (2) `vote::reducing`
+/// 0x261c (a 0611 job of the voter) [not evaluated: noted]; (3) 0601 (status byte); (4) `votes::walk`: from the last vote down, `min(count, cap)` steps (cap 256); a vote is **released iff the decision
+/// status is 3 or 4, or the entry's active byte (field 7) is not 1**; each release subtracts |amount| from 0609 f0 (underflow = internal error), deletes the 0607, swap-removes the 060e slot (the
+/// last vote moves in: put 060e, put its 0607 with the new index, delete the last 060e); (5) `charge_walk` = examined x 7,900 + released x 12,600 (then the 0x1009 test); (6) nothing released 0x100c;
+/// `budget_store`: f1 (the new length) != 0 put 0609, f1 == 0 with f3 == u32 max remove, f1 == 0 with a slot `leave_list` then remove.
+pub fn vote_release(ex: &mut Exec, b: &Body) -> R { vote_release_cap(ex, b, MAX_VOTES_PER_VOTER) }
+pub fn vote_release_cap(ex: &mut Exec, b: &Body, cap: u64) -> R {
+    let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
+    let bk = budget_key(&dec, &voter);
+    let mut bud = ex.get(&bk).cloned().ok_or(Res::Fail(0x1002, 0x20000)).and_then(|v| VoterBudget::dec(&v).ok_or(Res::State("0609 value")))?;
+    ex.note("0x60a: `vote::reducing` (0x261c, a 0611 job of the voter) is not evaluated");
+    let status = ex.get(&key(0x0601, &[&dec])).map(|v| v[DEC_OFF_STATUS]).ok_or(Res::State("0601 of the budget's decision"))?;
+    let (count, mut len) = (u64::from(bud.f1), bud.f1);
+    let (steps, mut released) = (walk_steps(count, cap), 0u64);
+    for i in 0..steps {
+        let idx = (count - 1 - i) as u32;
+        let eid: B32 = ex.get(&vote_at_key(&voter, &dec, idx)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e row of the voter's vote list"))?;
+        let ev = ex.get(&key(0x0603, &[&eid])).ok_or(Res::State("0603 of a voted entry"))?;
+        let active = entry_off_active(ev).map(|o| ev[o]).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
+        if !(status == 3 || status == 4 || active != ENTRY_ACTIVE) { continue; }
+        let (amount, version, _) = ex.get(&vote_key(&voter, &dec, &eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
+        bud.f0 = bud.f0.checked_sub(amount.unsigned_abs()).ok_or(Res::Internal("f0 underflow"))?;
+        let _ = version;
+        ex.del(&vote_key(&voter, &dec, &eid));
+        let last = len - 1;
+        if idx != last {
+            let moved: B32 = ex.get(&vote_at_key(&voter, &dec, last)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e last row"))?;
+            ex.put(vote_at_key(&voter, &dec, idx), W::rec(0x060e).raw(&moved).done());
+            let (ma, mver, _) = ex.get(&vote_key(&voter, &dec, &moved)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of the moved vote"))?;
+            ex.put(vote_key(&voter, &dec, &moved), vote_value(ma, mver, idx));
+        }
+        ex.del(&vote_at_key(&voter, &dec, last));
+        len -= 1;
+        released += 1;
+    }
+    ex.meter_add(release_walk_charge(steps, released, &work_words(TABLE2_N, TABLE2_M)))?;
+    if released == 0 { return fail(0x100c, 0); }
+    bud.f1 = len;
+    if bud.f1 != 0 { ex.put(bk, bud.enc()); return Ok(()); }
+    if bud.f3 != u32::MAX { leave_list(ex, bud.f3)?; }
+    ex.del(&bk);
+    Ok(())
+}
+
+
 /// 0603 entry offsets (absolute, 4-byte tag included) of the value `submission::entry_value` writes (V61.2): decision b32 @4, author b32 @36, a u32 = 1 @68 (the entry **version**: V66.1 `withdraw`
-/// compares `expectedVersion` with it and writes `version + 1` [INF: slot 3 is the version]), a u8 = 1 @72 (the **active byte** of V66.1 [INF: slot 4]), manifest @73, then the
+/// compares `expectedVersion` with it and writes `version + 1` [INF: slot 3 is the version]), a u8 = 1 @72 (field 4), the **active byte** is field 7 (V76.2), manifest @73, then the
 /// length-prefixed content cid, whose length moves the index field: index u32 @ `178 + len(cid)`.
 pub const ENTRY_OFF_DECISION: usize = 4;
 pub const ENTRY_OFF_AUTHOR: usize = 36;
 pub const ENTRY_OFF_VERSION: usize = 68;
-pub const ENTRY_OFF_ACTIVE: usize = 72;
 pub const ENTRY_ACTIVE: u8 = 1;
 /// "status inactive" of V66.1: the value is not given; 0 (a bool byte) [INF: ENTRY_INACTIVE].
 pub const ENTRY_INACTIVE: u8 = 0;
@@ -167,6 +235,8 @@ pub fn entry_off_index(v: &[u8]) -> Option<usize> {
     let o = 178 + len;
     (v.len() == o + 4 + 8 + 8 + 1).then_some(o)
 }
+/// The active byte is field 7 of the entry (V76.2: the 0603 byte +0xd5 read by the vote walk; V61.2 field 7 `u8 = 1`): value offset `109 + len(cid)` = the index offset - 69.
+pub fn entry_off_active(v: &[u8]) -> Option<usize> { entry_off_index(v).map(|o| o - 69) }
 fn u32_at(v: &[u8], o: usize) -> u32 { u32::from_be_bytes(v[o..o + 4].try_into().unwrap()) }
 /// `decisions::entry_leave` / `entry::leave` (V66.1, V69.4) as a swap-remove of the decision's entry list [BIN skeleton]: read the 0610 row of the entry's index, write the last row's entry id
 /// into that index, rewrite the moved entry's 0603 with its new index, remove the last 0610 row, then read and write 0605 `author_entries` (count - 1) and take 1 off the decision's
@@ -210,15 +280,15 @@ pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     let eid = b.b32("entryId");
     let ek = key(0x0603, &[&eid]);
     let mut ev = ex.get(&ek).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
-    if ev.len() < ENTRY_OFF_ACTIVE + 1 { return Err(Res::State("0603 value too short")); }
+    let ao = entry_off_active(&ev).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
     if ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32] != ex.ctx.principal { return fail(0x1004, 0x10000); }
     if u128::from(u32_at(&ev, ENTRY_OFF_VERSION)) != b.u("expectedVersion") { return fail(0x1001, 0x20000); }
-    if ev[ENTRY_OFF_ACTIVE] != ENTRY_ACTIVE { return fail(0x2609, 0x10000); }
+    if ev[ao] != ENTRY_ACTIVE { return fail(0x2609, 0x10000); }
     let dec_id: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
     let dv = ex.get(&key(0x0601, &[&dec_id])).cloned().ok_or(Res::State("0601 of the entry's decision"))?;
     if in_result_window(&dv, ex.ctx.now_ms) { return fail(0x2601, 0x10000); }
     entry_leave(ex, &eid, &ev)?;
-    ev[ENTRY_OFF_ACTIVE] = ENTRY_INACTIVE;
+    ev[ao] = ENTRY_INACTIVE;
     let v = u32_at(&ev, ENTRY_OFF_VERSION).checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
     ev[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&v.to_be_bytes());
     ex.put(ek, ev);
@@ -258,7 +328,36 @@ pub fn want_settlement(get: Get, b: &Body) -> Vec<Vec<u8>> {
     }
     want
 }
-pub fn want_release(b: &Body) -> Vec<Vec<u8>> { let (d, v) = (b.b32("decisionId"), b.b32("voter")); vec![budget_key(&d, &v), key(0x0601, &[&d])] }
+/// Keys 0x60a reads: 0609, 0601, per walked index the 060e row, the voted entry's 0603 and 0607, the 060e of the last index and the moved vote's 0607, and for a finished list the 0612 / 060f /
+/// moved voter's 0609 keys.
+pub fn want_release(get: Get, b: &Body) -> Vec<Vec<u8>> {
+    let (d, v) = (b.b32("decisionId"), b.b32("voter"));
+    let mut want = vec![budget_key(&d, &v), key(0x0601, &[&d])];
+    let Some(bud) = get(&budget_key(&d, &v)).and_then(|x| VoterBudget::dec(&x)) else { return want };
+    let n = bud.f1;
+    let steps = walk_steps(u64::from(n), MAX_VOTES_PER_VOTER) as u32;
+    for i in 0..steps {
+        let idx = n - 1 - i;
+        want.push(vote_at_key(&v, &d, idx));
+        if let Some(e) = get(&vote_at_key(&v, &d, idx)).and_then(|x| x.get(4..36).map(|s| s.to_vec())) { want.extend([key(0x0603, &[&e]), key(0x0607, &[&v, &d, &e])]); }
+    }
+    if n > 0 { want.push(vote_at_key(&v, &d, n - 1)); }
+    // any listed vote can be moved into a freed slot: its 0607 and the 060e rows are all read; a finished list also leaves the 060f list
+    for i in 0..n {
+        if let Some(e) = get(&vote_at_key(&v, &d, i)).and_then(|x| x.get(4..36).map(|s| s.to_vec())) { want.extend([vote_at_key(&v, &d, i), key(0x0607, &[&v, &d, &e])]); }
+    }
+    want.push(scan_key());
+    if bud.f3 != u32::MAX {
+        want.extend([voter_at_key(bud.f3)]);
+        if let Some(sc) = get(&scan_key()).and_then(|x| scan_dec(&x)) {
+            if sc.0 > 0 {
+                want.push(voter_at_key(sc.0 - 1));
+                if let Some(row) = get(&voter_at_key(sc.0 - 1)).filter(|r| r.len() == 68) { let (mv, md): (B32, B32) = (row[4..36].try_into().unwrap(), row[36..68].try_into().unwrap()); want.push(budget_key(&md, &mv)); }
+            }
+        }
+    }
+    want
+}
 
 #[cfg(test)]
 mod tests {
@@ -311,7 +410,7 @@ mod tests {
         let m = &ns[&key(0x0603, &[&eid(2)])];
         assert_eq!(u32_at(m, entry_off_index(m).unwrap()), 0);
         let w = &ns[&key(0x0603, &[&eid(0)])];
-        assert_eq!((w[ENTRY_OFF_ACTIVE], u32_at(w, ENTRY_OFF_VERSION)), (ENTRY_INACTIVE, 2));
+        assert_eq!((w[entry_off_active(w).unwrap()], u32_at(w, ENTRY_OFF_VERSION)), (ENTRY_INACTIVE, 2));
         assert_eq!(ns[&key(0x0605, &[&DEC, &P])], W::rec(0x0605).u8(1).done());
         let d = &ns[&key(0x0601, &[&DEC])];
         assert_eq!(u32_at(d, DEC_OFF_COUNT_BASE + 16), 2);
@@ -451,14 +550,10 @@ mod tests {
         assert!(ns.is_none() && o.writes.is_empty());
     }
     #[test]
-    fn vote_release_refuses_after_the_budget_check() {
+    fn vote_release_checks_and_ru() {
         let voter = [0x66; 32];
-        let mut st = Store::new();
+        let st = Store::new();
         assert_eq!(run(&st, 0x60a, &rbody(voter)).0.status, Status::Fail(0x1002, 0x20000));
-        st.insert(budget_key(&DEC, &voter), W::rec(0x0609).u64(0).u64(0).u64(0).u32(0).u32(0).done());
-        let b = rbody(voter);
-        let (o, _) = same_on_mini(&st, &want_release(&Body(&b)), 0x60a, &b);
-        assert!(matches!(o.status, Status::Gap(m) if m.contains("walk")));
         assert_eq!(release_ru(90_000, 1, 11_100), 90_000 + 59_900 + 11_100);
     }
 }
