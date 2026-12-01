@@ -23,6 +23,7 @@ pub mod rec;
 pub mod rules;
 pub mod run;
 pub mod submission;
+pub mod waves;
 
 use crate::hash::B32;
 use crate::opschema::Val;

@@ -36,6 +36,7 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x301 => grant::grant(ex, b),
         0x303 => grant::revoke(ex, b),
         0x604 => submission::submission_create(ex, b),
+        0x504 => waves::moderation_decide(ex, b),
         0x605 => decisions::withdraw(ex, b),
         0x607 => polls::poll_create(ex, b),
         0x608 => polls::poll_ballot(ex, b),

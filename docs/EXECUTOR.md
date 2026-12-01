@@ -509,3 +509,11 @@ Executed (`decisions::withdraw`, `entry_leave`): 0603 (0x1002 d 0x10000), author
 RU = sig + 58,200 + 50 x (146 if nonce 0). Inferred: the entry **version** is the u32 @68 and the **active byte** the u8 @72 of the 0x604 entry value (slots 3 and 4), inactive = 0
 (`ENTRY_INACTIVE`), and the 0601 counter `leave` changes is the entry-count dword that 0x604 increments. Not evaluated (only rejects): the result-window test 0x2601. Mac: diff the 0603 of the withdrawn
 and of the moved entry, the 0610 rows, 0605 and the 0601 value.
+
+### 0x504 MODERATION_DECIDE (V69.4): the 0506 record is written at rule 7
+Executed (`waves::moderation_decide`): wave open, `is_manager` or a moderator 0403 row (one more metered read), policyVersion == the wave's version (0x1001 d 0x20000), `now + until` overflow (0x1008 d 0x40000), then per subject
+0603 (0x1002), its decision must belong to the wave (0x2504), `records::write` 0506 (wave, subject) = action u8, policy version u32, subject version u32, until u64, reasonHash b32, subjectId b32 (81 bytes, record 215),
+and for the removal action `entry_leave` (the 0x605 swap-remove). 0506 is first written by the first 0x504 (V45 listed it as unused until rule 8). RU = sig + 41,400 + 3,700 x reads + 50 x (215 x subjects [+ 146]).
+Inferred: `MOD_ACTION_REMOVE` = 2 (no action number is in the spec), `MOD_SUBJECT_METER` = 0 (the subject loop's meter amount is not given), the moderator role number (`ROLE_MODERATOR` = 2), the
+subject `version` is stored and not compared, an existing 0506 row is a `Gap`, and a removal does not touch the entry's own 0603 (V69.4 says only `entry_leave`). Mac: diff 0506 per subject (81-byte value), the action byte, the 0610 / 0603 / 0605
+changes of a removal and the header RU (the subject-loop meter).
