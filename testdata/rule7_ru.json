@@ -1,0 +1,91 @@
+{
+ "area": "rule7-ru",
+ "doc": "STATE-TRANSITION.md V58, tools/rule7_ru.py",
+ "regenerate": "python3 conformance/gen_rule7_ru.py",
+ "source_tools": [
+  "tools/rule7_ru.py"
+ ],
+ "count": 6,
+ "evidence_legend": {
+  "data": "txs of blocks 46522..47062",
+  "model": "same formulas, other flags"
+ },
+ "vectors": [
+  {
+   "name": "46522 VOTE_SET (new vote, first vote of the voter, nonce 3): header RU 237,900 [fit]",
+   "kind": "r7.vote_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 3
+   },
+   "expected": {
+    "ru": 237900
+   }
+  },
+  {
+   "name": "46946 HANDLE_CLAIM (9-char handle, none before, nonce 0): header RU 148,150",
+   "kind": "r7.handle_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 0,
+    "handle_len": 9
+   },
+   "expected": {
+    "ru": 148150
+   }
+  },
+  {
+   "name": "47059 SUBMISSION_CREATE (nonce 1): header RU 202,650 [fit residual 12,900]",
+   "kind": "r7.submit_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 1
+   },
+   "expected": {
+    "ru": 202650
+   }
+  },
+  {
+   "name": "47062 SUBMISSION_CREATE (nonce 2): header RU 202,650",
+   "kind": "r7.submit_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 2
+   },
+   "expected": {
+    "ru": 202650
+   }
+  },
+  {
+   "name": "handle claim replacing a 4-char handle with 8 chars",
+   "kind": "r7.handle_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 1,
+    "handle_len": 8,
+    "old_len": 4
+   },
+   "expected": {
+    "ru": 140550
+   }
+  },
+  {
+   "name": "vote, not the voter's first (no 0609)",
+   "kind": "r7.vote_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "nonce": 1,
+    "first_vote": false
+   },
+   "expected": {
+    "ru": 229600
+   }
+  }
+ ]
+}

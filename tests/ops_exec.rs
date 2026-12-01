@@ -136,7 +136,7 @@ fn identity_create_native() {
     let pid = meme_node::exec::member::object_id(&c.tx_id, 0, 0x101);
     assert_eq!(Principal::dec(&st[&key(0x0101, &[&pid])]).unwrap().wallets, 1);
     assert_eq!(Binding::dec(&st[&key(0x0102, &[&v.signer])]).unwrap().principal, pid);
-    assert!(st.contains_key(&key(0x0105, &[b"alice_6529"])));
+    assert!(st.contains_key(&meme_node::exec::h1xx::handle_key(std::str::from_utf8(b"alice_6529").unwrap())));
     // growth matches the spec's byte count for a fresh native create (1xx section 4): 158+h principal, 160, 122, 123, 114, numbers
     assert!(o.growth > 1000);
     // second create with the same signer: ADDRESS_BOUND
@@ -187,7 +187,7 @@ fn profile_and_handle() {
     let Val::Struct(f) = &v.body else { panic!() };
     let cur = match &f[1].1 { Val::Str(x) => x.clone(), _ => panic!() };
     principal_rec(&mut s, &pid, v.signer, 1, &cur);
-    put(&mut s, key(0x0105, &[b"bob_6529"]), Handle { principal: [8; 32], status: 1, since: 1, reserved_until: 0 }.enc());
+    put(&mut s, meme_node::exec::h1xx::handle_key(std::str::from_utf8(b"bob_6529").unwrap()), Handle { principal: [8; 32], status: 1, since: 1, reserved_until: 0 }.enc());
     let (o, _) = run(&v, &s, ctx_for(&v, rules_for(&v)));
     assert_eq!(o.status, Status::Fail(0x2103, 0x10000));
 }
@@ -200,10 +200,10 @@ fn handle_change_parks_old_handle() {
     let body = Val::Struct(vec![("handle".into(), Val::Str("bob_6529".into())), ("expectedCurrent".into(), Val::Str("olduser".into()))]);
     let mut s = Store::new();
     principal_rec(&mut s, &pid, v.signer, 1, "olduser");
-    put(&mut s, key(0x0105, &[b"olduser"]), Handle { principal: pid, status: 1, since: 1, reserved_until: 0 }.enc());
+    put(&mut s, meme_node::exec::h1xx::handle_key(std::str::from_utf8(b"olduser").unwrap()), Handle { principal: pid, status: 1, since: 1, reserved_until: 0 }.enc());
     let (o, st) = apply(&s, ctx_for(&v, rules_for(&v)), &hdr_of(&v.env), 0x103, &body);
     assert_eq!(o.status, Status::Ok);
-    let h = Handle::dec(&st.unwrap()[&key(0x0105, &[b"olduser"])]).unwrap();
+    let h = Handle::dec(&st.unwrap()[&meme_node::exec::h1xx::handle_key(std::str::from_utf8(b"olduser").unwrap())]).unwrap();
     assert_eq!((h.status, h.principal, h.reserved_until), (2, Z32, 1_000_000 + 2_592_000_000));
     assert!(tags(&o.writes).contains("1102"));
 }
