@@ -494,3 +494,18 @@ then writes in order 060b, 0613 (u16 count + 1), the 1104 / 1102 / 1101 close it
 0x608 is a handler with tests on an inferred body (pollId, selection list, priorVersion) but is **refused in `bound_tx`** (`unsupported: POLL_BALLOT_SET: the body wire is not pinned`): the wire
 of `selection` / `priorVersion` is [INF] (V65.1), so the tx cannot be decoded or its txId computed. Its `tdh::as_read` needs the voter's TDH at the snapshot day (`hooks.tdh_weight`, Gap when a wallet is
 missing), and a session-key voter is a Gap (which wallet's 0102 is read is not decoded). 060c is written by the first 0x608 only.
+
+### 0x609 SETTLEMENT_REQUEST and 0x60a VOTE_RELEASE (V66.2, V66.3): RU-modelled, executed to a named Gap
+Both ops are decoded (`opschema` entries from the V65.1 field list, **field order inferred**: 0x609 decisionId b32, occurrence u32, maxEntries u16; 0x60a decisionId b32, voter b32) and priced
+(`decisions::settlement_ru`, `release_ru`, base 48,100 / 59,900). The handlers stop with `Gap` after their first pinned check: 0x609 after 0601 (0x1002 d 0x10000), because the write set of
+`settle_step` (060a result rows, entry scores, 0604 history) is not decoded and the 0601 status / occurrence / due-time fields are not located; 0x60a after 0609 (0x1002 d 0x20000), because the
+`charge_walk` constants (which two of the ten Work words), the 0609 value fields, the 0607 / 060e key orders and the release authority (V66.2: no principal-vs-voter check found) are open.
+`decisions::VOTER_BUDGET_VOTER_FIRST`: 0609 is keyed (voter, decision) as the data show (V42.5), not (decision, voter) as V66.2 writes. Because of the unpinned wire, a signer that does not
+recover for 0x607 / 0x609 / 0x60a is `unsupported`, not `invalid` (`tx_exec::NEW_WIRE_OPS`). Mac: at the first 0x609 / 0x60a diff the 060a / 0607 / 060e / 0609 writes, then build the handler.
+
+### 0x605 SUBMISSION_WITHDRAW (V66.1)
+Executed (`decisions::withdraw`, `entry_leave`): 0603 (0x1002 d 0x10000), author == principal (0x1004), version (0x1001 d 0x20000), active byte (0x2609), then the swap-remove of the decision's entry list
+(0610 row of the index <- the last row's entry, the moved entry's 0603 index rewritten, last 0610 removed, 0605 count - 1, 0601 entry counter - 1), then 0603 inactive with version + 1. 0 new bytes, no meter:
+RU = sig + 58,200 + 50 x (146 if nonce 0). Inferred: the entry **version** is the u32 @68 and the **active byte** the u8 @72 of the 0x604 entry value (slots 3 and 4), inactive = 0
+(`ENTRY_INACTIVE`), and the 0601 counter `leave` changes is the entry-count dword that 0x604 increments. Not evaluated (only rejects): the result-window test 0x2601. Mac: diff the 0603 of the withdrawn
+and of the moved entry, the 0610 rows, 0605 and the 0601 value.

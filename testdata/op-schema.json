@@ -2020,6 +2020,57 @@
    ]
   },
   {
+   "id": 1545,
+   "name": "SETTLEMENT_REQUEST",
+   "primary": "SettlementRequest",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "occurrence",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "maxEntries",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1546,
+   "name": "VOTE_RELEASE",
+   "primary": "VoteRelease",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "voter",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 1552,
    "name": "DECISION_CREATE",
    "primary": "DecisionCreate",

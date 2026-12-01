@@ -9,6 +9,7 @@
 //! (listed in docs/OPS-GAPS.md; the handler records a `note` in the outcome when it takes such a path).
 //! No non-transfer op exists on the archived chain, so only 0x901 (the 496 chain txs, in the verifier) is data-verified.
 pub mod check;
+pub mod decisions;
 pub mod grant;
 pub mod h1xx;
 pub mod ids;
