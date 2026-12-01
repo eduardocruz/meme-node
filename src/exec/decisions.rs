@@ -7,18 +7,19 @@ use crate::hash::B32;
 
 
 /// 0601 value offsets (absolute, tag included; V70.6 `Decision::to_fields` slots, checked against the known ones: version @36, "has entries" flag @41, groups @43 / @79, entryCount @305 + 8g):
-/// status u8 @40 (1 draft, 2 open, 3 finished, 4 archived); after the config (`177 + 8g` bytes from @115): occurrence u32 @292 + 8g, due time u64 @296 + 8g, disposition u8 @304 + 8g
-/// (archive stores 2 iff the decision was open with a schedule and due; "archived with a result still to settle" = status 4 and disposition 2).
+/// status u8 @40 (V71.3 names: 1 draft, 2 published, 3 ended, 4 archived); after the config (`177 + 8g` bytes from @115): occurrence u32 @292 + 8g, due time u64 @296 + 8g, **phase** u8 @304 + 8g
+/// (V71.3: 1 `open`, 2 `settling`; archive stores 2 iff the result is still to be settled, `schedule_step` writes 1 for status 4; "archived with a result still to settle" = status 4 and phase 2).
+/// V71.3 in-memory neighbours (wire offsets not mapped): `+0x190` frozen (the first entry exists), `+0x192` origin (1 native, 2 legacy), `+0x194` designation, `+0x195` livePauses.
 pub const DEC_OFF_STATUS: usize = 40;
 pub fn dec_g(dv: &[u8]) -> Option<usize> {
     let base = 4 + super::submission::DEC_FIXED + super::submission::DEC_CONFIG_BASE;
     (dv.len() >= base && (dv.len() - base) % 8 == 0).then(|| (dv.len() - base) / 8)
 }
-/// The result window of V65.4 / V66.1 / V66.3: status 2 with the due time set and reached, or status 4 with disposition 2.
+/// The result window of V65.4 / V66.1 / V66.3: status 2 with the due time set and reached, or status 4 with phase 2.
 pub fn in_result_window(dv: &[u8], now: u64) -> bool {
     let Some(g) = dec_g(dv) else { return false };
-    let (due, disp) = (u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()), dv[304 + 8 * g]);
-    (dv[DEC_OFF_STATUS] == 2 && due != 0 && now >= due) || (dv[DEC_OFF_STATUS] == 4 && disp == 2)
+    let (due, phase) = (u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()), dv[304 + 8 * g]);
+    (dv[DEC_OFF_STATUS] == 2 && due != 0 && now >= due) || (dv[DEC_OFF_STATUS] == 4 && phase == 2)
 }
 
 pub const SETTLEMENT_BASE_WORK: u64 = 48_100;
@@ -43,7 +44,7 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     let (occ, due) = (u32::from_be_bytes(dv[292 + 8 * g..296 + 8 * g].try_into().unwrap()), u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()));
     if st == 2 && (b.u("occurrence") != u128::from(occ) || due == 0 || ex.ctx.now_ms < due) { return fail(0x261b, 0x20000); }
     ex.note("0x609: the schedule-flag part of 0x261b (config byte +0xdd) only rejects and is not evaluated");
-    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` writes 060a, 0603, 0610, 0605, 0601 (+ 0614 when a pause opens; V70.3) but the `score::score` arithmetic, the result row layout and the stop limits are not decoded"))
+    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` writes 060a, 0603, 0610, 0605, 0601 (+ 0614 when a pause opens). Decoded since V71: score / keep (exec::result), the 060a record, the status / stage / origin bytes. Still open (V71.6): the outcomeHash computation, the per-entry Work word, the identity of score X / Y, the tie order of keep, the pauses::opening return layout and the 0x1009 stop limit"))
 }
 
 /// 0609 voter_budget key: the 0.29.0 builder is `b32, b32` (V45); the data say the **first field is the voter** (V42.5: 163 keys, 113 distinct first fields = voters, 10 distinct
@@ -59,7 +60,7 @@ pub fn vote_release(ex: &mut Exec, b: &Body) -> R {
     let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
     if !ex.has(&budget_key(&dec, &voter)) { return fail(0x1002, 0x20000); }
     ex.note("0x60a: `vote::reducing` (0x261c) is not evaluated; whether another principal may release `voter`'s votes is open (V66.2)");
-    Err(Res::Gap("0x60a VOTE_RELEASE: the walk (0607 / 060e removals, charge_walk constants, 0609 `budget_store` fields) is not pinned (V66.2)"))
+    Err(Res::Gap("0x60a VOTE_RELEASE: the walk (0607 / 060e removals, charge_walk constants, 0609 `budget_store` fields) is not pinned (V66.2); V71 does not decode them"))
 }
 
 /// 0603 entry offsets (absolute, 4-byte tag included) of the value `submission::entry_value` writes (V61.2): decision b32 @4, author b32 @36, a u32 = 1 @68 (the entry **version**: V66.1 `withdraw`
@@ -222,7 +223,7 @@ mod tests {
         let mut st = wstore(3);
         let mut dv = st[&key(0x0601, &[&DEC])].clone();
         let g = dec_g(&dv).unwrap();
-        // archived with disposition 2: the result is still to be settled
+        // archived with phase 2: the result is still to be settled
         dv[DEC_OFF_STATUS] = 4;
         dv[304 + 8 * g] = 2;
         st.insert(key(0x0601, &[&DEC]), dv.clone());

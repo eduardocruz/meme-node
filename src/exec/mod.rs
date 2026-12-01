@@ -20,6 +20,7 @@ pub mod policy;
 pub mod polls;
 pub mod proposal;
 pub mod r7;
+pub mod result;
 pub mod rec;
 pub mod rules;
 pub mod run;

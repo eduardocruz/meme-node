@@ -52,7 +52,7 @@ impl<'a> Rd<'a> {
     pub fn val(v: &'a [u8]) -> Option<Rd<'a>> {
         if v.len() < 4 { None } else { Some(Rd { b: v, p: 4 }) }
     }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         if self.p + n > self.b.len() { return None; }
         let s = &self.b[self.p..self.p + n];
         self.p += n;
