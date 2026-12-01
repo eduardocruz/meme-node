@@ -18,6 +18,8 @@ pub struct Rules {
     pub max_rep_reads: usize,
     /// +0x1a8 maxVoteAbs. MODEL: the vectors model `maxRating 100`; the chain default is 9007199254740991.
     pub max_rating: u64,
+    /// `Rules::waves()` (rule 7, `waves::open`): RATING_SET may target a wave (targetKind 2).
+    pub waves: bool,
     pub max_payout_recipients: usize,
     pub rejoin_wait_ms: u64,
     pub keep_wait_ms: u64,
@@ -105,6 +107,7 @@ impl Rules {
             max_shared_members: 16,
             max_rep_reads: 256,
             max_rating: 9_007_199_254_740_991,
+            waves: v >= 7,
             max_payout_recipients: 32,
             rejoin_wait_ms: 86_400_000,
             keep_wait_ms: 604_800_000,

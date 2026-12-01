@@ -168,32 +168,67 @@ fn scan_get(ex: &Exec) -> (u32, u32, Vec<u8>) {
 }
 fn scan_put(ex: &mut Exec, a: u32, b: u32, rest: &[u8]) { ex.put(key(0x0708, &[]), W::rec(0x0708).u32(a).u32(b).raw(rest).done()); }
 
-/// 0x701 `rating::set` 0x1031da990 + `lists::set` (9.2). Gaps: `check_scope` for grant actors (stops with Gap), `cap::cap` (hook),
-/// the stale-version field (INF: the row's `updatedHeight`), `spend_grant`, 0x2704 limits.
+/// 0x701 `rating::set` 0x1031da990 + `lists::set` (9.2). Order [BIN]: check_scope, credit_holder, self rating, category, cap::wallets_read (one `Meter::add`,
+/// 3,700 per bound wallet: `Prices` table 0, fits the header RU of all 7 archived blocks, V50.2), stale check, spend_grant, over budget, writes.
+/// Gaps (stop with `Res::Gap`): `check_scope` against grant scopes, `spend_grant` of a grantee (unless `hooks.guess_spend_grant`), a running 0709 job (the
+/// `scan::reducing` predicate of this op is not decoded), and `cap::cap` itself (hook `rating_cap`; with `hooks.cap_unchecked` the 0x2702 test is skipped and noted).
+/// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 stops with a Gap.
 pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     let (pid, matter, tk, target, cat) = (ex.ctx.principal, b.u("matter") as u8, b.u("targetKind") as u8, b.b32("target"), b.b32("category"));
+    if tk == 2 { return Err(Res::Gap("RATING_SET with targetKind 2 (wave target): handlers::wave_rep::set 0x103261e30 (V56.1/V58.4: 11,100 RU prefix + 3,700 per group read of Reader::is_member / Reader::cap, wave record, membership) needs the 0501 wave record layout and waves::membership, not modelled")); }
+    if ex.has(&key(0x0709, &[])) { return Err(Res::Gap("RATING_SET while a 0709 reduction job exists: the scan::reducing / merging predicate of rating::set is not decoded")); }
     if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() { return Err(Res::Gap("rating::check_scope against grant scopes")); }
-    let holder = { let t = ex.principal(&target).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
+    let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
     if holder == pid { return fail(0x2701, 0x30000); }
-    if matter == 1 && !ex.has(&key(0x0705, &[&cat])) { return fail(0x2703, 0x40000); }
+    let new_cat = matter == 1 && !ex.has(&key(0x0705, &[&cat]));
+    let cat_name = b.s("categoryName");
+    if new_cat && cat_name.is_empty() { return fail(0x2703, 0x40000); }
+    let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
+    ex.meter_add(3_700 * wallets)?;
     let bk = key(0x0703, &[&pid, &[matter]]);
     let mut bud = ex.get(&bk).and_then(|v| RaterBudget::dec(v)).unwrap_or_default();
-    let cap = ex.ctx.hooks.rating_cap.ok_or(Res::Gap("cap::cap (TDH day wallet leaves) needs the hook rating_cap"))?;
     let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);
     let old = ex.get(&rk).and_then(|v| Rating::dec(v));
-    if let Some(o) = &old { if b.u("priorVersion") as u64 != o.updated { return fail(0x1001, 0x70000); } }
-    if ex.has(&key(0x0709, &[])) { return fail(0x2705, 0); }
+    if b.u("priorVersion") as u64 != old.as_ref().map(|o| o.updated).unwrap_or(0) { return fail(0x1001, 0x70000); }
     let nv = b.i("value") as i64;
     let (ov, oabs) = old.as_ref().map(|o| (o.value, o.value.unsigned_abs())).unwrap_or((0, 0));
+    // V56.2: a rating on a merged-type target (status 3/4) may only shrink
+    if ex.principal(&target).map_or(false, |t| matches!(t.status, 3 | 4)) && nv.unsigned_abs() >= oabs { return fail(0x210c, 0); }
+    let mut via: Option<B32> = None;
+    if ex.ctx.actor_tag == 3 {
+        let g = ex.ctx.auth_ref.ok_or(Res::Internal("a grant actor without authRef"))?;
+        let gk = key(0x0301, &[&g]);
+        let mut cap = ex.get(&gk).and_then(|v| Capability::dec(v)).ok_or(Res::State("0301 of the tx's authRef"))?;
+        if let Some(i) = cap.budgets.iter().position(|x| x.0 as u64 == matter as u64) {
+            // the grant has a rating budget (kind 1 / 2): `rating::spend_grant` 0x1031da560 charges it. Its amount and the viaGrant source are not decoded.
+            if !ex.ctx.hooks.guess_spend_grant { return Err(Res::Gap("rating::spend_grant 0x1031da560 (which budget, which amount, and the viaGrant source of a grantee's rating are not decoded)")); }
+            let delta = (nv.unsigned_abs() as u128).saturating_sub(oabs as u128);
+            let (_, _, limit, spent) = cap.budgets[i];
+            if spent.saturating_add(delta) > limit { return fail(0x100d, 0); }
+            cap.budgets[i].3 = spent + delta;
+            ex.put(gk, cap.enc());
+            via = Some(g);
+            ex.note("0x701: spend_grant is a MODEL guess (budget of kind = matter, spent += growth of |value|, viaGrant = grant)");
+        } else if cap.budgets.iter().any(|x| matches!(x.0, 1 | 2)) {
+            ex.note("0x701: the grant has a rating budget of the other matter only; spend_grant not applied (MODEL)");
+        }
+    }
     let spent = (bud.spent as u128 + nv.unsigned_abs() as u128).saturating_sub(oabs as u128);
-    if spent > cap { return fail(0x2702, 0x60000); }
-    ex.note("0x701: spend_grant, 0x2704 limits, meter for the wallet scan not modelled");
+    match ex.ctx.hooks.rating_cap {
+        Some(cap) => if spent > cap.min(1u128 << 59) && nv.unsigned_abs() > oabs { return fail(0x2702, 0x60000); },
+        None if ex.ctx.hooks.cap_unchecked => ex.note("0x701: cap::cap (TDH wallet leaves) not evaluated, 0x2702 OVER_RATING_BUDGET not checked"),
+        None => return Err(Res::Gap("cap::cap (TDH day wallet leaves) needs the hook rating_cap")),
+    }
+    ex.note("0x701: 0x2704 limits not modelled");
     let h = ex.ctx.height;
     match old {
         None if nv == 0 => {}
         None => {
-            if numbers_n(ex, 3, &target).is_none() { numbers_assign(ex, 3, &Z32, &target); }
-            if matter == 1 && numbers_n(ex, 4, &cat).is_none() { numbers_assign(ex, 4, &Z32, &cat); }
+            if new_cat {
+                // V55.2: the rating creates its category (record + kind-4 number) [INF sizes]
+                ex.put(key(0x0705, &[&cat]), W::rec(0x0705).bytes(cat_name.as_bytes()).u64(h).done());
+                numbers_assign(ex, 4, &Z32, &cat);
+            }
             if bud.count == 0 {
                 let (r1, r2, rest) = scan_get(ex);
                 let c = if matter == 1 { r1 } else { r2 };
@@ -203,7 +238,7 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
             }
             let i = bud.count;
             ex.put(key(0x0706, &[&pid, &[matter], &i.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&target).raw(&cat).done());
-            ex.put(rk, Rating { value: nv, updated: h, via_grant: None, index: i }.enc());
+            ex.put(rk, Rating { value: nv, updated: h, via_grant: via, index: i }.enc());
             ex.put(key(0x0702, &[&[tk], &target, &[matter], &cat, &pid]), empty_val(0x0702));
             add_totals(ex, tk, &target, matter, &cat, nv as i128, 1)?;
             bud.spent = bud.spent.checked_add(nv.unsigned_abs()).ok_or(Res::Internal("a rater's spent out of range"))?;
@@ -214,6 +249,7 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
             add_totals(ex, tk, &target, matter, &cat, nv as i128 - ov as i128, 0)?;
             o.value = nv;
             o.updated = h;
+            if via.is_some() { o.via_grant = via; }
             ex.put(rk, o.enc());
             bud.spent = spent as u64;
             ex.put(bk, bud.enc());
