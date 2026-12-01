@@ -10,6 +10,7 @@ pub mod ffg;
 pub mod finality;
 pub mod duty_timing;
 pub mod fc_replay;
+pub mod fc_gates;
 pub mod fc_store;
 pub mod forkchoice;
 pub mod model;
