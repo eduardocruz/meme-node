@@ -127,6 +127,7 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0x904 => if matches!(b.u("mode"), 1 | 2) { Ok(()) } else { e(ENUM, 1, 0) },
         0x905 | 0x10d | 0x10e => Ok(()),
         0x10f | 0x110 => if nz(&b.addr("wallet")) { Ok(()) } else { e(FIELD, 1, 0) },
+        0x604 => if b.bytes("contentCid").len() <= 64 { Ok(()) } else { e(BOUND, 4, 0) },
         0x701 => check_rating(h, b, r),
         0x120 | 0x121 => check_delegation(h, op, b),
         0x301 => check_grant(h, b, r),

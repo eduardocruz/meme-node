@@ -204,6 +204,7 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x201 => if r6 { 37300 } else { 10300 },
         0x301 => if r6 { 57000 } else { 18200 },
         0x303 => if r6 { 46400 } else { 15700 },
+        0x604 if rule >= 7 => 62900,
         0x701 => if r6 { 71600 } else { 21500 },
         0x901 => 55300,
         0x902 => 12800,
