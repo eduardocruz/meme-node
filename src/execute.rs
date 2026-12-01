@@ -44,6 +44,8 @@ pub struct Opts {
     /// Start from this snapshot file (`6529STATE1`, plain or gzip) instead of `state-snapshot-37414.snap.gz`: the executor then runs from
     /// the snapshot's height + 1. Local use only: a later snapshot holds identity state and is never committed.
     pub snapshot: Option<PathBuf>,
+    /// Who pays the fee of a principal-bound tx (`tx_exec::FeeCover`, STATE-TRANSITION V48.6): `ByRule` = the anchor wallet at rule 7, the signer below.
+    pub fee_cover: crate::tx_exec::FeeCover,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -653,7 +655,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         }
         let predicted = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref() };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover };
             predict_tx(&c.body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
@@ -780,6 +782,19 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     "no real commit for this height (past the export, no borrowed input available): a derived write or a root word differs".into()
                 },
             });
+            // fee-cover diagnosis (V48.6): every 0901 key that differs from the real commit, with whether its holder is the tx signer or the principal's anchor
+            let mut d = d;
+            if let (Some(r), Some(tr)) = (real.get(&h), txr.as_ref()) {
+                let lines = crate::tx_exec::describe_fee_keys(&ops, r, &tr.fee_hints);
+                if !lines.is_empty() {
+                    let modes: Vec<String> = tr.fee_hints.iter().map(|x| format!("{:?}", x.mode)).collect();
+                    eprintln!("[execute] {h} fee payer model {}; differing 0901 keys:", modes.join(","));
+                    for l in &lines {
+                        eprintln!("[execute]   {l}");
+                    }
+                    d.detail = format!("{}; fee payer model {}; 0901 diffs: {}", d.detail, modes.join(","), lines.join(" | "));
+                }
+            }
             if o.verbose && !real.contains_key(&h) {
                 for (k, v) in &ops {
                     eprintln!("[execute] {h} write {} = {}", hex::encode(k), v.as_ref().map(hex::encode).unwrap_or_else(|| "delete".into()));
