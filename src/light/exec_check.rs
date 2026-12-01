@@ -272,7 +272,7 @@ impl ExecCheck {
         }
         let predicted = {
             let view = DiskView(&self.disk);
-            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: None, fee_cover: Default::default(), guess: Default::default() };
+            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
             predict_tx(body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, _) = match predicted {

@@ -389,7 +389,7 @@ enum Mode {
         /// anchor wallet) `waves` (V51.2: the signer pays if its kind-1 funds cover the fee, else the anchor) or `by-rule` (default: anchor at rule 7 and above, signer below). On a divergence in a 0901 key the report says whether the holder is the signer or the anchor.
         #[arg(long, default_value = "by-rule", value_parser = parse_fee_cover)]
         fee_cover: meme_node::tx_exec::FeeCover,
-        /// Model guesses for steps the spec has not decoded (diagnostic): comma list of `lanes-used`, `spend-grant`, `all`. Default none: such a tx stops with `unsupported:`.
+        /// Model guesses for steps the spec has not decoded (diagnostic): comma list of `lanes-used`, `spend-grant`, `roll-no-jobs`, `all`. Default none: such a tx stops with `unsupported:`.
         #[arg(long, default_value = "none", value_parser = parse_guess)]
         guess: meme_node::tx_exec::Guess,
     },
@@ -756,7 +756,7 @@ fn main() -> Result<ExitCode> {
 }
 
 fn parse_guess(s: &str) -> Result<meme_node::tx_exec::Guess, String> {
-    meme_node::tx_exec::Guess::parse(s).ok_or_else(|| format!("unknown guess {s:?} (lanes-used, spend-grant, all, none)"))
+    meme_node::tx_exec::Guess::parse(s).ok_or_else(|| format!("unknown guess {s:?} (lanes-used, spend-grant, roll-no-jobs, all, none)"))
 }
 fn parse_fee_cover(s: &str) -> Result<meme_node::tx_exec::FeeCover, String> {
     meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, waves, by-rule)"))

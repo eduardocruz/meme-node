@@ -1,0 +1,974 @@
+//! Daily-roll hook of the forward executor (rule 7, validator 0.29.0; docs/EXECUTOR.md "Day roll").
+//!
+//! What a chain day does besides the settlement walk and the roster scan, as far as the spec pins it (STATE-TRANSITION V39.3, V40, V53, V54, V71.5):
+//!
+//! * the kind-1 `TdhDailyApply` item of day D sets `0001` (applied day = D). That is `state_predict::tdh_items`, not this module. The system steps of the
+//!   apply block still see the old applied day (the real scans start in the commit after the apply, V40: apply 46363, scans 46364), so this hook fires
+//!   from the next block on (`prior` is the state before the block).
+//! * the rating scan `0708` restarts while the applied day is above `finishedDay` and the binding scan `010d` is idle; per step it reads the rater
+//!   (`0707`), prices the step at 14,100 + 3,700 x wallets and compares `cap::cap` with the rater's `0703.spent`; a rater over the cap gets a `0709`
+//!   reduction job, which then runs one rating per step at 40,500 (`reduce_one`). Matters 1, 2 and 3 (matter 3 = the count `070a`, no job, [INF]).
+//! * the vote scan `0612` (`decisions::scan::start`, V71.5) is written by the start gate and stepped one voter at a time.
+//! * the TDH weights of the applied day (`TdhTables`, keyed by the applied day) price the roster scan and a rejoin; a day without a table is a named
+//!   Gap here, never the old weight.
+//!
+//! Everything the spec does not pin is a named constant below (tagged [INF]) or a `RollGap` that `state_predict` turns into
+//! `unsupported: day roll [name]: ...` (the executor stops there, with what is needed). `Guess::roll_no_jobs` (diagnostic only) skips the two job decisions
+//! that need data the executor does not have.
+use crate::exec::rec::{Principal, RaterBudget, Rating, Rd, Total, W};
+use crate::hash::B32;
+use crate::predict_sys::{key, Ov, TdhTables, SYSTEM_BUDGET};
+use crate::rule7_meter as meter;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// First slot of rule 7 (schedule entry of V44; `execute.rs` activates it at 50,400). The rating scan / reduction / vote scan are not run before it.
+pub const RULE7_FIRST_SLOT: u64 = 50_400;
+/// `day = DAY_BASE + (slot + DAY_SHIFT_SLOTS) / SLOTS_PER_DAY` (30 s slots, genesis at 12:00 UTC); equal to `consensus::model::day_of_slot` (test).
+pub const DAY_BASE: u64 = 20_770;
+pub const SLOTS_PER_DAY: u64 = 2_880;
+pub const DAY_SHIFT_SLOTS: u64 = 1_440;
+pub fn roll_day(slot: u64) -> u32 {
+    (DAY_BASE + (slot + DAY_SHIFT_SLOTS) / SLOTS_PER_DAY) as u32
+}
+
+/// [INF] k = the `reads()` count of one vote-scan step: V54.5 leaves the `scan::unit_price` branch open; k = 1 gives 17,800, the number the spec uses
+/// for the 25 reduction commits (V54.3 b). A different k changes the voters per commit only in commits with a large leftover.
+pub const VOTE_SCAN_K: u64 = 1;
+/// [INF, V40.4] "no 0709 job is ever for matter 3": the third scan matter (`070a` count, V41) only moves its cursor.
+pub const MATTER3_HAS_JOBS: bool = false;
+/// [INF, V39.3 / V40.4] matter 2 -> 3 sets `scanNext := 070a[3]` (the one-u32 family), matter 3 -> end rewrites `0708 := (scanDay 0, scanMatter 0, finishedDay := scanDay)`.
+pub const MATTER_LAST: u8 = 3;
+/// [INF, V53.4] the vote scan starts only while the binding scan `010d` is idle for the applied day (the roster scan's own test), besides the V71.5 gate.
+pub const VOTE_SCAN_NEEDS_BINDINGS_IDLE: bool = true;
+/// [INF] `reduce_one` rewrites `0701` without touching `updatedHeight` (the scan has no tx height); V39.3 says only "rewrites 0701".
+pub const REDUCE_KEEPS_UPDATED_HEIGHT: bool = true;
+/// [INF, V39.3 F3 + V38: the roster scan (`0c16`) is at its floor of one candidate while the roll spends the budget] order of one system call:
+/// walk, binding scan, **rating scan + reduction, vote scan**, roster scan `0c16`, `attest::clean`, import.
+pub const ROLL_BEFORE_ROSTER_SCAN: bool = true;
+
+/// A named stop: what the spec does not give (or the data folder lacks) to execute a roll step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RollGap {
+    pub name: &'static str,
+    pub need: String,
+}
+impl fmt::Display for RollGap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "day roll [{}]: {}", self.name, self.need)
+    }
+}
+impl std::error::Error for RollGap {}
+fn gap<T>(name: &'static str, need: impl Into<String>) -> Result<T, RollGap> {
+    Err(RollGap { name, need: need.into() })
+}
+
+/// The exact files a day-D roll needs from the data folder (also the text of `execute`'s "no data: TDH weights" stop).
+pub fn weights_need(day: u32) -> String {
+    format!(
+        "no TDH weights table for applied day {day}: need spec/data/tdh-account-weights-all-{day}.json (or tdh-account-weights-{day}.json), JSON {{\"day\": {day}, \"total_tdh\", \"weights\": {{address: identity_final}}}}, \
+         derived by tools/tdh_derive_days.py --write-data {day} from the public Ethereum logs up to the cutoff block of day {day} (eth-logs-*.jsonl.gz, eth-boundaries-{day}-{day}.json, \
+         eth-claim-totalmax-{day}-{day}.json, eth-floor-proofs[-wide]-{day}-{day}.json.gz); the same file prices the roster scan and a Rejoin of the day"
+    )
+}
+/// The rating scan's `cap::cap` needs the day's TDH wallet leaves (72 bytes: cid, identity_final, wallet_final, wallet, n_wallets), which no committed file holds.
+pub fn leaves_need(day: u32) -> String {
+    format!(
+        "cap::cap of the rating scan needs the TDH wallet leaves of applied day {day} (cid, identity_final, wallet_final, n_wallets per wallet; OPS-HANDLERS-4xx-9xx 12.1) as \
+         spec/data/tdh-wallet-leaves-{day}.json {{\"day\": {day}, \"leaves\": [{{\"wallet\", \"cid\", \"identity_final\", \"wallet_final\", \"n_wallets\"}}]}} (the leaves under wallet_root of cycle-{day}.json; \
+         tdh-account-weights-all-{day}.json holds only identity_final per wallet); `--guess roll-no-jobs` skips the decision (diagnostic, the first rater over its cap makes the root differ)"
+    )
+}
+
+// ---- records ----
+
+/// `0708` RatingScan, 25 value bytes (4 header + 21): raters1 u32, raters2 u32, scanDay u32, scanMatter u8, scanNext u32, finishedDay u32 (V37, V40.4, `predict_import`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RatingScan {
+    pub raters1: u32,
+    pub raters2: u32,
+    pub scan_day: u32,
+    pub matter: u8,
+    pub next: u32,
+    pub finished_day: u32,
+}
+impl RatingScan {
+    pub fn dec(v: &[u8]) -> Option<RatingScan> {
+        let mut r = Rd::val(v)?;
+        Some(RatingScan { raters1: r.u32()?, raters2: r.u32()?, scan_day: r.u32()?, matter: r.u8()?, next: r.u32()?, finished_day: r.u32()? })
+    }
+    pub fn enc(&self) -> Vec<u8> {
+        W::rec(0x0708).u32(self.raters1).u32(self.raters2).u32(self.scan_day).u8(self.matter).u32(self.next).u32(self.finished_day).done()
+    }
+}
+/// `0612` VoteScan, 21 value bytes (V40.3 / V53.2): voters u32, scanDay u32, scanMatter u8, scanNext u32, finishedDay u32.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoteScan {
+    pub voters: u32,
+    pub scan_day: u32,
+    pub matter: u8,
+    pub next: u32,
+    pub finished_day: u32,
+}
+impl VoteScan {
+    pub fn dec(v: &[u8]) -> Option<VoteScan> {
+        let mut r = Rd::val(v)?;
+        Some(VoteScan { voters: r.u32()?, scan_day: r.u32()?, matter: r.u8()?, next: r.u32()?, finished_day: r.u32()? })
+    }
+    pub fn enc(&self) -> Vec<u8> {
+        W::rec(0x0612).u32(self.voters).u32(self.scan_day).u8(self.matter).u32(self.next).u32(self.finished_day).done()
+    }
+}
+/// `0709` reduction job, 57 value bytes (V39.3): rater b32, matter u8, next u32 (ratings left, counting down), num u64 (low word of the cap), den u64 (the rater's spent).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReduceJob {
+    pub rater: B32,
+    pub matter: u8,
+    pub next: u32,
+    pub num: u64,
+    pub den: u64,
+}
+impl ReduceJob {
+    pub fn dec(v: &[u8]) -> Option<ReduceJob> {
+        let mut r = Rd::val(v)?;
+        Some(ReduceJob { rater: r.b32()?, matter: r.u8()?, next: r.u32()?, num: r.u64()?, den: r.u64()? })
+    }
+    pub fn enc(&self) -> Vec<u8> {
+        W::rec(0x0709).raw(&self.rater).u8(self.matter).u32(self.next).u64(self.num).u64(self.den).done()
+    }
+}
+
+// ---- the vote-scan start gate (V71.5, vectors r7.scan_gate) ----
+
+/// `decisions::scan::start` gate [BIN]: `votes_may_start` (true while `Rules::ptdh()` is false, as at rule 7), the waves import is completed, the second u32 of the
+/// meta input is >= D, D > finishedDay and scanMatter == 0. `second_u32` is [INF] the applied day (`0001` meta word) and D the applied day.
+pub fn vote_scan_gate(may_start: bool, import_completed: bool, second_u32: u32, d: u32, finished_day: u32, scan_matter: u8) -> bool {
+    may_start && import_completed && second_u32 >= d && d > finished_day && scan_matter == 0
+}
+
+// ---- wallet leaves (cap::cap) ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaf {
+    pub cid: B32,
+    pub identity_final: u64,
+    pub wallet_final: u64,
+    pub n_wallets: u8,
+}
+/// TDH wallet leaves by applied day: `tdh-wallet-leaves-<day>.json` of the data folder (format in `leaves_need`; no committed file has it yet).
+#[derive(Clone, Debug, Default)]
+pub struct WalletLeaves {
+    days: BTreeMap<u32, BTreeMap<[u8; 20], Leaf>>,
+}
+impl WalletLeaves {
+    pub fn insert_day(&mut self, day: u32, leaves: BTreeMap<[u8; 20], Leaf>) {
+        self.days.insert(day, leaves);
+    }
+    pub fn has_day(&self, day: u32) -> bool {
+        self.days.contains_key(&day)
+    }
+    pub fn days(&self) -> Vec<u32> {
+        self.days.keys().copied().collect()
+    }
+    pub fn parse(json: &str) -> anyhow::Result<(u32, BTreeMap<[u8; 20], Leaf>)> {
+        let v: serde_json::Value = serde_json::from_str(json)?;
+        let day = v["day"].as_u64().ok_or_else(|| anyhow::anyhow!("leaves file: no day"))? as u32;
+        let mut m = BTreeMap::new();
+        for l in v["leaves"].as_array().ok_or_else(|| anyhow::anyhow!("leaves file: no leaves"))? {
+            let wallet: [u8; 20] = hex::decode(l["wallet"].as_str().unwrap_or("").trim_start_matches("0x"))?.try_into().map_err(|_| anyhow::anyhow!("leaves file: bad wallet"))?;
+            let cid: B32 = hex::decode(l["cid"].as_str().unwrap_or("").trim_start_matches("0x"))?.try_into().map_err(|_| anyhow::anyhow!("leaves file: bad cid"))?;
+            let n = |k: &str| l[k].as_u64().ok_or_else(|| anyhow::anyhow!("leaves file: bad {k}"));
+            m.insert(wallet, Leaf { cid, identity_final: n("identity_final")?, wallet_final: n("wallet_final")?, n_wallets: n("n_wallets")? as u8 });
+        }
+        Ok((day, m))
+    }
+    /// Every `tdh-wallet-leaves-<day>.json` of the directories (first directory with a file of that name wins).
+    pub fn load(dirs: &[std::path::PathBuf]) -> anyhow::Result<WalletLeaves> {
+        let mut seen: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.strip_prefix("tdh-wallet-leaves-").and_then(|r| r.strip_suffix(".json")).is_some_and(|r| r.parse::<u32>().is_ok()) {
+                    seen.entry(n).or_insert_with(|| e.path());
+                }
+            }
+        }
+        let mut t = WalletLeaves::default();
+        for (n, p) in seen {
+            let (day, m) = WalletLeaves::parse(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+            t.insert_day(day, m);
+        }
+        Ok(t)
+    }
+    /// `ratings::cap::cap_wallets_on` (OPS-HANDLERS-4xx-9xx 12.1 [BIN, M = identity_final INF]): per bound wallet with a leaf, a leaf with `n_wallets > 16` adds its own
+    /// `wallet_final`; otherwise each identity (cid) counts once: A = sum of `wallet_final` over the identity's leaves that are bound wallets, B = over all its leaves,
+    /// M = the `identity_final` of the first leaf, contribution `B == 0 ? 0 : min(A, floor(A x M / B))`. None = no bound wallet has a leaf (status 0).
+    pub fn cap(&self, day: u32, bound: &[[u8; 20]]) -> Option<u128> {
+        let leaves = self.days.get(&day)?;
+        let bound_set: BTreeSet<[u8; 20]> = bound.iter().copied().collect();
+        let mut total: u128 = 0;
+        let mut any = false;
+        let mut seen: BTreeSet<B32> = BTreeSet::new();
+        for w in bound {
+            let Some(l) = leaves.get(w) else { continue };
+            any = true;
+            if l.n_wallets > 16 {
+                total += l.wallet_final as u128;
+                continue;
+            }
+            if !seen.insert(l.cid) {
+                continue;
+            }
+            let (mut a, mut b) = (0u128, 0u128);
+            for (addr, x) in leaves.iter().filter(|(_, x)| x.cid == l.cid) {
+                b += x.wallet_final as u128;
+                if bound_set.contains(addr) {
+                    a += x.wallet_final as u128;
+                }
+            }
+            total += if b == 0 { 0 } else { a.min(a * l.identity_final as u128 / b) };
+        }
+        any.then_some(total)
+    }
+}
+
+// ---- state helpers ----
+
+fn b32_of(v: &[u8]) -> Option<B32> {
+    Rd::val(v)?.b32()
+}
+fn bound_wallets(ov: &Ov, principal: &B32) -> Vec<[u8; 20]> {
+    ov.scan(&key(0x0103, &[principal])).into_iter().filter(|(k, _)| k.len() == 2 + 32 + 20).map(|(k, _)| k[34..54].try_into().unwrap()).collect()
+}
+/// `0707[matter, i]` (the rater at list position i) and the rater count of a matter (`0708` counters for 1 and 2, `070a` for 3).
+fn rater_at(ov: &Ov, matter: u8, i: u32) -> Option<B32> {
+    ov.get(&key(0x0707, &[&[matter], &i.to_be_bytes()])).and_then(|v| b32_of(&v))
+}
+fn matter3_count(ov: &Ov) -> u32 {
+    ov.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0)
+}
+/// Binding scan idle for the applied day (the roster scan's test, `predict_sys::scan_pass`): 0 pending day and doneDay == applied.
+fn bindings_idle(ov: &Ov, applied: u32) -> bool {
+    ov.get(&key(0x010d, &[])).map(|b| b.len() >= 21 && crate::predict_sys::u32at(&b, 4) == 0 && crate::predict_sys::u32at(&b, 17) == applied).unwrap_or(false)
+}
+/// The waves import is complete when its cursor `050b` (0115 shape: file hash 32, count, next, startMs, doneHeight u64 each) has doneHeight != 0 [INF: V37 shape, V53.5].
+/// None = no cursor record (not decoded: the caller stops).
+fn waves_import_complete(ov: &Ov) -> Option<bool> {
+    let v = ov.get(&key(0x050b, &[]))?;
+    if v.len() < 4 + 32 + 32 {
+        return None;
+    }
+    Some(u64::from_be_bytes(v[4 + 32 + 24..4 + 32 + 32].try_into().unwrap()) != 0)
+}
+
+fn add_totals(ov: &mut Ov, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i128, draters: i64) -> Result<(), RollGap> {
+    let mut cats = vec![*cat];
+    if matter == 1 {
+        cats.push([0xff; 32]);
+    }
+    for c in cats {
+        let kk = key(0x0704, &[&[tk], target, &[matter], &c]);
+        let mut t = ov.get(&kk).and_then(|v| Total::dec(&v)).unwrap_or_default();
+        let sum = t.sum.checked_add(delta);
+        let raters = if draters >= 0 { t.raters.checked_add(draters as u64) } else { t.raters.checked_sub(draters.unsigned_abs()) };
+        let (Some(sum), Some(raters)) = (sum, raters) else { return gap("reduce_one", "0704 total overflow (arithmetic error of add_totals)") };
+        t.sum = sum;
+        t.raters = raters;
+        ov.put(kk, t.enc());
+    }
+    Ok(())
+}
+
+/// `v' = sign(v) x floor(|v| x num / den)` (V39.3 [BIN]); den = 0 and a result outside i64 are errors of the binary (0x16, 0x1b): None.
+pub fn reduce_value(v: i64, num: u64, den: u64) -> Option<i64> {
+    if den == 0 {
+        return None;
+    }
+    let m = (v.unsigned_abs() as u128 * num as u128) / den as u128;
+    let m = i64::try_from(m).ok()?;
+    Some(if v < 0 { -m } else { m })
+}
+
+/// `reduce_one(rater, matter, idx, num, den)` (V39.3 [BIN], write set from `lists::remove` / `lists::set`, OPS-HANDLERS-4xx-9xx 9.2): rating idx of the rater's list is scaled;
+/// zero removes it (swap with the last, 0702 / 0706 / 0707 re-links, 0703 count drops, the rater leaves the matter list at count 0 and the 0708 counter falls), else 0701, 0704 and
+/// 0703.spent are rewritten.
+fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> Result<(), RollGap> {
+    let (pid, matter) = (job.rater, job.matter);
+    let k06 = key(0x0706, &[&pid, &[matter], &idx.to_be_bytes()]);
+    let Some(v06) = ov.get(&k06) else { return gap("reduce_one", format!("0706 slot {idx} of matter {matter} is absent")) };
+    let mut r = Rd::val(&v06).ok_or(RollGap { name: "reduce_one", need: "0706 record".into() })?;
+    let (tk, target, cat) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
+    let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);
+    let Some(mut rating) = ov.get(&rk).and_then(|v| Rating::dec(&v)) else { return gap("reduce_one", "0701 row of the 0706 slot is absent") };
+    let bk = key(0x0703, &[&pid, &[matter]]);
+    let Some(mut bud) = ov.get(&bk).and_then(|v| RaterBudget::dec(&v)) else { return gap("reduce_one", "0703 of the rater is absent") };
+    let old = rating.value;
+    let Some(new) = reduce_value(old, job.num, job.den) else { return gap("reduce_one", "den = 0 or the result is outside i64 (internal errors 0x16 / 0x1b of the binary)") };
+    if new != 0 {
+        add_totals(ov, tk, &target, matter, &cat, new as i128 - old as i128, 0)?;
+        rating.value = new;
+        let _ = REDUCE_KEEPS_UPDATED_HEIGHT;
+        ov.put(rk, rating.enc());
+        bud.spent = bud.spent.saturating_sub(old.unsigned_abs() - new.unsigned_abs());
+        ov.put(bk, bud.enc());
+        return Ok(());
+    }
+    // lists::remove
+    ov.del(rk);
+    ov.del(key(0x0702, &[&[tk], &target, &[matter], &cat, &pid]));
+    let last = bud.count.checked_sub(1).ok_or(RollGap { name: "reduce_one", need: "0703.count is 0".into() })?;
+    if rating.index != last {
+        let lk = key(0x0706, &[&pid, &[matter], &last.to_be_bytes()]);
+        let Some(lv) = ov.get(&lk) else { return gap("reduce_one", "0706 of the last slot is absent") };
+        let mut r = Rd::val(&lv).ok_or(RollGap { name: "reduce_one", need: "0706 record".into() })?;
+        let (ltk, lt, lc) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
+        ov.put(key(0x0706, &[&pid, &[matter], &rating.index.to_be_bytes()]), lv.clone());
+        let mk = key(0x0701, &[&pid, &[matter], &[ltk], &lt, &lc]);
+        if let Some(mut mr) = ov.get(&mk).and_then(|v| Rating::dec(&v)) {
+            mr.index = rating.index;
+            ov.put(mk, mr.enc());
+        }
+    }
+    ov.del(key(0x0706, &[&pid, &[matter], &last.to_be_bytes()]));
+    add_totals(ov, tk, &target, matter, &cat, -(old as i128), -1)?;
+    bud.spent = bud.spent.saturating_sub(old.unsigned_abs());
+    bud.count = last;
+    if bud.count == 0 {
+        let c = if matter == 1 { scan.raters1 } else { scan.raters2 };
+        let lastr = c.saturating_sub(1);
+        if bud.rater_index != lastr {
+            let lk = key(0x0707, &[&[matter], &lastr.to_be_bytes()]);
+            let Some(lv) = ov.get(&lk) else { return gap("reduce_one", "0707 of the last rater is absent") };
+            let moved = b32_of(&lv).ok_or(RollGap { name: "reduce_one", need: "0707 record".into() })?;
+            ov.put(key(0x0707, &[&[matter], &bud.rater_index.to_be_bytes()]), lv);
+            let mk = key(0x0703, &[&moved, &[matter]]);
+            if let Some(mut mb) = ov.get(&mk).and_then(|v| RaterBudget::dec(&v)) {
+                mb.rater_index = bud.rater_index;
+                ov.put(mk, mb.enc());
+            }
+        }
+        ov.del(key(0x0707, &[&[matter], &lastr.to_be_bytes()]));
+        if matter == 1 { scan.raters1 = lastr } else { scan.raters2 = lastr }
+    }
+    ov.put(bk, bud.enc());
+    Ok(())
+}
+
+// ---- the hook ----
+
+pub struct RollIn<'a> {
+    pub slot: u64,
+    /// applied TDH day of the pre-state (`0001`)
+    pub applied: u32,
+    /// system work already spent in this call (walk + binding scan)
+    pub used: u32,
+    pub tdh: Option<&'a TdhTables>,
+    pub leaves: Option<&'a WalletLeaves>,
+    /// `Guess::roll_no_jobs`: no rating job and no vote job is ever opened (diagnostic)
+    pub no_jobs: bool,
+}
+#[derive(Debug, Default, PartialEq)]
+pub struct RollOut {
+    /// compute the roll spent (rating scan steps, reduction steps, vote-scan steps)
+    pub spent: u32,
+    pub scan_steps: u32,
+    pub reduce_steps: u32,
+    pub vote_steps: u32,
+    /// one line per event, printed by the executor with the height (the Mac check of docs/EXECUTOR.md)
+    pub log: Vec<String>,
+}
+
+/// Run the roll passes of one block. A block without a pending roll costs nothing and writes nothing (`RollOut::default()`).
+pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
+    let mut out = RollOut::default();
+    if inp.slot < RULE7_FIRST_SLOT {
+        return Ok(out);
+    }
+    let (k0708, k0709, k0612) = (key(0x0708, &[]), key(0x0709, &[]), key(0x0612, &[]));
+    let Some(raw) = ov.get(&k0708) else {
+        // before the second import there is no rating scan record; once the waves import is complete its absence is a state we do not know
+        return match waves_import_complete(ov) {
+            Some(true) => gap("0708-absent", "rule 7 with a completed waves import but no 0708 record"),
+            _ => Ok(out),
+        };
+    };
+    let Some(mut scan) = RatingScan::dec(&raw) else { return gap("0708-layout", format!("0708 value of {} bytes, expected 25", raw.len())) };
+    let mut vs = match ov.get(&k0612) {
+        Some(v) => Some(VoteScan::dec(&v).ok_or(RollGap { name: "0612-layout", need: format!("0612 value of {} bytes, expected 21", v.len()) })?),
+        None => None,
+    };
+    let applied = inp.applied;
+    let job_open = ov.get(&k0709).is_some();
+    let pending = scan.matter != 0 || applied > scan.finished_day || job_open || vs.as_ref().is_some_and(|v| v.matter != 0 || applied > v.finished_day);
+    if !pending {
+        return Ok(out);
+    }
+    // the TDH weights of the applied day price the roster scan, a rejoin and (with the leaves) cap::cap: no table is a stop, not the old weight
+    if let Some(t) = inp.tdh {
+        if !t.has_day(applied) {
+            return gap("tdh-weights", weights_need(applied));
+        }
+    }
+    let budget = SYSTEM_BUDGET as u64;
+    let mut used = inp.used as u64;
+    let idle = bindings_idle(ov, applied);
+
+    // ---- rating scan start (V39.3: day word above finishedDay and the binding scan idle) ----
+    if scan.matter == 0 && applied > scan.finished_day {
+        if idle {
+            scan.scan_day = applied;
+            scan.matter = 1;
+            scan.next = scan.raters1;
+            out.log.push(format!("rating scan 0708 starts for day {applied}: raters1 {} raters2 {}", scan.raters1, scan.raters2));
+        } else {
+            out.log.push(format!("rating scan of day {applied} waits for the binding scan 010d"));
+        }
+    }
+    // ---- reduction and rating scan: one loop, the first step of the call is always taken (V47.3, V54.2) ----
+    let mut taken = false;
+    loop {
+        if let Some(raw) = ov.get(&k0709) {
+            let Some(mut job) = ReduceJob::dec(&raw) else { return gap("0709-layout", format!("0709 value of {} bytes, expected 57", raw.len())) };
+            if taken && used + meter::REDUCE_STEP > budget {
+                break;
+            }
+            if job.next == 0 {
+                return gap("0709-next", "0709 job with next = 0 (an error of the binary)");
+            }
+            reduce_one(ov, &mut scan, &job, job.next - 1)?;
+            used += meter::REDUCE_STEP;
+            taken = true;
+            out.reduce_steps += 1;
+            if job.next == 1 {
+                ov.del(k0709.clone());
+            } else {
+                job.next -= 1;
+                ov.put(k0709.clone(), job.enc());
+            }
+            continue;
+        }
+        if scan.matter == 0 {
+            break;
+        }
+        if scan.next == 0 {
+            match scan.matter {
+                1 => {
+                    scan.matter = 2;
+                    scan.next = scan.raters2;
+                }
+                2 => {
+                    scan.matter = 3;
+                    scan.next = matter3_count(ov);
+                }
+                _ => {
+                    out.log.push(format!("rating scan of day {} ends", scan.scan_day));
+                    scan.finished_day = scan.scan_day;
+                    scan.scan_day = 0;
+                    scan.matter = 0;
+                    scan.next = 0;
+                }
+            }
+            continue;
+        }
+        let i = scan.next - 1;
+        let Some(rater) = rater_at(ov, scan.matter, i) else { return gap("0707-absent", format!("0707[matter {}, {i}] is absent", scan.matter)) };
+        let Some(p) = ov.get(&key(0x0101, &[&rater])).and_then(|v| Principal::dec(&v)) else { return gap("rater-principal", format!("0101 of the rater at 0707[{}, {i}] is absent", scan.matter)) };
+        let price = meter::scan_step_price(p.wallets as u64);
+        if taken && used + price > budget {
+            break;
+        }
+        let mut job = None;
+        if scan.matter <= 2 || MATTER3_HAS_JOBS {
+            if !inp.no_jobs {
+                let Some(bud) = ov.get(&key(0x0703, &[&rater, &[scan.matter]])).and_then(|v| RaterBudget::dec(&v)) else { return gap("0703-absent", "0703 of the scanned rater is absent") };
+                let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
+                let Some(cap) = lv.cap(applied, &bound_wallets(ov, &rater)) else { return gap("cap-none", "cap::cap returned none (no bound wallet has a TDH leaf): what the scan does with status 0 is not decoded") };
+                if cap < bud.spent as u128 {
+                    job = Some(ReduceJob { rater, matter: scan.matter, next: bud.count, num: cap as u64, den: bud.spent });
+                }
+            }
+        }
+        used += price;
+        taken = true;
+        out.scan_steps += 1;
+        scan.next = i;
+        if let Some(j) = job {
+            out.log.push(format!("rating job for matter {}: {} ratings, num {} den {}", j.matter, j.next, j.num, j.den));
+            ov.put(k0709.clone(), j.enc());
+        }
+    }
+    let new = scan.enc();
+    if new != raw {
+        ov.put(k0708, new);
+    }
+
+    // ---- vote scan (V71.5 start gate, one voter per step, first step always taken, budget = what is left) ----
+    if let Some(mut v) = vs.take() {
+        let before = v.clone();
+        if v.matter == 0 {
+            let may = waves_import_complete(ov);
+            let Some(done) = may else { return gap("050b-absent", "the waves import cursor 050b is absent: vote_scan_gate cannot read 'import completed'") };
+            if vote_scan_gate(true, done, applied, applied, v.finished_day, v.matter) && (idle || !VOTE_SCAN_NEEDS_BINDINGS_IDLE) {
+                v.scan_day = applied;
+                v.matter = 1;
+                v.next = v.voters;
+                out.log.push(format!("vote scan 0612 starts for day {applied}: voters {}", v.voters));
+            }
+        }
+        // a running vote reduction job (0611, singleton like 0709) holds the scan, as 0709 holds the rating scan: 19 of the 36 full-reduction commits of day 20788 show no 0612 change (V54.3 b)
+        if v.matter != 0 && ov.get(&key(0x0611, &[])).is_some() {
+            return gap("vote-job-step", "a 0611 vote reduction job is running: its step (price w3 + one of w7 / w6 / w8 = 22,700 / 34,600 / 42,000 by phase, V54.2) and its 0609 / 0603 / 0607 writes are not decoded (V54.5)");
+        }
+        let mut taken = false;
+        while v.matter != 0 {
+            if v.next == 0 {
+                out.log.push(format!("vote scan of day {} ends", v.scan_day));
+                v.finished_day = v.scan_day;
+                v.scan_day = 0;
+                v.matter = 0;
+                break;
+            }
+            let price = meter::vote_scan_step_price(VOTE_SCAN_K);
+            if taken && used + price > budget {
+                break;
+            }
+            if !inp.no_jobs {
+                return gap("vote-job", format!("vote scan step for voter {} of {}: whether the voter's credit falls below what it spent (a 0611 job) needs the decision config's creditSource / creditParam / workCreditAU and the 0609 / 0607 rows; not decoded (V54.5: per-voter data)", v.next, v.voters));
+            }
+            used += price;
+            taken = true;
+            out.vote_steps += 1;
+            v.next -= 1;
+        }
+        if v != before {
+            ov.put(k0612, v.enc());
+        }
+    }
+    out.spent = (used - inp.used as u64).min(u32::MAX as u64) as u32;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_predict::View;
+
+    #[derive(Default)]
+    struct Mem(BTreeMap<Vec<u8>, Vec<u8>>);
+    impl View for Mem {
+        fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+            self.0.get(k).cloned()
+        }
+        fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+            self.0.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
+    }
+    fn vectors() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("../testdata/rule7_v71.json")).unwrap()["vectors"].as_array().unwrap().clone()
+    }
+    fn roll_vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!("../testdata/rule7_roll.json")).unwrap()
+    }
+    fn id(n: u8) -> B32 {
+        [n; 32]
+    }
+    fn principal(wallets: u8) -> Vec<u8> {
+        let mut p = Principal::new(1, 1, [0; 20], "");
+        p.wallets = wallets;
+        p.enc()
+    }
+    /// A state with `n` raters in matter 1 (rater k = id(k + 1), `wallets[k]` bound wallets, `spent[k]` spent in one rating each), 0707 / 0703 / 0701 / 0706 consistent.
+    fn state(wallets: &[u8], spent: &[u64], finished: u32, applied_idle: u32) -> Mem {
+        let mut m = Mem::default();
+        let n = wallets.len() as u32;
+        m.0.insert(key(0x0708, &[]), RatingScan { raters1: n, raters2: 0, scan_day: 0, matter: 0, next: 0, finished_day: finished }.enc());
+        m.0.insert(key(0x050b, &[]), [vec![0x05, 0x0b, 0, 1], vec![0; 32], 5u64.to_be_bytes().to_vec(), 5u64.to_be_bytes().to_vec(), 1u64.to_be_bytes().to_vec(), 46338u64.to_be_bytes().to_vec()].concat());
+        m.0.insert(key(0x010d, &[]), val_010d(applied_idle));
+        for (k, (w, s)) in wallets.iter().zip(spent).enumerate() {
+            let r = id(k as u8 + 1);
+            m.0.insert(key(0x0101, &[&r]), principal(*w));
+            m.0.insert(key(0x0707, &[&[1], &(k as u32).to_be_bytes()]), W::rec(0x0707).raw(&r).done());
+            m.0.insert(key(0x0703, &[&r, &[1]]), RaterBudget { spent: *s, count: 1, rater_index: k as u32 }.enc());
+            let (tk, t, c) = (1u8, id(0xa0), id(0xb0));
+            m.0.insert(key(0x0706, &[&r, &[1], &0u32.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&t).raw(&c).done());
+            m.0.insert(key(0x0701, &[&r, &[1], &[tk], &t, &c]), Rating { value: *s as i64, updated: 9, via_grant: None, index: 0 }.enc());
+            m.0.insert(key(0x0702, &[&[tk], &t, &[1], &c, &r]), vec![0x07, 0x02, 0, 1]);
+            for cc in [c, [0xff; 32]] {
+                let kk = key(0x0704, &[&[tk], &t, &[1], &cc]);
+                let mut tot = m.0.get(&kk).and_then(|v| Total::dec(v)).unwrap_or_default();
+                tot.sum += *s as i128;
+                tot.raters += 1;
+                m.0.insert(kk, tot.enc());
+            }
+            // three bound wallets are enough for the cap tests: wallet addresses 20 bytes (k, j)
+            for j in 0..*w {
+                m.0.insert(key(0x0103, &[&r, &wallet(k as u8, j)]), vec![0x01, 0x03, 0, 1]);
+            }
+        }
+        m
+    }
+    fn wallet(k: u8, j: u8) -> [u8; 20] {
+        let mut a = [0u8; 20];
+        a[18] = k;
+        a[19] = j;
+        a
+    }
+    fn val_010d(done: u32) -> Vec<u8> {
+        // d0 = 0 (idle), phase 0, step 0, doneDay = done, then the pairs
+        let mut v = vec![0x01, 0x0d, 0, 1];
+        v.extend(0u32.to_be_bytes());
+        v.push(0);
+        v.extend(0u64.to_be_bytes());
+        v.extend(done.to_be_bytes());
+        v.extend(vec![0u8; 72]);
+        v
+    }
+    /// identity_final = wallets x per_wallet_final, so the cap of a rater is wallets x per_wallet_final (A = B = M).
+    fn leaves_for(day: u32, per_wallet_final: u64, n_raters: usize, wallets: &[u8]) -> WalletLeaves {
+        let mut m = BTreeMap::new();
+        for k in 0..n_raters {
+            for j in 0..wallets[k] {
+                m.insert(wallet(k as u8, j), Leaf { cid: id(0xc0 + k as u8), identity_final: per_wallet_final * wallets[k] as u64, wallet_final: per_wallet_final, n_wallets: wallets[k] });
+            }
+        }
+        let mut l = WalletLeaves::default();
+        l.insert_day(day, m);
+        l
+    }
+    fn tables(day: u32) -> TdhTables {
+        let json = format!("{{\"day\": {day}, \"total_tdh\": 1, \"weights\": {{\"0x{}\": 5}}}}", "11".repeat(20));
+        TdhTables::single(crate::predict_sys::TdhWeights::parse(&json).unwrap())
+    }
+
+    #[test]
+    fn day_arithmetic_equals_the_chain_day() {
+        assert_eq!(roll_day(50_400), 20_788);
+        assert_eq!(roll_day(53_279), 20_788);
+        assert_eq!(roll_day(53_280), 20_789);
+        for s in [0u64, 1_439, 1_440, 47_520, 50_399, 50_400, 53_040, 53_280, 99_999] {
+            assert_eq!(roll_day(s) as u64, crate::consensus::model::day_of_slot(s), "slot {s}");
+        }
+    }
+
+    #[test]
+    fn codecs_have_the_spec_sizes_and_roundtrip() {
+        let s = RatingScan { raters1: 868, raters2: 603, scan_day: 20788, matter: 1, next: 846, finished_day: 20787 };
+        assert_eq!(s.enc().len(), 25); // V39.1: 4 + 3 u32 + u8 + 2 u32
+        assert_eq!(RatingScan::dec(&s.enc()), Some(s));
+        let v = VoteScan { voters: 163, scan_day: 20788, matter: 1, next: 162, finished_day: 20787 };
+        assert_eq!(v.enc().len(), 21); // V53.2: 17 field bytes
+        assert_eq!(VoteScan::dec(&v.enc()), Some(v));
+        let j = ReduceJob { rater: id(7), matter: 1, next: 71, num: 60_998, den: 61_511 };
+        assert_eq!(j.enc().len(), 57); // V39.3 0709 job shape
+        assert_eq!(ReduceJob::dec(&j.enc()), Some(j));
+    }
+
+    #[test]
+    fn vote_scan_gate_vectors_of_v71() {
+        let mut n = 0;
+        for v in vectors().iter().filter(|v| v["kind"] == "r7.scan_gate") {
+            let i = &v["input"];
+            let g = vote_scan_gate(i["may_start"].as_bool().unwrap(), i["import_completed"].as_bool().unwrap(), i["second_u32"].as_u64().unwrap() as u32, i["D"].as_u64().unwrap() as u32, i["finished_day"].as_u64().unwrap() as u32, i["scan_matter"].as_u64().unwrap() as u8);
+            assert_eq!(g, v["expected"]["start"].as_bool().unwrap(), "{}", v["name"]);
+            n += 1;
+        }
+        assert_eq!(n, 3);
+        // the two terms the vectors do not vary
+        assert!(!vote_scan_gate(false, true, 20789, 20789, 20788, 0));
+        assert!(!vote_scan_gate(true, false, 20789, 20789, 20788, 0));
+        assert!(!vote_scan_gate(true, true, 20788, 20789, 20788, 0));
+    }
+
+    #[test]
+    fn reduction_arithmetic_vectors() {
+        // V39.3 reduce_one: sign(v) x floor(|v| x num / den); den 0 and an i64 overflow are errors
+        for v in roll_vectors()["reduce_value"].as_array().unwrap() {
+            let i = &v["input"];
+            let got = reduce_value(i["v"].as_i64().unwrap(), i["num"].as_u64().unwrap(), i["den"].as_u64().unwrap());
+            assert_eq!(got, v["expected"].as_i64(), "{}", v["name"]);
+        }
+        assert_eq!(reduce_value(-5, 1, 0), None);
+    }
+
+    #[test]
+    fn no_pending_roll_costs_nothing() {
+        // finished == applied, nothing running: no write, no spend, even without any table
+        let m = state(&[1, 1], &[10, 10], 20788, 20788);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_000, applied: 20788, used: 1_999_999, tdh: None, leaves: None, no_jobs: false }).unwrap();
+        assert_eq!(out, RollOut::default());
+        assert!(ov.m.is_empty());
+        // before rule 7 the hook is off even with a pending day
+        let m = state(&[1], &[10], 20786, 20787);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        assert_eq!(run(&mut ov, &RollIn { slot: 47_600, applied: 20787, used: 0, tdh: None, leaves: None, no_jobs: false }).unwrap(), RollOut::default());
+    }
+
+    #[test]
+    fn day_20789_without_weights_is_the_named_gap_with_the_file_names() {
+        let m = state(&[1, 1], &[10, 10], 20788, 20789);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let t = tables(20788);
+        let e = run(&mut ov, &RollIn { slot: 53_300, applied: 20789, used: 0, tdh: Some(&t), leaves: None, no_jobs: false }).unwrap_err();
+        assert_eq!(e.name, "tdh-weights");
+        let s = e.to_string();
+        assert!(s.contains("tdh-account-weights-all-20789.json") && s.contains("tdh-account-weights-20789.json") && s.contains("applied day 20789"), "{s}");
+        assert!(ov.m.is_empty());
+    }
+
+    #[test]
+    fn day_20789_start_then_scan_needs_the_wallet_leaves() {
+        // apply block is 'prior applied 20788' (no roll); the next block sees applied 20789: the rating scan starts, then its first step needs cap::cap
+        let m = state(&[1, 1, 1], &[100, 100, 100], 20788, 20789);
+        let t = tables(20789);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let e = run(&mut ov, &RollIn { slot: 53_300, applied: 20788, used: 0, tdh: Some(&t), leaves: None, no_jobs: false }).unwrap();
+        assert_eq!(e, RollOut::default(), "the apply block itself sees the old applied day: nothing runs");
+        let e = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: Some(&t), leaves: None, no_jobs: false }).unwrap_err();
+        assert_eq!(e.name, "wallet-leaves");
+        assert!(e.to_string().contains("tdh-wallet-leaves-20789.json"), "{e}");
+    }
+
+    #[test]
+    fn walk_block_takes_one_scan_step_and_starts_the_scan() {
+        // 46364..46376 shape: the walk spent the whole budget; the scan starts and the first step is still taken (868 -> 855 in 13 commits)
+        let m = state(&[1, 1, 1], &[100, 100, 100], 20788, 20789);
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 1_000, 3, &[1, 1, 1]);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false }).unwrap();
+        assert_eq!((out.scan_steps, out.reduce_steps, out.spent), (1, 0, 17_800));
+        let s = RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap();
+        assert_eq!((s.scan_day, s.matter, s.next, s.finished_day), (20789, 1, 2, 20788));
+    }
+
+    #[test]
+    fn scan_steps_fit_the_budget_left_and_a_rater_over_its_cap_gets_a_job_then_reduction_runs() {
+        // 46377 shape: 339,900 left after the walk; scan steps at 14,100 + 3,700 w, a job for the first rater over its cap, then reduction at 40,500
+        let wallets = [2u8, 3, 1, 2, 1];
+        let spent = [100u64, 100, 100, 400, 100];
+        let m = state(&wallets, &spent, 20788, 20789);
+        let t = tables(20789);
+        // 100 per wallet: cap of rater k = wallets x 100 -> 200, 300, 100, 200, 100; spent 400 > 200 only for rater 3
+        let leaves = leaves_for(20789, 100, 5, &wallets);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000 - 339_900, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false }).unwrap();
+        // scan order: next = 5 -> raters 4 (1 w), 3 (2 w: job), then reduction 1 step (one rating), then the scan continues after the job ends
+        assert!(out.scan_steps >= 2 && out.reduce_steps == 1, "{out:?}");
+        // the job for rater 3 had one rating of 400 and cap 200: scaled to 400 x 200 / 400 = 200, no removal
+        let r3 = id(4);
+        let b = RaterBudget::dec(&ov.get(&key(0x0703, &[&r3, &[1]])).unwrap()).unwrap();
+        assert_eq!((b.spent, b.count), (200, 1));
+        assert!(ov.get(&key(0x0709, &[])).is_none(), "a one-rating job ends in its first reduction step");
+        // total of the rating's target fell by 200 in both 0704 keys
+        let t1 = Total::dec(&ov.get(&key(0x0704, &[&[1], &id(0xa0), &[1], &id(0xb0)])).unwrap()).unwrap();
+        assert_eq!(t1.sum, 100 + 100 + 100 + 200 + 100);
+    }
+
+    #[test]
+    fn budget_stops_scan_steps_after_the_first() {
+        // first step always, later steps only while price <= left: 3 steps of 17,800 fit in 60,000 left
+        let m = state(&[1; 6], &[10; 6], 20788, 20789);
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 100, 6, &[1; 6]);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000 - 60_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false }).unwrap();
+        assert_eq!(out.scan_steps, 3);
+        assert_eq!(out.spent, 3 * 17_800);
+    }
+
+    #[test]
+    fn full_reduction_block_runs_49_steps_and_leaves_15500() {
+        // V54.3 (a): one job with 100 ratings, a whole free block: 49 reduction steps, `next` falls by 49 (V40.4: 36 of 36 pairs)
+        let mut m = state(&[1], &[1000], 20788, 20788);
+        // rater id(1) holds 100 ratings: rewrite its 0706 / 0701 / 0703 for count 100
+        let r = id(1);
+        let (tk, t, c0) = (1u8, id(0xa0), id(0xb0));
+        let mut sum = 0i128;
+        for i in 0..100u32 {
+            let mut c = c0;
+            c[31] = i as u8;
+            m.0.insert(key(0x0706, &[&r, &[1], &i.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&t).raw(&c).done());
+            m.0.insert(key(0x0701, &[&r, &[1], &[tk], &t, &c]), Rating { value: 10, updated: 9, via_grant: None, index: i }.enc());
+            sum += 10;
+        }
+        m.0.insert(key(0x0703, &[&r, &[1]]), RaterBudget { spent: 1000, count: 100, rater_index: 0 }.enc());
+        m.0.insert(key(0x0709, &[]), ReduceJob { rater: r, matter: 1, next: 100, num: 1, den: 2 }.enc());
+        let _ = sum;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: false }).unwrap();
+        assert_eq!(out.reduce_steps, 49);
+        assert_eq!(out.spent as u64, 49 * 40_500);
+        assert_eq!(meter::BLOCK_BUDGET - out.spent as u64, 15_500);
+        let j = ReduceJob::dec(&ov.get(&key(0x0709, &[])).unwrap()).unwrap();
+        assert_eq!(j.next, 100 - 49);
+        // each reduced rating: 10 x 1 / 2 = 5
+        let b = RaterBudget::dec(&ov.get(&key(0x0703, &[&r, &[1]])).unwrap()).unwrap();
+        assert_eq!(b.spent, 1000 - 49 * 5);
+    }
+
+    #[test]
+    fn reduction_to_zero_removes_the_rating_and_the_rater() {
+        // job (num 0): every rating removed; the rater leaves the matter list and the raters1 counter falls (V40.4: three jobs with num 0)
+        let m = state(&[1, 1], &[7, 9], 20788, 20788);
+        let mut m = m;
+        m.0.insert(key(0x0709, &[]), ReduceJob { rater: id(1), matter: 1, next: 1, num: 0, den: 7 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: false }).unwrap();
+        assert_eq!(out.reduce_steps, 1);
+        assert!(ov.get(&key(0x0709, &[])).is_none());
+        assert!(ov.get(&key(0x0703, &[&id(1), &[1]])).map(|v| RaterBudget::dec(&v).unwrap().count == 0).unwrap());
+        // swap-with-last: id(2) moved into list slot 0 and its 0703.raterIndex follows; raters1 is 1
+        assert_eq!(rater_at(&ov, 1, 0), Some(id(2)));
+        assert!(ov.get(&key(0x0707, &[&[1], &1u32.to_be_bytes()])).is_none());
+        let b2 = RaterBudget::dec(&ov.get(&key(0x0703, &[&id(2), &[1]])).unwrap()).unwrap();
+        assert_eq!(b2.rater_index, 0);
+        assert_eq!(RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap().raters1, 1);
+        assert!(ov.get(&key(0x0701, &[&id(1), &[1], &[1], &id(0xa0), &id(0xb0)])).is_none());
+    }
+
+    #[test]
+    fn scan_ends_in_the_spec_shape_and_a_third_matter_moves_only_its_cursor() {
+        // V40.4: after matter 2 the scan walks matter 3 (070a count, no job), then 0708 := (scanDay 0, scanMatter 0, scanNext 0, finishedDay := scanDay)
+        let mut m = state(&[1], &[10], 20788, 20789);
+        m.0.insert(key(0x0708, &[]), RatingScan { raters1: 0, raters2: 0, scan_day: 20789, matter: 2, next: 0, finished_day: 20788 }.enc());
+        m.0.insert(key(0x070a, &[&[3]]), W::rec(0x070a).u32(2).done());
+        for i in 0..2u32 {
+            m.0.insert(key(0x0707, &[&[3], &i.to_be_bytes()]), W::rec(0x0707).raw(&id(1)).done());
+        }
+        let t = tables(20789);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: 0, tdh: Some(&t), leaves: None, no_jobs: false }).unwrap();
+        assert_eq!(out.scan_steps, 2);
+        let s = RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap();
+        assert_eq!((s.scan_day, s.matter, s.next, s.finished_day), (0, 0, 0, 20789));
+    }
+
+    #[test]
+    fn vote_scan_start_writes_the_v71_5_row_and_the_first_step_is_always_taken() {
+        // 0612 (163, 0, 0, 0, 20788): at day 20789 scan::start writes (voters, D, 1, voters, old finishedDay); the call then takes its first step (one voter) = 46364's (163, 20788, 1, 162, 20787)
+        let mut m = state(&[1], &[10], 20788, 20789);
+        m.0.insert(key(0x0612, &[]), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 }.enc());
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 100, 1, &[1]);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        // without the diagnostic guess the voter's job decision is the named Gap
+        let e = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false }).unwrap_err();
+        assert_eq!(e.name, "vote-job");
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: true }).unwrap();
+        assert_eq!(out.vote_steps, 1);
+        let v = VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap();
+        assert_eq!(v, VoteScan { voters: 163, scan_day: 20789, matter: 1, next: 162, finished_day: 20788 });
+    }
+
+    #[test]
+    fn vote_scan_one_voter_after_a_full_reduction_block_and_the_end_row() {
+        // V54.3 (b): 49 reduction steps leave 15,500 < 17,800, the vote scan still takes exactly one voter
+        let m = {
+            let mut m = state(&[1], &[1000], 20788, 20788);
+            let r = id(1);
+            for i in 1..100u32 {
+                let mut c = id(0xb0);
+                c[31] = i as u8;
+                m.0.insert(key(0x0706, &[&r, &[1], &i.to_be_bytes()]), W::rec(0x0706).u8(1).raw(&id(0xa0)).raw(&c).done());
+                m.0.insert(key(0x0701, &[&r, &[1], &[1], &id(0xa0), &c]), Rating { value: 10, updated: 9, via_grant: None, index: i }.enc());
+            }
+            m.0.insert(key(0x0703, &[&r, &[1]]), RaterBudget { spent: 1000, count: 100, rater_index: 0 }.enc());
+            m.0.insert(key(0x0709, &[]), ReduceJob { rater: r, matter: 1, next: 100, num: 1, den: 2 }.enc());
+            m.0.insert(key(0x0612, &[]), VoteScan { voters: 163, scan_day: 20788, matter: 1, next: 100, finished_day: 20787 }.enc());
+            m
+        };
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 50_500, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        assert_eq!((out.reduce_steps, out.vote_steps), (49, 1));
+        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap().next, 99);
+        // V40.3 / V53.4: an idle block finishes the remaining voters in one commit and rewrites (voters, 0, 0, 0, finishedDay := scanDay)
+        let mut m2 = state(&[1], &[10], 20788, 20788);
+        m2.0.insert(key(0x0612, &[]), VoteScan { voters: 163, scan_day: 20788, matter: 1, next: 71, finished_day: 20787 }.enc());
+        let mut ov = Ov { prior: &m2, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 50_600, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        assert_eq!(out.vote_steps, 71);
+        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
+    }
+
+    #[test]
+    fn cap_wallets_on_follows_the_binary_description() {
+        // OPS-HANDLERS-4xx-9xx 12.1: one identity with two leaves of 600 and 400, M = identity_final 900; a principal bound to the first wallet gets min(600, 600 x 900 / 1000) = 540
+        let mut m = BTreeMap::new();
+        let cid = id(0xc1);
+        m.insert(wallet(0, 0), Leaf { cid, identity_final: 900, wallet_final: 600, n_wallets: 2 });
+        m.insert(wallet(0, 1), Leaf { cid, identity_final: 900, wallet_final: 400, n_wallets: 2 });
+        // a > 16 wallet identity adds its own wallet_final, ungrouped
+        m.insert(wallet(1, 0), Leaf { cid: id(0xc2), identity_final: 5, wallet_final: 77, n_wallets: 17 });
+        let mut l = WalletLeaves::default();
+        l.insert_day(20789, m);
+        assert_eq!(l.cap(20789, &[wallet(0, 0)]), Some(540));
+        assert_eq!(l.cap(20789, &[wallet(0, 0), wallet(0, 1)]), Some(900)); // A = B: min(1000, 1000 x 900 / 1000)
+        assert_eq!(l.cap(20789, &[wallet(1, 0)]), Some(77));
+        assert_eq!(l.cap(20789, &[wallet(9, 9)]), None);
+        assert_eq!(l.cap(20788, &[wallet(0, 0)]), None);
+        let (day, parsed) = WalletLeaves::parse(&format!("{{\"day\": 20789, \"leaves\": [{{\"wallet\": \"0x{}\", \"cid\": \"0x{}\", \"identity_final\": 9, \"wallet_final\": 3, \"n_wallets\": 1}}]}}", "01".repeat(20), "02".repeat(32))).unwrap();
+        assert_eq!((day, parsed.len()), (20789, 1));
+    }
+
+    fn rows_0612() -> Vec<(u64, VoteScan)> {
+        include_str!("../testdata/rule7_0612_46364_tip.tsv")
+            .lines()
+            .skip(1)
+            .map(|l| {
+                let f: Vec<u64> = l.split('\t').map(|x| x.parse().unwrap()).collect();
+                (f[0], VoteScan { voters: f[1] as u32, scan_day: f[2] as u32, matter: f[3] as u8, next: f[4] as u32, finished_day: f[5] as u32 })
+            })
+            .collect()
+    }
+    /// Drive the vote scan from `prev` so that exactly `n` voter steps fit (`used` leaves n x 17,800), no rating work, and return the 0612 row.
+    fn vote_call(prev: VoteScan, applied: u32, n: u64, slot: u64) -> VoteScan {
+        let mut m = state(&[1], &[10], applied, applied); // finished == applied: no rating scan
+        m.0.insert(key(0x0612, &[]), prev.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let used = (2_000_000 - n * meter::vote_scan_step_price(VOTE_SCAN_K)) as u32;
+        run(&mut ov, &RollIn { slot, applied, used, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap()
+    }
+    #[test]
+    fn real_0612_rows_of_day_20788_start_step_and_end() {
+        let rows = rows_0612();
+        assert_eq!(rows.len(), 75);
+        let at = |h: u64| rows.iter().find(|r| r.0 == h).unwrap().1.clone();
+        // V40.3 / V53.4: 46364 is the start commit (163, 20788, 1, 162, 20787): the start gate plus the first step
+        let pre = VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20787 };
+        assert_eq!(vote_call(pre, 20788, 1, 50_400 + 2), at(46364));
+        // one voter per commit (63 of 66 consecutive pairs) and two at 46380 and 46383
+        for h in [46365u64, 46366, 46367] {
+            assert_eq!(vote_call(at(h - 1), 20788, 1, 50_500), at(h), "{h}");
+        }
+        assert_eq!(vote_call(at(46379), 20788, 2, 50_500), at(46380));
+        assert_eq!(vote_call(at(46382), 20788, 2, 50_500), at(46383));
+        // 46452 runs 18 voters (89 -> 71), 46453 the last 71 and the end row (163, 0, 0, 0, 20788)
+        assert_eq!(vote_call(at(46451), 20788, 18, 50_500), at(46452));
+        assert_eq!(vote_call(at(46452), 20788, 71, 50_500), at(46453));
+        assert_eq!(at(46453), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
+    }
+    #[test]
+    fn real_0709_job_of_46377_falls_to_next_22_in_one_full_block() {
+        // V40.4 / derived-0709-46377-tip: (matter 1, next 71, num 60998, den 61511) at 46377, next 22 at 46378 (49 steps, no walk, 15,500 left)
+        let mut m = state(&[1], &[71_000], 20788, 20788);
+        let r = id(1);
+        for i in 0..71u32 {
+            let mut c = id(0xb0);
+            c[31] = i as u8;
+            m.0.insert(key(0x0706, &[&r, &[1], &i.to_be_bytes()]), W::rec(0x0706).u8(1).raw(&id(0xa0)).raw(&c).done());
+            m.0.insert(key(0x0701, &[&r, &[1], &[1], &id(0xa0), &c]), Rating { value: 1000, updated: 9, via_grant: None, index: i }.enc());
+        }
+        m.0.insert(key(0x0703, &[&r, &[1]]), RaterBudget { spent: 71_000, count: 71, rater_index: 0 }.enc());
+        m.0.insert(key(0x0709, &[]), ReduceJob { rater: r, matter: 1, next: 71, num: 60_998, den: 61_511 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 50_500, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        assert_eq!(out.reduce_steps, 49);
+        assert_eq!(ReduceJob::dec(&ov.get(&key(0x0709, &[])).unwrap()).unwrap().next, 22);
+        // each rating 1000 x 60998 / 61511 = 991
+        assert_eq!(RaterBudget::dec(&ov.get(&key(0x0703, &[&r, &[1]])).unwrap()).unwrap().spent, 71_000 - 49 * 9);
+    }
+}

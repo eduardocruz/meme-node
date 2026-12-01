@@ -1,0 +1,15 @@
+{
+  "area": "rule7_roll",
+  "doc": "docs/EXECUTOR.md 'Day roll'; spec STATE-TRANSITION V39.3 (reduce_one), V40.3 / V40.4 / V53.4 (0612 and 0709 rows of day 20788), V54.3 (49-step block), V71.5 (scan::start)",
+  "source": "numbers computed by hand from the V39.3 formula v' = sign(v) x floor(|v| x num / den); the real 0612 rows are in rule7_0612_46364_tip.tsv (spec/data/state-full/derived-0612-recut-46364-tip.run11.tsv, numbers only)",
+  "reduce_value": [
+    {"name": "half of 100", "input": {"v": 100, "num": 1, "den": 2}, "expected": 50},
+    {"name": "negative values keep the sign, floor of the magnitude: -101 x 1 / 2 = -50", "input": {"v": -101, "num": 1, "den": 2}, "expected": -50},
+    {"name": "46377's job ratio 60998 / 61511 on 1000 floors to 991", "input": {"v": 1000, "num": 60998, "den": 61511}, "expected": 991},
+    {"name": "a small rating falls to zero (removed): 1 x 60998 / 61511 = 0", "input": {"v": 1, "num": 60998, "den": 61511}, "expected": 0},
+    {"name": "cap 0 (V40.4: three jobs with num 0) removes every rating", "input": {"v": 7, "num": 0, "den": 7}, "expected": 0},
+    {"name": "num = den keeps the value", "input": {"v": -9, "num": 5, "den": 5}, "expected": -9},
+    {"name": "den = 0 is an error of the binary (0x16)", "input": {"v": 5, "num": 1, "den": 0}, "expected": null},
+    {"name": "a result outside i64 is an error (0x1b): i64::MAX x 2 / 1", "input": {"v": 9223372036854775807, "num": 2, "den": 1}, "expected": null}
+  ]
+}

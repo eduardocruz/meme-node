@@ -16,6 +16,7 @@ pub mod consensus;
 pub mod dashboard;
 pub mod diskstate;
 pub mod data;
+pub mod day_roll;
 pub mod duties;
 pub mod ed25519_check;
 pub mod eth_ingest;
