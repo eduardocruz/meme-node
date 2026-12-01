@@ -1,6 +1,8 @@
 //! 0x609 SETTLEMENT_REQUEST, 0x60a VOTE_RELEASE and 0x605 SUBMISSION_WITHDRAW (spec V66; 0.29.0 `settlement::request` 0x1033bb3a0, `vote::release` 0x1033c6030,
 //! `submission::withdraw` 0x103264c60; [BIN], no tx on chain yet). 0x609 and 0x60a are RU-modelled and refused with a named `Gap` at the part the spec does not decode.
 use super::r7::*;
+use super::result::*;
+use super::series::View;
 use super::rec::*;
 use super::{fail, Body, Exec, Res, R};
 use crate::hash::B32;
@@ -76,19 +78,64 @@ impl VoterBudget {
     pub fn store_action(&self) -> &'static str { if self.f1 != 0 { "put" } else if self.f3 == u32::MAX { "remove" } else { "leave_list+remove" } }
 }
 
-/// 0x609 `settlement::request` / `count_request` (V66.3): 0601 absent 0x1002 d 0x10000; then the status gate (0x2606), the occurrence / due-time gate (0x261b d 0x20000) and
-/// `settle_step`. The 0601 fields those gates read (status byte, next occurrence, schedule flag, due time) are not located in the 351 + 8g layout, and the write set of `settle_step`
-/// (060a result rows, entry scores, 0604 history) is not decoded: the handler refuses with a `Gap` after the existence check rather than guess.
+/// 0x609 maxEntries bound: `(maxEntries - 1) as u16 >= Rules +0x456` (maxActiveEntries, 1,024 at the v7 schedule) is 0x109 d 0x30000 [BIN V75.3].
+pub const MAX_ACTIVE_ENTRIES: u128 = 1_024;
+/// The `time` argument of `settle_step` (stored as the 060a settledHeight): the block time in ms [INF: SETTLED_TIME_IS_MS; the field is named "height" but V70.4 / V71.2 call it the call's time].
+pub const SETTLED_TIME_IS_MS: bool = true;
+/// 0614 pause_at row: key `0614 | decisionId | index u32`, value (from u64, until u64 [0 = open ended], pauseId u32), 24 bytes with the header.
+pub fn pause_key(dec: &B32, idx: u32) -> Vec<u8> { key(0x0614, &[dec, &idx.to_be_bytes()]) }
+fn pause_dec(v: &[u8]) -> Option<(u64, u64, u32)> { let mut r = Rd::val(v)?; Some((r.u64()?, r.u64()?, r.u32()?)) }
+fn pause_enc(r: (u64, u64, u32)) -> Vec<u8> { W::rec(0x0614).u64(r.0).u64(r.1).u32(r.2).done() }
+
+/// 0x609 `settlement::request` / `count_request` / `settle_step` (V66.3, V70.3, V72, V73, V75). Body: decisionId b32, occurrence u32, maxEntries u16.
+/// Checks: decisionId zero 0x10d d 0x10000; maxEntries 0 or > 1,024 0x109 d 0x30000; 0601 absent 0x1002 d 0x10000; status 2, or 4 with phase 2, else 0x2606 d 0x10000; for status 2 the occurrence must
+/// equal nextOccurrence and the due time be set and reached else 0x261b d 0x20000 (the schedule-flag part is not evaluated). `settle_step`: reads 060a `decisionId | due u64` (a record whose stage is
+/// not 1 is an internal error), charges `n x livePauses`, runs `pauses::opening` at X = the due time (swap-removing expired 0614 rows, livePauses decremented). **Pause open:** put 060a skipped
+/// (status 1, stage 3, pauseId), `schedule_step`, put 0601. **No entries (entryCount 0):** charges 64 n + 5,000, put 060a decided (hash = config outcome_template_hash, next 0), `schedule_step`, put 0601.
+/// **Entries present: a named Gap** (the scoring loop is decoded in `exec::result` but the Entry's 0604 row range slot, the final-score write and which entries leave are not located).
 pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     let dec = b.b32("decisionId");
-    let dv = ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
-    let g = dec_g(&dv).ok_or(Res::State("0601 value size is not 351 + 8 g"))?;
+    if dec == Z32 { return fail(0x10d, 0x10000); }
+    let max_entries = b.u("maxEntries");
+    if max_entries == 0 || max_entries > MAX_ACTIVE_ENTRIES { return fail(0x109, 0x30000); }
+    let mut dv = ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
+    let v = View::of(&dv).ok_or(Res::State("0601 value size is not 355 + 8 g (+ 32)"))?;
     let st = dv[DEC_OFF_STATUS];
-    if !(st == 2 || (st == 4 && dv[304 + 8 * g] == 2)) { return fail(0x2606, 0x10000); }
-    let (occ, due) = (u32::from_be_bytes(dv[292 + 8 * g..296 + 8 * g].try_into().unwrap()), u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()));
-    if st == 2 && (b.u("occurrence") != u128::from(occ) || due == 0 || ex.ctx.now_ms < due) { return fail(0x261b, 0x20000); }
+    if !(st == 2 || (st == 4 && v.phase(&dv) == 2)) { return fail(0x2606, 0x10000); }
+    let (occ, x) = (v.occurrence(&dv), v.due(&dv));
+    if st == 2 && (b.u("occurrence") != u128::from(occ) || x == 0 || ex.ctx.now_ms < x) { return fail(0x261b, 0x20000); }
     ex.note("0x609: the schedule-flag part of 0x261b (config byte +0xdd) only rejects and is not evaluated");
-    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` building blocks are decoded (exec::result: score / keep with the V72 tie key, the three 060a shapes, outcomeHash = config outcome_template_hash, pauses::opening, X / Y), but `schedule_step` needs `series::next_time` (new occurrence / due time or status 3), which is not decoded, and the in-memory config offsets (+0xa0 time_lock, +0xa8 hash, +0xdd kind, +0xe1 winners, +0x108 due) are not mapped to the 0601 wire layout"))
+    let rk = result_key(&dec, x);
+    if let Some(rec) = ex.get(&rk).map(|r| ResultRecord::dec(r)) {
+        let rec = rec.ok_or(Res::State("060a value"))?;
+        if rec.stage != 1 { return Err(Res::Internal("a due occurrence whose Result is already final")); }
+    }
+    let n = settle_limits(TABLE2_N).0;
+    let live = u32::from(v.live_pauses(&dv));
+    ex.meter_add(n * u64::from(live))?;
+    let mut rows = vec![];
+    for i in 0..live { rows.push(ex.get(&pause_key(&dec, i)).and_then(|r| pause_dec(r)).ok_or(Res::State("0614 row of a live pause"))?); }
+    let (opened, pid, _, removed, kept) = pauses_opening(&rows, x);
+    if !removed.is_empty() {
+        for (i, r) in kept.iter().enumerate() { if rows.get(i) != Some(r) { ex.put(pause_key(&dec, i as u32), pause_enc(*r)); } }
+        for i in kept.len()..rows.len() { ex.del(&pause_key(&dec, i as u32)); }
+        v.set_live_pauses(&mut dv, kept.len() as u8);
+    }
+    let (height, now) = (ex.ctx.height, ex.ctx.now_ms);
+    if opened {
+        ex.put(rk, settle_skipped(occ, pid.unwrap_or(0), now).enc());
+        v.schedule_step(&mut dv, height, now)?;
+        ex.put(key(0x0601, &[&dec]), dv);
+        return Ok(());
+    }
+    if v.entry_count(&dv) != 0 {
+        return Err(Res::Gap("0x609 settle_step with entries: the scoring loop (exec::result score / keep_winner, the 0610 order) is decoded, but the Entry's 0604 row-range slot (+0xc8), the final-score write of the settled entries (0603, entry::leave, 0605) and the partial-pass record are not located in the entry wire layout"));
+    }
+    ex.meter_add(settle_limits(TABLE2_N).2)?;
+    ex.put(rk, settle_decided(occ, vec![], v.outcome_hash(&dv), now).enc());
+    v.schedule_step(&mut dv, height, now)?;
+    ex.put(key(0x0601, &[&dec]), dv);
+    Ok(())
 }
 
 /// 0609 voter_budget key `0609 | voter | decision` [BIN V73.5; also the data: V42.5, 163 keys, 113 distinct first fields = voters, 10 distinct second fields = decisions]; V66.2's "(decision, voter)" is superseded.
@@ -199,13 +246,25 @@ pub fn want_leave(get: Get, eid: &B32) -> Vec<Vec<u8>> {
     want
 }
 
-pub fn want_settlement(b: &Body) -> Vec<Vec<u8>> { vec![key(0x0601, &[&b.b32("decisionId")])] }
+/// Keys 0x609 reads: 0601, 060a at the due time, every live 0614 pause row.
+pub fn want_settlement(get: Get, b: &Body) -> Vec<Vec<u8>> {
+    let dec = b.b32("decisionId");
+    let mut want = vec![key(0x0601, &[&dec])];
+    if let Some(dv) = get(&key(0x0601, &[&dec])) {
+        if let Some(v) = View::of(&dv) {
+            want.push(result_key(&dec, v.due(&dv)));
+            want.extend((0..u32::from(v.live_pauses(&dv))).map(|i| pause_key(&dec, i)));
+        }
+    }
+    want
+}
 pub fn want_release(b: &Body) -> Vec<Vec<u8>> { let (d, v) = (b.b32("decisionId"), b.b32("voter")); vec![budget_key(&d, &v), key(0x0601, &[&d])] }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::exec::r7::th::*;
+    use crate::exec::series::{View, CFG_GAPS, CFG_OUTCOME_HASH, CFG_ROLLING, DEC_BASE_LEN, DEC_CONFIG_AT, SLOT_DUE, SLOT_ENDED_HEIGHT, SLOT_ENTRY_COUNT, SLOT_LIVE_PAUSES, SLOT_OCCURRENCE, SLOT_STATUS};
     use crate::exec::Status;
     use crate::opschema::Val;
     const DEC: B32 = [0xd1; 32];
@@ -294,35 +353,102 @@ mod tests {
         assert_eq!(run(&ns.unwrap(), 0x605, &wbody(0, 2)).0.status, Status::Fail(0x2609, 0x10000));
         assert_eq!(run(&st, 0x605, &wbody(9, 1)).0.status, Status::Fail(0x1002, 0x10000));
     }
+    /// A 0601 value (g gaps, no creditor) with the fields 0x609 reads.
+    fn sdec(gaps: &[u64], rolling: u8, status: u8, occ: u32, due: u64, entries: u32, live: u8) -> Vec<u8> {
+        use crate::exec::series::*;
+        let g = gaps.len();
+        let mut v = vec![0u8; DEC_BASE_LEN + 8 * g];
+        v[..4].copy_from_slice(&[6, 1, 0, 1]);
+        let at = DEC_CONFIG_AT + CFG_GAPS;
+        v[at..at + 4].copy_from_slice(&(g as u32).to_be_bytes());
+        for (i, x) in gaps.iter().enumerate() { v[at + 4 + 8 * i..at + 12 + 8 * i].copy_from_slice(&x.to_be_bytes()); }
+        let s = 8 * g;
+        v[DEC_CONFIG_AT + CFG_ROLLING + s] = rolling;
+        v[DEC_CONFIG_AT + CFG_OUTCOME_HASH + s..DEC_CONFIG_AT + CFG_OUTCOME_HASH + s + 32].copy_from_slice(&[0xab; 32]);
+        v[SLOT_STATUS] = status;
+        v[SLOT_OCCURRENCE + s..SLOT_OCCURRENCE + s + 4].copy_from_slice(&occ.to_be_bytes());
+        v[SLOT_DUE + s..SLOT_DUE + s + 8].copy_from_slice(&due.to_be_bytes());
+        v[SLOT_ENTRY_COUNT + s..SLOT_ENTRY_COUNT + s + 4].copy_from_slice(&entries.to_be_bytes());
+        v[SLOT_LIVE_PAUSES + s] = live;
+        v
+    }
+    // due just before the test context's block time
+    const DUE: u64 = 1_794_699_999_000;
+    fn sb(occ: u32, max: u32) -> Val { Val::Struct(vec![("decisionId".into(), Val::BytesN(DEC.to_vec())), ("occurrence".into(), Val::Uint(occ as u128)), ("maxEntries".into(), Val::Uint(max as u128))]) }
+    fn wants_s(st: &Store, b: &Val) -> Vec<Vec<u8>> {
+        let get = |k: &[u8]| st.get(k).cloned();
+        want_settlement(&get, &Body(b))
+    }
     #[test]
-    fn settlement_request_refuses_after_the_existence_check() {
+    fn settlement_checks() {
         let mut st = Store::new();
-        assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x1002, 0x10000));
-        st.insert(key(0x0601, &[&DEC]), vec![0; 355]);
-        // status 0 is neither open nor archived-with-a-result: 0x2606
-        assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x2606, 0x10000));
-        let mut dv = vec![0u8; 355];
-        dv[DEC_OFF_STATUS] = 2;
-        dv[292..296].copy_from_slice(&1u32.to_be_bytes());
-        dv[296..304].copy_from_slice(&1_700_000_000_000u64.to_be_bytes());
-        st.insert(key(0x0601, &[&DEC]), dv.clone());
-        let (o, ns) = same_on_mini(&st, &want_settlement(&Body(&sbody())), 0x609, &sbody());
-        assert!(matches!(o.status, Status::Gap(m) if m.contains("settle_step")));
-        // a wrong occurrence or a due time in the future: 0x261b d 0x20000
-        let wrong = Val::Struct(vec![("decisionId".into(), Val::BytesN(DEC.to_vec())), ("occurrence".into(), Val::Uint(2)), ("maxEntries".into(), Val::Uint(16))]);
-        assert_eq!(run(&st, 0x609, &wrong).0.status, Status::Fail(0x261b, 0x20000));
-        dv[296..304].copy_from_slice(&u64::MAX.to_be_bytes());
-        st.insert(key(0x0601, &[&DEC]), dv);
-        assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x261b, 0x20000));
-        st.insert(key(0x0601, &[&DEC]), vec![0; 355]);
-        let mut d2 = vec![0u8; 355];
-        d2[DEC_OFF_STATUS] = 2;
-        d2[292..296].copy_from_slice(&1u32.to_be_bytes());
-        d2[296..304].copy_from_slice(&1_700_000_000_000u64.to_be_bytes());
-        st.insert(key(0x0601, &[&DEC]), d2);
-        assert!(ns.is_none() && o.writes.is_empty());
-        assert_eq!(o.work, SETTLEMENT_BASE_WORK);
+        assert_eq!(run(&st, 0x609, &sb(1, 16)).0.status, Status::Fail(0x1002, 0x10000));
+        let z = Val::Struct(vec![("decisionId".into(), Val::BytesN(vec![0; 32])), ("occurrence".into(), Val::Uint(1)), ("maxEntries".into(), Val::Uint(5))]);
+        assert_eq!(run(&st, 0x609, &z).0.status, Status::Fail(0x10d, 0x10000));
+        for m in [0, 1025] { assert_eq!(run(&st, 0x609, &sb(1, m)).0.status, Status::Fail(0x109, 0x30000)); }
+        st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 1, 1, DUE, 0, 0));
+        assert_eq!(run(&st, 0x609, &sb(1, 1024)).0.status, Status::Fail(0x2606, 0x10000), "a draft");
+        st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 2, 1, DUE, 0, 0));
+        assert_eq!(run(&st, 0x609, &sb(2, 16)).0.status, Status::Fail(0x261b, 0x20000), "wrong occurrence");
+        st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 2, 1, u64::MAX, 0, 0));
+        assert_eq!(run(&st, 0x609, &sb(1, 16)).0.status, Status::Fail(0x261b, 0x20000), "not due");
         assert_eq!(settlement_ru(90_000, 0, 0, 0), 90_000 + 48_100 + 50 * 146);
+    }
+    #[test]
+    fn settlement_decides_an_empty_decision_and_schedules_the_next_occurrence() {
+        let mut st = Store::new();
+        st.insert(key(0x0601, &[&DEC]), sdec(&[3_600_000, 7_200_000], 0, 2, 0, DUE, 0, 0));
+        // occurrence 0 is the first (V75.1 vector: counter 0 settles occurrence 1 at base + gaps[0])
+        let b = sb(0, 16);
+        let (o, ns) = same_on_mini(&st, &wants_s(&st, &b), 0x609, &b);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let ns = ns.unwrap();
+        let rec = ResultRecord::dec(&ns[&result_key(&DEC, DUE)]).unwrap();
+        assert_eq!((rec.status, rec.stage, rec.next, rec.outcome_hash, rec.winners.len(), rec.occurrence), (2, 3, 0, [0xab; 32], 0, 0));
+        let dv = &ns[&key(0x0601, &[&DEC])];
+        let v = View::of(dv).unwrap();
+        assert_eq!((v.occurrence(dv), v.due(dv), dv[DEC_OFF_STATUS]), (1, DUE + 3_600_000, 2), "the next occurrence is after now, so the next due is 1h after the base unless missed");
+        assert_eq!(o.writes.iter().map(|w| w.tag).collect::<Vec<_>>(), vec![0x060a, 0x0601]);
+        assert_eq!(o.work, SETTLEMENT_BASE_WORK + settle_limits(TABLE2_N).2, "the end charge 64 n + 5,000");
+        // the same call again hits a final result: internal error
+        let (o2, _) = run(&ns, 0x609, &sb(1, 16));
+        assert!(!matches!(o2.status, Status::Ok));
+        // the last occurrence of a finite series: status 3 and endedHeight = the block height, due and occurrence unchanged
+        let mut s2 = Store::new();
+        s2.insert(key(0x0601, &[&DEC]), sdec(&[3_600_000], 0, 2, 1, DUE, 0, 0));
+        let (o, ns) = run(&s2, 0x609, &sb(1, 16));
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let dv = &ns.unwrap()[&key(0x0601, &[&DEC])];
+        let v = View::of(dv).unwrap();
+        assert_eq!((dv[DEC_OFF_STATUS], v.occurrence(dv), v.due(dv)), (3, 1, DUE));
+        assert_eq!(&dv[SLOT_ENDED_HEIGHT + v.s..SLOT_ENDED_HEIGHT + v.s + 8], &ctx().height.to_be_bytes());
+    }
+    #[test]
+    fn settlement_pause_skips_and_swap_removes() {
+        let mut st = Store::new();
+        st.insert(key(0x0601, &[&DEC]), sdec(&[3_600_000, 7_200_000], 0, 2, 0, DUE, 0, 2));
+        st.insert(pause_key(&DEC, 0), pause_enc((0, DUE - 1, 1))); // ended before X: removed
+        st.insert(pause_key(&DEC, 1), pause_enc((0, 0, 2))); // open
+        let b = sb(0, 16);
+        let (o, ns) = same_on_mini(&st, &wants_s(&st, &b), 0x609, &b);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let ns = ns.unwrap();
+        let rec = ResultRecord::dec(&ns[&result_key(&DEC, DUE)]).unwrap();
+        assert_eq!((rec.status, rec.stage, rec.pause_id, rec.settled_height, rec.winners.len()), (1, 3, 2, ctx().now_ms, 0));
+        assert_eq!(pause_dec(&ns[&pause_key(&DEC, 0)]), Some((0, 0, 2)), "the last row moved into slot 0");
+        assert!(!ns.contains_key(&pause_key(&DEC, 1)));
+        let dv = &ns[&key(0x0601, &[&DEC])];
+        assert_eq!(View::of(dv).unwrap().live_pauses(dv), 1);
+        assert_eq!(o.work, SETTLEMENT_BASE_WORK + 2 * 3_700, "n x livePauses, no end charge on the skipped path [INF]");
+    }
+    #[test]
+    fn settlement_with_entries_is_a_named_gap() {
+        let mut st = Store::new();
+        st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 2, 1, DUE, 3, 0));
+        let b = sb(1, 2);
+        let (o, ns) = same_on_mini(&st, &wants_s(&st, &b), 0x609, &b);
+        assert!(matches!(o.status, Status::Gap(m) if m.contains("0604 row-range")));
+        assert!(ns.is_none() && o.writes.is_empty());
     }
     #[test]
     fn vote_release_refuses_after_the_budget_check() {

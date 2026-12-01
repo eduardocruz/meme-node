@@ -193,7 +193,7 @@ pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms:
         0x501..=0x503 => super::waves::want_wave(op, get, scan, who, b),
         0x504 => super::waves::want_moderate(get, scan, who, b),
         0x605 => super::decisions::want_withdraw(get, b),
-        0x609 => super::decisions::want_settlement(b),
+        0x609 => super::decisions::want_settlement(get, b),
         0x60a => super::decisions::want_release(b),
         _ => vec![],
     }

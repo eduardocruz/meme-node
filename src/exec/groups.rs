@@ -73,7 +73,7 @@ pub fn group_replace(ex: &mut Exec, b: &Body) -> R {
     let nv = g.version + 1;
     let def = definition(&d, &gid, ex.ctx.height)?;
     ex.put(key(0x0402, &[&gid, &nv.to_be_bytes()]), def);
-    ex.put(key(0x0401, &[&gid]), Group { version: nv, controller, ..g }.enc());
+    ex.put(key(0x0401, &[&gid]), Group { version: nv, controller, active_from: ex.ctx.now_ms, ..g }.enc());
     Ok(())
 }
 
@@ -247,7 +247,8 @@ mod tests {
         };
         assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
         let ns = ns.unwrap();
-        assert_eq!(Group::dec(&ns[&key(0x0401, &[&gid])]).unwrap().version, 2);
+        let g2 = Group::dec(&ns[&key(0x0401, &[&gid])]).unwrap();
+        assert_eq!((g2.version, g2.active_from, g2.origin), (2, ctx().now_ms, 1), "V75.4: replace re-stamps activeFrom with the block time");
         let d2 = GroupDef::dec(&ns[&key(0x0402, &[&gid, &2u32.to_be_bytes()])]).unwrap();
         assert_eq!(d2.incl.len(), 2);
         // the old version row stays; one new 0402 row of 167 + 33 x 2; the 0401 rewrite adds nothing; 1 read (the controller)
