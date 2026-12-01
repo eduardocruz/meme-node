@@ -177,3 +177,35 @@ fn handler_outcomes_and_growth() {
     assert_eq!(hdl(&s, 3, vec![(0x601, me)], &body(0, &cid())).0.status, Status::Fail(0x1005, 0));
     assert_eq!(hdl(&s, 3, vec![(0x101, me)], &body(0, &cid())).0.status, Status::Ok);
 }
+
+/// Spec V77 cross-check: failure RU, overflow, admission rejects, shrinking rewrite, the refund of 47396.
+#[test]
+fn v77_failures_admission_and_refund() {
+    let me: B32 = [1; 32];
+    let mut s = BTreeMap::new();
+    s.insert(ekey(0x0101, &[&me]), Principal::new(1, 1, [1; 20], "").enc());
+    // failure RU of the header = sigWork + opWork (+ 50 x 146 for nonce 0): 134,600 / 127,300
+    let o = hdl(&s, 1, vec![], &body(1, &cid())).0;
+    assert_eq!(o.status, Status::Fail(0x1001, 0x10000));
+    assert_eq!(90_000 + o.ru + 50 * 146, 134_600);
+    assert_eq!(90_000 + o.ru, 127_300);
+    // version overflow: stored u32::MAX, expected u32::MAX -> 0x1008 / 0x10000
+    let mut s2 = s.clone();
+    s2.insert(ekey(0x0104, &[&me]), Profile { version: u32::MAX, doc: vec![1; 36], updated: 1 }.enc());
+    assert_eq!(hdl(&s2, 1, vec![], &body(u32::MAX as u128, &cid())).0.status, Status::Fail(0x1008, 0x10000));
+    // a shorter docCid rewrites with growth max(0, c_new - c_old) = 0 (37 -> 36 bytes)
+    let mut other = vec![0x01, 0x55, 0x12, 0x20];
+    other.extend([9u8; 32]);
+    let mut s3 = s.clone();
+    let mut old = vec![0x01, 0xd5, 0x01, 0x12, 0x20];
+    old.extend([8u8; 32]);
+    s3.insert(ekey(0x0104, &[&me]), Profile { version: 1, doc: old, updated: 1 }.enc());
+    let (o, _) = hdl(&s3, 1, vec![], &body(1, &other));
+    assert_eq!((o.status, o.ru), (Status::Ok, 37_300));
+    // admission: empty docCid with expectedVersion 0, and a docCid that is not a CID, never reach the handler
+    assert!(matches!(hdl(&s, 1, vec![], &body(0, &[])).0.status, Status::CheckReject(..)));
+    assert!(matches!(hdl(&s, 1, vec![], &body(0, &[7; 36])).0.status, Status::CheckReject(..)));
+    assert_eq!(hdl(&s, 1, vec![], &body(0, &[])).0.writes.len(), 0);
+    // refund of 47396 = (maxWork x p2 + bytes x p1) - fee
+    assert_eq!(289_100u128 * 16_000_000_000 + 304 * 1_600_000_000_000 - FEE, 2_348_800_000_000_000);
+}
