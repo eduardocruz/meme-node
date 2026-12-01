@@ -1,7 +1,7 @@
 //! BalanceTransfer (opType 0x0901) wire decode, EIP-712 txId, sender recovery, fees (spec doc 5, 9.7).
 //! General SignedTx envelope + signature parsing; typed body and txId for BalanceTransfer only.
 use crate::hash::*;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 
 pub struct Transfer {
     pub asset_id: B32,
@@ -149,7 +149,8 @@ const DOMAIN_T: &str = "EIP712Domain(string name,string version,bytes32 salt)";
 pub fn tx_id(tx: &[u8]) -> Result<B32> {
     let x = parse_tx(tx)?;
     let Op::Transfer(body) = &x.op else {
-        bail!("EIP-712 types for op 0x{:04x} ({}) not in the spec yet", x.op_type, crate::ops::lookup(x.op_type).map_or("unknown", |o| o.0));
+        // every other op: generic EIP-712 over the embedded op schema (chain.js of 0.27.1, `opschema`)
+        return crate::opschema::decode_tx(tx).map(|d| d.tx_id).with_context(|| format!("txId of op 0x{:04x} ({})", x.op_type, crate::ops::lookup(x.op_type).map_or("unknown", |o| o.0)));
     };
     let e = &x.env;
     let z = [0u8; 32];
