@@ -475,8 +475,7 @@ only the listed keys and asserts the same status, work and writes (`r7::th::same
 ### Inferred constants (named in the code; replace each from the first on-chain tx)
 | constant | value | why |
 |---|---|---|
-| `r7::ROLE_MANAGER` / `ROLE_MODERATOR` | 1 / 2 | V69.1 says the creator gets role 1; the moderator number is unknown (V68.6 open) |
-| 0403 key / value | `0403 | scope | member | role`, value version u32, grantor b32, expiresAt u64 | V68.4 gives the three fields, not their order |
+| `r7::ROLE_MANAGER` / `ROLE_MODERATOR` | 1 / 2 | V70.2 [BIN] (no longer inferred) |
 | `r7::CREATED_IS_MS` | the 0501 / 0401 `created` word is a ms time | the real 47059 group's 0401 holds 0x1a1da652868 = 1,794,665,425,000 ms; the spec calls it "height" |
 | 0501 layout | 231 bytes, V42.3 data offsets; the **decision count of V65.6 / V69.3 has no slot** in it | 227 = 1 + 33 + 4 + 5 x 36 + 8 + 1 exactly; V69.1's field list (flags, policy hash, count) does not fit the data size |
 | `polls::POLL_CLOSE_KIND` | 0x0f34 | V67.1: the close item's 1102 kind is not given; 0x0f34..0x0f3b are the kinds 0.27.1 never uses |
@@ -536,3 +535,12 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
 0x403 / 0x404 use `r7::is_manager`, the 0403 row `0403 | scope | member | role` and the three-field value; **not evaluated** (only reject): 0x2402 ROLE_EXCEEDS_ISSUER (the role order is open, V68.6).
 0x404 lets the holder revoke its own role without reading the admin group; any other caller needs the wave's admin group (`is_member`). Mac: diff the first 0401 / 0402 against these codecs (the visibility byte, the
 `created` word), the 0403 value field order and the role numbers, and for a 0x402 the old 0402 version row staying.
+
+### V70 (spec PR #150) folded in
+* `is_member` (submission.rs) already read 0401 first for a version-0 ref and 0402 only for a pinned one (V70.1); `r7::vector_tests::v70_vectors` runs the spec's three `r7.is_member_order` vectors (`testdata/rule7_v70.json`) against it (3 / 2 / 3 reads).
+* 0403: key `0403 | scope | role | member` (67 B), value 48 B (version u32, grantor b32, expiresAt u64), record 179 (the two `r7.role_grant_row` vectors are byte-checked). The earlier (scope, member, role) order was wrong and is fixed.
+  `is_manager`: expiresAt 0 is a manager at once, otherwise `is_member(admin)`, otherwise `now < expiresAt`; an expired grant is ignored, not deleted (`r7::manager_expiry_semantics`). WAVE_CREATE's manager row is for the controller word.
+* 0401 flag bytes are constants 1 / 1 at create (V70.6): the body's `visibility` is not stored; 0x402 copies them. 0601 offsets: status @40, occurrence @292 + 8g, due time @296 + 8g, disposition @304 + 8g: 0x605 now evaluates the result window (0x2601),
+  0x609 evaluates 0x2606 / 0x261b (not the schedule-flag part) before its Gap. 0x609's `settle_step` write set is known to be 060a, 0603, 0610, 0605, 0601 (+ 0614) (V70.3) but the score arithmetic and row layout are open, so it stays a Gap.
+  0x60a has **no principal check** (V70.5; a vote is released only when the decision is finished / archived or the entry inactive) but the walk constants and 0609 fields are open: Gap. `polls::close` (V70.4: 0613 - 1, 060b status 2, new 060a of 63 bytes / record 169) is a queue-run step, not an op: not implemented.
+* Conflict left open: V70.6 lists 0501 `to_fields` as version, three GroupRefs, u32 (policy version), u32 (decision count), status, two flag bytes, which does not match the 227-byte / five-ref layout of the imported waves (V42.3); this build keeps the data layout, so the decision count is still not readable (0x503 Gap with decisions).

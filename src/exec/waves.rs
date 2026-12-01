@@ -32,7 +32,7 @@ pub fn moderation_decide(ex: &mut Exec, b: &Body) -> R {
     let me = ex.ctx.principal;
     if !is_manager(ex, &wid, &w, &me)? {
         ex.meter_add(3_700)?;
-        let ok = ex.get(&role_key(&wid, &me, ROLE_MODERATOR)).and_then(|v| RoleGrant::dec(v)).map_or(false, |g| g.expires == 0 || g.expires > ex.ctx.now_ms);
+        let ok = ex.get(&role_key(&wid, &me, ROLE_MODERATOR)).and_then(|v| RoleGrant::dec(v)).map_or(false, |g| g.expires == 0 || g.expires > ex.ctx.now_ms); // `is_moderator`: role 2 (V70.2); its expiry rule is taken as `is_manager`'s [INF]
         if !ok { return fail(0x1004, 0x10000); }
     }
     let pv = b.u("policyVersion") as u32;
@@ -91,7 +91,7 @@ pub fn create_ru(sig: u64, nonce: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 *
 
 /// 0x501 `wave_create` (V69.1): `check_controller` (field 2), `resolve` readGroup / postGroup (fields 3 / 4), `resolve_admin` (field 5; the admin group must not be the open group, 0x1004), waveId =
 /// object_id(txId, 0, 0x501); writes in order: 0502 (waveId, 1), `policy_hash` (not stored anywhere the 227-byte layout can hold), 0501 (version 1, status 1, submit / vote refs zero [INF]),
-/// 0403 manager row of the tx principal (role 1, version 1 [INF: the creator is the tx principal, not the controller]), `numbers::assign(kind 8)`. The wave's `metadataCid` is not stored in 0501.
+/// 0403 manager row of the controller word (role 1, version 1, expiresAt 0; grantor = the tx principal [INF]; V70.2: member = the controller word), `numbers::assign(kind 8)`. The wave's `metadataCid` is not stored in 0501.
 pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     let ctl = b.opt_b32("controller");
     check_controller(ex, ctl, 2)?;
@@ -105,7 +105,7 @@ pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), policy_value(rg, pg, ag, now));
     let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, read: rg, post: pg, admin: ag, submit: GRef::default(), vote: GRef::default(), created: now, status: WAVE_OPEN };
     ex.put(key(0x0501, &[&wid]), w.enc());
-    ex.put(role_key(&wid, &me, ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
+    ex.put(role_key(&wid, &ctl.unwrap_or(me), ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
     numbers_assign(ex, WAVE_NUMBER_KIND, &Z32, &wid);
     Ok(())
 }

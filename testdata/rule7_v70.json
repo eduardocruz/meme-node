@@ -1,0 +1,107 @@
+{
+ "area": "rule7-v70",
+ "doc": "STATE-TRANSITION.md V70.1 / V70.2 (spec PR #150), copied from conformance/vectors/rule7_ru.json",
+ "vectors": [
+  {
+   "name": "V70.1 [BIN] GroupRef version 0, one metric-2 clause: 0401 (site B) -> 0402 (site A, version from the 0401 record) -> 0701 = 3 reads",
+   "kind": "r7.is_member_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "version_zero": true,
+    "clauses": [
+     2
+    ]
+   },
+   "expected": {
+    "order": [
+     "0401",
+     "0402",
+     "0701"
+    ],
+    "reads": 3
+   }
+  },
+  {
+   "name": "V70.1 [BIN] pinned GroupRef (version != 0), one metric-2 clause: 0402 -> 0701 = 2 reads, no 0401 read in is_member",
+   "kind": "r7.is_member_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "version_zero": false,
+    "clauses": [
+     2
+    ]
+   },
+   "expected": {
+    "order": [
+     "0402",
+     "0701"
+    ],
+    "reads": 2
+   }
+  },
+  {
+   "name": "V70.1 [BIN] version 0, no clauses, one 0404 member row (the 8 of 10 groups of V61.5): 0401 -> 0402 -> 0404 = 3 reads",
+   "kind": "r7.is_member_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "version_zero": true,
+    "member_rows": 1
+   },
+   "expected": {
+    "order": [
+     "0401",
+     "0402",
+     "0404"
+    ],
+    "reads": 3
+   }
+  },
+  {
+   "name": "V70.2 [BIN] 0403 RoleGrant row, the wave creator's manager grant (role 1, version 1, never expires): key 67 B, value 48 B, record 179 B = 8,950 RU of new state",
+   "kind": "r7.role_grant_row",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "scope": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "role": 1,
+    "member": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "version": 1,
+    "grantor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expires_at": 0
+   },
+   "expected": {
+    "key": "0403aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "value": "0403000100000001cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc0000000000000000",
+    "key_len": 67,
+    "value_len": 48,
+    "record": 179,
+    "new_ru": 8950
+   }
+  },
+  {
+   "name": "V70.2 [BIN] 0403 RoleGrant row, a moderator (role 2) with an expiry",
+   "kind": "r7.role_grant_row",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V58",
+   "input": {
+    "scope": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "role": 2,
+    "member": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "version": 2,
+    "grantor": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expires_at": 1796000000000
+   },
+   "expected": {
+    "key": "0403aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "value": "0403000100000002cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc000001a229f12800",
+    "key_len": 67,
+    "value_len": 48,
+    "record": 179,
+    "new_ru": 8950
+   }
+  }
+ ]
+}
