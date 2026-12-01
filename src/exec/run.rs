@@ -61,6 +61,11 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
 
 /// `Op::check` then the handler on a copy of `store`. Returns the outcome and the new store (Some only on Ok).
 pub fn apply(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, body: &Val) -> (Outcome, Option<BTreeMap<Vec<u8>, Vec<u8>>>) {
+    apply_with(store, ctx, hdr, op, body, &|ex, b| dispatch(ex, op, b))
+}
+
+/// `apply` with the handler supplied (tests use it to run a handler with a changed constant).
+pub fn apply_with(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, body: &Val, run: &dyn Fn(&mut Exec, &Body) -> Result<(), Res>) -> (Outcome, Option<BTreeMap<Vec<u8>, Vec<u8>>>) {
     let b = Body(body);
     let empty = |status, notes| Outcome { status, writes: vec![], work: 0, growth: 0, ru: 0, notes };
     let Some(mut base) = base_op_work(op, ctx.rules.version) else { return (empty(Status::Unsupported("an operation without a handler here"), vec![]), None) };
@@ -69,7 +74,7 @@ pub fn apply(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, b
         if let Some(v) = store.get(&key(0x0109, &[&ctx.principal])) { base += 12 * v.len() as u64; }
     }
     let mut ex = Exec::new(store.clone(), ctx, base);
-    let r = dispatch(&mut ex, op, &b);
+    let r = run(&mut ex, &b);
     let r = match r { Ok(()) if ex.ru() > ex.ctx.max_work => Err(Res::Fail(0x1009, 0)), x => x };
     let mk = |status, ex: &Exec, keep| Outcome { status, writes: if keep { ex.writes.clone() } else { vec![] }, work: ex.work, growth: ex.growth, ru: ex.work + 50 * ex.growth, notes: ex.notes.clone() };
     match r {

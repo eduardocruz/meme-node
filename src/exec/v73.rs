@@ -86,8 +86,8 @@ fn ballot_check(name: &str, i: &serde_json::Value, e: &serde_json::Value) {
     let mut st = Store::new();
     if !i["poll"].is_null() {
         let p = &i["poll"];
-        let poll = Poll { wave: WAVE, options_hash: [0x55; 32], n: p["option_count"].as_u64().unwrap() as u8, max_choices: p["max_choices"].as_u64().unwrap() as u8, close: p["close_time"].as_u64().unwrap(), snapshot_day: 7,
-            min_tdh: p["min_tdh"].as_u64().unwrap(), only_posters: p["only_posters"].as_u64().unwrap() != 0, tallies: vec![0; p["option_count"].as_u64().unwrap().min(32) as usize], status: p["open"].as_u64().unwrap() as u8 };
+        let poll = Poll { wave: WAVE, options_hash: [0x55; 32], n: p["option_count"].as_u64().unwrap() as u8, max_choices: p["max_choices"].as_u64().unwrap() as u8, close: p["close_time"].as_u64().unwrap(), snapshot_day: 7, tdh_root: [0; 32], voters: 0, last: 0,
+            min_tdh: p["min_tdh"].as_u64().unwrap(), only_posters: p["only_posters"].as_u64().unwrap() != 0, tallies: vec![0; p["option_count"].as_u64().unwrap() as usize], status: p["open"].as_u64().unwrap() as u8 };
         st.insert(key(0x060b, &[&PID]), poll.enc());
     }
     let mut w = wave_with(GRef { id: [0xad; 32], ver: 1 }, [0x99; 32]);
@@ -97,15 +97,13 @@ fn ballot_check(name: &str, i: &serde_json::Value, e: &serde_json::Value) {
     if let Some(s) = i["stored"].as_array() { st.insert(key(0x060c, &[&PID, &P]), ballot_value(s[0].as_u64().unwrap() as u32, s[1].as_u64().unwrap() as u32)); }
     let mut c = ctx();
     c.now_ms = i["now"].as_u64().unwrap();
+    c.hooks.tdh_held = true;
     c.hooks.tdh_weight.insert(WALLET, i["tdh"].as_u64().unwrap());
-    let body = Val::Struct(vec![("pollId".into(), Val::BytesN(PID.to_vec())), ("selection".into(), Val::Uint(i["sel"].as_u64().unwrap() as u128)), ("priorVersion".into(), Val::Uint(i["prior"].as_u64().unwrap() as u128)), ("voter".into(), Val::Addr(WALLET))]);
+    let body = Val::Struct(vec![("pollId".into(), Val::BytesN(PID.to_vec())), ("selection".into(), Val::Uint(i["sel"].as_u64().unwrap() as u128)), ("priorVersion".into(), Val::Uint(i["prior"].as_u64().unwrap() as u128)), ("wallet".into(), Val::Addr(WALLET))]);
     let hdr = crate::exec::check::Hdr { principal: P, key_id: Z32, auth_ref: None, not_before: 0 };
     let (o, ns) = crate::exec::run::apply(&st, c, &hdr, 0x608, &body);
     if e["result"].as_str().unwrap() == "err" {
         assert_eq!(o.status, Status::Fail(e["a"].as_u64().unwrap() as u16, e["b"].as_u64().unwrap() as u32), "{name}");
-    } else if i["stored"].is_null() {
-        // a first ballot: the voter counter slot is not located, so the handler is a named Gap there; every check before it passed
-        assert!(matches!(o.status, Status::Gap(m) if m.contains("voter counter")), "{name}: {:?}", o.status);
     } else {
         assert_eq!(o.status, Status::Ok, "{name}");
         let (sel, ver) = ballot_dec(&ns.unwrap()[&key(0x060c, &[&PID, &P])]).unwrap();

@@ -101,10 +101,10 @@ pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     resolve_admin(ex, &ag, 5)?;
     let me = ex.ctx.principal;
     let wid = object_id(&ex.ctx.tx_id, 0, 0x501);
-    let now = ex.ctx.now_ms;
-    ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, status: WAVE_OPEN, read: rg, post: pg, admin: ag, policy_version: 1, policy_hash: POLICY_HASH_STUB, cid: b.bytes("metadataCid"), decision_count: 0, origin: 1 };
-    ex.note("0x501: the 0501 policy hash (bytes 154..186) is not decoded; zeros are written (POLICY_HASH_STUB)");
+    let pv = policy_value(rg, pg, ag, ex.ctx.height);
+    let ph = policy_hash(&pv);
+    ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), pv);
+    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, status: WAVE_OPEN, read: rg, post: pg, admin: ag, policy_version: 1, policy_hash: ph, cid: b.bytes("metadataCid"), decision_count: 0, origin: 1 };
     ex.put(key(0x0501, &[&wid]), w.enc());
     ex.put(role_key(&wid, &ctl.unwrap_or(me), ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
     numbers_assign(ex, WAVE_NUMBER_KIND, &Z32, &wid);
@@ -135,10 +135,10 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
     if rg == w.read && pg == w.post && ag == w.admin && controller == w.controller { return fail(0x100c, 0); }
     let nv = w.version.checked_add(1).ok_or(Res::Internal("wave version overflow"))?;
     let npv = w.policy_version.checked_add(1).ok_or(Res::Internal("wave policy version overflow"))?;
-    let now = ex.ctx.now_ms;
-    ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    ex.note("0x502: the 0501 policy hash (bytes 154..186) is not decoded; zeros are written (POLICY_HASH_STUB)");
-    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, policy_hash: POLICY_HASH_STUB, ..w }.enc());
+    let pv = policy_value(rg, pg, ag, ex.ctx.height);
+    let ph = policy_hash(&pv);
+    ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), pv);
+    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, policy_hash: ph, ..w }.enc());
     Ok(())
 }
 
