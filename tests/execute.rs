@@ -7,7 +7,7 @@ fn opts(tag: &str, to: u64, no_borrowed: bool) -> Option<Opts> {
     let data = std::env::var("MEME_DATA").ok()?;
     let dir = std::env::temp_dir().join(format!("meme-execute-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    Some(Opts { data: data.into(), sf: None, state_dir: dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed, save_resume: false, snapshot: None, fee_cover: Default::default() })
+    Some(Opts { data: data.into(), sf: None, state_dir: dir, from: 37414, to, report: None, trace: None, verbose: false, no_borrowed, save_resume: false, snapshot: None, fee_cover: Default::default(), guess: Default::default() })
 }
 
 /// The Mac chain export of 2026-11-29 (`bodies-all/bodies-39200-42391.txt.gz`; the canonical chain is derived from its headers) is in the data folder.

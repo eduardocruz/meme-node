@@ -151,11 +151,13 @@ fn check_transfer(b: &Body, r: &Rules) -> Chk {
 fn check_rating(h: &Hdr, b: &Body, r: &Rules) -> Chk {
     let (m, tk) = (b.u("matter"), b.u("targetKind"));
     if m != 1 && m != 2 { return e(ENUM, 1, 0); }
-    if tk != 1 { return e(if tk == 2 { FIELD } else { ENUM }, 2, 0); }
+    // V55.4: targetKind 2 (wave) needs matter 1 and `Rules::waves()`
+    if tk != 1 && tk != 2 { return e(ENUM, 2, 0); }
+    if tk == 2 && (m != 1 || !r.waves) { return e(FIELD, 2, 0); }
     let t = b.b32("target");
-    if t == Z32 || t == h.principal { return e(FIELD, 3, 0); }
+    if t == Z32 || (tk == 1 && t == h.principal) { return e(FIELD, 3, 0); }
     let (cat, name) = (b.b32("category"), b.s("categoryName"));
-    if m == 1 {
+    if m == 1 && tk == 1 {
         if cat == Z32 || cat == [0xff; 32] { return e(FIELD, 4, 0); }
         if !name.is_empty() {
             if !is_category_name(&name) { return e(TEXT, 5, 0); }

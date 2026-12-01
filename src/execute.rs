@@ -46,6 +46,8 @@ pub struct Opts {
     pub snapshot: Option<PathBuf>,
     /// Who pays the fee of a principal-bound tx (`tx_exec::FeeCover`, STATE-TRANSITION V48.6): `ByRule` = the anchor wallet at rule 7, the signer below.
     pub fee_cover: crate::tx_exec::FeeCover,
+    /// `--guess`: model guesses for undecoded steps (`tx_exec::Guess`)
+    pub guess: crate::tx_exec::Guess,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -655,7 +657,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         }
         let predicted = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess };
             predict_tx(&c.body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {

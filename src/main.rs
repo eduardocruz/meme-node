@@ -389,6 +389,9 @@ enum Mode {
         /// anchor wallet) `waves` (V51.2: the signer pays if its kind-1 funds cover the fee, else the anchor) or `by-rule` (default: anchor at rule 7 and above, signer below). On a divergence in a 0901 key the report says whether the holder is the signer or the anchor.
         #[arg(long, default_value = "by-rule", value_parser = parse_fee_cover)]
         fee_cover: meme_node::tx_exec::FeeCover,
+        /// Model guesses for steps the spec has not decoded (diagnostic): comma list of `lanes-used`, `spend-grant`, `all`. Default none: such a tx stops with `unsupported:`.
+        #[arg(long, default_value = "none", value_parser = parse_guess)]
+        guess: meme_node::tx_exec::Guess,
     },
     /// State execution, sync, networking, proposing and voting. Not implemented yet.
     /// Show, check or seal the fork schedule (docs/FORK-SCHEDULE.md): the 0.27.1 Ethereum fork table and rule schedule, as a data file.
@@ -696,8 +699,8 @@ fn main() -> Result<ExitCode> {
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover } => {
-            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover })?;
+        Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover, guess } => {
+            let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover, guess })?;
             println!("snapshot {} ({} records); blocks {}..={}: executed {}, state_root matched {}/{}; write sets equal to the real commit {}/{}", r.snapshot_height, r.snapshot_records, r.first, r.last_requested, r.executed, r.matched, r.last_requested + 1 - r.first, r.writes_equal, r.executed);
             println!("no input read from a commit; {} writes applied; final tries {} + {} leaves", r.ops_applied, r.final_app_leaves, r.final_reg_leaves);
             println!("peak RSS {} kB, disk {} bytes, {:.1} s", r.peak_rss_kb, r.disk_bytes, r.seconds);
@@ -752,6 +755,9 @@ fn main() -> Result<ExitCode> {
     }
 }
 
+fn parse_guess(s: &str) -> Result<meme_node::tx_exec::Guess, String> {
+    meme_node::tx_exec::Guess::parse(s).ok_or_else(|| format!("unknown guess {s:?} (lanes-used, spend-grant, all, none)"))
+}
 fn parse_fee_cover(s: &str) -> Result<meme_node::tx_exec::FeeCover, String> {
     meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, waves, by-rule)"))
 }

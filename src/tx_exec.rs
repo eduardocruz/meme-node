@@ -59,12 +59,15 @@ pub enum FeeCover {
     /// STATE-TRANSITION V51.2 (rule 7, plain wallet): the signer pays unless its kind-1 funds are below the fee, then the principal's anchor pays. The kind
     /// debited afterwards is open (V51.4): kind 2 is taken (V48.6). Modes 0x12 (list, kind 0xf) and 0x14 (delivery) are not modelled (never a 0x301 payer).
     Waves,
+    /// STATE-TRANSITION V52 (`fee_cover::cover`): faithful 0.29.0 fee cover: the principal's kind-1 funds pay unless they are below the reserve, then (rule 7, identity
+    /// principal) the anchor (session key) or the signer (wallet) pays from its kind-2 balance; faults are invalid blocks; a session key spends its capability budget.
+    V52,
 }
 impl FeeCover {
     /// The payer rule for a tx of rule version `rule`.
     pub fn resolve(self, rule: u32) -> FeeCover {
         match self {
-            FeeCover::ByRule if rule >= 7 => FeeCover::Anchor,
+            FeeCover::ByRule if rule >= 7 => FeeCover::V52,
             FeeCover::ByRule => FeeCover::Signer,
             x => x,
         }
@@ -75,6 +78,7 @@ impl FeeCover {
             "signer" => FeeCover::Signer,
             "anchor" => FeeCover::Anchor,
             "waves" => FeeCover::Waves,
+            "v52" => FeeCover::V52,
             _ => return None,
         })
     }
@@ -91,6 +95,9 @@ pub struct FeeHint {
     pub payer: [u8; 20],
     pub mode: FeeCover,
     /// signer's 0901 kind-1, kind-2 and kind-0xf balances and the fee, for the report (V51: funds of a plain wallet are kind 1, a list payer's kind 0xf)
+    /// the tx principal and the V52 payer class (4 = principal kind 1, 2 = kind 2 of `payer`)
+    pub principal: Option<B32>,
+    pub payer_class: Option<u8>,
     pub signer_kind1: u128,
     pub signer_kind2: u128,
     pub signer_kind_f: u128,
@@ -121,6 +128,7 @@ pub fn describe_fee_keys(pred: &[(Vec<u8>, Option<Vec<u8>>)], real: &std::collec
         }
         let kind = k[2];
         let who = match holder20(k) {
+            None if k.len() == 67 && k[2] == 1 && hints.iter().any(|h| h.principal.map_or(false, |p| p[..] == k[3..35])) => "kind 1 holder equals the tx principal (V52 class 4)".to_string(),
             None => "holder is not an address word".to_string(),
             Some(a) => {
                 let mut tags = vec![];
@@ -153,6 +161,8 @@ pub struct TxReport {
     pub results_root: B32,
     /// One per executed tx (the fee payer and the alternatives), for the divergence report.
     pub fee_hints: Vec<FeeHint>,
+    /// model notes of the executed txs (guesses taken, checks skipped), printed by `execute -v`
+    pub notes: Vec<String>,
 }
 
 pub fn native_asset() -> B32 {
@@ -184,7 +194,6 @@ fn price(ov: &Ov, kind: u8) -> Option<u128> {
 /// `Fee::charge` + `fees::pay` (V17.4/V17.5): fee = bytes x p1 + RU x p2 + tip x RU with the tip capped by maxFee; the payer's kind-2 balance (`payer_bal`, after the
 /// handler's own debit) pays it, FEE_POOL kind 0xb and `0a07.unassigned` receive it. Returns the fee.
 fn charge_fee(ov: &mut Ov, payer_key: Vec<u8>, payer_bal: u128, e: &crate::tx::Envelope, tx_len: usize, ru: u64, (p1, p2): (u128, u128)) -> anyhow::Result<u128> {
-    let native = native_asset();
     let Some((fee, _)) = crate::nontransfer_model::charge(tx_len as u64, ru, p1, p2, e.max_fee, e.tip_per_ru, e.max_work, 0) else {
         return invalid("maxFee below the base fee (Fee::charge reject 8)");
     };
@@ -193,6 +202,36 @@ fn charge_fee(ov: &mut Ov, payer_key: Vec<u8>, payer_bal: u128, e: &crate::tx::E
     }
     ov.put(payer_key, val(0x0901, &[&(payer_bal - fee).to_be_bytes()]));
     // fees::pool_add (V17.5 route "zero": FEE_POOL kind 0xb balance and 0a07.unassigned); the awards::credit_fees route is not modelled
+    pool_add(ov, fee)?;
+    Ok(fee)
+}
+
+/// Switches for what the spec leaves undecoded. Default (all off): the tx stops with a named `unsupported:`. On: a MODEL guess, for a diagnostic run only
+/// (`meme-node execute --guess lanes-used,spend-grant`); the divergence report then shows which guessed record was wrong.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Guess {
+    /// first use of a nonce lane by a session key bumps `0201.lanesUsed` (STATE-FAMILIES-A 0201 meaning; `nonce::set_next` is only "write?" in the code paths)
+    pub lanes_used: bool,
+    /// `rating::spend_grant` of a grantee: budget of kind = matter, spent += growth of |value|, viaGrant = the grant
+    pub spend_grant: bool,
+}
+impl Guess {
+    pub fn parse(s: &str) -> Option<Guess> {
+        let mut g = Guess::default();
+        for p in s.split(',').map(str::trim).filter(|p| !p.is_empty() && *p != "none") {
+            match p {
+                "lanes-used" => g.lanes_used = true,
+                "spend-grant" => g.spend_grant = true,
+                "all" => g = Guess { lanes_used: true, spend_grant: true },
+                _ => return None,
+            }
+        }
+        Some(g)
+    }
+}
+
+fn pool_add(ov: &mut Ov, fee: u128) -> anyhow::Result<()> {
+    let native = native_asset();
     let pk = key(0x0901, &[&[0x0b], &fee_pool(), &native]);
     let Some(pb) = bal(ov, &pk) else { return unsupported("no FEE_POOL balance record in the pre-state") };
     ov.put(pk, val(0x0901, &[&(pb + fee).to_be_bytes()]));
@@ -200,103 +239,244 @@ fn charge_fee(ov: &mut Ov, payer_key: Vec<u8>, payer_bal: u128, e: &crate::tx::E
     let un = u128::from_be_bytes(v7[20..36].try_into().unwrap()) + fee;
     v7[20..36].copy_from_slice(&un.to_be_bytes());
     ov.put(vec![0x0a, 0x07], v7);
-    Ok(fee)
+    Ok(())
 }
 
-/// 0x301 CAPABILITY_GRANT of a key (granteeKind 1) by a principal-bound tx signed by one secp256k1 wallet of the principal (V48; the 7 archived rule-6
-/// grants have exactly this shape). Order (V17.4 with the V48.3 handler): admission (signature, binding of the signer wallet to the principal, validity window),
-/// `0202` nonce + 1, the handler of `exec::grant::grant` run on the keys it reads (`exec::run::apply`: `Op::check`, writes 0301, 0201, 0101, numbers kinds 6 and 7,
-/// queue 1102/1104/1101), RU = 90,000 + opWork 57,000 (+ 12 x len(0109)) + 50 x new bytes, the fee from the payer chosen by `FeeCover`.
-/// Gaps (refused, never guessed): a tx signed by a session key (keyType 2/3; its `0201` lanesUsed bump and the ed25519 message are not decoded), a policy account
-/// whose co-signers must sign, a failed handler (the failure leaf and fee of a status-0xd tx are never seen on chain), a grant to a principal.
-fn grant_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover) -> anyhow::Result<(B32, u64, u128, FeeHint)> {
-    use crate::exec::rec::{addr_word, key as ekey, Binding, Principal};
+/// `fee_cover::CoverView` over the overlay.
+struct OvView<'a, 'b>(&'a Ov<'b>);
+impl crate::fee_cover::CoverView for OvView<'_, '_> {
+    fn bal(&self, kind: u8, holder: &B32) -> u128 {
+        bal(self.0, &key(0x0901, &[&[kind], holder, &native_asset()])).unwrap_or(0)
+    }
+    fn principal(&self, id: &B32) -> Option<(u8, [u8; 20])> {
+        self.0.get(&crate::exec::rec::key(0x0101, &[id])).and_then(|v| crate::exec::rec::Principal::dec(&v)).map(|p| (p.kind, p.anchor))
+    }
+    fn fee_budget(&self, a: &B32) -> Option<(u128, u128)> {
+        let c = self.0.get(&crate::exec::rec::key(0x0301, &[a])).and_then(|v| crate::exec::rec::Capability::dec(&v))?;
+        c.budgets.iter().find(|b| b.0 == 4 && b.1 == native_asset()).map(|b| (b.2, b.3))
+    }
+    fn delivery(&self, _w: &B32) -> u128 {
+        0
+    }
+}
+
+/// Principal-bound txs: 0x301 CAPABILITY_GRANT of a key (V48) and 0x701 RATING_SET (V55), signed by a wallet bound to the principal (keyType 1, secp256k1) or by an
+/// ed25519 session key (keyType 2, `authRef` = its grant). Order (V17.4, V52.1): admission (signature, validity window, session-key ladder `check_session_key`:
+/// 0201 active and its grant = authRef, capability live and in its window, op in the capability's ops), nonce check, V52 `cover` (payer, reserve, faults), envelope
+/// (`0202` + 1), handler (`exec::run::apply`: `Op::check` then the handler on the keys it reads), RU = sigWork + opWork (+ 12 x len(0109)) + meters + 50 x new
+/// bytes, `Fee::charge`, `pay` (net debit of the payer, FEE_POOL, `0a07`, a session key's capability budget kind 4 `spent` += fee).
+/// Refused with a named `unsupported:` (never guessed): a policy account whose co-signers must sign, a failed handler (its leaf and RU are never seen on chain),
+/// a grant to a principal, a RATING_SET of targetKind 2, `check_scope`, the undecoded `spend_grant` and (without `Guess`) the `lanesUsed` bump; the ed25519
+/// message is taken to be the txId digest [INF: `envelope::resolve` 0x103340560 is not decoded]; a signature that does not verify is `unsupported`, not invalid.
+#[allow(clippy::too_many_arguments)]
+fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>) -> anyhow::Result<(B32, u64, u128, FeeHint)> {
+    use crate::exec::rec::{addr_word, key as ekey, Binding, Capability, Principal, SessionKey};
     use crate::exec::run::{apply, hdr_of};
     use crate::exec::{Body, Ctx as ECtx, Rules as ERules, Status};
     let native = native_asset();
     let e = &x.env;
+    let op = x.op_type;
+    let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
     if !(6..=7).contains(&e.rule_version) {
-        return unsupported(format!("CAPABILITY_GRANT at rule version {} (only 6 and 7 are modelled)", e.rule_version));
+        return unsupported(format!("{opname} at rule version {} (only 6 and 7 are modelled)", e.rule_version));
     }
     if e.principal == [0u8; 32] {
-        return unsupported("CAPABILITY_GRANT of a bare key (no principal): the grantor is the principal");
+        return unsupported(format!("{opname} of a bare key (no principal)"));
     }
-    if e.key_type != 1 {
-        return unsupported(format!("CAPABILITY_GRANT signed by a key of type {} (session key): signature message, lanesUsed bump of the signer's 0201 and the fee payer are not decoded", e.key_type));
+    let session = match e.key_type {
+        1 => false,
+        2 => true,
+        t => return unsupported(format!("{opname} signed by a key of type {t}")),
+    };
+    if session != e.auth_ref.is_some() {
+        return unsupported(format!("{opname}: keyType {} with authRef {} (a wallet with an authRef, or a session key without one)", e.key_type, e.auth_ref.is_some()));
     }
-    if e.auth_ref.is_some() || e.eth_ref.is_some() || e.sponsor_ref.is_some() || e.fee_mode != 3 {
-        return unsupported(format!("tx envelope (auth {}, eth ref {}, fee mode {}, sponsor {}): only a principal wallet paying its own fee is specified", e.auth_ref.is_some(), e.eth_ref.is_some(), e.fee_mode, e.sponsor_ref.is_some()));
+    if e.eth_ref.is_some() || e.sponsor_ref.is_some() || e.fee_mode != 3 {
+        return unsupported(format!("tx envelope (eth ref {}, fee mode {}, sponsor {}): only a principal paying its own fee is specified", e.eth_ref.is_some(), e.fee_mode, e.sponsor_ref.is_some()));
     }
-    if x.signatures.len() != 1 || x.signatures[0].sig.len() != 65 {
-        return unsupported("tx with a signature list other than one 65-byte signature");
+    let siglen = if session { 64 } else { 65 };
+    if x.signatures.len() != 1 || x.signatures[0].sig.len() != siglen {
+        return unsupported(format!("tx with a signature list other than one {siglen}-byte signature"));
     }
-    if e.key_id[..12] != [0u8; 12] {
-        return invalid("key id of a type-1 key is not an address word");
-    }
-    let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("CAPABILITY_GRANT that does not decode ({er})")))?;
-    let signer = tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?;
-    if signer != hex0x(&e.key_id[12..]) {
-        return invalid(format!("signer {signer} is not the key id"));
-    }
+    let sig_work = crate::nontransfer_model::sig_work(&x.signatures).map_err(|er| InvalidTx(format!("{er}")))?;
+    let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("{opname} that does not decode ({er})")))?;
     if slot_ms < e.not_before || slot_ms > e.expires_at {
         return invalid(format!("tx not valid at the slot time {slot_ms} (notBefore {}, expiresAt {})", e.not_before, e.expires_at));
     }
-    let signer20: [u8; 20] = e.key_id[12..].try_into().unwrap();
-    // the signer wallet must be bound to the principal (signer::resolve_signed, keyType 1)
-    match ov.get(&ekey(0x0102, &[&signer20])).and_then(|v| Binding::dec(&v)) {
-        Some(b) if b.principal == e.principal => {}
-        _ => return unsupported("signer wallet is not bound to the principal (a keyType-1 session key or an unbound wallet: not specified)"),
-    }
+    let sig = &x.signatures[0].sig;
+    let (signer20, mut skey, mut cap): ([u8; 20], Option<SessionKey>, Option<Capability>) = if !session {
+        if e.key_id[..12] != [0u8; 12] {
+            return invalid("key id of a type-1 key is not an address word");
+        }
+        let signer = tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?;
+        if signer != hex0x(&e.key_id[12..]) {
+            return invalid(format!("signer {signer} is not the key id"));
+        }
+        let s20: [u8; 20] = e.key_id[12..].try_into().unwrap();
+        match ov.get(&ekey(0x0102, &[&s20])).and_then(|v| Binding::dec(&v)) {
+            Some(b) if b.principal == e.principal => {}
+            _ => return unsupported("signer wallet is not bound to the principal (an unbound wallet: not specified)"),
+        }
+        (s20, None, None)
+    } else {
+        let auth = e.auth_ref.unwrap();
+        let Some(sk) = ov.get(&ekey(0x0201, &[&e.principal, &e.key_id])).and_then(|v| SessionKey::dec(&v)) else {
+            return invalid("session key has no 0201 record (0x206 KEY_REVOKED detail 0x1040000)");
+        };
+        if sk.status != 1 || sk.grant_id != auth {
+            return invalid("session key not active or its grant is not the tx's authRef (0x206 KEY_REVOKED detail 0x1040000)");
+        }
+        let Some(c) = ov.get(&ekey(0x0301, &[&auth])).and_then(|v| Capability::dec(&v)) else { return invalid("authRef names no capability (0x207 GRANT_INACTIVE detail 0x1050000)") };
+        // [INF] the capability view's live flag is status 2 (accepted; V48.5)
+        if c.status != 2 || !(c.not_before <= slot_ms && slot_ms < c.expires_at) {
+            return invalid(format!("capability not live at {slot_ms} (status {}, window {}..{}): 0x207 GRANT_INACTIVE detail 0x1050000", c.status, c.not_before, c.expires_at));
+        }
+        if op != 0x201 && !c.ops.contains(&op) && !(op == 0x303 && Body(&d.body).b32("grantId") == auth) {
+            return invalid(format!("op 0x{op:x} not in the capability's ops {:?} (0x208 OP_NOT_GRANTED detail 0x1050000)", c.ops));
+        }
+        if sk.public_key.len() != 32 {
+            return unsupported("session key public key is not 32 bytes (ed25519)");
+        }
+        let pk: [u8; 32] = sk.public_key[..].try_into().unwrap();
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).map_err(|er| Unsupported(format!("session key is not a valid ed25519 point ({er})")))?;
+        let sg = ed25519_dalek::Signature::from_bytes(sig[..].try_into().unwrap());
+        if vk.verify_strict(&d.tx_id, &sg).is_err() && ed25519_dalek::Verifier::verify(&vk, &d.tx_id, &sg).is_err() {
+            return unsupported("ed25519 signature of the session key does not verify over the txId digest: the signed message of envelope::resolve 0x103340560 is not decoded [INF: txId]");
+        }
+        ([0u8; 20], Some(sk), Some(c))
+    };
     let Some(pr) = ov.get(&ekey(0x0101, &[&e.principal])).and_then(|v| Principal::dec(&v)) else { return unsupported("no 0101 principal record in the pre-state") };
+    if ov.get(&ekey(0x0109, &[&e.principal])).is_some() && !session {
+        // a policy account: the signers must satisfy its direct rule (check_signers); not modelled for a co-signed policy
+        notes.push("principal has a 0109 policy: Policy::check_direct_signers for the single signer is not evaluated".into());
+    }
     let b = Body(&d.body);
     // keys the handler reads (the store handed to `apply` holds only these)
-    let mut mini: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = Default::default();
-    let mut want = vec![ekey(0x0101, &[&e.principal]), ekey(0x0109, &[&e.principal]), ekey(0x0003, &[&[6], &e.principal]), ekey(0x0003, &[&[7], &e.principal]), vec![0x11, 0x01, 1]];
-    if b.u("granteeKind") == 1 {
-        let grantee = b.b32("grantee");
-        want.push(ekey(0x0201, &[&e.principal, &grantee]));
-        if grantee[..12] == [0u8; 12] {
-            want.push(ekey(0x0102, &[&grantee[12..]]));
-        }
-        let exp = b.u("expiresAt") as u64;
-        let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
-        let day = |ms: u64| ms / 86_400_000;
-        // the bucket of the new item: max(head bucket, day(due)), the head bucket being day(now) for an empty queue
-        for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
-            let mut kb = vec![0x11, 0x04, 1];
-            kb.extend(hb.max(day(exp)).to_be_bytes());
-            want.push(kb);
-        }
+    let mut want = vec![ekey(0x0101, &[&e.principal]), ekey(0x0109, &[&e.principal])];
+    if let Some(a) = e.auth_ref {
+        want.push(ekey(0x0301, &[&a]));
     }
+    match op {
+        0x301 => {
+            want.extend([ekey(0x0003, &[&[6], &e.principal]), ekey(0x0003, &[&[7], &e.principal]), vec![0x11, 0x01, 1]]);
+            if b.u("granteeKind") == 1 {
+                let grantee = b.b32("grantee");
+                want.push(ekey(0x0201, &[&e.principal, &grantee]));
+                if grantee[..12] == [0u8; 12] {
+                    want.push(ekey(0x0102, &[&grantee[12..]]));
+                }
+                let exp = b.u("expiresAt") as u64;
+                let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
+                let day = |ms: u64| ms / 86_400_000;
+                // the bucket of the new item: max(head bucket, day(due)), the head bucket being day(now) for an empty queue
+                for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
+                    let mut kb = vec![0x11, 0x04, 1];
+                    kb.extend(hb.max(day(exp)).to_be_bytes());
+                    want.push(kb);
+                }
+            }
+        }
+        0x701 => {
+            let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
+            let (target, cat) = (b.b32("target"), b.b32("category"));
+            want.extend([ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
+            want.push(ekey(0x0703, &[&e.principal, &[matter]]));
+            want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
+            for c in [cat, [0xffu8; 32]] {
+                want.push(ekey(0x0704, &[&[tk], &target, &[matter], &c]));
+            }
+            // removal / swap-remove keys: the rater's 0706 slots and the rating moved into a freed slot, the last 0707 rater and its 0703
+            for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[matter]])) {
+                if v.len() == 69 {
+                    want.push(ekey(0x0701, &[&e.principal, &[matter], &v[4..5], &v[5..37], &v[37..69]]));
+                }
+                want.push(k);
+            }
+            for (k, v) in ov.scan(&ekey(0x0707, &[&[matter]])) {
+                if v.len() == 36 {
+                    want.push(ekey(0x0703, &[&v[4..36], &[matter]]));
+                }
+                want.push(k);
+            }
+            for w in ov.scan(&ekey(0x0103, &[&e.principal])) {
+                want.push(w.0);
+            }
+        }
+        _ => return unsupported(format!("op 0x{op:x} {opname} in a principal-bound tx")),
+    }
+    let mut mini: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = Default::default();
     for k in want {
         if let Some(v) = ov.get(&k) {
             mini.insert(k, v);
         }
     }
-    // admission: the nonce, then 0202 = nonce + 1 (no 0904 marker for a principal-bound tx)
-    let mut env_grow = 0u64;
+    // admission: the nonce
     let nk = key(0x0202, &[&e.principal, &e.key_id, &e.nonce_lane.to_be_bytes()]);
-    let stored = ov.get(&nk).filter(|v| v.len() == 12).map(|v| u64at(&v, 4)).unwrap_or(0);
+    let stored_rec = ov.get(&nk).filter(|v| v.len() == 12);
+    let stored = stored_rec.as_ref().map(|v| u64at(v, 4)).unwrap_or(0);
     if stored != e.nonce {
         return unsupported(format!("nonce failure 0x301 (stored next {stored}, tx {}): the failure leaf is never seen on chain", e.nonce));
     }
+    // V52 cover (before any write of the tx)
+    let v52 = fee_cover.resolve(e.rule_version) == FeeCover::V52;
+    let ctx_tx = crate::fee_cover::CoverTx {
+        tag: crate::fee_cover::tag_of(op).ok_or_else(|| Unsupported(format!("op 0x{op:x} has no Op tag")))?,
+        principal: e.principal,
+        key_id: e.key_id,
+        auth_ref: e.auth_ref.unwrap_or([0u8; 32]),
+        key_type: e.key_type,
+        max_fee: e.max_fee,
+        tip: e.tip_per_ru,
+        size: tx.len() as u128,
+        max_work: e.max_work,
+        items: vec![],
+    };
+    let cov = if v52 {
+        let c = crate::fee_cover::cover(&ctx_tx, prices, &OvView(ov), e.rule_version >= 7, 0).map_err(Unsupported)?;
+        if !c.ok {
+            let f = c.fault.as_ref().unwrap();
+            return invalid(format!("fee cover fault {} code 0x{:x} detail 0x{:x} (payer class {}, funds {}, reserve {})", f.kind, f.code, f.detail, c.class, c.funds, c.fee.reserve));
+        }
+        Some(c)
+    } else {
+        None
+    };
+    // envelope: 0202 + 1 (+ the session key's lane counter)
+    let mut env_grow = 0u64;
     put_grow(ov, nk, val(0x0202, &[&(e.nonce + 1).to_be_bytes()]), &mut env_grow);
+    if let (Some(sk), None) = (skey.as_mut(), stored_rec.as_ref()) {
+        if !guess.lanes_used {
+            return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
+        }
+        sk.lanes_used = sk.lanes_used.checked_add(1).ok_or_else(|| Unsupported("lanesUsed overflow".into()))?;
+        ov.put(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
+        mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
+        notes.push("0201.lanesUsed + 1 on the first use of the lane (MODEL guess)".into());
+    }
     let mut ctx = ECtx::new(ERules::chain(e.rule_version));
     ctx.height = height;
     ctx.now_ms = slot_ms;
     ctx.tx_id = d.tx_id;
     ctx.principal = e.principal;
-    ctx.actor_tag = 1;
+    ctx.actor_tag = if session { 3 } else { 1 };
     ctx.actor = signer20;
     ctx.key_id = e.key_id;
+    ctx.auth_ref = e.auth_ref;
     ctx.max_work = e.max_work;
-    ctx.sig_work = SIG_WORK;
-    let (out, store) = apply(&mini, ctx, &hdr_of(e), 0x301, &d.body);
+    ctx.sig_work = sig_work;
+    if let Some(c) = &cap {
+        ctx.grant_scopes = c.scopes.clone();
+    }
+    ctx.hooks.cap_unchecked = true;
+    ctx.hooks.guess_spend_grant = guess.spend_grant;
+    let (out, store) = apply(&mini, ctx, &hdr_of(e), op, &d.body);
+    notes.extend(out.notes.iter().map(|n| n.to_string()));
     match out.status {
         Status::Ok => {}
-        Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the grant (code 0x{c:x}, detail 0x{dt:x})")),
-        Status::Fail(c, dt) => return unsupported(format!("CAPABILITY_GRANT failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain")),
-        st => return unsupported(format!("CAPABILITY_GRANT handler stopped: {st:?}")),
+        Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
+        Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain")),
+        Status::Gap(m) => return unsupported(format!("{opname}: {m}")),
+        st => return unsupported(format!("{opname} handler stopped: {st:?}")),
     }
     let store = store.expect("Ok has a store");
     let mut seen = std::collections::BTreeSet::new();
@@ -304,19 +484,52 @@ fn grant_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if seen.insert(w.key.clone()) {
             match store.get(&w.key) {
                 Some(v) => ov.put(w.key.clone(), v.clone()),
-                None => return unsupported("CAPABILITY_GRANT handler removed a record"),
+                None => ov.del(w.key.clone()),
             }
         }
     }
-    let ru = SIG_WORK + out.ru + RU_PER_NEW_BYTE * env_grow;
+    let ru = sig_work + out.ru + RU_PER_NEW_BYTE * env_grow;
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
-    // fee payer (V48.6, V51): signer, anchor, or (waves) the anchor when the signer's kind-1 funds are below the fee
-    let kbal = |kind: u8, a: &[u8; 20]| bal(ov, &key(0x0901, &[&[kind], &addr_word(a), &native])).unwrap_or(0);
-    let (k1, k2, kf) = (kbal(1, &signer20), kbal(2, &signer20), kbal(0x0f, &signer20));
+    let kbal = |ov: &Ov, kind: u8, a: &[u8; 20]| bal(ov, &key(0x0901, &[&[kind], &addr_word(a), &native])).unwrap_or(0);
+    let (k1, k2, kf) = (kbal(ov, 1, &signer20), kbal(ov, 2, &signer20), kbal(ov, 0x0f, &signer20));
     let base_fee = tx.len() as u128 * prices.0 + ru as u128 * prices.1;
     let mode = fee_cover.resolve(e.rule_version);
+    if let Some(cov) = cov {
+        // V52: net effect = payer -fee (reserve taken, refund returned), pool_add(base + tip), a delegated tx's capability budget kind 4 spent += fee
+        let ch = crate::fee_cover::charge(&cov.fee, prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, ru, 0).map_err(|er| InvalidTx(format!("Fee::charge {er:?}")))?;
+        let (pk, payer20) = match cov.class {
+            4 => (key(0x0901, &[&[1], &e.principal, &native]), signer20),
+            2 => {
+                let a = cov.anchor.unwrap_or(signer20);
+                (key(0x0901, &[&[2], &addr_word(&a), &native]), a)
+            }
+            c => return unsupported(format!("fee payer class {c}")),
+        };
+        let pb = bal(ov, &pk).unwrap_or(0);
+        if pb < ch.fee {
+            return invalid("payer balance below the fee (Fee::charge reject 8)");
+        }
+        ov.put(pk, val(0x0901, &[&(pb - ch.fee).to_be_bytes()]));
+        pool_add(ov, ch.fee)?;
+        if cov.gate && ch.fee != 0 {
+            let auth = e.auth_ref.unwrap();
+            let mut c = ov.get(&ekey(0x0301, &[&auth])).and_then(|v| Capability::dec(&v)).ok_or_else(|| Unsupported("capability missing at pay (internal error in the chain)".into()))?;
+            match c.budgets.iter_mut().find(|bg| bg.0 == 4 && bg.1 == native) {
+                Some(bg) => bg.3 += ch.fee,
+                None => return unsupported("capability has no native kind-4 budget at pay (internal error in the chain)"),
+            }
+            cap = Some(c.clone());
+            ov.put(ekey(0x0301, &[&auth]), c.enc());
+        }
+        let _ = &cap;
+        notes.push("fees::check (0130 fee_spend): the tracking flag +0xe5 is taken as off (source not decoded); no 0130 write".into());
+        return Ok((d.tx_id, ru, ch.fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: Some(cov.class), signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee: ch.fee }));
+    }
+    if session {
+        return unsupported("session-key fee payer under a legacy --fee-cover mode (use by-rule / v52)");
+    }
     let payer20 = match mode {
         FeeCover::Anchor => pr.anchor,
         FeeCover::Waves if k1 < base_fee => pr.anchor,
@@ -325,7 +538,7 @@ fn grant_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let pk = key(0x0901, &[&[2], &addr_word(&payer20), &native]);
     let Some(pbal) = bal(ov, &pk) else { return unsupported("fee payer has no kind-2 balance (failure 0x1007)") };
     let fee = charge_fee(ov, pk, pbal, e, tx.len(), ru, prices)?;
-    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }))
+    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: None, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }))
 }
 
 /// Execute the block's transactions over the overlay `ov` (which already holds the block's system writes). `height` is the assignedHeight of new numbers, `slot_ms` = slot start time,
@@ -337,13 +550,19 @@ pub fn execute_txs(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, slot_ms
 /// `execute_txs` with the fee-cover choice for principal-bound txs (`FeeCover`).
 #[allow(clippy::too_many_arguments)]
 pub fn execute_txs_with(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, slot_ms: u64, parent_slot: Option<u64>, fee_cover: FeeCover) -> anyhow::Result<TxReport> {
+    execute_txs_opts(txs, ov, height, slot, slot_ms, parent_slot, fee_cover, Guess::default())
+}
+
+/// `execute_txs_with` and the `Guess` switches.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, slot_ms: u64, parent_slot: Option<u64>, fee_cover: FeeCover, guess: Guess) -> anyhow::Result<TxReport> {
     let native = native_asset();
     let (Some(p1), Some(p2)) = (price(ov, 1), price(ov, 2)) else { return unsupported("no 0a05 fee market record in the pre-state") };
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if x.op_type == 0x301 {
-            let (id, ru, fee, hint) = grant_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover)?;
+        if matches!(x.op_type, 0x301 | 0x701) {
+            let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
             rep.fee_total += fee;
@@ -432,7 +651,7 @@ pub fn execute_txs_with(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
         }
         let fee = charge_fee(ov, sk, after_amount, e, tx.len(), ru, (p1, p2))?;
-        rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer, signer_kind1: 0, signer_kind2: sb, signer_kind_f: 0, fee });
+        rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer, principal: None, payer_class: None, signer_kind1: 0, signer_kind2: sb, signer_kind_f: 0, fee });
         rep.used_bytes += tx.len() as u64;
         rep.used_ru += ru;
         rep.fee_total += fee;
