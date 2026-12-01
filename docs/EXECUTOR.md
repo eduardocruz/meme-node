@@ -582,8 +582,8 @@ candidate), `attest::clean`, import. The roll is entered with `used = walk + bin
 
 ### What is executed
 1. **Trigger.** The kind-1 apply of day D is `tdh_items` (0001, 0d03, 0d08, 0d09, deletes), as before. The system steps of that block still see the old applied day (`prior`), so the passes start in the **next** block, as the real
-   chain does (apply 46363, scans from 46364). Start tests: rating scan `scanMatter == 0 && applied > finishedDay && 010d idle for the applied day`; vote scan `day_roll::vote_scan_gate` = may_start (rule 7: true) && waves import completed
-   (`050b` doneHeight != 0) && applied >= D && D > finishedDay && scanMatter == 0 (the three V71 `r7.scan_gate` vectors are asserted) && 010d idle [INF, V53.4].
+   chain does (apply 46363, scans from 46364). Start tests: rating scan `scanMatter == 0 && applied > finishedDay && 010d idle for the applied day`; vote scan `day_roll::vote_scan_gate` (V72.8 [BIN], corrects V71.5) = waves import completed
+   (`050b` doneHeight != 0) && `010d.doneDay >= applied day` && applied > `0612.finishedDay` && scanMatter == 0 (the `r7.scan_gate2` vectors of `testdata/rule7_v72.json` are asserted), so the vote scan waits for the binding scan of the day.
 2. **0708 rating scan** (25-byte value: raters1, raters2, scanDay, scanMatter, scanNext, finishedDay). Start writes (scanDay = D, scanMatter = 1, scanNext = raters1). Per step: rater = `0707[matter, next - 1]`, price
    `14,100 + 3,700 x wallets(rater)` (`rule7_meter`), the first step of a call is always taken (one step per commit while the walk spends the budget: 868 -> 855 over 46364..46376), later steps only while `used + price <= 2,000,000`.
    `scanNext == 0`: matter 1 -> 2 (`scanNext := raters2`), 2 -> 3 (`scanNext := 070a[3]`), 3 -> end: `0708 := (scanDay 0, scanMatter 0, scanNext 0, finishedDay := scanDay)` (V40.4).
@@ -592,8 +592,8 @@ candidate), `attest::clean`, import. The roll is entered with `used = walk + bin
    `0703.spent`; `v' = 0` is `lists::remove` (swap with the last 0706 slot, 0701.index / 0702 / 0704 fix-ups, `0703.count`; at count 0 the rater leaves the 0707 list with the swap and the `0708` counter falls). `next - 1 == 0` deletes 0709.
    The real 46377 -> 46378 job (next 71 -> 22) is reproduced (`real_0709_job_of_46377_...`).
 4. **0612 vote scan** (21-byte value: voters, scanDay, scanMatter, scanNext, finishedDay). Start (V71.5) writes `(voters, D, 1, voters, old finishedDay)`; one voter per step at `14,100 + 3,700 k`, **its own first step is always taken**
-   (V54.3 b: one voter after a 49-step reduction block), later steps while they fit; at `scanNext == 0` it ends as `(voters, 0, 0, 0, finishedDay := scanDay)` in the same call. The 75 real rows of `0612` (46364..46522,
-   `testdata/rule7_0612_46364_tip.tsv`) are replayed for the start row, 1-voter and 2-voter commits, the 18-voter commit 46452 and the end row of 46453. A running `0611` job holds the scan (as 0709 holds the rating scan: 19 of the
+   (V54.3 b: one voter after a 49-step reduction block), later steps while they fit; a step that finds `scanNext == 0` is the closing step and writes `(voters, 0, 0, 0, finishedDay := scanDay)` (46453 = 71 voters + the closing step = 72 steps; the closing step is priced like a step [INF]). All adjacent-commit pairs of the 75 real rows of `0612` (46364..46522,
+   `testdata/rule7_0612_46364_tip.tsv`, plus the V72 `r7.scan_steps` vectors) are reproduced. A running `0611` job holds the scan (as 0709 holds the rating scan: 19 of the
    36 full-reduction commits show no 0612 change).
 5. **TDH weights of the applied day.** Tables stay keyed by the applied day (`TdhTables`). Rule 7 adds three stops that replace silent fallbacks: (a) the apply block of a day without a table (`execute.rs`, `no data:` with the file names),
    (b) a pending roll whose applied day has no table (`day_roll [tdh-weights]`), (c) a grant or Rejoin in a block whose applied day has no table (before this change `grants` / `rejoin` kept the old weight). The Rejoin rule itself is
@@ -606,11 +606,10 @@ candidate), `attest::clean`, import. The roll is entered with `used = walk + bin
 | `VOTE_SCAN_K` | 1 (17,800 per voter) | V54.5: the `scan::unit_price` branch is open; V54.3 b uses 17,800 |
 | `MATTER3_HAS_JOBS` | false | V40.4: no 0709 job was ever for matter 3; its price is taken as the rating step price (rater's wallets) |
 | matter 2 -> 3 count `070a[3]` | `scanNext := 070a[3]` | V40.4 / V41: 0708 has no raters3 word |
-| `VOTE_SCAN_NEEDS_BINDINGS_IDLE` | true | V53.4 names the binding scan as a start condition of 0612; V71.5's gate does not |
 | `ROLL_BEFORE_ROSTER_SCAN` | true | V39.3 F3 + V38: the roster scan is at its floor of one candidate while the roll spends the budget; clean runs after both |
 | `REDUCE_KEEPS_UPDATED_HEIGHT` | true | V39.3 says only "rewrites 0701" |
 | 0612 `voters` | the stored word | the start copies it; the vote handler that grows it (164 at 46522) is not part of the roll |
-| "second u32" of V71.5 | the applied day (`0001` word) | V71.5 [INF] |
+| "second u32" of `scan::start` | `010d.doneDay` (A = the 0001 day) | V72.8 [BIN], no longer inferred |
 | waves import complete | `050b` doneHeight != 0 | 0115 shape, V37 / V53.5 |
 
 ### Named Gaps (executor stops; each is `unsupported: day roll [name]: ...`)
@@ -631,7 +630,7 @@ can be compared with the Mac commit by commit; the first rater over its cap on t
 2. `reduce_one` changed in 0.29.0 (417 -> 461 instructions, "now reads the rater list", V46.4): the write set here is the 0.27.1 one (V39.3). Is the rater-list fix-up (0707 swap, `0708` counter) done inside `reduce_one` or by the caller, and does it also write `0701.updatedHeight`?
 3. Order of `attest::clean` against the roll, and of the vote scan against the roster scan (both [INF] here; only visible when a block has a large leftover).
 4. Whether the 2^59 clamp of `rating::set`'s over-budget test also bounds `cap` in the scan.
-5. The identity of the "second u32" of `scan::start` and the source of 0612 `voters` when 0612 is absent.
+5. (Q5 closed by V72.8: the second u32 is `010d.doneDay`.) Still open: the source of 0612 `voters` when 0612 is absent; the arithmetic of `scan::step` for a voter that needs a job.
 6. What `scan::reducing` / `merging` / `vote::reducing` refuse while a scan runs (0x2705, 0x261c): `rating_set` stops with a Gap on an open 0709 job, `vote_set` / `vote_release` do not evaluate it.
 
 ### What the Mac should print and check when block ~49,177 is reached
@@ -648,3 +647,7 @@ Run from the 46,635 snapshot (or any later one) with the export through at least
 ### Tests
 `day_roll::tests` (20 tests: day arithmetic against `consensus::model::day_of_slot`, record sizes 25 / 21 / 57, the three V71 `r7.scan_gate` vectors from `testdata/rule7_v71.json`, 8 `reduce_value` vectors in `testdata/rule7_roll.json`,
 49-step block and 15,500 left, the real 46377 -> 46378 job, the 75 real 0612 rows, 0709 removal with swap, matter 3, the cap formula, the named stops with their file names) and `tests/day_roll_hook.rs` (4 tests through `predict_tx`: the stops arrive as `unsupported:`, the Rejoin guard, the `roll-no-jobs` run, a rule-6 slot is untouched).
+
+### V72 (spec PR #152) folded into the roll
+* Gate and closing step as above. `0911`: V72.9 says every commit has one put (`0911[day of the block]`, existing code) and the walk's finish adds one delete of `0911[settled day]` (existing `predict_settle`, which deletes `0911[d_t]`). For day 20789 the finish commit therefore holds `put 0911[20789]` and `del 0911[20788]` [INF, V72.9]; nothing new is needed in the roll, the Mac should confirm both keys in the finishing commit (49,191..49,217).
+* Not roll-relevant here (all in the 0x609 / `settle_step` Gap, unchanged): outcomeHash = the config's `outcome_template_hash` (V72.1), score X = nextResultTime / Y = time_lock, keep tie key, 060a header `060a0001` and three shapes (a 060a written by `result.rs` still uses stage 3 for a fresh pass; V72.5 says fresh = status 0 / stage 1), Work word per entry 12,600 and 18,500 once [INF, V72.7]. The per-voter arithmetic of `scan::step` and the 0611 fields stay the `vote-job` / `vote-job-step` gaps.
