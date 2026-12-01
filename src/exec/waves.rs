@@ -36,7 +36,7 @@ pub fn moderation_decide(ex: &mut Exec, b: &Body) -> R {
         if !ok { return fail(0x1004, 0x10000); }
     }
     let pv = b.u("policyVersion") as u32;
-    if pv != w.version { return fail(0x1001, 0x20000); }
+    if pv != w.policy_version { return fail(0x1001, 0x20000); }
     let (action, until) = (b.u("action") as u8, b.u("until") as u64);
     if ex.ctx.now_ms.checked_add(until).is_none() { return fail(0x1008, 0x40000); }
     let reason = b.b32("reasonHash");
@@ -90,7 +90,7 @@ fn gref(v: &crate::opschema::Val) -> GRef { let b = Body(v); GRef { id: b.b32("g
 pub fn create_ru(sig: u64, nonce: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 * 4 + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222 + 329 + 179 + 302) }
 
 /// 0x501 `wave_create` (V69.1): `check_controller` (field 2), `resolve` readGroup / postGroup (fields 3 / 4), `resolve_admin` (field 5; the admin group must not be the open group, 0x1004), waveId =
-/// object_id(txId, 0, 0x501); writes in order: 0502 (waveId, 1), `policy_hash` (not stored anywhere the 227-byte layout can hold), 0501 (version 1, status 1, submit / vote refs zero [INF]),
+/// object_id(txId, 0, 0x501); writes in order: 0502 (waveId, 1), `policy_hash` (not stored anywhere the 227-byte layout can hold), 0501 (version 1, status 1, policyVersion 1, decisionCount 0, 64-byte tail zero [INF]),
 /// 0403 manager row of the controller word (role 1, version 1, expiresAt 0; grantor = the tx principal [INF]; V70.2: member = the controller word), `numbers::assign(kind 8)`. The wave's `metadataCid` is not stored in 0501.
 pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     let ctl = b.opt_b32("controller");
@@ -103,7 +103,7 @@ pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     let wid = object_id(&ex.ctx.tx_id, 0, 0x501);
     let now = ex.ctx.now_ms;
     ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, read: rg, post: pg, admin: ag, submit: GRef::default(), vote: GRef::default(), created: now, status: WAVE_OPEN };
+    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, read: rg, post: pg, admin: ag, policy_version: 1, decision_count: 0, tail: [0; 64], created: now, status: WAVE_OPEN };
     ex.put(key(0x0501, &[&wid]), w.enc());
     ex.put(role_key(&wid, &ctl.unwrap_or(me), ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
     numbers_assign(ex, WAVE_NUMBER_KIND, &Z32, &wid);
@@ -115,7 +115,7 @@ pub fn policy_ru(sig: u64, nonce: u64, manager_reads: u64) -> u64 { sig + POLICY
 
 /// 0x502 `wave_policy_replace`, wave form (V69.2): `open_wave`, `is_manager` (0x1004 d 0x10000); `decisionId` present is `lifecycle::policy_replace` (a decision's policy and config: the 060d / 0601
 /// DecisionConfig encoding is not decoded) and refuses with a `Gap`. Without it: `check_controller(newController)` (field 5), `resolve` read / post (6 / 7), `resolve_admin` (8), a changed admin or read group
-/// by a non-controller 0x1004 d 0x80000, `expectedVersion != version` 0x1001 d 0x20000, an identical policy 0x100c, then put 0502 (version + 1) and put 0501 (version + 1, the three refs, the controller).
+/// by a non-controller 0x1004 d 0x80000, `expectedVersion != version` 0x1001 d 0x20000, an identical policy 0x100c, then put 0502 (policy version + 1; the 0502 key carries the new version `nv` = the record version + 1) and put 0501 (version + 1, policyVersion + 1, the three refs, the controller).
 pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
     let wid = b.b32("waveId");
     let w = open_wave(ex, &wid)?;
@@ -129,13 +129,14 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
     resolve(ex, &pg, 7)?;
     resolve_admin(ex, &ag, 8)?;
     if (ag != w.admin || rg != w.read) && w.controller != Some(me) { return fail(0x1004, 0x80000); }
-    if b.u("expectedVersion") != u128::from(w.version) { return fail(0x1001, 0x20000); }
+    if b.u("expectedVersion") != u128::from(w.policy_version) { return fail(0x1001, 0x20000); }
     let controller = nc.or(w.controller);
     if rg == w.read && pg == w.post && ag == w.admin && controller == w.controller { return fail(0x100c, 0); }
     let nv = w.version.checked_add(1).ok_or(Res::Internal("wave version overflow"))?;
+    let npv = w.policy_version.checked_add(1).ok_or(Res::Internal("wave policy version overflow"))?;
     let now = ex.ctx.now_ms;
     ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, read: rg, post: pg, admin: ag, ..w }.enc());
+    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, ..w }.enc());
     Ok(())
 }
 
@@ -143,14 +144,15 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
 pub fn close_ru(sig: u64, nonce: u64) -> u64 { sig + CLOSE_BASE_WORK + 50 * if nonce == 0 { 146 } else { 0 } }
 
 /// 0x503 `wave_close` (V69.3): `open_wave`, only the wave's controller (0x1004 d 0x10000), `expectedVersion != version` (0x1001 d 0x20000 [INF detail]), live decisions 0x2506, then 0501 with version + 1 and status 2.
-/// The decision count of the spec has no slot in the 227-byte 0501 layout: the count is certainly 0 when no 0601 value names the wave (`r7::wave_has_decisions`), and any decision of the wave is a `Gap`
-/// (an archived decision would make the count 0 again, but the 0601 status byte is not located).
+/// The decision count is the u32 `+0xcc` of the in-memory 0501 (V71.3; wire slot `r7::WAVE_OFF_DECISION_COUNT` [INF]): non-zero -> 0x2506 (WAVE_HAS_DECISIONS, detail 0 [INF]).
+/// If the count reads 0 but a 0601 value still names the wave, the slot hypothesis is wrong for that record: a named `Gap` rather than closing a wave that has decisions.
 pub fn wave_close(ex: &mut Exec, b: &Body) -> R {
     let wid = b.b32("waveId");
     let w = open_wave(ex, &wid)?;
     if w.controller != Some(ex.ctx.principal) { return fail(0x1004, 0x10000); }
-    if b.u("expectedVersion") != u128::from(w.version) { return fail(0x1001, 0x20000); }
-    if wave_has_decisions(ex, &wid) { return Err(Res::Gap("0x503: a decision names the wave; the wave's decision count (V69.3 0x2506) has no slot in the 0501 layout and the 0601 status is not located")); }
+    if b.u("expectedVersion") != u128::from(w.policy_version) { return fail(0x1001, 0x20000); }
+    if w.decision_count != 0 { return fail(0x2506, 0); }
+    if wave_has_decisions(ex, &wid) { return Err(Res::Gap("0x503: a 0601 decision names the wave while the 0501 decision count (+0xcc, wire slot @154 [INF]) reads 0: the slot placement is wrong for this record")); }
     ex.put(key(0x0501, &[&wid]), Wave { version: w.version + 1, status: WAVE_CLOSED, ..w }.enc());
     Ok(())
 }
@@ -197,7 +199,7 @@ mod tests_wave {
         st.insert(key(0x0101, &[&P]), principal_rec());
         let def = |id: &B32| crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(id);
         st.insert(key(0x0402, &[&G_READ, &1u32.to_be_bytes()]), def(&G_READ));
-        st.insert(key(0x0401, &[&G_POST]), Group { version: 1, controller: P, present: 1, created: 1, visibility: 1 }.enc());
+        st.insert(key(0x0401, &[&G_POST]), Group { version: 1, controller: P, visibility: 1, active_from: 1, origin: 1 }.enc());
         st.insert(key(0x0402, &[&G_ADMIN, &1u32.to_be_bytes()]), def(&G_ADMIN));
         st.insert(key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32]), u64_val(0x0003, 1097));
         st
@@ -262,7 +264,7 @@ mod tests_wave {
         assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
         let ns = ns.unwrap();
         let w = Wave::dec(&ns[&key(0x0501, &[&wid])]).unwrap();
-        assert_eq!((w.version, w.read.id), (2, g2));
+        assert_eq!((w.version, w.policy_version, w.read.id), (2, 2, g2));
         assert_eq!(record_size(&key(0x0502, &[&wid, &2u32.to_be_bytes()]), &ns[&key(0x0502, &[&wid, &2u32.to_be_bytes()])]), 222);
         assert_eq!(o.growth, 222);
         // manager reads: the 0403 row grants (1) + 1 controller + 3 groups
@@ -288,6 +290,12 @@ mod tests_wave {
         s2.insert(key(0x0601, &[&[0xd1; 32]]), dv);
         let (o, _) = same_on_mini(&s2, &wants_w(0x503, &s2, &cb(1)), 0x503, &cb(1));
         assert!(matches!(o.status, Status::Gap(_)));
+        // V71.3: the decision count u32 of the wave (`+0xcc`, wire @154 [INF]) non-zero is 0x2506
+        let mut s4 = st.clone();
+        s4.insert(key(0x0501, &[&wid]), Wave { decision_count: 2, ..Wave::dec(&st[&key(0x0501, &[&wid])]).unwrap() }.enc());
+        assert_eq!(s4[&key(0x0501, &[&wid])][154..158], 2u32.to_be_bytes());
+        assert_eq!(s4[&key(0x0501, &[&wid])][150..154], 1u32.to_be_bytes(), "policyVersion = 1 at create");
+        assert_eq!(run(&s4, 0x503, &cb(1)).0.status, Status::Fail(0x2506, 0));
         let (_, closed) = run(&st, 0x503, &cb(1));
         assert_eq!(run(&closed.unwrap(), 0x503, &cb(2)).0.status, Status::Fail(0x2501, 0x10000));
         // not the controller

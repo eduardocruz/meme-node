@@ -22,20 +22,27 @@ impl GRef {
 }
 
 /// 0501 wave, 227 value bytes after the tag (V42.3 [data]: the size of all 1,096 imported waves; V69.1 gives the same 329-byte record):
-/// waveType u8, controller opt (1 + 32), version u32, five GroupRefs (read, post, admin, submit, vote), created u64, status u8.
-/// `created` is called "height" by the spec; the one timestamp-like field of the group records is a ms time (the 47059 fixture's 0401), so a ms time is written
-/// [INF: CREATED_IS_MS]. The decision count of V65.6 / V69.3 has **no slot** in this layout (see `wave_has_decisions`).
+/// waveType u8, controller opt (1 + 32), version u32, read / post / admin GroupRefs, **policyVersion u32, decisionCount u32** (V71.3 / V70.6: the u32 at `+0xc8`
+/// = 1 at create, the u32 at `+0xcc` = 0; V65.6 / V69.3 read them), a 64-byte tail, created u64, status u8.
+/// [INF: the wire placement.] The in-memory struct of V71.3 has three GroupRefs `+0x5c/+0x80/+0xa4` then those two words; the data layout is 227 bytes with five
+/// 36-byte slots after the version, so the 4th slot (`@150`) is read as policyVersion + decisionCount and the rest of slots 4-5 (64 bytes) is carried verbatim
+/// (`tail`, zero when created). Unconfirmed against a real 0501 record: the Mac should check the first imported wave. The V71.3 flag names (type, status 1 open /
+/// 2 closed, origin 1 native / 2 legacy) have no certain wire offsets: `wave_type` stays where it was and the status stays last.
+/// `created` is called "height" by the spec; a ms time is written [INF: CREATED_IS_MS].
 pub const CREATED_IS_MS: bool = true;
 #[derive(Clone, Debug, PartialEq)]
-pub struct Wave { pub wave_type: u8, pub controller: Option<B32>, pub version: u32, pub read: GRef, pub post: GRef, pub admin: GRef, pub submit: GRef, pub vote: GRef, pub created: u64, pub status: u8 }
+pub struct Wave { pub wave_type: u8, pub controller: Option<B32>, pub version: u32, pub read: GRef, pub post: GRef, pub admin: GRef, pub policy_version: u32, pub decision_count: u32, pub tail: [u8; 64], pub created: u64, pub status: u8 }
 pub const WAVE_OFF_VERSION: usize = 38;
+/// Value offsets (tag included) of policyVersion and decisionCount [INF].
+pub const WAVE_OFF_POLICY_VERSION: usize = 150;
+pub const WAVE_OFF_DECISION_COUNT: usize = 154;
 impl Wave {
     pub fn enc(&self) -> Vec<u8> {
         let w = W::rec(0x0501).u8(self.wave_type);
         let w = match self.controller { Some(c) => w.u8(1).raw(&c), None => w.u8(0).raw(&Z32) };
         let w = w.u32(self.version);
-        let w = self.vote.put(self.submit.put(self.admin.put(self.post.put(self.read.put(w)))));
-        w.u64(self.created).u8(self.status).done()
+        let w = self.admin.put(self.post.put(self.read.put(w)));
+        w.u32(self.policy_version).u32(self.decision_count).raw(&self.tail).u64(self.created).u8(self.status).done()
     }
     pub fn dec(v: &[u8]) -> Option<Wave> {
         if v.len() != 4 + 227 { return None; }
@@ -45,8 +52,10 @@ impl Wave {
         let c = r.b32()?;
         let controller = if pres == 1 { Some(c) } else { None };
         let version = r.u32()?;
-        let (read, post, admin, submit, vote) = (GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?);
-        Some(Wave { wave_type, controller, version, read, post, admin, submit, vote, created: r.u64()?, status: r.u8()? })
+        let (read, post, admin) = (GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?);
+        let (policy_version, decision_count) = (r.u32()?, r.u32()?);
+        let tail: [u8; 64] = r.take(64)?.try_into().ok()?;
+        Some(Wave { wave_type, controller, version, read, post, admin, policy_version, decision_count, tail, created: r.u64()?, status: r.u8()? })
     }
 }
 /// 0502 wave_policy (waveId, version): three GroupRefs and the created word, 116 value bytes (V42.3: 120 with the tag).
@@ -62,13 +71,15 @@ impl RoleGrant {
 /// V70.2 [BIN `keys::role_grant`]: key = `0403 | scope b32 | role u8 | member b32` (67 bytes; the role sits between scope and member).
 pub fn role_key(scope: &B32, member: &B32, role: u8) -> Vec<u8> { key(0x0403, &[scope, &[role], member]) }
 
-/// 0401 group, 46 value bytes (the real 47059 group `G0401`: u32 version, b32 controller, u8 = 1, u64 ms time, u8 = 2). The two bytes are "controller present"
-/// and "visibility" [INF; V68.2 says two flag bytes 0x01 0x01, the fixture ends in 0x02].
+/// 0401 group, 46 value bytes (the real 47059 group `G0401`: u32 version, b32 controller, u8 = 1, u64 ms time, u8 = 2).
+/// V71.3 [BIN, names from `group_json`]: the u8 at `+0x2c` is **visibility** (1 = public), the u64 at `+0x20` **activeFrom**, the u8 at `+0x2d` **origin**
+/// (1 native, 2 legacy: the imported fixture ends in 2). `group_create` stores visibility 1 and origin 1; the source word of activeFrom is not read (open):
+/// the tx time in ms is written [INF: CREATED_IS_MS].
 #[derive(Clone, Debug, PartialEq)]
-pub struct Group { pub version: u32, pub controller: B32, pub present: u8, pub created: u64, pub visibility: u8 }
+pub struct Group { pub version: u32, pub controller: B32, pub visibility: u8, pub active_from: u64, pub origin: u8 }
 impl Group {
-    pub fn enc(&self) -> Vec<u8> { W::rec(0x0401).u32(self.version).raw(&self.controller).u8(self.present).u64(self.created).u8(self.visibility).done() }
-    pub fn dec(v: &[u8]) -> Option<Group> { let mut r = Rd::val(v)?; Some(Group { version: r.u32()?, controller: r.b32()?, present: r.u8()?, created: r.u64()?, visibility: r.u8()? }) }
+    pub fn enc(&self) -> Vec<u8> { W::rec(0x0401).u32(self.version).raw(&self.controller).u8(self.visibility).u64(self.active_from).u8(self.origin).done() }
+    pub fn dec(v: &[u8]) -> Option<Group> { let mut r = Rd::val(v)?; Some(Group { version: r.u32()?, controller: r.b32()?, visibility: r.u8()?, active_from: r.u64()?, origin: r.u8()? }) }
 }
 
 fn reads(ex: &mut Exec, k: u64) -> R { ex.meter_add(MEMBER_READ * k) }
@@ -229,7 +240,7 @@ pub mod th {
         assert_eq!(o.writes, o2.writes);
         (o, ns)
     }
-    pub fn wave_with(admin: GRef, ctl: B32) -> Wave { Wave { wave_type: 1, controller: Some(ctl), version: 1, read: GRef::default(), post: GRef::default(), admin, submit: GRef::default(), vote: GRef::default(), created: 1_794_000_000_000, status: WAVE_OPEN } }
+    pub fn wave_with(admin: GRef, ctl: B32) -> Wave { Wave { wave_type: 1, controller: Some(ctl), version: 1, read: GRef::default(), post: GRef::default(), admin, policy_version: 1, decision_count: 0, tail: [0; 64], created: 1_794_000_000_000, status: WAVE_OPEN } }
 }
 
 #[cfg(test)]
@@ -270,7 +281,7 @@ mod vector_tests {
         use super::super::submission::{row_key, Clause, KIND_PRINCIPAL, SIDE_INCLUDE};
         let (g, me, cat, rater) = ([0x71; 32], [0xa7; 32], [0x72; 32], [0x73; 32]);
         let mut st = std::collections::BTreeMap::new();
-        st.insert(key(0x0401, &[&g]), Group { version: 1, controller: me, present: 1, created: 1, visibility: 1 }.enc());
+        st.insert(key(0x0401, &[&g]), Group { version: 1, controller: me, visibility: 1, active_from: 1, origin: 1 }.enc());
         let cl: Vec<Clause> = (0..clauses).map(|_| Clause { metric: 2, category: cat, rater, min: 1, max: 10 }).collect();
         st.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 0, clauses: cl, incl: vec![], excl: vec![], incl_refs: member_rows, excl_refs: 0 }.enc(&g));
         if member_rows > 0 { st.insert(row_key(&g, 1, KIND_PRINCIPAL, SIDE_INCLUDE, &me), W::rec(0x0404).done()); }

@@ -544,3 +544,28 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
   0x609 evaluates 0x2606 / 0x261b (not the schedule-flag part) before its Gap. 0x609's `settle_step` write set is known to be 060a, 0603, 0610, 0605, 0601 (+ 0614) (V70.3) but the score arithmetic and row layout are open, so it stays a Gap.
   0x60a has **no principal check** (V70.5; a vote is released only when the decision is finished / archived or the entry inactive) but the walk constants and 0609 fields are open: Gap. `polls::close` (V70.4: 0613 - 1, 060b status 2, new 060a of 63 bytes / record 169) is a queue-run step, not an op: not implemented.
 * Conflict left open: V70.6 lists 0501 `to_fields` as version, three GroupRefs, u32 (policy version), u32 (decision count), status, two flag bytes, which does not match the 227-byte / five-ref layout of the imported waves (V42.3); this build keeps the data layout, so the decision count is still not readable (0x503 Gap with decisions).
+
+### V71 (spec PR #151) folded in
+* **Score and keep** (`exec/result.rs`): 0604 rows are (t, totalAfter, integralAt); `A(x) = integralAt + totalAfter x (x - t)` of the last row with t <= x (0 before the first row); Y > 0 -> `floor((A(X) - A(X - Y)) / Y)`
+  (floor division, also for negatives; overflow or X < Y is `None`, an internal error), Y = 0 -> totalAfter of the last row strictly before X, else 0. `keep` is a descending top-k insert, k = winnersPerResult; a tie goes
+  after the earlier entry [INF, not checked on data]. All 6 + 4 spec vectors (`testdata/rule7_v71.json`, copied unchanged) run in `result::tests::v71_vectors`.
+* **060a ResultRecord** (`result::ResultRecord`): `63 + 69 n` value bytes, record `64 + 42 + 63 + 69 n`: occurrence u32, status u8 (0 counting, 1 skipped, 2 decided, 3 cancelled), pauseId u32, winners (u32 count + 69-byte
+  rows: entryId b32, u8, i128 score, u64, u64, u32), outcomeHash b32, settledHeight u64, stage u8 (0 none, 1 scoring, 3 final), next u32, origin u8 (1 native, 2 legacy). `ResultRecord::poll_close` is what `polls::close` writes
+  (status 2, stage 3, origin 1, empty list). Both byte vectors (empty list 169 / three rows 376) are reproduced. Byte order of the three non-score words is big-endian [INF].
+* **Flag bytes renamed** (V71.3). 0401: visibility (1 public), activeFrom (u64), origin (1 native / 2 legacy; the imported fixture's last byte 2 is legacy); `group_create` writes visibility 1 and origin 1; the source of
+  activeFrom is open (the tx time in ms is written). 0601: frozen / status (1 draft, 2 published, 3 ended, 4 archived) / origin / phase (1 open, 2 settling; the old "disposition"). 0501: type, status (1 open, 2 closed), origin.
+  The wire offsets of the 0601 / 0501 bytes stay the data-derived ones; V71's `+0x190..` offsets are in-memory.
+* **0501 layout, the open conflict, now resolved by hypothesis**: V71.3 names the wave's in-memory words (three GroupRefs, u32 policyVersion `+0xc8` = 1 at create, u32 decisionCount `+0xcc` = 0, type / status / origin).
+  The 227-byte wire layout keeps its size: `Wave` now has `policy_version` (@150), `decision_count` (@154) and a 64-byte zero `tail` where the guessed submit / vote refs used to be (those were always zero from 0x501 and
+  V69.1 resolves only three refs). 0x502 / 0x504 compare against the policy version, 0x502 bumps both versions, **0x503 refuses a non-zero decision count with 0x2506 (detail 0 [INF])** and keeps a `Gap` when a 0601 value
+  names the wave while the count reads 0 (then the slot hypothesis is wrong for that record). **Unconfirmed on a real record: Mac, at the first 0x501 compare bytes 150..158 of the 0501 value and the position of
+  the status / origin bytes.**
+* **fixed_items** (`result::fixed_items`, V71.4): DecisionConfig item n counted from `kind` = 0; with entries {1, 25}, draft without entries {22}, published or later without entries {14, 15, 16, 17, 22}; the three vectors
+  run. It is not called by any executed op yet (0x610 / 0x611 / 0x502-with-decisionId are not in this branch's scope, so item replacement is not evaluated).
+* **0612 vote scan start** (V71.5): at the day roll `scan::start` writes 0612 = (voters, scanDay = D, scanMatter = 1, scanNext = voters, finishedDay unchanged) (17 value bytes) when the waves import is completed, the
+  Meta second u32 is >= D, D > finishedDay and scanMatter == 0. **Not implemented**: the forward executor has no daily-roll apply hook (only `predict_sys::day_roll_cursor` prediction), and the identity of the Meta word and
+  the `scan::run` step transitions are open. The roll executor (day 20789, expected apply 49,177..49,203) must write that 0612 row after the kind-1 apply; the gate table is in the `r7.scan_gate` vectors (not wired).
+* **0609 key order**: V71 does not touch it; the data-derived (voter, decision) order stays against V66.2's (decision, voter) (`VOTER_BUDGET_VOTER_FIRST`). 060b layout and 0613 size: no V71 correction (V70.4's u16 count and
+  status 2 at close are already used).
+* **Still gapped**: 0x609 (`settle_step`: outcomeHash, per-entry Work word, which config words are score X / Y, tie order, pauses::opening layout, the 0x1009 stop limit), 0x60a (walk constants, 0609 fields), 0x502 with a
+  decisionId, the 0x608 wire (tx refused as unsupported), poll-close queue kind / prepay placeholders, 0x605 entry offsets, `outcome_hash`.

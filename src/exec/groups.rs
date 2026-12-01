@@ -49,7 +49,7 @@ pub fn group_create(ex: &mut Exec, b: &Body) -> R {
     let gid = object_id(&ex.ctx.tx_id, 0, 0x401);
     let (me, now, h) = (ex.ctx.principal, ex.ctx.now_ms, ex.ctx.height);
     let def = definition(&d, &gid, h)?;
-    ex.put(key(0x0401, &[&gid]), Group { version: 1, controller: ctl.unwrap_or(me), present: 1, created: now, visibility: 1 }.enc());
+    ex.put(key(0x0401, &[&gid]), Group { version: 1, controller: ctl.unwrap_or(me), visibility: 1, active_from: now, origin: 1 }.enc());
     ex.put(key(0x0402, &[&gid, &1u32.to_be_bytes()]), def);
     Ok(())
 }
