@@ -63,6 +63,7 @@ pub fn listacc_root(tag: &str, count: u64, peaks: &[B32]) -> B32 {
     };
     k(&[&t(tag), &u(count), &top])
 }
+#[derive(Clone)]
 
 pub struct SchedEntry {
     pub version: u32,

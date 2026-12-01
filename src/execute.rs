@@ -41,6 +41,9 @@ pub struct Opts {
     /// execute), write `exec-resume.json` into `state_dir` and checkpoint the store, so the light node's executor mode (`light::exec_check`)
     /// can continue from that height. Off by default (docs/LIGHT-MODE.md, "Executor-verified level").
     pub save_resume: bool,
+    /// Start from this snapshot file (`6529STATE1`, plain or gzip) instead of `state-snapshot-37414.snap.gz`: the executor then runs from
+    /// the snapshot's height + 1. Local use only: a later snapshot holds identity state and is never committed.
+    pub snapshot: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -487,7 +490,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let t0 = Instant::now();
     let sf = {
         let c = [o.sf.clone().unwrap_or_default(), o.data.join("state-full"), crate_root().join("testdata/state-full")];
-        c.iter().find(|d| d.join("state-snapshot-37414.snap.gz").exists()).cloned().ok_or_else(|| anyhow!("state-snapshot-37414.snap.gz not found"))?
+        c.iter().find(|d| d.join("state-snapshot-37414.snap.gz").exists() || (o.snapshot.is_some() && d.join("schedule-v1-v5.bin").exists())).cloned().ok_or_else(|| anyhow!("state-snapshot-37414.snap.gz not found"))?
     };
     let sched_file = first_existing(&[o.data.join("../extracted/genesis/schedule-v1-v5.bin"), sf.join("schedule-v1-v5.bin"), crate_root().join("testdata/state-full/schedule-v1-v5.bin")]).ok_or_else(|| anyhow!("schedule-v1-v5.bin not found"))?;
     let mut sched = parse_schedule(&std::fs::read(sched_file)?)?;
@@ -503,10 +506,50 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     }
     let cfg = DiskCfg { fsync: false, ..DiskCfg::default() };
     let mut disk = DiskState::open(&o.state_dir, cfg)?;
-    let raw = read_gz(&sf.join("state-snapshot-37414.snap.gz"))?;
+    let raw = match &o.snapshot {
+        Some(p) => {
+            let b = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            if b.starts_with(&[0x1f, 0x8b]) {
+                read_gz(p)?
+            } else {
+                b
+            }
+        }
+        None => read_gz(&sf.join("state-snapshot-37414.snap.gz"))?,
+    };
     let (snap, mut it) = snapshot_records(&raw)?;
     disk.load_snapshot(snap, &mut it)?;
     drop(raw);
+    // Rule 7 (slot 50400, height 46328) is not in any schedule file we have: its entry is [INF] the rule-6 entry with version 7 and the import hash
+    // of the second import (family 050b holds the file hash, 32 bytes after a 4-byte tag or at the start). Which one is tried against the first
+    // block's header state root (the schedule root is one of its words); the run says which variant matched.
+    let mut variants: Vec<Vec<crate::state::SchedEntry>> = vec![];
+    if snap >= 46_327 {
+        let st = disk.get(&[0x05, 0x0b])?.unwrap_or_default();
+        let mut hashes: Vec<Option<Vec<u8>>> = vec![None];
+        for off in [4usize, 0] {
+            if st.len() >= off + 32 {
+                hashes.push(Some(st[off..off + 32].to_vec()));
+            }
+        }
+        for h in hashes {
+            let mut e = crate::predict_import::rule6_schedule_entry();
+            e.version = 7;
+            e.a = 50_400;
+            e.b = crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS;
+            if let Some(h) = h {
+                for p in e.params.iter_mut() {
+                    if p.0 == 0x061b {
+                        p.1 = h.clone();
+                    }
+                }
+            }
+            let mut v = sched.clone();
+            v.push(e);
+            variants.push(v);
+        }
+        sched = variants[0].clone();
+    }
     let first = o.from.max(snap) + 1;
     if first != snap + 1 {
         bail!("start at the snapshot: --from {} (the first block executed is {})", snap, snap + 1);
@@ -515,6 +558,21 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     rep.snapshot_records = disk.range(&[], None)?.count();
     let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
     let (mut rosters, mut dw) = load_rosters(&o.data, &sf)?;
+    // a later snapshot starts inside a day whose roster is not in the day-roster cache: take it from `roster-current-<day>.json` (public, served roster)
+    for day in 20_785u64..=20_790 {
+        if rosters.contains_key(&day) && dw.contains_key(&day) || disk.get(&[&[0x0c, 0x17][..], &(day as u32).to_be_bytes()].concat())?.is_none() {
+            continue;
+        }
+        if let Some(f) = first_existing(&[o.data.join(format!("roster-current-{day}.json")), crate_root().join(format!("testdata/consensus/roster-current-{day}.json"))]) {
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+            let kid = |k: &serde_json::Value| unhex32(k["key_id"].as_str()?).ok();
+            let ids: Vec<B32> = rj["keys"].as_array().into_iter().flatten().filter_map(kid).collect();
+            let w: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, k["weight"].as_str()?.parse().ok()?))).collect();
+            let act: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
+            rosters.entry(day).or_insert(ids);
+            dw.entry(day).or_insert(DayW { w, act });
+        }
+    }
     check_roster_fixture(&disk, &rosters, &dw)?;
     // TDH account weights per day: public Ethereum data (spec/data/tdh-account-weights[-all]-<day>.json), not a commit. The table is chosen by the day
     // of the applied daily item (day 20785 until the block that applies the day-20786 item; the -all- table of 20786 also prices accounts that join later).
@@ -618,6 +676,26 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             epoch: hdr.slot / 8,
             next_day_slot: nd,
             rule,
+        };
+        let words = if h == first && !variants.is_empty() && commitment(&words) != hdr.state_root {
+            let mut chosen = None;
+            for (i, v) in variants.iter().enumerate() {
+                let w2 = Words { sched: schedule_root(v, hdr.slot), ..words };
+                if commitment(&w2) == hdr.state_root {
+                    chosen = Some((i, v.clone(), w2));
+                    break;
+                }
+            }
+            match chosen {
+                Some((i, v, w2)) => {
+                    eprintln!("[execute] rule-7 schedule entry variant {i} reproduces the header state root of block {h} (0: rule-6 import hash, 1: 050b value from offset 4, 2: from offset 0)");
+                    sched = v;
+                    w2
+                }
+                None => words,
+            }
+        } else {
+            words
         };
         if o.trace.is_some() {
             trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
