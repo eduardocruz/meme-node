@@ -20,6 +20,7 @@
 //! `Store+0` tag: `weights.is_none()` is tag 0 (no weight map installed; the head is then the justified checkpoint
 //! itself, 14.8), `Some` is tag 1.
 
+use super::fc_gates::HoldAction;
 use super::finality::Checkpoint;
 use crate::hash::B32;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -158,6 +159,17 @@ pub enum Refusal {
     /// 5: start record installed, finalized block slot below the floor, and the block fails the floor test.
     StartRecord = 5,
 }
+impl Reject {
+    /// Text of the binary's Error effect for the three error rejects (0x10427fb3d, 0x10427fb6f, 0x10427fb51); None for refusals and drops.
+    pub fn error_text(&self) -> Option<&'static str> {
+        match self {
+            Reject::ZeroBlockRoot => Some("a block root of zero"),
+            Reject::ReleaseAfterBlocks => Some("a release checkpoint after blocks were added"),
+            Reject::ZeroSlotsPerEpoch => Some("a roster with 0 slots an epoch"),
+            _ => None,
+        }
+    }
+}
 impl Refusal {
     pub fn code(self) -> u8 {
         self as u8
@@ -290,8 +302,8 @@ impl Store {
     /// words are kept; otherwise the step emits the Error effect "a release checkpoint after blocks were added" and the
     /// store is unchanged (a second record or a record after two blocks is an error, not a silent ignore).
     pub fn install_start(&mut self, rec: StartRecord) -> Outcome {
-        if self.start.is_some() || self.blocks.len() > 1 {
-            return Outcome::Rejected(Reject::ReleaseAfterBlocks);
+        if let Err(e) = super::fc_gates::start_gate(self.start.is_some(), self.blocks.len()) {
+            return Outcome::Rejected(e);
         }
         self.start = Some(rec);
         Outcome::Applied
@@ -457,39 +469,25 @@ impl Store {
     /// so the walk to that slot stops at or before the root. Where a walk would still pass the root (a base block above
     /// the first slot of its own finalized epoch) the port returns [`Reject::WalkPastRoot`] and changes nothing.
     pub fn gate_block(&self, b: &NewBlock) -> Result<(), Reject> {
-        if b.parent == [0; 32] {
-            return Err(Reject::ZeroBlockRoot);
-        }
-        let refuse = |c| Err(Reject::Refused(c));
-        let Some(parent) = self.blocks.get(&b.parent) else { return refuse(Refusal::UnknownParent) };
-        if b.slot <= parent.slot {
-            return refuse(Refusal::SlotNotAfterParent);
-        }
-        if b.slot > self.cur_slot() {
-            return refuse(Refusal::FutureSlot);
-        }
-        match self.ancestor_at(&b.parent, self.finalized.epoch * self.p.slots_per_epoch) {
-            None => return Err(Reject::WalkPastRoot),
-            Some(a) if a != self.finalized.root => return refuse(Refusal::NotOnFinalized),
-            Some(_) => {}
-        }
-        if let Some(r) = &self.start {
-            let fin_slot = self.blocks.get(&self.finalized.root).map_or(0, |i| i.slot);
-            if fin_slot < r.floor_slot {
-                let ok = if b.slot < r.floor_slot {
-                    r.pre_floor.contains(&b.parent)
-                } else {
-                    match self.ancestor_at(&b.parent, r.floor_slot) {
-                        None => return Err(Reject::WalkPastRoot),
-                        Some(a) => a == r.release_root,
-                    }
-                };
-                if !ok {
-                    return refuse(Refusal::StartRecord);
-                }
-            }
-        }
-        Ok(())
+        let parent = self.blocks.get(&b.parent);
+        let (fin_slot, floor) = (self.blocks.get(&self.finalized.root).map_or(0, |i| i.slot), self.start.as_ref().map_or(0, |r| r.floor_slot));
+        let i = super::fc_gates::BlockGateIn {
+            key_zero: b.parent == [0; 32],
+            tree_empty: self.blocks.is_empty(),
+            key_known: parent.is_some(),
+            slot: b.slot,
+            key_slot: parent.map_or(0, |p| p.slot),
+            now_slot: self.cur_slot(),
+            release_installed: self.start.is_some(),
+            fin_slot,
+            floor,
+        };
+        super::fc_gates::block_gate(
+            &i,
+            || self.ancestor_at(&b.parent, self.finalized.epoch * self.p.slots_per_epoch).map(|a| a == self.finalized.root),
+            || self.start.as_ref().map_or(false, |r| r.pre_floor.contains(&b.parent)),
+            || self.ancestor_at(&b.parent, floor).map(|a| Some(a) == self.start.as_ref().map(|r| r.release_root)),
+        )
     }
 
     fn add_block(&mut self, b: NewBlock) -> Outcome {
@@ -613,23 +611,19 @@ impl Store {
     /// zero target root means epoch 0 and the store's justified root. Pure: nothing is stored.
     pub fn classify_vote(&self, v: &VoteMsg, from_block: bool) -> VoteClass {
         let (te, troot) = if v.tgt_root == [0; 32] { (0, self.justified.root) } else { (v.tgt_epoch, v.tgt_root) };
-        let cur = self.cur_epoch();
-        if !(te == cur || from_block || te + 1 == cur) {
-            return VoteClass { al: 2, dl: 0 };
-        }
-        let (Some(_), Some(t)) = (self.blocks.get(&v.head), self.blocks.get(&troot)) else {
-            return VoteClass { al: if from_block { 1 } else { 3 }, dl: 0 };
+        let (head, target) = (self.blocks.get(&v.head), self.blocks.get(&troot));
+        let i = super::fc_gates::VoteIn {
+            from_block,
+            cur_epoch: self.cur_epoch(),
+            target_zero: v.tgt_root == [0; 32],
+            target_epoch: v.tgt_epoch,
+            head_known: head.is_some(),
+            target_known: target.is_some(),
+            target_slot: target.map_or(0, |t| t.slot),
+            vote_slot: v.slot,
+            now_slot: self.cur_slot(),
         };
-        if t.slot > v.slot {
-            return VoteClass { al: 2, dl: 1 };
-        }
-        if self.ancestor_at(&v.head, te * self.p.slots_per_epoch) != Some(troot) {
-            return VoteClass { al: 2, dl: 2 };
-        }
-        if v.slot >= self.cur_slot() {
-            return if from_block { VoteClass { al: 2, dl: 3 } } else { VoteClass { al: 3, dl: 1 } };
-        }
-        VoteClass { al: 0, dl: 0 }
+        super::fc_gates::vote_class(&i, || self.ancestor_at(&v.head, te * self.p.slots_per_epoch) == Some(troot))
     }
 
     /// Event 2: classify, then (al 0) the per-key rule: a key with any mark, or whose latest message has a target epoch
@@ -821,7 +815,7 @@ impl Store {
 
 /// Parking limit of `Choice::offer`: `len < 0x400` appends, at 1,024 the vote is dropped and a saturating counter
 /// (`Choice+0x110`) is bumped (FINALITY 15.10.3 [BIN]).
-pub const HOLD_LIMIT: usize = 0x400;
+pub use super::fc_gates::HOLD_LIMIT;
 
 /// One parked vote (`Choice+0x368..0x378`, 0xb8-byte entry): the keys, the vote and the `dl` detail byte.
 #[derive(Clone, Debug)]
@@ -857,12 +851,10 @@ impl Choice {
     /// Event 2 through `Choice::offer`.
     pub fn offer(&mut self, keys: &[B32], vote: &VoteMsg, from_block: bool) -> (Outcome, VoteClass) {
         let (out, c) = self.store.offer_vote(keys, vote, from_block);
-        if c.al == 3 {
-            if self.held.len() < HOLD_LIMIT {
-                self.held.push(Held { keys: keys.to_vec(), vote: *vote, detail: c.dl });
-            } else {
-                self.dropped = self.dropped.saturating_add(1);
-            }
+        match super::fc_gates::hold_action(c.al, self.held.len()) {
+            HoldAction::Hold => self.held.push(Held { keys: keys.to_vec(), vote: *vote, detail: c.dl }),
+            HoldAction::Overflow => self.dropped = self.dropped.saturating_add(1),
+            HoldAction::Drop => {}
         }
         (out, c)
     }

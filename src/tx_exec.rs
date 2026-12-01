@@ -14,9 +14,7 @@ use crate::tx::{parse_tx, tx_id, tx_sender, Op};
 use std::fmt;
 
 pub const NATIVE_ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
-const SIG_WORK: u64 = 90_000;
-const BASE_WORK_0X901: u64 = 55_300;
-const RU_PER_NEW_BYTE: u64 = 50;
+use crate::nontransfer_model::{base_op_work, SIG_SECP256K1 as SIG_WORK, STATE_RU_PER_BYTE as RU_PER_NEW_BYTE};
 /// FEE_MARKET 2: (resource id, min base fee, target per slot, max per block, divisor). Divisor 8 from the tx-less decay `price / 8`.
 const MARKET: [(u8, u128, u64, u64, u128); 2] = [(1, 1_600_000_000_000, 8_192, 15_760, 8), (2, 16_000_000_000, 10_000_000, 20_000_000, 8)];
 
@@ -187,12 +185,9 @@ fn price(ov: &Ov, kind: u8) -> Option<u128> {
 /// handler's own debit) pays it, FEE_POOL kind 0xb and `0a07.unassigned` receive it. Returns the fee.
 fn charge_fee(ov: &mut Ov, payer_key: Vec<u8>, payer_bal: u128, e: &crate::tx::Envelope, tx_len: usize, ru: u64, (p1, p2): (u128, u128)) -> anyhow::Result<u128> {
     let native = native_asset();
-    let base = tx_len as u128 * p1 + ru as u128 * p2;
-    if e.max_fee < base {
+    let Some((fee, _)) = crate::nontransfer_model::charge(tx_len as u64, ru, p1, p2, e.max_fee, e.tip_per_ru, e.max_work, 0) else {
         return invalid("maxFee below the base fee (Fee::charge reject 8)");
-    }
-    let tip = ((e.max_fee - base) / ru as u128).min(e.tip_per_ru);
-    let fee = base + tip * ru as u128;
+    };
     if payer_bal < fee {
         return invalid("payer balance below the fee (Fee::charge reject 8)");
     }
@@ -432,7 +427,7 @@ pub fn execute_txs_with(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         let after_amount = sb - t.amount;
         put_grow(ov, sk.clone(), val(0x0901, &[&after_amount.to_be_bytes()]), &mut grow);
         // RU and fee
-        let ru = SIG_WORK + BASE_WORK_0X901 + RU_PER_NEW_BYTE * grow;
+        let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + RU_PER_NEW_BYTE * grow;
         if ru > e.max_work {
             return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
         }
