@@ -385,7 +385,7 @@ pub fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, bo
     let sec = |id: u16| body.sections.iter().find(|s| s.0 == id).map(|s| s.1.as_slice()).unwrap_or(&[]);
     let ctx = sec(1).first().ok_or_else(|| anyhow!("block {h}: no section 1"))?;
     let txs = sec(6);
-    th.push(history_leaf(h, ctx, &txs_section_root(txs)?, txs.len() as u64));
+    th.push(history_leaf(h, ctx, &txs_section_root(txs).with_context(|| format!("block {h}: transaction ids"))?, txs.len() as u64));
     for it in sec(2) {
         if it.len() == 286 && be(&it[..2]) == 1 {
             *b32 = tdh_cycle_leaf(it);
