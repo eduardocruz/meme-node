@@ -1,0 +1,1236 @@
+{
+ "area": "rule7-v74",
+ "doc": "STATE-TRANSITION.md V75, tools/rule7_v75.py",
+ "regenerate": "python3 conformance/gen_rule7_v75.py",
+ "source_tools": [
+  "tools/rule7_v75.py"
+ ],
+ "count": 37,
+ "evidence_legend": {
+  "bin": "read from the 0.29.0 binary, no tx of these kinds on chain yet",
+  "data": "committed layout census of 46328..46338",
+  "model": "worked arithmetic of the decoded rules"
+ },
+ "vectors": [
+  {
+   "name": "V75.1 [BIN] next_time, first settle (counter 0): occurrence 1 at base + gaps[0]",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "some",
+     1,
+     3601000
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, finite series, counter 2: occurrence 3 = L at base + gaps[2]",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 0,
+    "n": 2,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "some",
+     3,
+     10801000
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, finite series, counter 3 = L: no next occurrence (status 3)",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 0,
+    "n": 3,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, rolling, counter 3: the gap list repeats, occurrence 4 at base + gaps[0]",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 3,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "some",
+     4,
+     3601000
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, schedule_end one ms before the next time: none (status 3)",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 3600999,
+    "n": 0,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, schedule_end equal to the next time: kept",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 3601000,
+    "n": 0,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "some",
+     1,
+     3601000
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, settled late (now past the next time): the missed occurrence is skipped, the new time is the first one strictly after now",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3600000,
+     7200000,
+     10800000
+    ],
+    "rolling": 0,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 1000,
+    "now": 3601000
+   },
+   "expected": {
+    "result": [
+     "some",
+     2,
+     10801000
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, rolling catch-up with one 5 ms gap and now 100: bulk skip of whole cycles, occurrence 21 at 105",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     5
+    ],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 0,
+    "now": 100
+   },
+   "expected": {
+    "result": [
+     "some",
+     21,
+     105
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, rolling gaps [3, 4] settled 100 late: q = (now - t) div 7 cycles skipped",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     3,
+     4
+    ],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 0,
+    "now": 100
+   },
+   "expected": {
+    "result": [
+     "some",
+     29,
+     101
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, no gaps: none",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 1000,
+    "now": 1000
+   },
+   "expected": {
+    "result": [
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, rolling with gaps summing to 0: internal error",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     0,
+     0
+    ],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 0,
+    "now": 0
+   },
+   "expected": {
+    "result": [
+     "err",
+     "a rolling series whose gaps sum to 0"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, occurrence index past 2^32 - 1: internal error",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     1
+    ],
+    "rolling": 1,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 0,
+    "now": 8589934592
+   },
+   "expected": {
+    "result": [
+     "err",
+     "an occurrence index past 2^32 - 1"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] next_time, time past 2^64 - 1: internal error",
+   "kind": "r7.next_time",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "gaps": [
+     9223372036854775808,
+     9223372036854775808
+    ],
+    "rolling": 0,
+    "schedule_end": 0,
+    "n": 0,
+    "base": 9223372036854775808,
+    "now": 0
+   },
+   "expected": {
+    "result": [
+     "err",
+     "a result time past 2^64 - 1"
+    ]
+   }
+  },
+  {
+   "name": "V75.1 [BIN] schedule_step, published decision: occurrence and due time rewritten, status stays 2",
+   "kind": "r7.schedule_step",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 2,
+     "occurrence": 0,
+     "due": 1000,
+     "phase": 2,
+     "ended_height": 0
+    },
+    "height": 77,
+    "now": 1000
+   },
+   "expected": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 2,
+     "occurrence": 1,
+     "due": 3601000,
+     "phase": 2,
+     "ended_height": 0
+    },
+    "error": null
+   }
+  },
+  {
+   "name": "V75.1 [BIN] schedule_step, no next time: status := 3 and +0x130 := block height; due time and occurrence unchanged",
+   "kind": "r7.schedule_step",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 2,
+     "occurrence": 3,
+     "due": 1000,
+     "phase": 2,
+     "ended_height": 0
+    },
+    "height": 77,
+    "now": 1000
+   },
+   "expected": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 3,
+     "occurrence": 3,
+     "due": 1000,
+     "phase": 2,
+     "ended_height": 77
+    },
+    "error": null
+   }
+  },
+  {
+   "name": "V75.1 [BIN] schedule_step, archived decision: phase := 1 only",
+   "kind": "r7.schedule_step",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 4,
+     "occurrence": 0,
+     "due": 1000,
+     "phase": 2,
+     "ended_height": 0
+    },
+    "height": 77,
+    "now": 1000
+   },
+   "expected": {
+    "decision": {
+     "gaps": [
+      3600000,
+      7200000,
+      10800000
+     ],
+     "rolling": 0,
+     "schedule_end": 0,
+     "status": 4,
+     "occurrence": 0,
+     "due": 1000,
+     "phase": 1,
+     "ended_height": 0
+    },
+    "error": null
+   }
+  },
+  {
+   "name": "V75.1 [BIN] open: due time := first_result and occurrence := 0 (V65.5's participationStart reading corrected)",
+   "kind": "r7.open_decision",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "status": 1,
+     "first_result": 5000
+    },
+    "now": 4000
+   },
+   "expected": {
+    "decision": {
+     "status": 2,
+     "first_result": 5000,
+     "occurrence": 0,
+     "due": 5000
+    },
+    "code": 0
+   }
+  },
+  {
+   "name": "V75.1 [BIN] open: first_result at or before now -> 0x260f",
+   "kind": "r7.open_decision",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "status": 1,
+     "first_result": 4000
+    },
+    "now": 4000
+   },
+   "expected": {
+    "decision": {
+     "status": 1,
+     "first_result": 4000
+    },
+    "code": 9743
+   }
+  },
+  {
+   "name": "V75.1 [BIN] open: first_result 0 is allowed (no schedule: due time 0, never due)",
+   "kind": "r7.open_decision",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision": {
+     "status": 1,
+     "first_result": 0
+    },
+    "now": 4000
+   },
+   "expected": {
+    "decision": {
+     "status": 2,
+     "first_result": 0,
+     "occurrence": 0,
+     "due": 0
+    },
+    "code": 0
+   }
+  },
+  {
+   "name": "V75.2 [BIN] DecisionConfig wire, g = 3 gaps, creditor absent: 177 + 24 = 201 bytes, field offsets",
+   "kind": "r7.config_wire",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "config": {
+     "kind": 1,
+     "credit_source": 0,
+     "credit_param": "1111111111111111111111111111111111111111111111111111111111111111",
+     "creditor": null,
+     "credit_scope": 0,
+     "credit_mode": 0,
+     "min_vote": -5,
+     "max_vote": 5,
+     "per_entry_cap": 7,
+     "participation_start": 1,
+     "participation_end": 2,
+     "voting_start": 3,
+     "voting_end": 4,
+     "first_result": 5,
+     "gaps": [
+      10,
+      20,
+      30
+     ],
+     "rolling": 1,
+     "schedule_end": 6,
+     "time_lock": 8,
+     "winners_per_result": 3,
+     "max_entries_per_author": 2,
+     "outcome_template_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "ballots": 1,
+     "threshold": 9,
+     "hold_ms": 10,
+     "max_winners": 11
+    }
+   },
+   "expected": {
+    "hex": "01001111111111111111111111111111111111111111111111111111111111111111000000fffffffffffffffb000000000000000500000000000000070000000000000001000000000000000200000000000000030000000000000004000000000000000500000003000000000000000a0000000000000014000000000000001e010000000000000006000000000000000803022222222222222222222222222222222222222222222222222222222222222222010000000000000009000000000000000a0000000b",
+    "length": 201,
+    "offsets": {
+     "kind": 0,
+     "credit_source": 1,
+     "credit_param": 2,
+     "creditor": 34,
+     "credit_scope": 35,
+     "credit_mode": 36,
+     "min_vote": 37,
+     "max_vote": 45,
+     "per_entry_cap": 53,
+     "participation_start": 61,
+     "participation_end": 69,
+     "voting_start": 77,
+     "voting_end": 85,
+     "first_result": 93,
+     "gaps": 101,
+     "rolling": 129,
+     "schedule_end": 130,
+     "time_lock": 138,
+     "winners_per_result": 146,
+     "max_entries_per_author": 147,
+     "outcome_template_hash": 148,
+     "ballots": 180,
+     "threshold": 181,
+     "hold_ms": 189,
+     "max_winners": 197
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN] DecisionConfig wire, g = 0: 177 bytes",
+   "kind": "r7.config_wire",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "config": {
+     "kind": 1,
+     "credit_source": 0,
+     "credit_param": "1111111111111111111111111111111111111111111111111111111111111111",
+     "creditor": null,
+     "credit_scope": 0,
+     "credit_mode": 0,
+     "min_vote": -5,
+     "max_vote": 5,
+     "per_entry_cap": 7,
+     "participation_start": 1,
+     "participation_end": 2,
+     "voting_start": 3,
+     "voting_end": 4,
+     "first_result": 5,
+     "gaps": [],
+     "rolling": 1,
+     "schedule_end": 6,
+     "time_lock": 8,
+     "winners_per_result": 3,
+     "max_entries_per_author": 2,
+     "outcome_template_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "ballots": 1,
+     "threshold": 9,
+     "hold_ms": 10,
+     "max_winners": 11
+    }
+   },
+   "expected": {
+    "hex": "01001111111111111111111111111111111111111111111111111111111111111111000000fffffffffffffffb000000000000000500000000000000070000000000000001000000000000000200000000000000030000000000000004000000000000000500000000010000000000000006000000000000000803022222222222222222222222222222222222222222222222222222222222222222010000000000000009000000000000000a0000000b",
+    "length": 177,
+    "offsets": {
+     "kind": 0,
+     "credit_source": 1,
+     "credit_param": 2,
+     "creditor": 34,
+     "credit_scope": 35,
+     "credit_mode": 36,
+     "min_vote": 37,
+     "max_vote": 45,
+     "per_entry_cap": 53,
+     "participation_start": 61,
+     "participation_end": 69,
+     "voting_start": 77,
+     "voting_end": 85,
+     "first_result": 93,
+     "gaps": 101,
+     "rolling": 105,
+     "schedule_end": 106,
+     "time_lock": 114,
+     "winners_per_result": 122,
+     "max_entries_per_author": 123,
+     "outcome_template_hash": 124,
+     "ballots": 156,
+     "threshold": 157,
+     "hold_ms": 165,
+     "max_winners": 173
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN] DecisionConfig wire with a creditor: presence byte 1 + 32 bytes, 209 bytes at g = 0",
+   "kind": "r7.config_wire",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "config": {
+     "kind": 1,
+     "credit_source": 0,
+     "credit_param": "1111111111111111111111111111111111111111111111111111111111111111",
+     "creditor": "3333333333333333333333333333333333333333333333333333333333333333",
+     "credit_scope": 0,
+     "credit_mode": 0,
+     "min_vote": -5,
+     "max_vote": 5,
+     "per_entry_cap": 7,
+     "participation_start": 1,
+     "participation_end": 2,
+     "voting_start": 3,
+     "voting_end": 4,
+     "first_result": 5,
+     "gaps": [],
+     "rolling": 1,
+     "schedule_end": 6,
+     "time_lock": 8,
+     "winners_per_result": 3,
+     "max_entries_per_author": 2,
+     "outcome_template_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+     "ballots": 1,
+     "threshold": 9,
+     "hold_ms": 10,
+     "max_winners": 11
+    }
+   },
+   "expected": {
+    "hex": "010011111111111111111111111111111111111111111111111111111111111111110133333333333333333333333333333333333333333333333333333333333333330000fffffffffffffffb000000000000000500000000000000070000000000000001000000000000000200000000000000030000000000000004000000000000000500000000010000000000000006000000000000000803022222222222222222222222222222222222222222222222222222222222222222010000000000000009000000000000000a0000000b",
+    "length": 209,
+    "offsets": {
+     "kind": 0,
+     "credit_source": 1,
+     "credit_param": 2,
+     "creditor": 34,
+     "credit_scope": 67,
+     "credit_mode": 68,
+     "min_vote": 69,
+     "max_vote": 77,
+     "per_entry_cap": 85,
+     "participation_start": 93,
+     "participation_end": 101,
+     "voting_start": 109,
+     "voting_end": 117,
+     "first_result": 125,
+     "gaps": 133,
+     "rolling": 137,
+     "schedule_end": 138,
+     "time_lock": 146,
+     "winners_per_result": 154,
+     "max_entries_per_author": 155,
+     "outcome_template_hash": 156,
+     "ballots": 188,
+     "threshold": 189,
+     "hold_ms": 197,
+     "max_winners": 205
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN + data] 0601 value layout, g = 0: total 355 + 8 g = 355 (committed 0601 values 355..403)",
+   "kind": "r7.decision_layout",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "g": 0
+   },
+   "expected": {
+    "total": 355,
+    "offsets": {
+     "waveId": 4,
+     "configVersion": 36,
+     "status": 40,
+     "frozen": 41,
+     "origin": 42,
+     "submitGroup": 43,
+     "voteGroup": 79,
+     "config": 115,
+     "nextOccurrence": 292,
+     "nextResultTime": 296,
+     "phase": 304,
+     "entryCount": 305,
+     "designation": 309,
+     "designatedWord": 310,
+     "pauseSeq": 342,
+     "livePauses": 346,
+     "endedHeight": 347
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN + data] 0601 value layout, g = 3: total 355 + 8 g = 379 (committed 0601 values 355..403)",
+   "kind": "r7.decision_layout",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "g": 3
+   },
+   "expected": {
+    "total": 379,
+    "offsets": {
+     "waveId": 4,
+     "configVersion": 36,
+     "status": 40,
+     "frozen": 41,
+     "origin": 42,
+     "submitGroup": 43,
+     "voteGroup": 79,
+     "config": 115,
+     "nextOccurrence": 316,
+     "nextResultTime": 320,
+     "phase": 328,
+     "entryCount": 329,
+     "designation": 333,
+     "designatedWord": 334,
+     "pauseSeq": 366,
+     "livePauses": 370,
+     "endedHeight": 371
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN + data] 0601 value layout, g = 6: total 355 + 8 g = 403 (committed 0601 values 355..403)",
+   "kind": "r7.decision_layout",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "g": 6
+   },
+   "expected": {
+    "total": 403,
+    "offsets": {
+     "waveId": 4,
+     "configVersion": 36,
+     "status": 40,
+     "frozen": 41,
+     "origin": 42,
+     "submitGroup": 43,
+     "voteGroup": 79,
+     "config": 115,
+     "nextOccurrence": 340,
+     "nextResultTime": 344,
+     "phase": 352,
+     "entryCount": 353,
+     "designation": 357,
+     "designatedWord": 358,
+     "pauseSeq": 390,
+     "livePauses": 394,
+     "endedHeight": 395
+    }
+   }
+  },
+  {
+   "name": "V75.2 [BIN] 0601 value layout with a creditor: 387 at g = 0",
+   "kind": "r7.decision_layout",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "g": 0,
+    "creditor": true
+   },
+   "expected": {
+    "total": 387,
+    "offsets": {
+     "waveId": 4,
+     "configVersion": 36,
+     "status": 40,
+     "frozen": 41,
+     "origin": 42,
+     "submitGroup": 43,
+     "voteGroup": 79,
+     "config": 115,
+     "nextOccurrence": 324,
+     "nextResultTime": 328,
+     "phase": 336,
+     "entryCount": 337,
+     "designation": 341,
+     "designatedWord": 342,
+     "pauseSeq": 374,
+     "livePauses": 378,
+     "endedHeight": 379
+    }
+   }
+  },
+  {
+   "name": "V75.3 [BIN] 0x609 check: maxEntries 1..maxActiveEntries accepted",
+   "kind": "r7.settle_request_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision_id": "0101010101010101010101010101010101010101010101010101010101010101",
+    "max_entries": 1024,
+    "max_active_entries": 1024
+   },
+   "expected": {
+    "error": null
+   }
+  },
+  {
+   "name": "V75.3 [BIN] 0x609 check: maxEntries 0 -> 0x109 d 0x30000",
+   "kind": "r7.settle_request_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision_id": "0101010101010101010101010101010101010101010101010101010101010101",
+    "max_entries": 0,
+    "max_active_entries": 1024
+   },
+   "expected": {
+    "error": [
+     265,
+     196608
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] 0x609 check: maxEntries 1025 -> 0x109 d 0x30000",
+   "kind": "r7.settle_request_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision_id": "0101010101010101010101010101010101010101010101010101010101010101",
+    "max_entries": 1025,
+    "max_active_entries": 1024
+   },
+   "expected": {
+    "error": [
+     265,
+     196608
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] 0x609 check: decisionId zero -> 0x10d d 0x10000",
+   "kind": "r7.settle_request_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision_id": "0000000000000000000000000000000000000000000000000000000000000000",
+    "max_entries": 5,
+    "max_active_entries": 1024
+   },
+   "expected": {
+    "error": [
+     269,
+     65536
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] settle pass 1 of 3: cap 2 over 5 entries (k = 2): partial, next = 2, the working top-k is stored (rows 02, 01)",
+   "kind": "r7.settle_pass",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "rec": null,
+    "entries": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      10,
+      0,
+      0,
+      0
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      30,
+      0,
+      0,
+      0
+     ],
+     [
+      "0404040404040404040404040404040404040404040404040404040404040404",
+      40,
+      0,
+      0,
+      0
+     ],
+     [
+      "0505050505050505050505050505050505050505050505050505050505050505",
+      20,
+      0,
+      0,
+      0
+     ]
+    ],
+    "k": 2,
+    "cap": 2
+   },
+   "expected": {
+    "done": false,
+    "iterations": 2,
+    "next": 2,
+    "status": 0,
+    "stage": 1,
+    "rows": [
+     "02",
+     "01"
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] settle pass 2 of 3: resumes at next = 2, scores entries 3 and 4, next = 4 (rows 02, 04)",
+   "kind": "r7.settle_pass",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "rec": {
+     "rows": [
+      [
+       "0202020202020202020202020202020202020202020202020202020202020202",
+       50,
+       0,
+       0,
+       0
+      ],
+      [
+       "0101010101010101010101010101010101010101010101010101010101010101",
+       10,
+       0,
+       0,
+       0
+      ]
+     ],
+     "next": 2,
+     "status": 0,
+     "stage": 1
+    },
+    "entries": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      10,
+      0,
+      0,
+      0
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      30,
+      0,
+      0,
+      0
+     ],
+     [
+      "0404040404040404040404040404040404040404040404040404040404040404",
+      40,
+      0,
+      0,
+      0
+     ],
+     [
+      "0505050505050505050505050505050505050505050505050505050505050505",
+      20,
+      0,
+      0,
+      0
+     ]
+    ],
+    "k": 2,
+    "cap": 2
+   },
+   "expected": {
+    "done": false,
+    "iterations": 2,
+    "next": 4,
+    "status": 0,
+    "stage": 1,
+    "rows": [
+     "02",
+     "04"
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] settle pass 3 of 3: one entry left, next == entryCount: decided, stage 3, next stays 5",
+   "kind": "r7.settle_pass",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "rec": {
+     "rows": [
+      [
+       "0202020202020202020202020202020202020202020202020202020202020202",
+       50,
+       0,
+       0,
+       0
+      ],
+      [
+       "0404040404040404040404040404040404040404040404040404040404040404",
+       40,
+       0,
+       0,
+       0
+      ]
+     ],
+     "next": 4,
+     "status": 0,
+     "stage": 1
+    },
+    "entries": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      10,
+      0,
+      0,
+      0
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      30,
+      0,
+      0,
+      0
+     ],
+     [
+      "0404040404040404040404040404040404040404040404040404040404040404",
+      40,
+      0,
+      0,
+      0
+     ],
+     [
+      "0505050505050505050505050505050505050505050505050505050505050505",
+      20,
+      0,
+      0,
+      0
+     ]
+    ],
+    "k": 2,
+    "cap": 2
+   },
+   "expected": {
+    "done": true,
+    "iterations": 1,
+    "next": 5,
+    "status": 2,
+    "stage": 3,
+    "rows": [
+     "02",
+     "04"
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] one call with cap 1024 gives the same rows as the three partial calls",
+   "kind": "r7.settle_pass",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "rec": null,
+    "entries": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      10,
+      0,
+      0,
+      0
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      30,
+      0,
+      0,
+      0
+     ],
+     [
+      "0404040404040404040404040404040404040404040404040404040404040404",
+      40,
+      0,
+      0,
+      0
+     ],
+     [
+      "0505050505050505050505050505050505050505050505050505050505050505",
+      20,
+      0,
+      0,
+      0
+     ]
+    ],
+    "k": 2,
+    "cap": 1024
+   },
+   "expected": {
+    "done": true,
+    "iterations": 5,
+    "next": 5,
+    "status": 2,
+    "stage": 3,
+    "rows": [
+     "02",
+     "04"
+    ]
+   }
+  },
+  {
+   "name": "V75.3 [BIN] no entries: the first call decides at once, next 0",
+   "kind": "r7.settle_pass",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "rec": null,
+    "entries": [],
+    "k": 2,
+    "cap": 1
+   },
+   "expected": {
+    "done": true,
+    "iterations": 0,
+    "next": 0,
+    "status": 2,
+    "stage": 3,
+    "rows": []
+   }
+  },
+  {
+   "name": "V75.3 [BIN] 060a key = 060a | decisionId | the due time (Decision +0x108) as u64 BE, 42 bytes",
+   "kind": "r7.result_key",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "decision_id": "0707070707070707070707070707070707070707070707070707070707070707",
+    "due": 1796083200000
+   },
+   "expected": {
+    "key": "060a0707070707070707070707070707070707070707070707070707070707070707000001a22ee6b000",
+    "length": 42
+   }
+  },
+  {
+   "name": "V75 [data] replay: 0601 values 355..403 = 351 + 8 g + 4 over 88 puts, 060a key 42 / empty value 63",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V75",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/rule7_v75.py",
+     "--check"
+    ]
+   },
+   "expected": {
+    "rc": 0,
+    "stdout_contains": [
+     "rule7_v75 selftest ok",
+     "rule7_v75 --check ok",
+     "0601 355..403"
+    ],
+    "stdout_absent": [
+     "Traceback",
+     "AssertionError"
+    ]
+   }
+  }
+ ]
+}
