@@ -61,21 +61,27 @@ fn diag(ex: &Exec, dv: &[u8], dec: &B32, member: &B32, tried: (&B32, u32, u32)) 
     o
 }
 
-/// `Reader::is_member`, simplified: group without clauses (0402 value of 65 bytes) whose 0404 evidence row holds the author principal.
-/// Meters `group` (when the ref version is 0) / `group_def`, then the 0404 read; a group with clauses is a Gap. The full test of the binary (explicit lists of
-/// (b32, u8) items, 0x103393240 side 1 / 2 scans, a mode byte, clause list) is NOT decoded: see docs/EXECUTOR.md.
-fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32) -> Result<bool, Res> {
+/// `Reader::is_member`, as far as decoded. Reads: `group` 0401 and `group_def` 0402 (two meters), then the evidence row of the 0404 index: V41 shows 0404 holds
+/// the members of a group *including the members its clauses select (materialised)*, key `0404 | group | version u32 | side u8 (= 1 in all 1,740 rows) | kind u8 (1, 2) | member b32`;
+/// a hit admits the author at the third read, before any clause is evaluated (matches the 3 reads of 47059/47062 for the clause groups 4 and 10 too).
+/// A miss on a group with clauses (0402 value above 65 bytes) would need `clause_value` evaluation: not decoded, a Gap that carries the evidence dump.
+fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn Fn(&Exec) -> String) -> Result<bool, Res> {
     let ver = resolve_group_version(&|k| ex.get(k).cloned(), g, ref_ver);
     ex.meter_add(MEMBER_READ)?;
     let Some(def) = ex.get(&key(0x0402, &[g, &ver.to_be_bytes()])).cloned() else { return Ok(false) };
     ex.meter_add(MEMBER_READ)?;
     if !ex.has(&key(0x0401, &[g])) { return Ok(false) }
-    if def.len() != 65 { return Err(Res::Gap("0x604: the submit group has clauses (0402 value above 65 bytes): clause_value evaluation is not decoded")) }
     ex.meter_add(MEMBER_READ)?;
     let prefix = key(0x0404, &[g, &ver.to_be_bytes()]);
-    let hit = ex.st.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).any(|(k, _)| k.len() == 72 && &k[40..72] == member);
+    let hit = ex.st.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).any(|(k, _)| k.len() == 72 && k[38] == MEMBER_SIDE && &k[40..72] == member);
+    if !hit && def.len() != 65 {
+        ex.note(leak(format!("0x604 clause group not admitted by a 0404 row; clause_value evaluation is not decoded. {}", dump(ex))));
+        return Err(Res::Gap("0x604: the submit group has clauses (0402 value above 65 bytes) and the author has no 0404 row: clause_value evaluation is not decoded (see the diag note)"));
+    }
     Ok(hit)
 }
+/// The `side` byte of the 0404 rows that admit a member (1 in all 1,740 rows of the import) [INF: 1 = include].
+pub const MEMBER_SIDE: u8 = 1;
 
 /// 0x604 `submission::create` 0x103264210 (V57.2 checks, V61.6 order). Checks other than the version (0x1001), the member test (0x260a) and the
 /// missing decision (0x1002) are not evaluated: they only reject, and a rejected tx never appears on chain (note).
@@ -91,8 +97,9 @@ pub fn submission_create(ex: &mut Exec, b: &Body) -> R {
     let author = ex.ctx.principal;
     let sg: B32 = dv[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32].try_into().unwrap();
     let sv = u32at(&dv, DEC_OFF_SUBMIT_GROUP + 32);
-    if !is_member(ex, &sg, sv, &author)? {
-        let d = diag(ex, &dv, &dec, &author, (&sg, sv, resolve_group_version(&|k| ex.get(k).cloned(), &sg, sv)));
+    let dumper = |e: &Exec| diag(e, &dv, &dec, &author, (&sg, sv, resolve_group_version(&|k| e.get(k).cloned(), &sg, sv)));
+    if !is_member(ex, &sg, sv, &author, &dumper)? {
+        let d = dumper(ex);
         ex.note(leak(d));
         return fail(0x260a, 0x10000);
     }
@@ -221,5 +228,17 @@ mod tests {
         let (o, _) = run(&st, 36);
         assert_eq!(o.status, Status::Fail(0x260a, 0x10000));
         assert!(o.notes.iter().any(|n| n.contains("NOT_ELIGIBLE diag") && n.contains("resolved 1")));
+    }
+    #[test]
+    fn clause_group_is_admitted_by_its_materialised_0404_row_at_three_reads() {
+        let mut st = store(0, Some(1), true);
+        st.insert(key(0x0402, &[&GRP, &1u32.to_be_bytes()]), vec![0u8; 146]);
+        let (o, _) = run(&st, 36);
+        assert_eq!(o.status, Status::Ok);
+        assert_eq!(90_000 + o.ru, 202_650);
+        st.remove(&key(0x0404, &[&GRP, &1u32.to_be_bytes(), &[1], &[0], &AUTHOR]));
+        let (o, _) = run(&st, 36);
+        assert!(matches!(o.status, Status::Gap(_)));
+        assert!(o.notes.iter().any(|n| n.contains("0x604 NOT_ELIGIBLE diag")));
     }
 }
