@@ -10,6 +10,8 @@ pub mod bls;
 pub mod bls_sweep;
 pub mod body;
 pub mod conformance;
+pub mod conformance_fam;
+pub mod conformance_sys;
 pub mod consensus;
 pub mod dashboard;
 pub mod diskstate;

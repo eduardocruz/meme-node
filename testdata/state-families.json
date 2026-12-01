@@ -1,0 +1,3172 @@
+[
+ {
+  "tag": "0001",
+  "name": "Meta",
+  "keyType": "MetaKey",
+  "valueType": "MetaValue",
+  "key": [],
+  "value": [
+   [
+    "tdhCycleCurrent",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0003",
+  "name": "NumberCounter",
+  "keyType": "NumberCounterKey",
+  "valueType": "NumberCounterValue",
+  "key": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "scope",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "next",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0004",
+  "name": "NumberToId",
+  "keyType": "NumberToIdKey",
+  "valueType": "NumberToIdValue",
+  "key": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "scope",
+    "bytes32"
+   ],
+   [
+    "number",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "id",
+    "bytes32"
+   ],
+   [
+    "assignedHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0005",
+  "name": "IdToNumber",
+  "keyType": "IdToNumberKey",
+  "valueType": "IdToNumberValue",
+  "key": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "scope",
+    "bytes32"
+   ],
+   [
+    "id",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "number",
+    "uint64"
+   ],
+   [
+    "assignedHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0101",
+  "name": "Principal",
+  "keyType": "PrincipalKey",
+  "valueType": "PrincipalValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "createdHeight",
+    "uint64"
+   ],
+   [
+    "anchor",
+    "address"
+   ],
+   [
+    "handle",
+    "string<=15"
+   ],
+   [
+    "nonceFloor",
+    "uint64"
+   ],
+   [
+    "sessionKeys",
+    "uint16"
+   ],
+   [
+    "grants",
+    "uint16"
+   ],
+   [
+    "wallets",
+    "uint8"
+   ],
+   [
+    "reconcileDay",
+    "uint32"
+   ],
+   [
+    "mergedInto",
+    "opt bytes32"
+   ],
+   [
+    "mergedFrom",
+    "set<=8 of bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0102",
+  "name": "AddressBinding",
+  "keyType": "AddressBindingKey",
+  "valueType": "AddressBindingValue",
+  "key": [
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "via",
+    "uint8"
+   ],
+   [
+    "cid",
+    "bytes32"
+   ],
+   [
+    "boundCycle",
+    "uint32"
+   ],
+   [
+    "index",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "010a",
+  "name": "BoundAt",
+  "keyType": "BoundAtKey",
+  "valueType": "BoundAtValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "i",
+    "uint8"
+   ]
+  ],
+  "value": [
+   [
+    "address",
+    "address"
+   ]
+  ]
+ },
+ {
+  "tag": "0103",
+  "name": "PrincipalAddress",
+  "keyType": "PrincipalAddressKey",
+  "valueType": "PrincipalAddressValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0104",
+  "name": "Profile",
+  "keyType": "ProfileKey",
+  "valueType": "ProfileValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "version",
+    "uint32"
+   ],
+   [
+    "docCid",
+    "bytes<=64"
+   ],
+   [
+    "updatedHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0105",
+  "name": "Handle",
+  "keyType": "HandleKey",
+  "valueType": "HandleValue",
+  "key": [
+   [
+    "handle",
+    "string<=15"
+   ]
+  ],
+  "value": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "since",
+    "uint64"
+   ],
+   [
+    "reservedUntil",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0108",
+  "name": "LegacyId",
+  "keyType": "LegacyIdKey",
+  "valueType": "LegacyIdValue",
+  "key": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "uuid",
+    "bytes16"
+   ]
+  ],
+  "value": [
+   [
+    "objectId",
+    "bytes32"
+   ],
+   [
+    "reservation",
+    "opt struct Reservation"
+   ]
+  ]
+ },
+ {
+  "tag": "0201",
+  "name": "SessionKey",
+  "keyType": "SessionKeyKey",
+  "valueType": "SessionKeyValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "keyType",
+    "uint8"
+   ],
+   [
+    "publicKey",
+    "bytes<=128"
+   ],
+   [
+    "grantId",
+    "bytes32"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "addedHeight",
+    "uint64"
+   ],
+   [
+    "revokedHeight",
+    "uint64"
+   ],
+   [
+    "lanesUsed",
+    "uint16"
+   ]
+  ]
+ },
+ {
+  "tag": "0202",
+  "name": "Nonce",
+  "keyType": "NonceKey",
+  "valueType": "NonceValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ],
+   [
+    "lane",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "next",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0301",
+  "name": "Capability",
+  "keyType": "CapabilityKey",
+  "valueType": "CapabilityValue",
+  "key": [
+   [
+    "grantId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "version",
+    "uint32"
+   ],
+   [
+    "grantor",
+    "bytes32"
+   ],
+   [
+    "granteeKind",
+    "uint8"
+   ],
+   [
+    "grantee",
+    "bytes32"
+   ],
+   [
+    "ops",
+    "list<=32 of uint16"
+   ],
+   [
+    "flags",
+    "uint16"
+   ],
+   [
+    "scopes",
+    "set<=8 of struct Scope"
+   ],
+   [
+    "budgets",
+    "set<=4 of struct GrantBudget"
+   ],
+   [
+    "notBefore",
+    "uint64"
+   ],
+   [
+    "expiresAt",
+    "uint64"
+   ],
+   [
+    "acceptMode",
+    "uint8"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "predecessor",
+    "opt bytes32"
+   ],
+   [
+    "createdHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0304",
+  "name": "AuthGrantSeen",
+  "keyType": "AuthGrantSeenKey",
+  "valueType": "AuthGrantSeenValue",
+  "key": [
+   [
+    "grantId",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0701",
+  "name": "Rating",
+  "keyType": "RatingKey",
+  "valueType": "RatingValue",
+  "key": [
+   [
+    "rater",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "targetKind",
+    "uint8"
+   ],
+   [
+    "target",
+    "bytes32"
+   ],
+   [
+    "category",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "value",
+    "int64"
+   ],
+   [
+    "updatedHeight",
+    "uint64"
+   ],
+   [
+    "viaGrant",
+    "opt bytes32"
+   ],
+   [
+    "index",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0702",
+  "name": "RatingByTarget",
+  "keyType": "RatingByTargetKey",
+  "valueType": "RatingByTargetValue",
+  "key": [
+   [
+    "targetKind",
+    "uint8"
+   ],
+   [
+    "target",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "category",
+    "bytes32"
+   ],
+   [
+    "rater",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0703",
+  "name": "RaterBudget",
+  "keyType": "RaterBudgetKey",
+  "valueType": "RaterBudgetValue",
+  "key": [
+   [
+    "rater",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ]
+  ],
+  "value": [
+   [
+    "spent",
+    "uint64"
+   ],
+   [
+    "count",
+    "uint32"
+   ],
+   [
+    "raterIndex",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0704",
+  "name": "RatingTotal",
+  "keyType": "RatingTotalKey",
+  "valueType": "RatingTotalValue",
+  "key": [
+   [
+    "targetKind",
+    "uint8"
+   ],
+   [
+    "target",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "category",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "sum",
+    "int128"
+   ],
+   [
+    "raters",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0705",
+  "name": "Category",
+  "keyType": "CategoryKey",
+  "valueType": "CategoryValue",
+  "key": [
+   [
+    "categoryId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "name",
+    "string<=100"
+   ],
+   [
+    "createdHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0901",
+  "name": "Balance",
+  "keyType": "BalanceKey",
+  "valueType": "BalanceValue",
+  "key": [
+   [
+    "holderKind",
+    "uint8"
+   ],
+   [
+    "holder",
+    "bytes32"
+   ],
+   [
+    "assetId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "amount",
+    "uint128"
+   ]
+  ]
+ },
+ {
+  "tag": "0902",
+  "name": "Asset",
+  "keyType": "AssetKey",
+  "valueType": "AssetValue",
+  "key": [
+   [
+    "assetId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "decimals",
+    "uint8"
+   ],
+   [
+    "cap",
+    "uint128"
+   ],
+   [
+    "issued",
+    "uint128"
+   ],
+   [
+    "burned",
+    "uint128"
+   ],
+   [
+    "controller",
+    "bytes32"
+   ],
+   [
+    "symbol",
+    "string<=11"
+   ]
+  ]
+ },
+ {
+  "tag": "091b",
+  "name": "SettleRange",
+  "keyType": "SettleRangeKey",
+  "valueType": "SettleRangeValue",
+  "key": [],
+  "value": [
+   [
+    "lastDay",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "091c",
+  "name": "DaySplits",
+  "keyType": "DaySplitsKey",
+  "valueType": "DaySplitsValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "proposerIssue",
+    "struct AwardSplit"
+   ],
+   [
+    "voterIssue",
+    "struct AwardSplit"
+   ],
+   [
+    "proposerReturn",
+    "struct AwardSplit"
+   ],
+   [
+    "voterReturn",
+    "struct AwardSplit"
+   ],
+   [
+    "keys",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "091d",
+  "name": "OffRosterAt",
+  "keyType": "OffRosterAtKey",
+  "valueType": "OffRosterAtValue",
+  "key": [
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "091e",
+  "name": "OffRosterAccount",
+  "keyType": "OffRosterAccountKey",
+  "valueType": "OffRosterAccountValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "place",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "091f",
+  "name": "OffRosterWalk",
+  "keyType": "OffRosterWalkKey",
+  "valueType": "OffRosterWalkValue",
+  "key": [],
+  "value": [
+   [
+    "count",
+    "uint32"
+   ],
+   [
+    "next",
+    "uint32"
+   ],
+   [
+    "left",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0920",
+  "name": "VestEntries",
+  "keyType": "VestEntriesKey",
+  "valueType": "VestEntriesValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "entries",
+    "set<=90 of struct VestEntry"
+   ]
+  ]
+ },
+ {
+  "tag": "0921",
+  "name": "ForfeitEntries",
+  "keyType": "ForfeitEntriesKey",
+  "valueType": "ForfeitEntriesValue",
+  "key": [],
+  "value": [
+   [
+    "entries",
+    "set<=90 of struct VestEntry"
+   ]
+  ]
+ },
+ {
+  "tag": "0922",
+  "name": "AttestDay",
+  "keyType": "AttestDayKey",
+  "valueType": "AttestDayValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keys",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0923",
+  "name": "KeyAttestAt",
+  "keyType": "KeyAttestAtKey",
+  "valueType": "KeyAttestAtValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0924",
+  "name": "KeyAttest",
+  "keyType": "KeyAttestKey",
+  "valueType": "KeyAttestValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0a05",
+  "name": "FeeMarket",
+  "keyType": "FeeMarketKey",
+  "valueType": "FeeMarketValue",
+  "key": [
+   [
+    "resourceId",
+    "uint8"
+   ]
+  ],
+  "value": [
+   [
+    "baseFee",
+    "uint128"
+   ]
+  ]
+ },
+ {
+  "tag": "0a06",
+  "name": "FeeShare",
+  "keyType": "FeeShareKey",
+  "valueType": "FeeShareValue",
+  "key": [
+   [
+    "slot",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "amount",
+    "uint128"
+   ],
+   [
+    "totalWeight",
+    "uint128"
+   ],
+   [
+    "paid",
+    "uint128"
+   ],
+   [
+    "nextSlot",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0a07",
+  "name": "FeeShares",
+  "keyType": "FeeSharesKey",
+  "valueType": "FeeSharesValue",
+  "key": [],
+  "value": [
+   [
+    "oldestSlot",
+    "uint64"
+   ],
+   [
+    "newestSlot",
+    "uint64"
+   ],
+   [
+    "unassigned",
+    "uint128"
+   ]
+  ]
+ },
+ {
+  "tag": "0d03",
+  "name": "TdhDay",
+  "keyType": "TdhDayKey",
+  "valueType": "TdhDayValue",
+  "key": [
+   [
+    "cycleDay",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "boundary",
+    "uint64"
+   ],
+   [
+    "tdhRuleId",
+    "bytes32"
+   ],
+   [
+    "cutoffNumber",
+    "uint64"
+   ],
+   [
+    "cutoffHash",
+    "bytes32"
+   ],
+   [
+    "cutoffTimestamp",
+    "uint64"
+   ],
+   [
+    "walletRoot",
+    "bytes32"
+   ],
+   [
+    "walletCount",
+    "uint32"
+   ],
+   [
+    "identityCount",
+    "uint32"
+   ],
+   [
+    "totalTDH",
+    "uint64"
+   ],
+   [
+    "tokenRoot",
+    "bytes32"
+   ],
+   [
+    "tokenCount",
+    "uint32"
+   ],
+   [
+    "changesRoot",
+    "bytes32"
+   ],
+   [
+    "changesCount",
+    "uint32"
+   ],
+   [
+    "pairsRoot",
+    "bytes32"
+   ],
+   [
+    "pairsCount",
+    "uint32"
+   ],
+   [
+    "actorsRoot",
+    "bytes32"
+   ],
+   [
+    "actorsCount",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0d05",
+  "name": "TdhTally",
+  "keyType": "TdhTallyKey",
+  "valueType": "TdhTallyValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ],
+   [
+    "dayRoot",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "weight",
+    "uint64"
+   ],
+   [
+    "weightClass1",
+    "uint64"
+   ],
+   [
+    "weightClass2",
+    "uint64"
+   ],
+   [
+    "weightClass3",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0d06",
+  "name": "TdhHistTally",
+  "keyType": "TdhHistTallyKey",
+  "valueType": "TdhHistTallyValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ],
+   [
+    "agreeRoot",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "weight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0d07",
+  "name": "TdhKeyRoot",
+  "keyType": "TdhKeyRootKey",
+  "valueType": "TdhKeyRootValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "dayRoot",
+    "bytes32"
+   ],
+   [
+    "agreeRoot",
+    "bytes32"
+   ],
+   [
+    "sourceClass",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "0d08",
+  "name": "TdhPassed",
+  "keyType": "TdhPassedKey",
+  "valueType": "TdhPassedValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "dayRoot",
+    "bytes32"
+   ],
+   [
+    "historyRoot",
+    "bytes32"
+   ],
+   [
+    "historyCount",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0d09",
+  "name": "TdhHistory",
+  "keyType": "TdhHistoryKey",
+  "valueType": "TdhHistoryValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "historyRoot",
+    "bytes32"
+   ],
+   [
+    "historyCount",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0d0a",
+  "name": "TdhRound",
+  "keyType": "TdhRoundKey",
+  "valueType": "TdhRoundValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keys",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0d0b",
+  "name": "TdhKeyAt",
+  "keyType": "TdhKeyAtKey",
+  "valueType": "TdhKeyAtValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "round",
+    "uint32"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0d0c",
+  "name": "TdhClean",
+  "keyType": "TdhCleanKey",
+  "valueType": "TdhCleanValue",
+  "key": [],
+  "value": [
+   [
+    "pairs",
+    "set<=64 of uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0109",
+  "name": "AccountPolicy",
+  "keyType": "AccountPolicyKey",
+  "valueType": "AccountPolicyValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "policy",
+    "struct Policy"
+   ],
+   [
+    "pending",
+    "opt struct PendingPolicy"
+   ],
+   [
+    "seq",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "010b",
+  "name": "Proposal",
+  "keyType": "ProposalKey",
+  "valueType": "ProposalValue",
+  "key": [
+   [
+    "proposalId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "nonMemberCreator",
+    "bytes32"
+   ],
+   [
+    "ruleVersion",
+    "uint32"
+   ],
+   [
+    "opType",
+    "uint16"
+   ],
+   [
+    "action",
+    "struct BalanceTransferBody"
+   ],
+   [
+    "policyHash",
+    "bytes32"
+   ],
+   [
+    "snapshotDay",
+    "uint32"
+   ],
+   [
+    "walletRoot",
+    "bytes32"
+   ],
+   [
+    "snapshotTotal",
+    "uint64"
+   ],
+   [
+    "createdMs",
+    "uint64"
+   ],
+   [
+    "expiresMs",
+    "uint64"
+   ],
+   [
+    "queuedMs",
+    "uint64"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "memberBits",
+    "uint16"
+   ],
+   [
+    "sums",
+    "set<=8 of struct WeightSum"
+   ],
+   [
+    "approvals",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "010c",
+  "name": "Approval",
+  "keyType": "ApprovalKey",
+  "valueType": "ApprovalValue",
+  "key": [
+   [
+    "proposalId",
+    "bytes32"
+   ],
+   [
+    "kind",
+    "uint8"
+   ],
+   [
+    "id",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "010e",
+  "name": "ApprovalAt",
+  "keyType": "ApprovalAtKey",
+  "valueType": "ApprovalAtValue",
+  "key": [
+   [
+    "proposalId",
+    "bytes32"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "cluster",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "010f",
+  "name": "ProposalCount",
+  "keyType": "ProposalCountKey",
+  "valueType": "ProposalCountValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "policyHash",
+    "bytes32"
+   ],
+   [
+    "party",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "open",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "010d",
+  "name": "BindingScan",
+  "keyType": "BindingScanKey",
+  "valueType": "BindingScanValue",
+  "key": [],
+  "value": [
+   [
+    "scanDay",
+    "uint32"
+   ],
+   [
+    "phase",
+    "uint8"
+   ],
+   [
+    "next",
+    "uint64"
+   ],
+   [
+    "finishedDay",
+    "uint32"
+   ],
+   [
+    "walletRoot",
+    "bytes32"
+   ],
+   [
+    "walletCount",
+    "uint32"
+   ],
+   [
+    "changesRoot",
+    "bytes32"
+   ],
+   [
+    "changesCount",
+    "uint32"
+   ],
+   [
+    "pairsRoot",
+    "bytes32"
+   ],
+   [
+    "pairsCount",
+    "uint32"
+   ],
+   [
+    "actorsRoot",
+    "bytes32"
+   ],
+   [
+    "actorsCount",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0110",
+  "name": "Hold",
+  "keyType": "HoldKey",
+  "valueType": "HoldValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "heldDay",
+    "uint32"
+   ],
+   [
+    "seniorAtHold",
+    "uint16"
+   ],
+   [
+    "keepEndsMs",
+    "uint64"
+   ],
+   [
+    "contested",
+    "uint8"
+   ],
+   [
+    "seniors",
+    "set<=16 of address"
+   ]
+  ]
+ },
+ {
+  "tag": "0111",
+  "name": "Keep",
+  "keyType": "KeepKey",
+  "valueType": "KeepValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0112",
+  "name": "Left",
+  "keyType": "LeftKey",
+  "valueType": "LeftValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": [
+   [
+    "day",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0113",
+  "name": "MergeWork",
+  "keyType": "MergeWorkKey",
+  "valueType": "MergeWorkValue",
+  "key": [],
+  "value": [
+   [
+    "from",
+    "bytes32"
+   ],
+   [
+    "into",
+    "bytes32"
+   ],
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "stage",
+    "uint8"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "next",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0114",
+  "name": "LeftAt",
+  "keyType": "LeftAtKey",
+  "valueType": "LeftAtValue",
+  "key": [
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": [
+   [
+    "leftMs",
+    "uint64"
+   ],
+   [
+    "from",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0115",
+  "name": "IdentityImport",
+  "keyType": "IdentityImportKey",
+  "valueType": "IdentityImportValue",
+  "key": [],
+  "value": [
+   [
+    "fileHash",
+    "bytes32"
+   ],
+   [
+    "count",
+    "uint64"
+   ],
+   [
+    "next",
+    "uint64"
+   ],
+   [
+    "startMs",
+    "uint64"
+   ],
+   [
+    "doneHeight",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0116",
+  "name": "XtdhStanding",
+  "keyType": "XtdhStandingKey",
+  "valueType": "XtdhStandingValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "xtdh",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0117",
+  "name": "MembershipLog",
+  "keyType": "MembershipLogKey",
+  "valueType": "MembershipLogValue",
+  "key": [],
+  "value": [
+   [
+    "head",
+    "bytes32"
+   ],
+   [
+    "changes",
+    "uint64"
+   ],
+   [
+    "wallets",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0118",
+  "name": "MembershipDay",
+  "keyType": "MembershipDayKey",
+  "valueType": "MembershipDayValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "height",
+    "uint64"
+   ],
+   [
+    "head",
+    "bytes32"
+   ],
+   [
+    "changes",
+    "uint64"
+   ],
+   [
+    "wallets",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0119",
+  "name": "IdentitySwitch",
+  "keyType": "IdentitySwitchKey",
+  "valueType": "IdentitySwitchValue",
+  "key": [],
+  "value": [
+   [
+    "dayC",
+    "uint32"
+   ],
+   [
+    "tdhDay",
+    "uint32"
+   ],
+   [
+    "freezeBlock",
+    "uint64"
+   ],
+   [
+    "fileHash",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0120",
+  "name": "Delegation",
+  "keyType": "DelegationKey",
+  "valueType": "DelegationValue",
+  "key": [
+   [
+    "scope",
+    "uint8"
+   ],
+   [
+    "holder",
+    "bytes32"
+   ],
+   [
+    "collection",
+    "address"
+   ],
+   [
+    "delegate",
+    "address"
+   ],
+   [
+    "useCase",
+    "uint16"
+   ],
+   [
+    "allTokens",
+    "uint8"
+   ],
+   [
+    "tokenId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "expiry",
+    "uint64"
+   ],
+   [
+    "source",
+    "uint8"
+   ],
+   [
+    "setHeight",
+    "uint64"
+   ],
+   [
+    "ethBlock",
+    "uint64"
+   ],
+   [
+    "logIndex",
+    "uint32"
+   ],
+   [
+    "setBy",
+    "address"
+   ]
+  ]
+ },
+ {
+  "tag": "0121",
+  "name": "DelegationByDelegate",
+  "keyType": "DelegationByDelegateKey",
+  "valueType": "DelegationByDelegateValue",
+  "key": [
+   [
+    "delegate",
+    "address"
+   ],
+   [
+    "scope",
+    "uint8"
+   ],
+   [
+    "holder",
+    "bytes32"
+   ],
+   [
+    "collection",
+    "address"
+   ],
+   [
+    "useCase",
+    "uint16"
+   ],
+   [
+    "allTokens",
+    "uint8"
+   ],
+   [
+    "tokenId",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0122",
+  "name": "DelegationByCollection",
+  "keyType": "DelegationByCollectionKey",
+  "valueType": "DelegationByCollectionValue",
+  "key": [
+   [
+    "collection",
+    "address"
+   ],
+   [
+    "scope",
+    "uint8"
+   ],
+   [
+    "holder",
+    "bytes32"
+   ],
+   [
+    "delegate",
+    "address"
+   ],
+   [
+    "useCase",
+    "uint16"
+   ],
+   [
+    "allTokens",
+    "uint8"
+   ],
+   [
+    "tokenId",
+    "bytes32"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0130",
+  "name": "FeeSpend",
+  "keyType": "FeeSpendKey",
+  "valueType": "FeeSpendValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "spent",
+    "uint128"
+   ]
+  ]
+ },
+ {
+  "tag": "0706",
+  "name": "RatingAt",
+  "keyType": "RatingAtKey",
+  "valueType": "RatingAtValue",
+  "key": [
+   [
+    "rater",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "targetKind",
+    "uint8"
+   ],
+   [
+    "target",
+    "bytes32"
+   ],
+   [
+    "category",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0707",
+  "name": "RaterAt",
+  "keyType": "RaterAtKey",
+  "valueType": "RaterAtValue",
+  "key": [
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "rater",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0708",
+  "name": "RatingScan",
+  "keyType": "RatingScanKey",
+  "valueType": "RatingScanValue",
+  "key": [],
+  "value": [
+   [
+    "raters1",
+    "uint32"
+   ],
+   [
+    "raters2",
+    "uint32"
+   ],
+   [
+    "scanDay",
+    "uint32"
+   ],
+   [
+    "scanMatter",
+    "uint8"
+   ],
+   [
+    "scanNext",
+    "uint32"
+   ],
+   [
+    "finishedDay",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0709",
+  "name": "RatingReduce",
+  "keyType": "RatingReduceKey",
+  "valueType": "RatingReduceValue",
+  "key": [],
+  "value": [
+   [
+    "rater",
+    "bytes32"
+   ],
+   [
+    "matter",
+    "uint8"
+   ],
+   [
+    "next",
+    "uint32"
+   ],
+   [
+    "num",
+    "uint64"
+   ],
+   [
+    "den",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0904",
+  "name": "Receivable",
+  "keyType": "ReceivableKey",
+  "valueType": "ReceivableValue",
+  "key": [
+   [
+    "address",
+    "address"
+   ]
+  ],
+  "value": []
+ },
+ {
+  "tag": "0905",
+  "name": "Pending",
+  "keyType": "PendingKey",
+  "valueType": "PendingValue",
+  "key": [
+   [
+    "pendingId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "recipient",
+    "address"
+   ],
+   [
+    "sender",
+    "bytes32"
+   ],
+   [
+    "expiresMs",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0906",
+  "name": "PendingCount",
+  "keyType": "PendingCountKey",
+  "valueType": "PendingCountValue",
+  "key": [
+   [
+    "side",
+    "uint8"
+   ],
+   [
+    "party",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "open",
+    "uint32"
+   ],
+   [
+    "nextSeq",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0907",
+  "name": "PayoutRoute",
+  "keyType": "PayoutRouteKey",
+  "valueType": "PayoutRouteValue",
+  "key": [
+   [
+    "principalId",
+    "bytes32"
+   ],
+   [
+    "validatorKeyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "current",
+    "set<=64 of struct PayoutRecipient"
+   ],
+   [
+    "next",
+    "set<=64 of struct PayoutRecipient"
+   ],
+   [
+    "nextFromDay",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0910",
+  "name": "SettleCursor",
+  "keyType": "SettleCursorKey",
+  "valueType": "SettleCursorValue",
+  "key": [],
+  "value": [
+   [
+    "finishedDay",
+    "uint32"
+   ],
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "accounts",
+    "uint32"
+   ],
+   [
+    "walkEnd",
+    "uint32"
+   ],
+   [
+    "prevDayEnd",
+    "uint32"
+   ],
+   [
+    "dayEnd",
+    "uint32"
+   ],
+   [
+    "next",
+    "uint32"
+   ],
+   [
+    "bucketsLeft",
+    "uint32"
+   ],
+   [
+    "creditsLeft",
+    "uint16"
+   ],
+   [
+    "dayCreditsLeft",
+    "uint32"
+   ],
+   [
+    "step",
+    "uint8"
+   ],
+   [
+    "proposerIssue",
+    "struct AwardSplit"
+   ],
+   [
+    "voterIssue",
+    "struct AwardSplit"
+   ],
+   [
+    "proposerReturn",
+    "struct AwardSplit"
+   ],
+   [
+    "voterReturn",
+    "struct AwardSplit"
+   ]
+  ]
+ },
+ {
+  "tag": "0911",
+  "name": "AwardDay",
+  "keyType": "AwardDayKey",
+  "valueType": "AwardDayValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "voteTotal",
+    "uint128"
+   ],
+   [
+    "keys",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0912",
+  "name": "KeyDay",
+  "keyType": "KeyDayKey",
+  "valueType": "KeyDayValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "blocks",
+    "uint32"
+   ],
+   [
+    "votes",
+    "uint128"
+   ],
+   [
+    "index",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0913",
+  "name": "KeyDayAt",
+  "keyType": "KeyDayAtKey",
+  "valueType": "KeyDayAtValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0914",
+  "name": "SettleAccount",
+  "keyType": "SettleAccountKey",
+  "valueType": "SettleAccountValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "index",
+    "uint32"
+   ],
+   [
+    "buckets",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0915",
+  "name": "SettleAccountAt",
+  "keyType": "SettleAccountAtKey",
+  "valueType": "SettleAccountAtValue",
+  "key": [
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0916",
+  "name": "Bucket",
+  "keyType": "BucketKey",
+  "valueType": "BucketValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "index",
+    "uint32"
+   ],
+   [
+    "lastDay",
+    "uint32"
+   ],
+   [
+    "cycle",
+    "uint32"
+   ],
+   [
+    "award",
+    "uint128"
+   ],
+   [
+    "released",
+    "uint128"
+   ],
+   [
+    "fees",
+    "uint128"
+   ],
+   [
+    "forfeited",
+    "uint128"
+   ],
+   [
+    "charged",
+    "uint128"
+   ]
+  ]
+ },
+ {
+  "tag": "0917",
+  "name": "BucketAt",
+  "keyType": "BucketAtKey",
+  "valueType": "BucketAtValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0918",
+  "name": "Incident",
+  "keyType": "IncidentKey",
+  "valueType": "IncidentValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "fromDay",
+    "uint32"
+   ],
+   [
+    "toDay",
+    "uint32"
+   ],
+   [
+    "step",
+    "uint8"
+   ],
+   [
+    "excludedUntilDay",
+    "uint32"
+   ],
+   [
+    "lastIncidentDay",
+    "uint32"
+   ],
+   [
+    "prevIncidentDay",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0919",
+  "name": "AwardDelivery",
+  "keyType": "AwardDeliveryKey",
+  "valueType": "AwardDeliveryValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "mode",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "091a",
+  "name": "CurrencySwitch",
+  "keyType": "CurrencySwitchKey",
+  "valueType": "CurrencySwitchValue",
+  "key": [],
+  "value": [
+   [
+    "retired",
+    "bytes32"
+   ],
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "phase",
+    "uint8"
+   ],
+   [
+    "next",
+    "uint64"
+   ],
+   [
+    "sub",
+    "uint64"
+   ],
+   [
+    "subEnd",
+    "uint64"
+   ],
+   [
+    "subject",
+    "bytes32"
+   ],
+   [
+    "fromDay",
+    "uint32"
+   ],
+   [
+    "accounts",
+    "uint32"
+   ],
+   [
+    "principals",
+    "uint64"
+   ],
+   [
+    "addresses",
+    "uint64"
+   ],
+   [
+    "queueFrom",
+    "uint64"
+   ],
+   [
+    "queueTo",
+    "uint64"
+   ],
+   [
+    "offAccounts",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "1101",
+  "name": "Queue",
+  "keyType": "QueueKey",
+  "valueType": "QueueValue",
+  "key": [
+   [
+    "queueId",
+    "uint8"
+   ]
+  ],
+  "value": [
+   [
+    "headBucket",
+    "uint64"
+   ],
+   [
+    "headSeq",
+    "uint64"
+   ],
+   [
+    "pending",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "1102",
+  "name": "QueueItem",
+  "keyType": "QueueItemKey",
+  "valueType": "QueueItemValue",
+  "key": [
+   [
+    "queueId",
+    "uint8"
+   ],
+   [
+    "bucket",
+    "uint64"
+   ],
+   [
+    "seq",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "kind",
+    "uint16"
+   ],
+   [
+    "dueTime",
+    "uint64"
+   ],
+   [
+    "objectRef",
+    "bytes32"
+   ],
+   [
+    "data",
+    "bytes<=64"
+   ]
+  ]
+ },
+ {
+  "tag": "1103",
+  "name": "WorkCursor",
+  "keyType": "WorkCursorKey",
+  "valueType": "WorkCursorValue",
+  "key": [
+   [
+    "kind",
+    "uint16"
+   ],
+   [
+    "subject",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "stage",
+    "uint8"
+   ],
+   [
+    "cursor",
+    "bytes<=128"
+   ],
+   [
+    "workDone",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "1104",
+  "name": "QueueBucket",
+  "keyType": "QueueBucketKey",
+  "valueType": "QueueBucketValue",
+  "key": [
+   [
+    "queueId",
+    "uint8"
+   ],
+   [
+    "bucket",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "count",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0c10",
+  "name": "RandaoState",
+  "keyType": "RandaoStateKey",
+  "valueType": "RandaoStateValue",
+  "key": [],
+  "value": [
+   [
+    "mix",
+    "bytes32"
+   ],
+   [
+    "lastEpoch",
+    "uint64"
+   ],
+   [
+    "oldestEpoch",
+    "uint64"
+   ],
+   [
+    "genesisMix",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c11",
+  "name": "RandaoMix",
+  "keyType": "RandaoMixKey",
+  "valueType": "RandaoMixValue",
+  "key": [
+   [
+    "epoch",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "mix",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c12",
+  "name": "ValidatorAuth",
+  "keyType": "ValidatorAuthKey",
+  "valueType": "ValidatorAuthValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "authVersion",
+    "uint64"
+   ],
+   [
+    "authDay",
+    "uint32"
+   ],
+   [
+    "wallet",
+    "address"
+   ],
+   [
+    "machineGroup",
+    "bytes32"
+   ],
+   [
+    "keys",
+    "uint8"
+   ],
+   [
+    "listed",
+    "uint8"
+   ],
+   [
+    "candidateAt",
+    "uint32"
+   ],
+   [
+    "weight",
+    "uint64"
+   ],
+   [
+    "weightDay",
+    "uint32"
+   ],
+   [
+    "authorizedMs",
+    "uint64"
+   ],
+   [
+    "lastVoteMs",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0c13",
+  "name": "KeyAuth",
+  "keyType": "KeyAuthKey",
+  "valueType": "KeyAuthValue",
+  "key": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "pubkey",
+    "bytes48"
+   ],
+   [
+    "share",
+    "uint16"
+   ],
+   [
+    "status",
+    "uint8"
+   ],
+   [
+    "changedDay",
+    "uint32"
+   ],
+   [
+    "index",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "0c14",
+  "name": "KeyAuthAt",
+  "keyType": "KeyAuthAtKey",
+  "valueType": "KeyAuthAtValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "i",
+    "uint8"
+   ]
+  ],
+  "value": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c15",
+  "name": "CandidateAt",
+  "keyType": "CandidateAtKey",
+  "valueType": "CandidateAtValue",
+  "key": [
+   [
+    "i",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "account",
+    "bytes32"
+   ],
+   [
+    "weight",
+    "uint64"
+   ],
+   [
+    "keys",
+    "uint8"
+   ],
+   [
+    "flags",
+    "uint8"
+   ],
+   [
+    "authorizedMs",
+    "uint64"
+   ],
+   [
+    "lastVoteMs",
+    "uint64"
+   ],
+   [
+    "excludedUntilDay",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c16",
+  "name": "RosterScan",
+  "keyType": "RosterScanKey",
+  "valueType": "RosterScanValue",
+  "key": [],
+  "value": [
+   [
+    "scanDay",
+    "uint32"
+   ],
+   [
+    "next",
+    "uint32"
+   ],
+   [
+    "finishedDay",
+    "uint32"
+   ],
+   [
+    "candidates",
+    "uint32"
+   ],
+   [
+    "oldestRoster",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c17",
+  "name": "Roster",
+  "keyType": "RosterKey",
+  "valueType": "RosterValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "rosterRoot",
+    "bytes32"
+   ],
+   [
+    "top",
+    "bytes32"
+   ],
+   [
+    "keys",
+    "uint32"
+   ],
+   [
+    "accounts",
+    "uint32"
+   ],
+   [
+    "W",
+    "uint64"
+   ],
+   [
+    "X",
+    "uint64"
+   ],
+   [
+    "F",
+    "uint64"
+   ],
+   [
+    "flags",
+    "uint8"
+   ]
+  ]
+ },
+ {
+  "tag": "0c18",
+  "name": "Checkpoint",
+  "keyType": "CheckpointKey",
+  "valueType": "CheckpointValue",
+  "key": [
+   [
+    "epoch",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "root",
+    "bytes32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c19",
+  "name": "Participation",
+  "keyType": "ParticipationKey",
+  "valueType": "ParticipationValue",
+  "key": [
+   [
+    "epoch",
+    "uint64"
+   ]
+  ],
+  "value": [
+   [
+    "bits",
+    "bytes<=4000"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1a",
+  "name": "Finality",
+  "keyType": "FinalityKey",
+  "valueType": "FinalityValue",
+  "key": [],
+  "value": [
+   [
+    "bits",
+    "uint8"
+   ],
+   [
+    "prevJustified",
+    "struct ChainCheckpoint"
+   ],
+   [
+    "currJustified",
+    "struct ChainCheckpoint"
+   ],
+   [
+    "finalized",
+    "struct ChainCheckpoint"
+   ],
+   [
+    "prevTargetWeight",
+    "uint64"
+   ],
+   [
+    "currTargetWeight",
+    "uint64"
+   ],
+   [
+    "oldestEpoch",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1b",
+  "name": "FaultDay",
+  "keyType": "FaultDayKey",
+  "valueType": "FaultDayValue",
+  "key": [
+   [
+    "day",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "weight",
+    "uint64"
+   ],
+   [
+    "safety",
+    "uint8"
+   ],
+   [
+    "bits",
+    "bytes<=4000"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1c",
+  "name": "FaultRaise",
+  "keyType": "FaultRaiseKey",
+  "valueType": "FaultRaiseValue",
+  "key": [],
+  "value": [
+   [
+    "day",
+    "uint32"
+   ],
+   [
+    "next",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1d",
+  "name": "ForeignKey",
+  "keyType": "ForeignKeyKey",
+  "valueType": "ForeignKeyValue",
+  "key": [
+   [
+    "keyId",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "pubkey",
+    "bytes48"
+   ],
+   [
+    "slot",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1e",
+  "name": "EvidencePart",
+  "keyType": "EvidencePartKey",
+  "valueType": "EvidencePartValue",
+  "key": [
+   [
+    "partHash",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "slot",
+    "uint64"
+   ],
+   [
+    "data",
+    "bytes<=4080"
+   ]
+  ]
+ },
+ {
+  "tag": "0c1f",
+  "name": "StagedAt",
+  "keyType": "StagedAtKey",
+  "valueType": "StagedAtValue",
+  "key": [
+   [
+    "seq",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "what",
+    "uint8"
+   ],
+   [
+    "id",
+    "bytes32"
+   ],
+   [
+    "slot",
+    "uint64"
+   ]
+  ]
+ },
+ {
+  "tag": "0c20",
+  "name": "StagedScan",
+  "keyType": "StagedScanKey",
+  "valueType": "StagedScanValue",
+  "key": [],
+  "value": [
+   [
+    "next",
+    "uint32"
+   ],
+   [
+    "oldest",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c21",
+  "name": "AccountKeys",
+  "keyType": "AccountKeysKey",
+  "valueType": "AccountKeysValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "keys",
+    "set<=64 of struct NamedKey"
+   ],
+   [
+    "wallets",
+    "set<=16 of address"
+   ]
+  ]
+ },
+ {
+  "tag": "0c22",
+  "name": "LapseSweep",
+  "keyType": "LapseSweepKey",
+  "valueType": "LapseSweepValue",
+  "key": [],
+  "value": [
+   [
+    "leaseAtMs",
+    "uint64"
+   ],
+   [
+    "next",
+    "uint32"
+   ]
+  ]
+ },
+ {
+  "tag": "0c23",
+  "name": "LapseBits",
+  "keyType": "LapseBitsKey",
+  "valueType": "LapseBitsValue",
+  "key": [
+   [
+    "chunk",
+    "uint32"
+   ]
+  ],
+  "value": [
+   [
+    "bits",
+    "bytes<=4000"
+   ]
+  ]
+ },
+ {
+  "tag": "0c24",
+  "name": "AuthSource",
+  "keyType": "AuthSourceKey",
+  "valueType": "AuthSourceValue",
+  "key": [
+   [
+    "account",
+    "bytes32"
+   ]
+  ],
+  "value": [
+   [
+    "source",
+    "uint8"
+   ],
+   [
+    "refBlockNumber",
+    "uint64"
+   ],
+   [
+    "authVersion",
+    "uint64"
+   ]
+  ]
+ }
+]

@@ -203,11 +203,7 @@ pub fn is_cid(b: &[u8]) -> bool {
     }
 }
 fn is_category_name(s: &str) -> bool {
-    let n = s.chars().count();
-    if !(1..=100).contains(&n) || !s.chars().next().is_some_and(|c| c.is_alphanumeric()) || s.ends_with(' ') {
-        return false;
-    }
-    s.chars().all(|c| c.is_alphanumeric() || "&'.-_ ,!?()".contains(c))
+    crate::exec::check::is_category_name(s)
 }
 /// `ids::category_id` 0x103330a90 (OPS-HANDLERS-DERIVED 1).
 fn category_id(name: &str) -> B32 {

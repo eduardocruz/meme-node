@@ -12,6 +12,8 @@ use std::path::Path;
 
 pub const MEMES: &str = "33fd426905f149f8376e227d0c9d3340aad17af1";
 pub const MEMES_CLAIM_SLOT: u64 = 7;
+/// `_claimTokenIds` mapping slot (round 1: token id -> instance id).
+pub const MEMES_TOKEN_SLOT: u64 = 8;
 pub const HISTORY_MAGIC: &[u8; 8] = b"6529HB\x00\x01";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,9 +91,17 @@ pub fn floor_slot_base() -> B32 {
     k(&[&w20(&a), &u(MEMES_CLAIM_SLOT)])
 }
 
-/// `keccak(U(id) || base)`: first-round slot (the second round, the Claim struct offsets, is not pinned).
+/// `keccak(U(tokenId) || keccak(pad32(Memes) || U(8)))`: round 1 slot, `_claimTokenIds` (the value is the claim's instanceId) [BIN, verified live].
+/// Earlier versions of this function used the claims base (slot 7), which is round 2; the conformance vector `eth.floor_slots` caught it.
 pub fn floor_slot_k1(token_id: u64) -> B32 {
-    k(&[&u(token_id), &floor_slot_base()])
+    let mut a = [0u8; 20];
+    a.copy_from_slice(&hex::decode(MEMES).unwrap());
+    k(&[&u(token_id), &k(&[&w20(&a), &u(MEMES_TOKEN_SLOT)])])
+}
+
+/// `keccak(U(instanceId) || base)`: second-round slot of Claim word 0 [BIN, verified live].
+pub fn floor_slot_k2(instance_id: u64) -> B32 {
+    k(&[&u(instance_id), &floor_slot_base()])
 }
 
 /// Store record of one log (big-endian).
@@ -316,7 +326,9 @@ mod tests {
         assert_eq!(hex::encode(floors_hash(&[(2, 5), (1, 3)])), "bd03edd53bc731deea4e3f3d5b5a6213996caba4dbb7020775b72482ac876c0b");
         assert_eq!(floors_hash(&[(2, 5), (1, 3)]), floors_hash(&[(1, 3), (2, 5)]));
         assert_eq!(hex::encode(floor_slot_base()), "8b2829c19bce89cb902556ec0ce7221360e9476f051942e57436c2f07ba2976f");
-        assert_eq!(hex::encode(floor_slot_k1(42)), "99b66c83e5abb0124096984556e27df11740977ed9554b9c697acc6584a8b29e");
+        // verified live by proof at block 26502817 (conformance vector eth.floor_slots)
+        assert_eq!(hex::encode(floor_slot_k1(200)), "b5e64aa34ac4f3757a901dc88b16f735469f33096c4618601b930392182bd672");
+        assert_eq!(hex::encode(floor_slot_k2(43081968)), "62f9c549653d75fc955967ecf6c7f713e56f95851b9ede7a19d3e301f077842c");
     }
     #[test]
     fn bundle_and_log_line_roundtrip() {

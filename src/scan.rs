@@ -81,12 +81,25 @@ impl BindingScan {
 /// Loop of 0x103215a25..0x103217838: an iteration that did no item work repeats at once; after an item iteration the loop
 /// repeats only while `max(0, budget - spent) >= 22,200`; the first iteration is unconditional.
 pub fn bs_call(
+    s: BindingScan,
+    applied: u32,
+    budget: u64,
+    lists_of: impl Fn(u32) -> [([u8; 32], u32); 4],
+    members: impl Fn(u32, u64) -> u64,
+    numbers_next: u64,
+) -> (BindingScan, u64, u64) {
+    bs_call_log(s, applied, budget, lists_of, members, numbers_next, &mut Vec::new())
+}
+
+/// `bs_call` that also records every item iteration as `(phase, item index)` (the `scan.trace` conformance kind).
+pub fn bs_call_log(
     mut s: BindingScan,
     applied: u32,
     budget: u64,
     lists_of: impl Fn(u32) -> [([u8; 32], u32); 4],
     members: impl Fn(u32, u64) -> u64,
     numbers_next: u64,
+    log: &mut Vec<(u8, u64)>,
 ) -> (BindingScan, u64, u64) {
     let (mut spent, mut items) = (0u64, 0u64);
     for _ in 0..100_000 {
@@ -105,6 +118,7 @@ pub fn bs_call(
             if s.step < s.pairs[1].1 as u64 {
                 // step < count of the SECOND pair
                 spent += items_cost(members(s.day, s.step));
+                log.push((s.phase, s.step));
                 items += 1;
                 s.step += 1;
                 did = true;
@@ -121,6 +135,7 @@ pub fn bs_call(
         } else if s.phase == 3 {
             if s.step < numbers_next {
                 spent += P_PH3; // plus the `bindings::rule::run` charge (not modelled)
+                log.push((s.phase, s.step));
                 items += 1;
                 s.step += 1;
                 did = true;
