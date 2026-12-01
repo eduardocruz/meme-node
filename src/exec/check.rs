@@ -32,10 +32,12 @@ pub fn is_cid(b: &[u8]) -> bool {
     if !(b.len() == 36 || b.len() == 37) || b[0] != 1 || b[b.len() - 34..b.len() - 32] != [0x12, 0x20] { return false; }
     if b.len() == 36 { b[1] < 0x80 } else { b[1] >= 0x80 && b[2] > 0 && b[2] < 0x80 }
 }
+/// `text::is_category_name` 0x10331ca70: 1..100 BYTES, byte-wise ASCII (any byte >= 0x80 fails); first byte alphanumeric,
+/// rest alphanumeric or one of `&'.-_ ,!?()`, last byte not a space (TX-PAYLOAD 0x701).
 pub fn is_category_name(s: &str) -> bool {
-    let c: Vec<char> = s.chars().collect();
-    if c.is_empty() || c.len() > 100 || !c[0].is_alphanumeric() || *c.last().unwrap() == ' ' { return false; }
-    c.iter().all(|x| x.is_alphanumeric() || "&'.-_ ,!?()".contains(*x))
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 100 || !b[0].is_ascii_alphanumeric() || b[b.len() - 1] == b' ' { return false; }
+    b.iter().all(|x| x.is_ascii_alphanumeric() || b"&'.-_ ,!?()".contains(x))
 }
 pub use super::ids::category_id;
 
