@@ -105,6 +105,8 @@ pub fn classify_tx(t: &[u8]) -> Option<String> {
     }
     match tx::parse_tx(t) {
         Ok(x) if matches!(x.op, tx::Op::Transfer(_)) => None,
+        // any op of the 48-op schema decodes and has a computable txId
+        Ok(_) if crate::opschema::decode_tx(t).is_ok() => None,
         Ok(x) => Some(format!("unknown tx type 0x{:04x} v{}", x.op_type, x.op_version)),
         Err(e) => Some(format!("unreadable transaction: {e}")),
     }
