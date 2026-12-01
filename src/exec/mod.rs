@@ -76,6 +76,10 @@ pub struct Hooks {
     pub rating_cap: Option<u128>,
     /// `Credits::left` for 0x905.
     pub credits_left: Option<u32>,
+    /// 0x701: when `rating_cap` is None, do not stop: skip the over-budget test (0x2702) and note it. Set by the forward executor, which has no TDH wallet leaves.
+    pub cap_unchecked: bool,
+    /// 0x701 by a grantee: MODEL guess of `rating::spend_grant` (budget of kind = matter, spent += growth of |value|, viaGrant = the grant). Off = Gap.
+    pub guess_spend_grant: bool,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {

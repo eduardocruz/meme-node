@@ -439,3 +439,11 @@ Both inputs that were borrowed are now derived from public data (spec PR #78 and
   ordered by the model, not by the binary (not observed).
 
 Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and fails 0; `verify_all` B1-B8 pass on the 43477-block archive. One run-2 rejoin (day 20786, key `3f465f15..`) is by a key whose pubkey is in neither `validator-pubkeys.txt` nor an archived grant; its key is in the spec's `validator-pubkeys-registry-extra.txt` (V25.4, 37 keys of the `0c13` registry records), which B8 (`data::registry_extra_pubkeys`, from the data folder or the copy in `testdata/`) and the light key map (`light::refdata`) now load; a line is kept only if its key id recomputes from the 48-byte key. B8 still counts a rejoin by a key without any known pubkey apart.
+
+## RATING_SET (0x701), V52 fee cover, session keys (spec V55 / V56 / V58)
+
+- `0x701` with targetKind 1 runs (`exec/money.rs::rating_set`): RU = sigWork + 71,600 + 3,700 x N bound wallets + 12 x len(0109) + 50 x new bytes. `tests/rating_exec.rs` runs the 17 non-wave, non-viaGrant vectors of `rating_identity_ru.json` (`testdata/rating_identity_ru.json`) through the handler and matches every RU.
+- The 0x210c branch (status 3/4 target may only shrink), the category creation (0705 + kind-4 number) and the 0x1001 / 0x2701 / 0x2703 / 0x100f codes are modelled. `Op::check` lets targetKind 2 through at rule >= 7 (`Rules::waves`).
+- Explicit `unsupported:` gaps: targetKind 2 (`wave_rep::set`: 11,100 + 3,700 per group read of `Reader::is_member`, V58.4), a running 0709 job (`scan::reducing`), `check_scope` against grant scopes, `rating::spend_grant` of a grantee and the viaGrant source (opt-in `--guess spend-grant`), and `cap::cap` (needs TDH wallet leaves: the 0x2702 test is skipped with a note, `Hooks::cap_unchecked`).
+- Fee payer: `--fee-cover` now defaults to `v52` at rule >= 7 (`src/fee_cover.rs`, the 67 `fee_cover.json` vectors run in the conformance pack); rule < 7 keeps the signer-pays path. `anchor` / `signer` stay selectable.
+- Session keys (ed25519, keyType 2): admitted as far as decoded; the `lanesUsed` bump is a [INF] and can be switched with `--guess lanes-used`.
