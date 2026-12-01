@@ -239,7 +239,7 @@ pub fn grant_compact(held: &[(B32, u8, u32)], grant: &[B32], block_day: u32) -> 
 /// settlement walk of 40721 and listed again): `0c12` authDay := the item day, number := the next candidate number (0c16 count + 1), t_first := the block's slot start;
 /// `0c15[number - 1]` is appended with the account's weight and its t_last (= the 0c12 t_last); `0c16` count + 1. The key's `0c13` and the other fields are untouched.
 /// Only the removed-account case is modelled (day = block day, number 0); anything else writes nothing.
-fn rejoin(ov: &mut Ov, r: &crate::auth::Rejoin, ms: u64, day: u32, f16: &mut [u32; 5]) {
+fn rejoin(ov: &mut Ov, r: &crate::auth::Rejoin, ms: u64, day: u32, f16: &mut [u32; 5], cx: &Ctx, applied: u32) {
     let k12 = key(0x0c12, &[&r.account]);
     let Some(o) = ov.get(&k12) else { return };
     if o.len() != 102 || u32at(&o, 70) != 0 || r.day != day {
@@ -251,6 +251,13 @@ fn rejoin(ov: &mut Ov, r: &crate::auth::Rejoin, ms: u64, day: u32, f16: &mut [u3
     v[12..16].copy_from_slice(&day.to_be_bytes());
     v[70..74].copy_from_slice(&num.to_be_bytes());
     v[86..94].copy_from_slice(&ms.to_be_bytes());
+    // Block 46671 (rule 7, account removed on day 20784, weight 1106 / day 20784): the rejoin writes the account's weight of the applied day and the applied
+    // day itself (real: weight 1233, weightDay 20788), like a grant does (`auth::apply_items` calls `account_weight`). Without that day's table the old pair stays.
+    if let Some(w) = cx.tdh.and_then(|t| t.weight_of(applied, &k12)) {
+        v[74..82].copy_from_slice(&w);
+        v[82..86].copy_from_slice(&applied.to_be_bytes());
+    }
+    let o = v.clone();
     ov.put(k12, v);
     let k15 = key(0x0c15, &[&(num - 1).to_be_bytes()]);
     let flag = ov.get(&k15).map(|x| x[45]).unwrap_or(1);
@@ -266,7 +273,7 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         let g = match crate::auth::parse_item(it) {
             Ok(crate::auth::Item::Grant(g)) => g,
             Ok(crate::auth::Item::Rejoin(r)) => {
-                rejoin(ov, &r, ms, day, f16);
+                rejoin(ov, &r, ms, day, f16, cx, applied);
                 continue;
             }
             _ => continue,
