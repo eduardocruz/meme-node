@@ -1,0 +1,785 @@
+{
+ "area": "rule7-v73",
+ "doc": "STATE-TRANSITION.md V73, tools/rule7_v73.py",
+ "regenerate": "python3 conformance/gen_rule7_v73.py",
+ "source_tools": [
+  "tools/rule7_v73.py"
+ ],
+ "count": 31,
+ "evidence_legend": {
+  "bin": "read from the 0.29.0 binary, no tx of these kinds on chain yet",
+  "data": "committed layout / group-link censuses of 46328..46338",
+  "model": "worked arithmetic of the decoded rules"
+ },
+ "vectors": [
+  {
+   "name": "V73.1 [BIN] Work::of at rule 7 (table n 3700, m 2400): the eleven words",
+   "kind": "r7.work_of",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "n": 3700,
+    "m": 2400
+   },
+   "expected": {
+    "words": [
+     7900,
+     12600,
+     18500,
+     11100,
+     14100,
+     21500,
+     23500,
+     11600,
+     30900,
+     7400,
+     3700
+    ]
+   }
+  },
+  {
+   "name": "V73.1 [BIN] Work::of, table 1 (n 500, m 500)",
+   "kind": "r7.work_of",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "n": 500,
+    "m": 500
+   },
+   "expected": {
+    "words": [
+     1500,
+     3000,
+     7000,
+     1500,
+     4500,
+     5500,
+     7500,
+     2000,
+     8500,
+     1000,
+     500
+    ]
+   }
+  },
+  {
+   "name": "V73.3 [BIN] settle_step meter at n 3700: per entry 196,400, at end 241,800, per live pause 3,700 (V72.7 had 12,600 / 18,500)",
+   "kind": "r7.settle_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "n": 3700,
+    "live_pauses": 0,
+    "entries": 1,
+    "finished": false
+   },
+   "expected": {
+    "limits": {
+     "fresh_per_pause": 3700,
+     "per_entry": 196400,
+     "at_end": 241800
+    },
+    "charge": 196400
+   }
+  },
+  {
+   "name": "V73.3 [BIN] a finishing pass over 3 entries with 2 live pauses",
+   "kind": "r7.settle_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "n": 3700,
+    "live_pauses": 2,
+    "entries": 3,
+    "finished": true
+   },
+   "expected": {
+    "limits": {
+     "fresh_per_pause": 3700,
+     "per_entry": 196400,
+     "at_end": 241800
+    },
+    "charge": 838400
+   }
+  },
+  {
+   "name": "V73.3 [BIN] a pass that ends at once (no entries, finished): only the end charge",
+   "kind": "r7.settle_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "n": 3700,
+    "live_pauses": 0,
+    "entries": 0,
+    "finished": true
+   },
+   "expected": {
+    "limits": {
+     "fresh_per_pause": 3700,
+     "per_entry": 196400,
+     "at_end": 241800
+    },
+    "charge": 241800
+   }
+  },
+  {
+   "name": "V73.2 [BIN] Meter: total exactly at the limit is accepted",
+   "kind": "r7.meter_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "limit": 100000,
+    "base": 10,
+    "price": 50,
+    "work": 0,
+    "envelope": 0,
+    "written": 0,
+    "add_work": 99990
+   },
+   "expected": {
+    "total": 100000,
+    "code": 0,
+    "exhausted": 0
+   }
+  },
+  {
+   "name": "V73.2 [BIN] Meter: one unit over the limit -> 0x1009 and the flag",
+   "kind": "r7.meter_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "limit": 100000,
+    "base": 10,
+    "price": 50,
+    "work": 0,
+    "envelope": 0,
+    "written": 0,
+    "add_work": 99991
+   },
+   "expected": {
+    "total": 100001,
+    "code": 4105,
+    "exhausted": 1
+   }
+  },
+  {
+   "name": "V73.2 [BIN] Meter: prepay(169) at 50 per byte counts against the limit like work",
+   "kind": "r7.meter_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "limit": 100000,
+    "base": 63900,
+    "price": 50,
+    "work": 0,
+    "envelope": 260,
+    "written": 100,
+    "add_written": 169
+   },
+   "expected": {
+    "total": 90350,
+    "code": 0,
+    "exhausted": 0
+   }
+  },
+  {
+   "name": "V73.4 [BIN] 0x60a walk: 300 votes, cap 256 -> 256 steps; charge = examined x w0 + released x w1",
+   "kind": "r7.release_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "count": 300,
+    "n": 3700,
+    "m": 2400,
+    "examined": 256,
+    "released": 256
+   },
+   "expected": {
+    "steps": 256,
+    "charge": 5248000
+   }
+  },
+  {
+   "name": "V73.4 [BIN] 0x60a walk: 5 examined, 3 released",
+   "kind": "r7.release_charge",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "count": 5,
+    "n": 3700,
+    "m": 2400,
+    "examined": 5,
+    "released": 3
+   },
+   "expected": {
+    "steps": 5,
+    "charge": 77300
+   }
+  },
+  {
+   "name": "V73.5 [BIN] 0609 value: header 06090001 + u64 + u32 + u64 + u32 + u64 = 36 bytes; live count 3 -> put",
+   "kind": "r7.voter_budget",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "fields": [
+     1000,
+     3,
+     7,
+     4294967295,
+     9
+    ]
+   },
+   "expected": {
+    "value": "0609000100000000000003e8000000030000000000000007ffffffff0000000000000009",
+    "value_len": 36,
+    "action": "put"
+   }
+  },
+  {
+   "name": "V73.5 [BIN] 0609 with live count 0 and no leave slot -> record removed",
+   "kind": "r7.voter_budget",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "fields": [
+     0,
+     0,
+     0,
+     4294967295,
+     0
+    ]
+   },
+   "expected": {
+    "value": "060900010000000000000000000000000000000000000000ffffffff0000000000000000",
+    "value_len": 36,
+    "action": "remove"
+   }
+  },
+  {
+   "name": "V73.5 [BIN] 0609 with live count 0 and a leave slot -> leave_list then removed",
+   "kind": "r7.voter_budget",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "fields": [
+     0,
+     0,
+     0,
+     4,
+     0
+    ]
+   },
+   "expected": {
+    "value": "060900010000000000000000000000000000000000000000000000040000000000000000",
+    "value_len": 36,
+    "action": "leave_list+remove"
+   }
+  },
+  {
+   "name": "V73.6 [BIN] 0x608 body: pollId, selection 5, priorVersion 2, voter address (60 bytes)",
+   "kind": "r7.ballot_body",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll_id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "selection": 5,
+    "prior": 2,
+    "voter": "2222222222222222222222222222222222222222"
+   },
+   "expected": {
+    "body": "111111111111111111111111111111111111111111111111111111111111111100000005000000022222222222222222222222222222222222222222",
+    "body_len": 60
+   }
+  },
+  {
+   "name": "V73.6 [BIN] first ballot, selection 0b11 (2 of 4, max 2): ok, version 1, first ballot (voter count + 1)",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "ok",
+    "selection": 3,
+    "version": 1,
+    "first_ballot": true,
+    "record": "060c00010000000300000001"
+   }
+  },
+  {
+   "name": "V73.6 [BIN] poll absent -> 0x1002 d 0x10000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": null,
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 4098,
+    "b": 65536
+   }
+  },
+  {
+   "name": "V73.6 [BIN] now == closeTime -> 0x2617 d 0x10000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 1000,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 9751,
+    "b": 65536
+   }
+  },
+  {
+   "name": "V73.6 [BIN] the voter address is not bound to the signer -> 0x2111 d 0x40000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": false,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 8465,
+    "b": 262144
+   }
+  },
+  {
+   "name": "V73.6 [BIN] TDH below minTdh -> 0x2619 d 0x40000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 49,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 9753,
+    "b": 262144
+   }
+  },
+  {
+   "name": "V73.6 [BIN] onlyPosters and neither member nor manager -> 0x260a d 0x10000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 1,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": false,
+    "stored": null,
+    "sel": 3,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 9738,
+    "b": 65536
+   }
+  },
+  {
+   "name": "V73.6 [BIN] priorVersion 1 against no stored ballot -> 0x1001 d 0x30000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 3,
+    "prior": 1
+   },
+   "expected": {
+    "result": "err",
+    "a": 4097,
+    "b": 196608
+   }
+  },
+  {
+   "name": "V73.6 [BIN] selection bit 4 set with 4 options -> 0x2618 d 0x20000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 16,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 9752,
+    "b": 131072
+   }
+  },
+  {
+   "name": "V73.6 [BIN] three bits with maxChoices 2 -> 0x2618 d 0x20000",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 7,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 9752,
+    "b": 131072
+   }
+  },
+  {
+   "name": "V73.6 [BIN] same selection as the stored ballot -> 0x100c d 0",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": [
+     3,
+     4
+    ],
+    "sel": 3,
+    "prior": 4
+   },
+   "expected": {
+    "result": "err",
+    "a": 4108,
+    "b": 0
+   }
+  },
+  {
+   "name": "V73.6 [BIN] selection 0 on a first ballot equals the empty stored ballot -> 0x100c d 0",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 0,
+    "prior": 0
+   },
+   "expected": {
+    "result": "err",
+    "a": 4108,
+    "b": 0
+   }
+  },
+  {
+   "name": "V73.6 [BIN] change 0b01 -> 0b10 with priorVersion 4: ok, version 5, not a first ballot",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 4,
+     "max_choices": 2
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": [
+     1,
+     4
+    ],
+    "sel": 2,
+    "prior": 4
+   },
+   "expected": {
+    "result": "ok",
+    "selection": 2,
+    "version": 5,
+    "first_ballot": false,
+    "record": "060c00010000000200000005"
+   }
+  },
+  {
+   "name": "V73.6 [BIN] optionCount 32 or more disables the range test",
+   "kind": "r7.ballot_check",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll": {
+     "open": 1,
+     "close_time": 1000,
+     "min_tdh": 50,
+     "only_posters": 0,
+     "option_count": 32,
+     "max_choices": 5
+    },
+    "now": 10,
+    "bound": true,
+    "tdh": 60,
+    "member": true,
+    "stored": null,
+    "sel": 2147483649,
+    "prior": 0
+   },
+   "expected": {
+    "result": "ok",
+    "selection": 2147483649,
+    "version": 1,
+    "first_ballot": true,
+    "record": "060c00018000000100000001"
+   }
+  },
+  {
+   "name": "V73.7 [BIN + data] 0501 value, create-time shape: 231 bytes, policyVersion at 150, decisionCount at 226",
+   "kind": "r7.wave_value",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "version": 1,
+    "b32_a": "0000000000000000000000000000000000000000000000000000000000000000",
+    "type": 1,
+    "status": 1,
+    "read": [
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     0
+    ],
+    "post": [
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     0
+    ],
+    "admin": [
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     0
+    ],
+    "policy_version": 1,
+    "b32_b": "0000000000000000000000000000000000000000000000000000000000000000",
+    "blob": "636363636363636363636363636363636363636363636363636363636363636363636363",
+    "decision_count": 0,
+    "origin": 1
+   },
+   "expected": {
+    "value": "050100010000000100000000000000000000000000000000000000000000000000000000000000000101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000246363636363636363636363636363636363636363636363636363636363636363636363630000000001",
+    "value_len": 231,
+    "policy_version": 1,
+    "decision_count": 0,
+    "status": 1,
+    "origin": 1
+   }
+  },
+  {
+   "name": "V73.7 [data] group 8 at offset 78 (postGroup) and group 10 at offset 114 (adminGroup); policyVersion 7, decisionCount 9, origin 2 (legacy)",
+   "kind": "r7.wave_value",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "version": 1,
+    "b32_a": "0000000000000000000000000000000000000000000000000000000000000000",
+    "type": 1,
+    "status": 1,
+    "read": [
+     "0000000000000000000000000000000000000000000000000000000000000000",
+     0
+    ],
+    "post": [
+     "0808080808080808080808080808080808080808080808080808080808080808",
+     0
+    ],
+    "admin": [
+     "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+     0
+    ],
+    "policy_version": 7,
+    "b32_b": "0000000000000000000000000000000000000000000000000000000000000000",
+    "blob": "636363636363636363636363636363636363636363636363636363636363636363636363",
+    "decision_count": 9,
+    "origin": 2
+   },
+   "expected": {
+    "value": "0501000100000001000000000000000000000000000000000000000000000000000000000000000001010000000000000000000000000000000000000000000000000000000000000000000000000808080808080808080808080808080808080808080808080808080808080808000000000a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a00000000000000070000000000000000000000000000000000000000000000000000000000000000000000246363636363636363636363636363636363636363636363636363636363636363636363630000000902",
+    "value_len": 231,
+    "policy_version": 7,
+    "decision_count": 9,
+    "status": 1,
+    "origin": 2
+   }
+  },
+  {
+   "name": "V73.8 [BIN] the poll close item: kind 0x0f37, time = closeTime, data = BE u64 closeTime, record 141, prepay 169 bytes = 8,450 RU",
+   "kind": "r7.poll_close_item",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "poll_id": "3333333333333333333333333333333333333333333333333333333333333333",
+    "close_time": 1796083200000
+   },
+   "expected": {
+    "kind": 3895,
+    "kind_hex": "0f37",
+    "time": 1796083200000,
+    "object_ref": "3333333333333333333333333333333333333333333333333333333333333333",
+    "data": "000001a22ee6b000",
+    "record_bytes": 141,
+    "prepay_bytes": 169,
+    "prepay_ru": 8450
+   }
+  },
+  {
+   "name": "V73 [data] replay: 0501 value 231 x 1096 (groups at 78 / 114), 0609 value 36 x 163 key 66, 060b minimum 141 against the layout censuses",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V73",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/rule7_v73.py",
+     "--check"
+    ]
+   },
+   "expected": {
+    "rc": 0,
+    "stdout_contains": [
+     "rule7_v73 selftest ok",
+     "rule7_v73 --check ok",
+     "0501 value 231 x 1096"
+    ],
+    "stdout_absent": [
+     "Traceback",
+     "AssertionError"
+    ]
+   }
+  }
+ ]
+}
