@@ -708,6 +708,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     variants.len(), words.rule, words.height, words.slot_start_ms, words.epoch, hex::encode(words.tree1), hex::encode(words.tree2), hex::encode(words.b80), hex::encode(words.tdh), hex::encode(words.roster_d), hex::encode(words.roster_d1), words.next_day_slot, hex::encode(words.txh), hex::encode(words.sched), hex::encode(hdr.state_root)
                 );
             }
+            if chosen.is_none() {
+                third_tree_experiment(&disk, &words, &variants, &hdr.state_root, hdr.slot)?;
+            }
             match chosen {
                 Some((vn, v, w2)) => {
                     eprintln!("[execute] rule-7 schedule entry variant {vn} reproduces the header state root of block {h}");
@@ -896,4 +899,70 @@ impl Resume {
 pub fn canonical_blocks(data: &Path, from: u64, to: u64) -> Result<BTreeMap<u64, (Vec<u8>, Vec<u8>)>> {
     let (_, _, _, chain) = load_chain(data, from.saturating_sub(1), to)?;
     Ok(chain.into_iter().map(|(h, c)| (h, (c.header, c.body))).collect())
+}
+
+/// Experiment: in rule 7 the 23 new families may live in a third tree whose root sits in one of the three ZERO words
+/// of the commitment (positions 8, 11, 15). Try partitions x tags x positions x schedule variants against the header root.
+fn third_tree_experiment(disk: &DiskState, w: &Words, variants: &[(String, Vec<crate::state::SchedEntry>)], header: &B32, slot: u64) -> Result<()> {
+    use crate::hash::{k, t, u};
+    use crate::state::SchedEntry;
+    const ZERO: [u8; 32] = [0; 32];
+    use crate::statestore::{is_registration, path_of, stream_root, StateStore};
+    const FAMS: [[u8; 2]; 23] = [
+        [4, 1], [4, 2], [4, 4], [5, 1], [5, 2], [5, 0x0b], [6, 1], [6, 2], [6, 3], [6, 4], [6, 5], [6, 6], [6, 7], [6, 8], [6, 9],
+        [6, 0x0a], [6, 0x0b], [6, 0x0c], [6, 0x0d], [6, 0x0e], [6, 0x10], [6, 0x14], [7, 0x0a],
+    ];
+    let mut recs: Vec<(Vec<u8>, B32)> = Vec::new();
+    for r in disk.range(&[], None)? {
+        let (key, v) = r?;
+        recs.push((key, k(&[&v])));
+    }
+    let parts: Vec<(&str, Box<dyn Fn(&[u8]) -> bool>)> = vec![
+        ("exact23", Box::new(|key: &[u8]| key.len() >= 2 && FAMS.contains(&[key[0], key[1]]))),
+        ("first-byte-04-06", Box::new(|key: &[u8]| matches!(key.first(), Some(4..=6)))),
+        ("first-byte-04-06+070a", Box::new(|key: &[u8]| matches!(key.first(), Some(4..=6)) || key.starts_with(&[7, 0x0a]))),
+        ("family-05-06-07", Box::new(|key: &[u8]| matches!(key.first(), Some(5..=7)))),
+    ];
+    let tags = ["6529.AppStateRoot.v1", "6529.RegistrationRoot.v1", "6529.AppStateRoot.v2", "6529.FamilyRoot.v1", "6529.State.v2"];
+    let mut found = false;
+    let mut tried = 0usize;
+    for (pn, f) in parts.iter() {
+        let mut t1: Vec<(B32, B32)> = Vec::new();
+        let mut t3: Vec<(B32, B32)> = Vec::new();
+        for (key, vh) in &recs {
+            if is_registration(key) {
+                continue;
+            }
+            let leaf = (path_of(key), *vh);
+            if f(key) { t3.push(leaf) } else { t1.push(leaf) }
+        }
+        t1.sort();
+        t3.sort();
+        let (r1, _) = stream_root("6529.AppStateRoot.v1", t1.iter().map(|x| Ok(*x)))?;
+        for tag in tags {
+            let (r3, _) = stream_root(tag, t3.iter().map(|x| Ok(*x)))?;
+            for pos in [8usize, 11, 15] {
+                for (vn, v) in std::iter::once(&("current".to_string(), Vec::new())).chain(variants.iter()) {
+                    for use_r1 in [true, false] {
+                        let sched = if v.is_empty() { w.sched } else { schedule_root(v, slot) };
+                        let tree1 = if use_r1 { r1 } else { w.tree1 };
+                        let mut words: [B32; 18] = [
+                            t("6529.State.v2"), w.r, u(w.rule), u(w.height), u(w.slot_start_ms), u(w.epoch),
+                            tree1, w.tree2, ZERO, w.b80, w.tdh, ZERO, w.roster_d, w.roster_d1,
+                            u(w.next_day_slot), ZERO, w.txh, sched,
+                        ];
+                        words[pos] = r3;
+                        let refs: Vec<&[u8]> = words.iter().map(|x| &x[..]).collect();
+                        tried += 1;
+                        if &k(&refs) == header {
+                            found = true;
+                            eprintln!("[execute] THIRD TREE MATCH: partition {pn} tag {tag} position {pos} schedule {vn} tree1-excluded {use_r1} (t3 leaves {})", t3.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("[execute] third-tree experiment: {tried} combinations, match: {found}");
+    Ok(())
 }
