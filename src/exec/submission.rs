@@ -99,8 +99,8 @@ impl GroupDef {
         w.u32(self.incl_refs).u32(self.excl_refs).u64(0).done()
     }
 }
-/// Rating matter byte of metric 2 (key `0701 | rater | matter | targetKind 1 | member | category`): unconfirmed, 2 like `rating_total` (V63.3) [INF, spec thread: "probably 2"].
-pub const CLAUSE_MATTER: u8 = 2;
+/// Rating matter byte of metric 2 (key `0701 | rater | matter | targetKind 1 | member | category`, 100 bytes): 1 [Mac snapshot 46635: this rater has 334 0701 rows, all matter 1 / tk 1, one on the author in this category; V63 "probably 2" was wrong].
+pub const CLAUSE_MATTER: u8 = 1;
 /// Matter of metric 3 (`rating_total`, V63.3: matter 2, zero category).
 pub const TOTAL_MATTER: u8 = 2;
 /// Member kinds of the 0404 rows: 1 = principal id, 2 = wallet word. Sides: 1 = include, 2 = exclude.
@@ -312,6 +312,25 @@ mod tests {
         let (o, _) = run(&store(0, None, true), 36);
         assert_eq!(o.status, Status::Ok);
         assert_eq!(90_000 + o.ru, 202_650 + 50 * 135);
+    }
+    /// Mac snapshot 46635: a 0701 row is a 100-byte key (0701 + rater + matter + tk + member + category, matter 1) with a 25-byte value (4-byte header, value i64,
+    /// updated u64, viaGrant opt32 = 1 byte when absent, index u32); the clause compares the first field.
+    #[test]
+    fn rating_row_is_a_100_byte_key_with_a_25_byte_value() {
+        assert_eq!(CLAUSE_MATTER, 1);
+        assert_eq!(rating_key().len(), 100);
+        let v = rating_row(5);
+        assert_eq!(v.len(), 25);
+        assert_eq!(&v[4..12], &5i64.to_be_bytes());
+        let mut v2 = v.clone();
+        v2[12..20].copy_from_slice(&99u64.to_be_bytes()); // `updated` must not be what the clause reads
+        assert_eq!(Rating::dec(&v2).unwrap().value, 5);
+        let mut st = store(0, Some(1), true);
+        st.insert(rating_key(), v2);
+        let (o, _) = run(&st, 36);
+        assert_eq!((o.status, 90_000 + o.ru), (Status::Ok, 202_650));
+        let neg = { let mut st = store(0, Some(1), true); st.insert(rating_key(), rating_row(-3)); run(&st, 36).0.status };
+        assert_eq!(neg, Status::Fail(0x260a, 0x10000));
     }
     #[test]
     fn real_group_def_decodes_and_round_trips() {
