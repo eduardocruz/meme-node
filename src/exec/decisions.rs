@@ -114,10 +114,11 @@ pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 /// Keys 0x605 reads: the entry, its decision, the author's 0605, the entry's 0610 row and the last one, and the entry moved into its slot.
-pub fn want_withdraw(get: Get, b: &Body) -> Vec<Vec<u8>> {
-    let eid = b.b32("entryId");
-    let mut want = vec![key(0x0603, &[&eid])];
-    let Some(ev) = get(&key(0x0603, &[&eid])) else { return want };
+pub fn want_withdraw(get: Get, b: &Body) -> Vec<Vec<u8>> { want_leave(get, &b.b32("entryId")) }
+/// Keys `entry_leave` of entry `eid` reads (see `want_withdraw`).
+pub fn want_leave(get: Get, eid: &B32) -> Vec<Vec<u8>> {
+    let mut want = vec![key(0x0603, &[eid])];
+    let Some(ev) = get(&key(0x0603, &[eid])) else { return want };
     let (Some(off), true) = (entry_off_index(&ev), ev.len() >= 72) else { return want };
     let dec: B32 = ev[4..36].try_into().unwrap();
     let author: B32 = ev[36..68].try_into().unwrap();

@@ -181,6 +181,7 @@ pub fn want_resolve(want: &mut Vec<Vec<u8>>, g: &GRef) {
 pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms: u64) -> Vec<Vec<u8>> {
     match op {
         0x607 => super::polls::want_create(get, scan, who, b, slot_ms),
+        0x504 => super::waves::want_moderate(get, scan, who, b),
         0x605 => super::decisions::want_withdraw(get, b),
         0x609 => super::decisions::want_settlement(b),
         0x60a => super::decisions::want_release(b),
