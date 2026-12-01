@@ -44,7 +44,7 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     let (occ, due) = (u32::from_be_bytes(dv[292 + 8 * g..296 + 8 * g].try_into().unwrap()), u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()));
     if st == 2 && (b.u("occurrence") != u128::from(occ) || due == 0 || ex.ctx.now_ms < due) { return fail(0x261b, 0x20000); }
     ex.note("0x609: the schedule-flag part of 0x261b (config byte +0xdd) only rejects and is not evaluated");
-    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` writes 060a, 0603, 0610, 0605, 0601 (+ 0614 when a pause opens). Decoded since V71: score / keep (exec::result), the 060a record, the status / stage / origin bytes. Still open (V71.6): the outcomeHash computation, the per-entry Work word, the identity of score X / Y, the tie order of keep, the pauses::opening return layout and the 0x1009 stop limit"))
+    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` building blocks are decoded (exec::result: score / keep with the V72 tie key, the three 060a shapes, outcomeHash = config outcome_template_hash, pauses::opening, X / Y), but `schedule_step` needs `series::next_time` (new occurrence / due time or status 3), which is not decoded, and the in-memory config offsets (+0xa0 time_lock, +0xa8 hash, +0xdd kind, +0xe1 winners, +0x108 due) are not mapped to the 0601 wire layout"))
 }
 
 /// 0609 voter_budget key: the 0.29.0 builder is `b32, b32` (V45); the data say the **first field is the voter** (V42.5: 163 keys, 113 distinct first fields = voters, 10 distinct
