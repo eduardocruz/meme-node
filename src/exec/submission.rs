@@ -35,10 +35,37 @@ pub fn entry_value(decision: &B32, author: &B32, manifest: &B32, cid: &[u8], ind
         .u128(0).u128(0).u64(now).u64(0).u64(0).u32(0).u32(0).u32(0).u32(index).u64(now).u64(0).u8(0).done()
 }
 
-/// `Reader::is_member` for a group without clauses (0402 value of 65 bytes): meters `group_def`, `group`, then the 0404 evidence row.
-/// The member word is the author's principal [INF which kind/side: any 0404 row of (group, version) whose member word is the principal counts].
-/// A group with clauses is not decoded (Gap).
-fn is_member(ex: &mut Exec, g: &B32, ver: u32, member: &B32) -> Result<bool, Res> {
+/// GroupRef version 0 means "the group's current version": `Reader::is_member` 0x103394db0 branches on the ref's u32 (`edx == 0` -> `keys::group` 0401 read first,
+/// then the 0402 read at the version found there; else `keys::group_def` directly). The current version is taken as the first u32 of the 0401 value (Group layout
+/// u32, b32, u8, u64, u8: V47/V53) [INF: that this u32 is the version].
+pub const GROUP_VERSION_OFF: usize = 4;
+pub fn resolve_group_version(get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, g: &B32, ver: u32) -> u32 {
+    if ver != 0 { return ver; }
+    get(&key(0x0401, &[g])).filter(|v| v.len() >= GROUP_VERSION_OFF + 4).map(|v| u32::from_be_bytes(v[GROUP_VERSION_OFF..GROUP_VERSION_OFF + 4].try_into().unwrap())).unwrap_or(0)
+}
+fn hx(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+fn leak(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }
+
+/// Diagnostic of a refused membership: both groups of the decision, their 0402 / 0401 values and every 0404 row of the group (all versions).
+fn diag(ex: &Exec, dv: &[u8], dec: &B32, member: &B32, tried: (&B32, u32, u32)) -> String {
+    let mut o = format!("0x604 NOT_ELIGIBLE diag: decision {} 0601 value ({} bytes) {}; member word {}; tried submit group {} ref version {} resolved {}", hx(dec), dv.len(), hx(dv), hx(member), hx(tried.0), tried.1, tried.2);
+    for (name, off) in [("submit", DEC_OFF_SUBMIT_GROUP), ("vote", DEC_OFF_SUBMIT_GROUP + 36)] {
+        let g: B32 = dv[off..off + 32].try_into().unwrap();
+        let rv = u32::from_be_bytes(dv[off + 32..off + 36].try_into().unwrap());
+        let ev = resolve_group_version(&|k| ex.get(k).cloned(), &g, rv);
+        o += &format!(" | {name} group {} ref ver {rv} (resolved {ev}): 0401 {} 0402 {}", hx(&g), ex.get(&key(0x0401, &[&g])).map(|v| hx(v)).unwrap_or("absent".into()), ex.get(&key(0x0402, &[&g, &ev.to_be_bytes()])).map(|v| hx(v)).unwrap_or("absent".into()));
+        let prefix = key(0x0404, &[&g]);
+        let rows: Vec<String> = ex.st.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).take(40).map(|(k, v)| format!("{}={}", hx(k), hx(v))).collect();
+        o += &format!(" 0404 rows (all versions, max 40; key = 0404|group|ver u32|kind|side|member): [{}]", rows.join(","));
+    }
+    o
+}
+
+/// `Reader::is_member`, simplified: group without clauses (0402 value of 65 bytes) whose 0404 evidence row holds the author principal.
+/// Meters `group` (when the ref version is 0) / `group_def`, then the 0404 read; a group with clauses is a Gap. The full test of the binary (explicit lists of
+/// (b32, u8) items, 0x103393240 side 1 / 2 scans, a mode byte, clause list) is NOT decoded: see docs/EXECUTOR.md.
+fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32) -> Result<bool, Res> {
+    let ver = resolve_group_version(&|k| ex.get(k).cloned(), g, ref_ver);
     ex.meter_add(MEMBER_READ)?;
     let Some(def) = ex.get(&key(0x0402, &[g, &ver.to_be_bytes()])).cloned() else { return Ok(false) };
     ex.meter_add(MEMBER_READ)?;
@@ -64,7 +91,11 @@ pub fn submission_create(ex: &mut Exec, b: &Body) -> R {
     let author = ex.ctx.principal;
     let sg: B32 = dv[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32].try_into().unwrap();
     let sv = u32at(&dv, DEC_OFF_SUBMIT_GROUP + 32);
-    if !is_member(ex, &sg, sv, &author)? { return fail(0x260a, 0x10000); }
+    if !is_member(ex, &sg, sv, &author)? {
+        let d = diag(ex, &dv, &dec, &author, (&sg, sv, resolve_group_version(&|k| ex.get(k).cloned(), &sg, sv)));
+        ex.note(leak(d));
+        return fail(0x260a, 0x10000);
+    }
     let co = DEC_OFF_COUNT_BASE + 8 * g;
     let index = u32at(&dv, co);
     let eid = super::ids::object_id(&ex.ctx.tx_id, 0, 0x603);
@@ -173,5 +204,22 @@ mod tests {
         let mut st = store(0, Some(1), true);
         st.insert(key(0x0601, &[&DEC]), decision(0, 5, 0));
         assert_eq!(run(&st, 36).0.status, Status::Fail(0x1001, 0x20000));
+    }
+    #[test]
+    fn ref_version_zero_resolves_through_0401_and_failure_carries_a_diagnostic() {
+        let mut st = store(0, Some(1), true);
+        let mut d = decision(0, 4, 7);
+        d[DEC_OFF_SUBMIT_GROUP + 32..DEC_OFF_SUBMIT_GROUP + 36].copy_from_slice(&0u32.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), d);
+        let mut g = vec![0u8; 50];
+        g[GROUP_VERSION_OFF..GROUP_VERSION_OFF + 4].copy_from_slice(&1u32.to_be_bytes());
+        st.insert(key(0x0401, &[&GRP]), g);
+        let (o, _) = run(&st, 36);
+        assert_eq!(o.status, Status::Ok);
+        assert_eq!(90_000 + o.ru, 202_650);
+        st.remove(&key(0x0404, &[&GRP, &1u32.to_be_bytes(), &[1], &[0], &AUTHOR]));
+        let (o, _) = run(&st, 36);
+        assert_eq!(o.status, Status::Fail(0x260a, 0x10000));
+        assert!(o.notes.iter().any(|n| n.contains("NOT_ELIGIBLE diag") && n.contains("resolved 1")));
     }
 }

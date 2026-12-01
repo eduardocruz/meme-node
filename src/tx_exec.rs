@@ -400,10 +400,15 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 let g = (dv.len() - 355) / 8;
                 let co = DEC_OFF_COUNT_BASE + 8 * g;
                 want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
-                let (grp, ver) = (&dv[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32], &dv[DEC_OFF_SUBMIT_GROUP + 32..DEC_OFF_SUBMIT_GROUP + 36]);
-                want.extend([ekey(0x0402, &[grp, ver]), ekey(0x0401, &[grp])]);
-                for (k, _) in ov.scan(&ekey(0x0404, &[grp, ver])) {
-                    want.push(k);
+                // both GroupRefs (submit, vote): 0401 / 0402 at the resolved version (ref version 0 = current) and every 0404 row of the group (diagnostics)
+                for off in [DEC_OFF_SUBMIT_GROUP, DEC_OFF_SUBMIT_GROUP + 36] {
+                    let grp: [u8; 32] = dv[off..off + 32].try_into().unwrap();
+                    let rv = u32::from_be_bytes(dv[off + 32..off + 36].try_into().unwrap());
+                    let ev = crate::exec::submission::resolve_group_version(&|k| ov.get(k), &grp, rv);
+                    want.extend([ekey(0x0402, &[&grp, &ev.to_be_bytes()]), ekey(0x0401, &[&grp])]);
+                    for (k, _) in ov.scan(&ekey(0x0404, &[&grp])) {
+                        want.push(k);
+                    }
                 }
             }
             if let Some(v) = ov.get(&ekey(0x0003, &[&[10], &[0u8; 32]])) {
@@ -510,7 +515,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     match out.status {
         Status::Ok => {}
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
-        Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain")),
+        Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
         Status::Gap(m) => return unsupported(format!("{opname}: {m}")),
         st => return unsupported(format!("{opname} handler stopped: {st:?}")),
     }
