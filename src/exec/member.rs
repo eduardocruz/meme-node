@@ -19,19 +19,19 @@ pub fn numbers_assign(ex: &mut Exec, kind: u8, scope: &B32, id: &B32) -> u64 {
 }
 pub fn number_of(ex: &Exec, kind: u8, scope: &B32, id: &B32) -> Option<u64> { ex.get(&key(0x0005, &[&[kind], scope, id])).and_then(|v| rd_u64(v)) }
 
-/// `queue::add(queue, now, item)` 0x10326c3f0 [BIN]: bucket = max(day(due), day(now)); 1104 bucket count, 1102 item {seq = old count},
-/// 1101 head. The `pending` counter of 1101 and the head update rule are [INF].
+/// `queue::add(queue, now, item)` 0x10326c3f0 [BIN, STATE-FAMILIES-DECODED 1.2]: `head = 1101` (a missing record reads as zeros); `pending == 0` resets the head to
+/// `(day(now), 0, 0)`; bucket = max(headBucket, day(due)); `seq` = the 1104 count of the bucket, which becomes `seq + 1`; the 1102 item is put and the
+/// head is rewritten as `(headBucket, headSeq, pending + 1)` (so 1101 is written by every add: census 1101:1 in all 7 archived grants).
 pub fn queue_add(ex: &mut Exec, queue: u8, due: u64, kind: u16, obj: &B32, data: &[u8]) {
-    let bucket = (due / 86_400_000).max(ex.ctx.now_ms / 86_400_000);
+    let hk = key(0x1101, &[&[queue]]);
+    let head = ex.get(&hk).and_then(|v| { let mut r = Rd::val(v)?; Some((r.u64()?, r.u64()?, r.u64()?)) }).unwrap_or((0, 0, 0));
+    let (hb, hs) = if head.2 == 0 { (ex.ctx.now_ms / 86_400_000, 0) } else { (head.0, head.1) };
+    let bucket = hb.max(due / 86_400_000);
     let bk = key(0x1104, &[&[queue], &bucket.to_be_bytes()]);
     let seq = ex.get(&bk).and_then(|v| rd_u64(v)).unwrap_or(0);
     ex.put(bk, u64_val(0x1104, seq + 1));
     ex.put(key(0x1102, &[&[queue], &bucket.to_be_bytes(), &seq.to_be_bytes()]), W::rec(0x1102).u16(kind).u64(due).raw(obj).bytes(data).done());
-    let hk = key(0x1101, &[&[queue]]);
-    let head = ex.get(&hk).and_then(|v| { let mut r = Rd::val(v)?; Some((r.u64()?, r.u64()?, r.u64()?)) });
-    let nh = match head { None => (bucket, seq, 1), Some((hb, hs, p)) => if bucket < hb { (bucket, seq, p + 1) } else { (hb, hs, p + 1) } };
-    ex.put(hk, W::rec(0x1101).u64(nh.0).u64(nh.1).u64(nh.2).done());
-    ex.note("queue head/pending update rule of 1101 is inferred");
+    ex.put(hk, W::rec(0x1101).u64(hb).u64(hs).u64(head.2 + 1).done());
 }
 
 pub fn bound_wallets(ex: &Exec, principal: &B32) -> Vec<Addr> {
