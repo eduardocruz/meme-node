@@ -39,11 +39,123 @@ pub const VOTE_SCAN_K: u64 = 1;
 pub const MATTER3_HAS_JOBS: bool = false;
 /// [INF, V39.3 / V40.4] matter 2 -> 3 sets `scanNext := 070a[3]` (the one-u32 family), matter 3 -> end rewrites `0708 := (scanDay 0, scanMatter 0, finishedDay := scanDay)`.
 pub const MATTER_LAST: u8 = 3;
-/// [INF] `reduce_one` rewrites `0701` without touching `updatedHeight` (the scan has no tx height); V39.3 says only "rewrites 0701".
-pub const REDUCE_KEEPS_UPDATED_HEIGHT: bool = true;
-/// [INF, V39.3 F3 + V38: the roster scan (`0c16`) is at its floor of one candidate while the roll spends the budget] order of one system call:
-/// walk, binding scan, **rating scan + reduction, vote scan**, roster scan `0c16`, `attest::clean`, import.
+/// [BIN, V74.4] `reduce_one` / `lists::remove` never touch `updatedHeight` (neither the reduced rating nor the one moved into the freed slot): the code has no height argument.
+/// (`Rating::enc` keeps the decoded `updated` word; `reduce_one_never_touches_updated_height` pins it.)
+/// [BIN, V74.5] order of one system call at rules 6 and 7 (`native_membership`): lapse sweep, settle walk, faults, `010d` bindings, merge, **rating scan (0708 / 0709)**,
+/// grant_scan, **vote_scan (0612 / 0611)**, hook, roster scan `0c16`, `attest::clean`, **`run_queue` (the daily apply)**, imports (`block_order`). It replaces the [INF]
+/// "roll before the roster scan" of V39.3 F3: same place, now read from the binary.
 pub const ROLL_BEFORE_ROSTER_SCAN: bool = true;
+/// [INF, V74.5 open] does `items::run_queue` (the daily apply, the LAST system step of the call) take its first item when the budget left is 0? true: it takes it on
+/// whatever is left, even nothing (the apply lands in its block, no slip); false: the apply slips by one block. Decided on the Mac by the block of the real apply
+/// (`docs/EXECUTOR.md` Day roll, "run_queue switch"); `--guess roll-apply-slips` flips it at run time.
+pub const RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET: bool = true;
+/// [INF, V74.2c] a voter gets a 0611 job when its live vote weight in a decision (0609 field 0) is above the budget it has now (the TDH cap of the applied day scaled by the
+/// decision's credit rule). The predicate and the `___divti3` arithmetic of the per-vote limit are NOT decoded: while this is false a vote-scan step that reaches a voter stops
+/// with the `vote-job` gap (or is skipped under `--guess roll-no-jobs`).
+pub const VOTE_JOB_TRIGGER_DECODED: bool = false;
+/// [BIN, V74.5] `Rules::native_membership` is true at rules 6 and 7, `Rules::ptdh` false at rule 7 [INF]; `attest::clean` runs when the attest rules are on.
+pub const RULE7_NATIVE_MEMBERSHIP: bool = true;
+pub const RULE7_PTDH: bool = false;
+
+/// [BIN, V74.5] `system::run_with_imports`: the ordered steps of one block. `votes_first` is `ptdh::scan::votes_first` (false unless `ptdh`).
+pub fn block_order(native_membership: bool, ptdh: bool, votes_first: bool, agree_rules: bool, import_pending: bool) -> Vec<&'static str> {
+    let mut o = vec!["lapse::sweep", "deletion_then_settle", "faults::raise"];
+    if !native_membership {
+        o.push("items::run_queue");
+    }
+    o.extend(["bindings::step", "bindings::merge::step", "ratings::scan::run_priced"]);
+    if ptdh && votes_first {
+        o.extend(["vote_scan", "grant_scan"]);
+    } else {
+        o.extend(["grant_scan", "vote_scan"]);
+    }
+    o.extend(["hook", "roster::scan_step"]);
+    if agree_rules {
+        o.push("attest::clean");
+    }
+    if native_membership {
+        o.push("items::run_queue");
+    }
+    if ptdh {
+        o.push("ptdh::settle::run");
+    }
+    if import_pending {
+        o.push("import::step");
+    }
+    o
+}
+/// A step that reads the applied day sees the new day in the same block only if it runs after `items::run_queue`.
+pub fn apply_seen_by(order: &[&str], step: &str) -> bool {
+    match (order.iter().position(|s| *s == step), order.iter().position(|s| *s == "items::run_queue")) {
+        (Some(a), Some(q)) => a > q,
+        _ => false,
+    }
+}
+/// [INF] does the daily apply slip a block: only when the switch says `run_queue` refuses its first item on a zero budget and nothing is left after `attest::clean`.
+pub fn apply_slips(takes_first_on_zero_budget: bool, budget_left: u32) -> bool {
+    !takes_first_on_zero_budget && budget_left == 0
+}
+
+/// [BIN, V74.1] `cap::cap` of the bound wallets that have a TDH leaf: one value per cluster (a repeated cluster counts once, the first value), summed; **no leaf = Ok(0)**.
+/// The 2^59 clamp is `handlers::rating::check_5` only (`check5_clamp`), never the scan.
+pub fn cap_of<K: Ord + Copy>(leaves: &[(K, u128)]) -> u128 {
+    let mut by: BTreeMap<K, u128> = BTreeMap::new();
+    for (c, v) in leaves {
+        by.entry(*c).or_insert(*v);
+    }
+    by.values().sum()
+}
+pub const CHECK5_CLAMP: u128 = 1 << 59;
+pub fn check5_clamp(cap: u128) -> u128 {
+    cap.min(CHECK5_CLAMP)
+}
+
+/// [BIN, V74.2] the three outcomes of one vote item under a limit (they are not job phases): unchanged / rewritten smaller and non-zero / scaled to zero and removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteItem {
+    /// price 22,700 (w3 + w7); writes nothing but the 0611 cursor
+    Unchanged,
+    /// price 34,600 (w3 + w6); `votes::release`, put 0607, `entry::change` + put 0603 (0604 history inside), lower 0609 by |old| - |new| (`budget_store`), put 0611
+    Shrunk,
+    /// price 42,000 (w3 + w8); `votes::release`, `votes::remove` (0607, the 060e link, list fix-up), `entry::change` + 0603, lower 0609 by |old|, put 0611
+    Removed,
+}
+/// new amount of a vote under a per-vote limit: sign(old) x min(|old|, limit) (cmov chain 0x103334ae9..0x103334bb0)
+pub fn vote_new(old: i64, limit: i128) -> i64 {
+    if (old.unsigned_abs() as i128) <= limit { old } else { (limit.max(0) as i64) * old.signum() }
+}
+pub fn vote_item(old: i64, new: i64) -> VoteItem {
+    if new == old { VoteItem::Unchanged } else if new == 0 { VoteItem::Removed } else { VoteItem::Shrunk }
+}
+/// `scan::unit_price` last block 0x103334b94..bdb: w3 + (w7 | w6 | w8), Work table 2.
+pub fn vote_item_price(item: VoteItem) -> u64 {
+    let w = meter::work_rule7();
+    w[3] + match item {
+        VoteItem::Unchanged => w[7],
+        VoteItem::Shrunk => w[6],
+        VoteItem::Removed => w[8],
+    }
+}
+
+/// [BIN, V74.3] the voter list behind `0612.voters`, maintained by the voter budget code: `budget_create` writes `060f[voters] = voter` and `voters + 1` (other fields copied);
+/// `leave_list` swap-removes (the last voter moves into the freed slot). 0612 absent = all-zero record = 0 voters.
+pub fn voter_add<T: Clone>(rec: &VoteScan, list: &[T], voter: T) -> (VoteScan, Vec<T>) {
+    let mut l = list.to_vec();
+    l.push(voter);
+    (VoteScan { voters: rec.voters + 1, ..rec.clone() }, l)
+}
+pub fn voter_leave<T: Clone>(rec: &VoteScan, list: &[T], slot: usize) -> (VoteScan, Vec<T>) {
+    let mut l = list.to_vec();
+    let last = l.pop().expect("a voter list with a leaving voter is not empty");
+    if slot < l.len() {
+        l[slot] = last;
+    }
+    (VoteScan { voters: rec.voters - 1, ..rec.clone() }, l)
+}
+/// `scan::start` (V74.3): (voters, scanDay = A, 1, scanNext = voters, finishedDay unchanged)
+pub fn vote_scan_start_row(rec: &VoteScan, meta_day: u32) -> VoteScan {
+    VoteScan { voters: rec.voters, scan_day: meta_day, matter: 1, next: rec.voters, finished_day: rec.finished_day }
+}
 
 /// A named stop: what the spec does not give (or the data folder lacks) to execute a roll step.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +212,7 @@ impl RatingScan {
     }
 }
 /// `0612` VoteScan, 21 value bytes (V40.3 / V53.2): voters u32, scanDay u32, scanMatter u8, scanNext u32, finishedDay u32.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct VoteScan {
     pub voters: u32,
     pub scan_day: u32,
@@ -200,16 +312,15 @@ impl WalletLeaves {
     }
     /// `ratings::cap::cap_wallets_on` (OPS-HANDLERS-4xx-9xx 12.1 [BIN, M = identity_final INF]): per bound wallet with a leaf, a leaf with `n_wallets > 16` adds its own
     /// `wallet_final`; otherwise each identity (cid) counts once: A = sum of `wallet_final` over the identity's leaves that are bound wallets, B = over all its leaves,
-    /// M = the `identity_final` of the first leaf, contribution `B == 0 ? 0 : min(A, floor(A x M / B))`. None = no bound wallet has a leaf (status 0).
+    /// M = the `identity_final` of the first leaf, contribution `B == 0 ? 0 : min(A, floor(A x M / B))`. [BIN, V74.1] no bound wallet with a leaf is `Ok(0)`, not
+    /// a stop; None = the table of `day` is not loaded (the `wallet-leaves` gap). No 2^59 clamp (that is `check_5` only, `check5_clamp`).
     pub fn cap(&self, day: u32, bound: &[[u8; 20]]) -> Option<u128> {
         let leaves = self.days.get(&day)?;
         let bound_set: BTreeSet<[u8; 20]> = bound.iter().copied().collect();
         let mut total: u128 = 0;
-        let mut any = false;
         let mut seen: BTreeSet<B32> = BTreeSet::new();
         for w in bound {
             let Some(l) = leaves.get(w) else { continue };
-            any = true;
             if l.n_wallets > 16 {
                 total += l.wallet_final as u128;
                 continue;
@@ -226,7 +337,7 @@ impl WalletLeaves {
             }
             total += if b == 0 { 0 } else { a.min(a * l.identity_final as u128 / b) };
         }
-        any.then_some(total)
+        Some(total)
     }
 }
 
@@ -305,7 +416,6 @@ fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> 
     if new != 0 {
         add_totals(ov, tk, &target, matter, &cat, new as i128 - old as i128, 0)?;
         rating.value = new;
-        let _ = REDUCE_KEEPS_UPDATED_HEIGHT;
         ov.put(rk, rating.enc());
         bud.spent = bud.spent.saturating_sub(old.unsigned_abs() - new.unsigned_abs());
         ov.put(bk, bud.enc());
@@ -393,6 +503,8 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     let Some(mut scan) = RatingScan::dec(&raw) else { return gap("0708-layout", format!("0708 value of {} bytes, expected 25", raw.len())) };
     let mut vs = match ov.get(&k0612) {
         Some(v) => Some(VoteScan::dec(&v).ok_or(RollGap { name: "0612-layout", need: format!("0612 value of {} bytes, expected 21", v.len()) })?),
+        // [BIN, V74.3] 0612 absent = the all-zero record: 0 voters (`scan::start` would write (0, A, 1, 0, 0) and the next step closes it); the voters come from `budget_create` / `leave_list`
+        None if waves_import_complete(ov) == Some(true) => Some(VoteScan::default()),
         None => None,
     };
     let applied = inp.applied;
@@ -480,9 +592,10 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
             if !inp.no_jobs {
                 let Some(bud) = ov.get(&key(0x0703, &[&rater, &[scan.matter]])).and_then(|v| RaterBudget::dec(&v)) else { return gap("0703-absent", "0703 of the scanned rater is absent") };
                 let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
-                let Some(cap) = lv.cap(applied, &bound_wallets(ov, &rater)) else { return gap("cap-none", "cap::cap returned none (no bound wallet has a TDH leaf): what the scan does with status 0 is not decoded") };
-                if cap < bud.spent as u128 {
-                    job = Some(ReduceJob { rater, matter: scan.matter, next: bud.count, num: cap as u64, den: bud.spent });
+                let cap = lv.cap(applied, &bound_wallets(ov, &rater)).unwrap_or(0);
+                let Ok(cap) = u64::try_from(cap) else { return gap("cap-overflow", format!("cap {cap} does not fit the u64 numerator of a 0709 job")) };
+                if cap < bud.spent {
+                    job = Some(ReduceJob { rater, matter: scan.matter, next: bud.count, num: cap, den: bud.spent });
                 }
             }
         }
@@ -508,15 +621,13 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
             let Some(done) = may else { return gap("050b-absent", "the waves import cursor 050b is absent: vote_scan_gate cannot read 'import completed'") };
             let bdone = ov.get(&key(0x010d, &[])).filter(|b| b.len() >= 21).map(|b| crate::predict_sys::u32at(&b, 17)).unwrap_or(0);
             if vote_scan_gate(true, done, applied, bdone, v.finished_day, v.matter) {
-                v.scan_day = applied;
-                v.matter = 1;
-                v.next = v.voters;
+                v = vote_scan_start_row(&v, applied);
                 out.log.push(format!("vote scan 0612 starts for day {applied}: voters {}", v.voters));
             }
         }
         // a running vote reduction job (0611, singleton like 0709) holds the scan, as 0709 holds the rating scan: 19 of the 36 full-reduction commits of day 20788 show no 0612 change (V54.3 b)
         if v.matter != 0 && ov.get(&key(0x0611, &[])).is_some() {
-            return gap("vote-job-step", "a 0611 vote reduction job is running: its step (price w3 + one of w7 / w6 / w8 = 22,700 / 34,600 / 42,000 by phase, V54.2) and its 0609 / 0603 / 0607 writes are not decoded (V54.5)");
+            return gap("vote-job-step", "a 0611 vote reduction job is running: the price of its step is known (V74.2: 22,700 unchanged / 34,600 shrunk / 42,000 removed, `vote_item_price`) but the choice needs the limit (___divti3, not decoded) and the 0607 / 0603 / 0609 / 060e rows of the voter's votes (0611 removed with records::remove when the job finishes)");
         }
         let mut taken = false;
         while v.matter != 0 {
@@ -533,8 +644,8 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
                 v.matter = 0;
                 break;
             }
-            if !inp.no_jobs {
-                return gap("vote-job", format!("vote scan step for voter {} of {}: whether the voter's credit falls below what it spent (a 0611 job) needs the decision config's creditSource / creditParam / workCreditAU and the 0609 / 0607 rows; not decoded (V54.5: per-voter data)", v.next, v.voters));
+            if !inp.no_jobs && !VOTE_JOB_TRIGGER_DECODED {
+                return gap("vote-job", format!("vote scan step for voter {} of {}: V74.2c [INF] a 0611 job opens when the voter's live vote weight (0609 f0) is above its budget (TDH cap of the applied day scaled by the decision's credit rule); the predicate and the ___divti3 limit are not decoded (VOTE_JOB_TRIGGER_DECODED). Item prices once a job runs: unchanged 22,700 / shrunk 34,600 / removed 42,000 (vote_item_price)", v.next, v.voters));
             }
             used += price;
             taken = true;
@@ -585,6 +696,8 @@ mod tests {
         m.0.insert(key(0x0708, &[]), RatingScan { raters1: n, raters2: 0, scan_day: 0, matter: 0, next: 0, finished_day: finished }.enc());
         m.0.insert(key(0x050b, &[]), [vec![0x05, 0x0b, 0, 1], vec![0; 32], 5u64.to_be_bytes().to_vec(), 5u64.to_be_bytes().to_vec(), 1u64.to_be_bytes().to_vec(), 46338u64.to_be_bytes().to_vec()].concat());
         m.0.insert(key(0x010d, &[]), val_010d(applied_idle));
+        // a vote scan that never opens (finishedDay far ahead): the rating-scan tests do not exercise 0612 (absent 0612 = 0 voters, V74.3, has its own test)
+        m.0.insert(key(0x0612, &[]), VoteScan { voters: 0, scan_day: 0, matter: 0, next: 0, finished_day: 99_999 }.enc());
         for (k, (w, s)) in wallets.iter().zip(spent).enumerate() {
             let r = id(k as u8 + 1);
             m.0.insert(key(0x0101, &[&r]), principal(*w));
@@ -639,6 +752,155 @@ mod tests {
     fn tables(day: u32) -> TdhTables {
         let json = format!("{{\"day\": {day}, \"total_tdh\": 1, \"weights\": {{\"0x{}\": 5}}}}", "11".repeat(20));
         TdhTables::single(crate::predict_sys::TdhWeights::parse(&json).unwrap())
+    }
+
+    fn v74() -> Vec<serde_json::Value> {
+        let j: serde_json::Value = serde_json::from_str(include_str!("../testdata/rule7_v74.json")).unwrap();
+        j["vectors"].as_array().unwrap().clone()
+    }
+    fn n(v: &serde_json::Value) -> i128 {
+        v.as_i64().map(|x| x as i128).or_else(|| v.as_u64().map(|x| x as i128)).unwrap()
+    }
+    fn rec5(v: &serde_json::Value) -> VoteScan {
+        let a: Vec<i128> = v.as_array().unwrap().iter().map(n).collect();
+        VoteScan { voters: a[0] as u32, scan_day: a[1] as u32, matter: a[2] as u8, next: a[3] as u32, finished_day: a[4] as u32 }
+    }
+    fn arr5(r: &VoteScan) -> Vec<i128> {
+        vec![r.voters as i128, r.scan_day as i128, r.matter as i128, r.next as i128, r.finished_day as i128]
+    }
+    #[test]
+    fn v74_vectors_cap_price_voters_move_and_block_order() {
+        let mut seen = 0;
+        for v in v74() {
+            let (i, e) = (&v["input"], &v["expected"]);
+            match v["kind"].as_str().unwrap() {
+                "r7.cap_of" => {
+                    let leaves: Vec<(u64, u128)> = i["leaves"].as_array().unwrap().iter().map(|x| (n(&x[0]) as u64, n(&x[1]) as u128)).collect();
+                    let cap = cap_of(&leaves);
+                    assert_eq!(cap as i128, n(&e["cap"]), "{}", v["name"]);
+                    assert_eq!(check5_clamp(cap) as i128, n(&e["check5"]), "{}", v["name"]);
+                }
+                "r7.vote_price" => {
+                    let (old, limit) = (n(&i["old"]) as i64, n(&i["limit"]));
+                    let new = vote_new(old, limit);
+                    assert_eq!(new as i128, n(&e["new"]), "{}", v["name"]);
+                    assert_eq!(vote_item_price(vote_item(old, new)) as i128, n(&e["price"]), "{}", v["name"]);
+                }
+                "r7.voter_list" => {
+                    let mut rec = rec5(&i["rec"]);
+                    let mut list: Vec<String> = i["list"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+                    for op in i["ops"].as_array().unwrap() {
+                        (rec, list) = match op[0].as_str().unwrap() {
+                            "add" => voter_add(&rec, &list, op[1].as_str().unwrap().to_string()),
+                            _ => voter_leave(&rec, &list, n(&op[1]) as usize),
+                        };
+                    }
+                    assert_eq!(arr5(&rec), e["rec"].as_array().unwrap().iter().map(n).collect::<Vec<_>>(), "{}", v["name"]);
+                    assert_eq!(list, e["list"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>());
+                    assert_eq!(arr5(&vote_scan_start_row(&rec, n(&i["day"]) as u32)), e["start"].as_array().unwrap().iter().map(n).collect::<Vec<_>>());
+                }
+                "r7.rating_move" => {
+                    // the same fix-up the reduction does: only the index changes (see reduce_one_never_touches_updated_height for the real write set)
+                    let row = &i["row"];
+                    let r = Rating { value: n(&row["value"]) as i64, updated: n(&row["updated_height"]) as u64, via_grant: None, index: n(&row["index"]) as u32 };
+                    let moved = Rating { index: n(&i["index"]) as u32, ..r };
+                    assert_eq!((moved.value as i128, moved.updated as i128, moved.index as i128), (n(&e["value"]), n(&e["updated_height"]), n(&e["index"])));
+                }
+                "r7.block_order" => {
+                    let o = block_order(i["native"].as_bool().unwrap(), i["ptdh"].as_bool().unwrap(), i["votes_first"].as_bool().unwrap(), i["agree"].as_bool().unwrap(), true);
+                    let want: Vec<&str> = e["order"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+                    assert_eq!(o, want, "{}", v["name"]);
+                    assert_eq!(apply_seen_by(&o, "bindings::step"), e["apply_seen_by_scans"].as_bool().unwrap());
+                }
+                "replay.cmd" => continue,
+                k => panic!("unknown kind {k}"),
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 13, "14 vectors, one of them a replay command");
+    }
+
+    #[test]
+    fn the_executor_order_is_the_rule_7_block_order_and_the_scans_read_the_prior_day() {
+        let o = block_order(RULE7_NATIVE_MEMBERSHIP, RULE7_PTDH, false, true, true);
+        let at = |s: &str| o.iter().position(|x| *x == s).unwrap();
+        assert!(at("ratings::scan::run_priced") < at("vote_scan") && at("vote_scan") < at("roster::scan_step") && at("roster::scan_step") < at("attest::clean"));
+        assert!(at("attest::clean") < at("items::run_queue") && at("items::run_queue") < at("import::step"));
+        for scan in ["bindings::step", "ratings::scan::run_priced", "vote_scan", "roster::scan_step", "attest::clean"] {
+            assert!(!apply_seen_by(&o, scan), "{scan} must not see the new day in the apply block");
+        }
+        assert!(ROLL_BEFORE_ROSTER_SCAN);
+    }
+
+    #[test]
+    fn the_run_queue_switch_slips_only_on_a_zero_budget_when_it_refuses_the_first_item() {
+        assert!(RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET, "default: no slip");
+        assert!(!apply_slips(true, 0) && !apply_slips(true, 15_500));
+        assert!(apply_slips(false, 0) && !apply_slips(false, 15_500));
+    }
+
+    #[test]
+    fn a_rater_without_a_leaf_has_cap_zero_and_its_ratings_are_reduced_away() {
+        // V74.1: cap::cap = Ok(0) with no leaf (no gap): the scan opens a job num 0 for a rater with spent > 0
+        let m = state(&[1], &[7], 20788, 20789);
+        let mut l = WalletLeaves::default();
+        l.insert_day(20789, BTreeMap::new());
+        let t = tables(20789);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false }).unwrap();
+        assert!(out.log.iter().any(|l| l.contains("num 0 den 7")), "{:?}", out.log);
+        assert!(ov.get(&key(0x0701, &[&id(1), &[1], &[1], &id(0xa0), &id(0xb0)])).is_none(), "the rating was reduced away");
+    }
+
+    #[test]
+    fn reduce_one_never_touches_updated_height() {
+        // V74.4: three ratings of one rater (slots 0..2), slot 0 scaled to 0 (removed: the last rating moves into slot 0), slot 1 scaled to a smaller value: updatedHeight of
+        // every row stays 46400
+        let r = id(1);
+        let mut m = Mem::default();
+        m.0.insert(key(0x0708, &[]), RatingScan { raters1: 1, raters2: 0, scan_day: 20789, matter: 1, next: 0, finished_day: 20788 }.enc());
+        m.0.insert(key(0x0703, &[&r, &[1]]), RaterBudget { spent: 60, count: 3, rater_index: 0 }.enc());
+        m.0.insert(key(0x0707, &[&[1], &0u32.to_be_bytes()]), W::rec(0x0707).raw(&r).done());
+        for (i, v) in [(0u32, 10i64), (1, 20), (2, 30)] {
+            let t = id(0xa0 + i as u8);
+            let c = id(0xb0);
+            m.0.insert(key(0x0706, &[&r, &[1], &i.to_be_bytes()]), W::rec(0x0706).u8(1).raw(&t).raw(&c).done());
+            m.0.insert(key(0x0701, &[&r, &[1], &[1], &t, &c]), Rating { value: v, updated: 46_400, via_grant: None, index: i }.enc());
+            m.0.insert(key(0x0702, &[&[1], &t, &[1], &c, &r]), vec![0x07, 0x02, 0, 1]);
+            for cc in [c, [0xff; 32]] {
+                m.0.insert(key(0x0704, &[&[1], &t, &[1], &cc]), Total { sum: v as i128, raters: 1, ..Default::default() }.enc());
+            }
+        }
+        // num/den = 1/2: 10 -> 5, 20 -> 10, 30 -> 15 (none removed); then a second job with num 0 removes the rating at slot 1 and moves slot 2 into it
+        m.0.insert(key(0x0709, &[]), ReduceJob { rater: r, matter: 1, next: 3, num: 1, den: 2 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        for i in 0..3u8 {
+            let t = id(0xa0 + i);
+            let row = Rating::dec(&ov.get(&key(0x0701, &[&r, &[1], &[1], &t, &id(0xb0)])).unwrap()).unwrap();
+            assert_eq!((row.value, row.updated), ([5, 10, 15][i as usize], 46_400), "slot {i}");
+        }
+        ov.put(key(0x0709, &[]), ReduceJob { rater: r, matter: 1, next: 2, num: 0, den: 15 }.enc());
+        // job covers slots 1 and 0 (next counts down); slot 1 removed -> the rating of slot 2 moves into slot 1 with its updatedHeight intact
+        let _ = run(&mut ov, &RollIn { slot: 53_401, applied: 20789, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        for i in 0..3u8 {
+            let t = id(0xa0 + i);
+            if let Some(v) = ov.get(&key(0x0701, &[&r, &[1], &[1], &t, &id(0xb0)])) {
+                assert_eq!(Rating::dec(&v).unwrap().updated, 46_400, "moved or kept row {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn absent_0612_is_zero_voters_start_then_close() {
+        // V74.3: after the gate passes, 0612 absent starts as (0, A, 1, 0, 0) and the next step closes it as (0, 0, 0, 0, A); rating scan finished already
+        let mut m = state(&[1], &[1], 20789, 20789);
+        m.0.remove(&key(0x0612, &[]));
+        m.0.insert(key(0x0708, &[]), RatingScan { raters1: 1, raters2: 0, scan_day: 0, matter: 0, next: 0, finished_day: 20789 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: None, no_jobs: false }).unwrap();
+        let v = VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap();
+        assert_eq!(v, VoteScan { voters: 0, scan_day: 0, matter: 0, next: 0, finished_day: 20789 }, "{out:?}");
     }
 
     #[test]
@@ -931,7 +1193,7 @@ mod tests {
         assert_eq!(l.cap(20789, &[wallet(0, 0)]), Some(540));
         assert_eq!(l.cap(20789, &[wallet(0, 0), wallet(0, 1)]), Some(900)); // A = B: min(1000, 1000 x 900 / 1000)
         assert_eq!(l.cap(20789, &[wallet(1, 0)]), Some(77));
-        assert_eq!(l.cap(20789, &[wallet(9, 9)]), None);
+        assert_eq!(l.cap(20789, &[wallet(9, 9)]), Some(0), "V74.1: no leaf is Ok(0)");
         assert_eq!(l.cap(20788, &[wallet(0, 0)]), None);
         let (day, parsed) = WalletLeaves::parse(&format!("{{\"day\": 20789, \"leaves\": [{{\"wallet\": \"0x{}\", \"cid\": \"0x{}\", \"identity_final\": 9, \"wallet_final\": 3, \"n_wallets\": 1}}]}}", "01".repeat(20), "02".repeat(32))).unwrap();
         assert_eq!((day, parsed.len()), (20789, 1));
