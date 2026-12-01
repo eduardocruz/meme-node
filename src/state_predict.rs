@@ -124,6 +124,8 @@ pub struct Ctx<'a> {
     /// Rule-6 identity import with its file content taken from the state log of an export (`predict_import`); None = the import is not modelled
     /// (every block before 43511 and any run without that log).
     pub import: Option<&'a crate::predict_import::ImportOracle>,
+    /// Who pays the fee of a principal-bound tx (`tx_exec::FeeCover`).
+    pub fee_cover: crate::tx_exec::FeeCover,
 }
 
 pub fn predict(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
@@ -524,7 +526,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         None
     } else {
         let height = cx.seq.ok_or_else(|| anyhow!("transactions need the block height"))?;
-        Some(crate::tx_exec::execute_txs(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot)?)
+        Some(crate::tx_exec::execute_txs_with(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot, cx.fee_cover)?)
     };
     match fee_total {
         Some(total) => crate::tx_exec::fee_block_end(&mut ov, slot, total, &fee_items)?,
@@ -921,7 +923,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None, fee_cover: Default::default() }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));
