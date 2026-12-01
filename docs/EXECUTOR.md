@@ -517,3 +517,13 @@ and for the removal action `entry_leave` (the 0x605 swap-remove). 0506 is first 
 Inferred: `MOD_ACTION_REMOVE` = 2 (no action number is in the spec), `MOD_SUBJECT_METER` = 0 (the subject loop's meter amount is not given), the moderator role number (`ROLE_MODERATOR` = 2), the
 subject `version` is stored and not compared, an existing 0506 row is a `Gap`, and a removal does not touch the entry's own 0603 (V69.4 says only `entry_leave`). Mac: diff 0506 per subject (81-byte value), the action byte, the 0610 / 0603 / 0605
 changes of a removal and the header RU (the subject-loop meter).
+
+### 0x501 WAVE_CREATE, 0x502 WAVE_POLICY_REPLACE, 0x503 WAVE_CLOSE (V69.1-V69.3)
+0x501 is executed (`waves::wave_create`): `check_controller` (1 read, 0x100f d 0x20000), `resolve` read / post group, `resolve_admin` (0x2401 d `field << 16`, fields 3 / 4 / 5; the admin group may not be the open group,
+0x1004 d 0x50000), waveId = object_id(txId, 0, 0x501), writes 0502 (waveId, 1) (record 222), 0501 (record 329, status 1, submit / vote refs zero), 0403 manager row (179), numbers kind 8 (302 with an existing counter).
+RU = sig + 53,800 + 3,700 x 4 + 50 x (222 + 329 + 179 + 302 [+ 146]). `policy_hash` is not stored (no slot in the 227-byte 0501 / 120-byte 0502 layouts); the creator of the 0403 row is the tx principal.
+0x502 is executed for the **wave form** only (`wave_policy_replace`); a `decisionId` (the `lifecycle::policy_replace` path, V69.2: 0601 / 060d DecisionConfig rows) is a named `Gap`. Detail fields follow the body order, 1-based
+(read 6, post 7, admin 8; 0x1001 d 0x20000). 0x503 is executed when no 0601 value names the wave: the **wave's decision count of V65.6 / V69.3 has no slot in the 227-byte 0501 layout** (V42.3 data), so a wave with any
+decision is a `Gap` (the count would be 0 again after an archive, but the 0601 status byte is not located). V69.1's field list for 0501 (flags, policy hash, decision count) does not fit the data size and is not followed.
+Mac: at the first 0x501, diff the 0501 value byte by byte (the five GroupRefs' slots, the `created` word as ms vs height, the status), the 0502 and 0403 values, and the kind-8 number rows; at the first 0x503 where 0x2506 could matter,
+find where the count lives.

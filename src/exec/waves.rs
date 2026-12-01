@@ -78,6 +78,225 @@ pub fn want_moderate(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
     want
 }
 
+pub const CREATE_BASE_WORK: u64 = 53_800;
+pub const POLICY_BASE_WORK: u64 = 57_100;
+pub const CLOSE_BASE_WORK: u64 = 40_400;
+/// `numbers::assign` kind of a wave (V65 note: kind 8 for a wave, kind 10 an entry, 9 a decision), scope 32 zero bytes (V64.5).
+pub const WAVE_NUMBER_KIND: u8 = 8;
+
+fn gref(v: &crate::opschema::Val) -> GRef { let b = Body(v); GRef { id: b.b32("groupId"), ver: b.u("version") as u32 } }
+
+/// RU of a 0x501 (V69.1): sig + 53,800 + 3,700 x reads (1 controller + 3 groups) + 50 x (222 + 329 + 179 + 302 [+ 146 if nonce 0]); the 302 holds when the kind-8 counter exists.
+pub fn create_ru(sig: u64, nonce: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 * 4 + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222 + 329 + 179 + 302) }
+
+/// 0x501 `wave_create` (V69.1): `check_controller` (field 2), `resolve` readGroup / postGroup (fields 3 / 4), `resolve_admin` (field 5; the admin group must not be the open group, 0x1004), waveId =
+/// object_id(txId, 0, 0x501); writes in order: 0502 (waveId, 1), `policy_hash` (not stored anywhere the 227-byte layout can hold), 0501 (version 1, status 1, submit / vote refs zero [INF]),
+/// 0403 manager row of the tx principal (role 1, version 1 [INF: the creator is the tx principal, not the controller]), `numbers::assign(kind 8)`. The wave's `metadataCid` is not stored in 0501.
+pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
+    let ctl = b.opt_b32("controller");
+    check_controller(ex, ctl, 2)?;
+    let (rg, pg, ag) = (gref(b.f("readGroup")), gref(b.f("postGroup")), gref(b.f("adminGroup")));
+    resolve(ex, &rg, 3)?;
+    resolve(ex, &pg, 4)?;
+    resolve_admin(ex, &ag, 5)?;
+    let me = ex.ctx.principal;
+    let wid = object_id(&ex.ctx.tx_id, 0, 0x501);
+    let now = ex.ctx.now_ms;
+    ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), policy_value(rg, pg, ag, now));
+    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, read: rg, post: pg, admin: ag, submit: GRef::default(), vote: GRef::default(), created: now, status: WAVE_OPEN };
+    ex.put(key(0x0501, &[&wid]), w.enc());
+    ex.put(role_key(&wid, &me, ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
+    numbers_assign(ex, WAVE_NUMBER_KIND, &Z32, &wid);
+    Ok(())
+}
+
+/// RU of a 0x502 wave form (V69.2): sig + 57,100 + 3,700 x (is_manager reads + 1 + 3) + 50 x (222 [+ 146 if nonce 0]).
+pub fn policy_ru(sig: u64, nonce: u64, manager_reads: u64) -> u64 { sig + POLICY_BASE_WORK + 3_700 * (manager_reads + 4) + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222) }
+
+/// 0x502 `wave_policy_replace`, wave form (V69.2): `open_wave`, `is_manager` (0x1004 d 0x10000); `decisionId` present is `lifecycle::policy_replace` (a decision's policy and config: the 060d / 0601
+/// DecisionConfig encoding is not decoded) and refuses with a `Gap`. Without it: `check_controller(newController)` (field 5), `resolve` read / post (6 / 7), `resolve_admin` (8), a changed admin or read group
+/// by a non-controller 0x1004 d 0x80000, `expectedVersion != version` 0x1001 d 0x20000, an identical policy 0x100c, then put 0502 (version + 1) and put 0501 (version + 1, the three refs, the controller).
+pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
+    let wid = b.b32("waveId");
+    let w = open_wave(ex, &wid)?;
+    let me = ex.ctx.principal;
+    if !is_manager(ex, &wid, &w, &me)? { return fail(0x1004, 0x10000); }
+    if b.opt_b32("decisionId").is_some() { return Err(Res::Gap("0x502 with a decisionId is `lifecycle::policy_replace`: the decision policy / config rows (0601, 060d) are not decoded (V69.2)")); }
+    let nc = b.opt_b32("newController");
+    check_controller(ex, nc, 5)?;
+    let (rg, pg, ag) = (gref(b.f("readGroup")), gref(b.f("postGroup")), gref(b.f("adminGroup")));
+    resolve(ex, &rg, 6)?;
+    resolve(ex, &pg, 7)?;
+    resolve_admin(ex, &ag, 8)?;
+    if (ag != w.admin || rg != w.read) && w.controller != Some(me) { return fail(0x1004, 0x80000); }
+    if b.u("expectedVersion") != u128::from(w.version) { return fail(0x1001, 0x20000); }
+    let controller = nc.or(w.controller);
+    if rg == w.read && pg == w.post && ag == w.admin && controller == w.controller { return fail(0x100c, 0); }
+    let nv = w.version.checked_add(1).ok_or(Res::Internal("wave version overflow"))?;
+    let now = ex.ctx.now_ms;
+    ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), policy_value(rg, pg, ag, now));
+    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, read: rg, post: pg, admin: ag, ..w }.enc());
+    Ok(())
+}
+
+/// RU of a 0x503 (V69.3): sig + 40,400 + 50 x (146 if nonce 0) (no Reader reads, no new bytes).
+pub fn close_ru(sig: u64, nonce: u64) -> u64 { sig + CLOSE_BASE_WORK + 50 * if nonce == 0 { 146 } else { 0 } }
+
+/// 0x503 `wave_close` (V69.3): `open_wave`, only the wave's controller (0x1004 d 0x10000), `expectedVersion != version` (0x1001 d 0x20000 [INF detail]), live decisions 0x2506, then 0501 with version + 1 and status 2.
+/// The decision count of the spec has no slot in the 227-byte 0501 layout: the count is certainly 0 when no 0601 value names the wave (`r7::wave_has_decisions`), and any decision of the wave is a `Gap`
+/// (an archived decision would make the count 0 again, but the 0601 status byte is not located).
+pub fn wave_close(ex: &mut Exec, b: &Body) -> R {
+    let wid = b.b32("waveId");
+    let w = open_wave(ex, &wid)?;
+    if w.controller != Some(ex.ctx.principal) { return fail(0x1004, 0x10000); }
+    if b.u("expectedVersion") != u128::from(w.version) { return fail(0x1001, 0x20000); }
+    if wave_has_decisions(ex, &wid) { return Err(Res::Gap("0x503: a decision names the wave; the wave's decision count (V69.3 0x2506) has no slot in the 0501 layout and the 0601 status is not located")); }
+    ex.put(key(0x0501, &[&wid]), Wave { version: w.version + 1, status: WAVE_CLOSED, ..w }.enc());
+    Ok(())
+}
+
+/// Keys of 0x501 / 0x502 / 0x503 (see `r7::wants`).
+pub fn want_wave(op: u16, get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> {
+    let mut want = vec![];
+    match op {
+        0x501 => {
+            want.extend([key(0x0101, &[&b.opt_b32("controller").unwrap_or(*who)]), key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32])]);
+            for f in ["readGroup", "postGroup", "adminGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+        }
+        0x502 => {
+            let wid = b.b32("waveId");
+            want_manager(get, scan, &mut want, &wid, who);
+            want.push(key(0x0101, &[&b.opt_b32("newController").unwrap_or(*who)]));
+            for f in ["readGroup", "postGroup", "adminGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+            if let Some(w) = get(&key(0x0501, &[&wid])).and_then(|v| Wave::dec(&v)) { want.push(key(0x0502, &[&wid, &(w.version + 1).to_be_bytes()])); }
+        }
+        _ => {
+            want.push(key(0x0501, &[&b.b32("waveId")]));
+            want.extend(scan(&key(0x0601, &[])).into_iter().map(|x| x.0));
+        }
+    }
+    want
+}
+
+#[cfg(test)]
+mod tests_wave {
+    use super::*;
+    use crate::exec::record_size;
+    use crate::exec::r7::th::*;
+    use crate::exec::Status;
+    use crate::opschema::Val;
+    const G_READ: B32 = [0x61; 32];
+    const G_POST: B32 = [0x62; 32];
+    const G_ADMIN: B32 = [0x63; 32];
+    fn gv(id: &B32, ver: u32) -> Val { Val::Struct(vec![("groupId".into(), Val::BytesN(id.to_vec())), ("version".into(), Val::Uint(ver as u128))]) }
+    fn cbody(admin: &B32) -> Val {
+        Val::Struct(vec![("waveType".into(), Val::Uint(1)), ("controller".into(), Val::Opt(None)), ("readGroup".into(), gv(&G_READ, 1)), ("postGroup".into(), gv(&G_POST, 0)), ("adminGroup".into(), gv(admin, 1)), ("metadataCid".into(), Val::Bytes(vec![0x44; 36]))])
+    }
+    fn gstore() -> Store {
+        let mut st = Store::new();
+        st.insert(key(0x0101, &[&P]), principal_rec());
+        let def = |id: &B32| crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(id);
+        st.insert(key(0x0402, &[&G_READ, &1u32.to_be_bytes()]), def(&G_READ));
+        st.insert(key(0x0401, &[&G_POST]), Group { version: 1, controller: P, present: 1, created: 1, visibility: 1 }.enc());
+        st.insert(key(0x0402, &[&G_ADMIN, &1u32.to_be_bytes()]), def(&G_ADMIN));
+        st.insert(key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32]), u64_val(0x0003, 1097));
+        st
+    }
+    fn wants_w(op: u16, st: &Store, b: &Val) -> Vec<Vec<u8>> {
+        let get = |k: &[u8]| st.get(k).cloned();
+        let scan = |p: &[u8]| st.range(p.to_vec()..).take_while(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+        let mut w = vec![key(0x0101, &[&P]), key(0x0109, &[&P])];
+        w.extend(crate::exec::r7::wants(op, &get, &scan, &P, &Body(b), ctx().now_ms));
+        w
+    }
+    #[test]
+    fn wave_create_write_set_and_ru() {
+        let st = gstore();
+        let b = cbody(&G_ADMIN);
+        let (o, ns) = same_on_mini(&st, &wants_w(0x501, &st, &b), 0x501, &b);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let ns = ns.unwrap();
+        let wid = crate::exec::ids::object_id(&ctx().tx_id, 0, 0x501);
+        let sizes: Vec<(u16, u64)> = o.writes.iter().map(|w| (w.tag, record_size(&w.key, &ns[&w.key]))).collect();
+        assert_eq!(sizes, vec![(0x0502, 222), (0x0501, 329), (0x0403, 179), (0x0004, 151), (0x0005, 151), (0x0003, 111)]);
+        // the counter existed: only the two number rows are new (302)
+        assert_eq!(o.growth, 222 + 329 + 179 + 302);
+        assert_eq!(o.work, CREATE_BASE_WORK + 4 * 3_700);
+        assert_eq!(o.ru, create_ru(0, 1) - 0);
+        let w = Wave::dec(&ns[&key(0x0501, &[&wid])]).unwrap();
+        assert_eq!((w.version, w.status, w.controller, w.admin, w.post.ver), (1, WAVE_OPEN, Some(P), GRef { id: G_ADMIN, ver: 1 }, 0));
+        assert_eq!(RoleGrant::dec(&ns[&role_key(&wid, &P, ROLE_MANAGER)]), Some(RoleGrant { version: 1, grantor: P, expires: 0 }));
+        assert_eq!(rd_u64(&ns[&key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32])]), Some(1098));
+        assert_eq!(ns[&key(0x0004, &[&[WAVE_NUMBER_KIND], &Z32, &1097u64.to_be_bytes()])][4..36], wid);
+        // the admin group must exist and not be the open group; an absent read group is 0x2401 with the field index
+        assert_eq!(run(&st, 0x501, &cbody(&Z32)).0.status, Status::Fail(0x1004, 0x50000));
+        assert_eq!(run(&st, 0x501, &cbody(&[0x7f; 32])).0.status, Status::Fail(0x2401, 0x50000));
+        let mut s2 = gstore();
+        s2.remove(&key(0x0402, &[&G_READ, &1u32.to_be_bytes()]));
+        assert_eq!(run(&s2, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x2401, 0x30000));
+        let mut s3 = gstore();
+        s3.remove(&key(0x0101, &[&P]));
+        assert_eq!(run(&s3, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x100f, 0x20000));
+    }
+    fn pstore() -> (Store, B32) {
+        let st = gstore();
+        let (_, ns) = run(&st, 0x501, &cbody(&G_ADMIN));
+        (ns.unwrap(), crate::exec::ids::object_id(&ctx().tx_id, 0, 0x501))
+    }
+    fn pbody(wid: &B32, ver: u32, read: &B32) -> Val {
+        Val::Struct(vec![
+            ("waveId".into(), Val::BytesN(wid.to_vec())), ("expectedVersion".into(), Val::Uint(ver as u128)), ("decisionId".into(), Val::Opt(None)), ("expectedConfigVersion".into(), Val::Uint(0)),
+            ("newController".into(), Val::Opt(None)), ("readGroup".into(), gv(read, 1)), ("postGroup".into(), gv(&G_POST, 0)), ("adminGroup".into(), gv(&G_ADMIN, 1)),
+            ("submitGroup".into(), gv(&Z32, 0)), ("voteGroup".into(), gv(&Z32, 0)), ("metadataCid".into(), Val::Bytes(vec![])), ("decision".into(), Val::Opt(None)),
+        ])
+    }
+    #[test]
+    fn policy_replace_close_and_refusals() {
+        let (st, wid) = pstore();
+        let mut st = st;
+        // a second read group
+        let g2 = [0x64; 32];
+        st.insert(key(0x0402, &[&g2, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g2));
+        let b = pbody(&wid, 1, &g2);
+        let (o, ns) = same_on_mini(&st, &wants_w(0x502, &st, &b), 0x502, &b);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let ns = ns.unwrap();
+        let w = Wave::dec(&ns[&key(0x0501, &[&wid])]).unwrap();
+        assert_eq!((w.version, w.read.id), (2, g2));
+        assert_eq!(record_size(&key(0x0502, &[&wid, &2u32.to_be_bytes()]), &ns[&key(0x0502, &[&wid, &2u32.to_be_bytes()])]), 222);
+        assert_eq!(o.growth, 222);
+        // manager reads: the 0403 row grants (1) + 1 controller + 3 groups
+        assert_eq!(o.ru, policy_ru(0, 1, 1) - 0);
+        assert_eq!(run(&st, 0x502, &pbody(&wid, 2, &g2)).0.status, Status::Fail(0x1001, 0x20000));
+        assert_eq!(run(&st, 0x502, &pbody(&wid, 1, &G_READ)).0.status, Status::Fail(0x100c, 0));
+        let mut with_dec = pbody(&wid, 1, &g2);
+        if let Val::Struct(f) = &mut with_dec { f[2].1 = Val::Opt(Some(Box::new(Val::BytesN(vec![1; 32])))); }
+        assert!(matches!(run(&st, 0x502, &with_dec).0.status, Status::Gap(_)));
+        // 0x503
+        let cb = |ver: u32| Val::Struct(vec![("waveId".into(), Val::BytesN(wid.to_vec())), ("expectedVersion".into(), Val::Uint(ver as u128)), ("disposition".into(), Val::Uint(0))]);
+        let (o, ns) = same_on_mini(&st, &wants_w(0x503, &st, &cb(1)), 0x503, &cb(1));
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        let w = Wave::dec(&ns.unwrap()[&key(0x0501, &[&wid])]).unwrap();
+        assert_eq!((w.version, w.status), (2, WAVE_CLOSED));
+        assert_eq!((o.growth, o.ru), (0, CLOSE_BASE_WORK));
+        assert_eq!(close_ru(90_000, 0), 90_000 + 40_400 + 7_300);
+        assert_eq!(run(&st, 0x503, &cb(5)).0.status, Status::Fail(0x1001, 0x20000));
+        // a decision of the wave: Gap; a closed wave: 0x2501
+        let mut s2 = st.clone();
+        let mut dv = vec![0u8; 400];
+        dv[4..36].copy_from_slice(&wid);
+        s2.insert(key(0x0601, &[&[0xd1; 32]]), dv);
+        let (o, _) = same_on_mini(&s2, &wants_w(0x503, &s2, &cb(1)), 0x503, &cb(1));
+        assert!(matches!(o.status, Status::Gap(_)));
+        let (_, closed) = run(&st, 0x503, &cb(1));
+        assert_eq!(run(&closed.unwrap(), 0x503, &cb(2)).0.status, Status::Fail(0x2501, 0x10000));
+        // not the controller
+        let mut s3 = st.clone();
+        s3.insert(key(0x0501, &[&wid]), Wave { controller: Some([0x99; 32]), ..Wave::dec(&st[&key(0x0501, &[&wid])]).unwrap() }.enc());
+        assert_eq!(run(&s3, 0x503, &cb(1)).0.status, Status::Fail(0x1004, 0x10000));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
