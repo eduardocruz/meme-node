@@ -527,3 +527,12 @@ RU = sig + 53,800 + 3,700 x 4 + 50 x (222 + 329 + 179 + 302 [+ 146]). `policy_ha
 decision is a `Gap` (the count would be 0 again after an archive, but the 0601 status byte is not located). V69.1's field list for 0501 (flags, policy hash, decision count) does not fit the data size and is not followed.
 Mac: at the first 0x501, diff the 0501 value byte by byte (the five GroupRefs' slots, the `created` word as ms vs height, the status), the 0502 and 0403 values, and the kind-8 number rows; at the first 0x503 where 0x2506 could matter,
 find where the count lives.
+
+### 0x401 GROUP_CREATE, 0x402 GROUP_REPLACE, 0x403 ROLE_GRANT, 0x404 ROLE_REVOKE (V68; `exec/groups.rs`)
+0x401 / 0x402 write the 0401 (46 bytes) and 0402 (V63.2) records with the codecs the real 47059 group uses: **the test reproduces that group's 0401 and 0402 byte for byte** (version 1, controller, present byte 1,
+creation time in ms, visibility; the 0402 trailing u64 is the creation height, `GroupDef::enc_h`). `defHash` is the body's; **an absent `defHash` is a named `Gap`** (the chain's hash formula is not decoded). The 0404 member
+edges are not written (V68.6), both ref counts are 0 and the inline lists carry the members. RU = sig + 45,700 / 53,100 + 3,700 x (1 + c2) + 50 x (148 + 167 + 33 k + 81 c) / (167 + 33 k + 81 c) [+ 146]; the counts
+of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also answers an `expectedVersion` that is not the current version with 0x1001 d 0x20000 (V68.3 names only "0402 (expected + 1) exists") [INF].
+0x403 / 0x404 use `r7::is_manager`, the 0403 row `0403 | scope | member | role` and the three-field value; **not evaluated** (only reject): 0x2402 ROLE_EXCEEDS_ISSUER (the role order is open, V68.6).
+0x404 lets the holder revoke its own role without reading the admin group; any other caller needs the wave's admin group (`is_member`). Mac: diff the first 0401 / 0402 against these codecs (the visibility byte, the
+`created` word), the 0403 value field order and the role numbers, and for a 0x402 the old 0402 version row staying.

@@ -181,6 +181,7 @@ pub fn want_resolve(want: &mut Vec<Vec<u8>>, g: &GRef) {
 pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms: u64) -> Vec<Vec<u8>> {
     match op {
         0x607 => super::polls::want_create(get, scan, who, b, slot_ms),
+        0x401..=0x404 => super::groups::want_group(op, get, scan, who, b),
         0x501..=0x503 => super::waves::want_wave(op, get, scan, who, b),
         0x504 => super::waves::want_moderate(get, scan, who, b),
         0x605 => super::decisions::want_withdraw(get, b),
@@ -246,6 +247,21 @@ mod vector_tests {
         let r = &v["record_sizes"];
         assert_eq!(record_size_of(&key(0x060b, &[&Z32]), &n4.enc()), r["060b_n4"].as_u64().unwrap());
         assert_eq!(record_size_of(&key(0x0613, &[&Z32]), &super::super::polls::count_value(1)), r["0613_new"].as_u64().unwrap());
+    }
+    /// V65.1 wire sizes of the 0.29.0 ops added to the schema: 0x607 body 87 bytes, 0x609 38 bytes (b32 + u32 + u16), 0x60a 64 bytes; the primary names are the registry's.
+    #[test]
+    fn new_op_wires_have_the_v65_sizes() {
+        use crate::opschema::{decode_body, schema, Val};
+        let s = schema();
+        for (op, name, len) in [(0x607u16, "PollCreate", 87usize), (0x609, "SettlementRequest", 38), (0x60a, "VoteRelease", 64)] {
+            assert_eq!(s.op(op, 1).unwrap().0, name);
+            let (v, used) = decode_body(s, op, 1, &vec![0u8; len]).unwrap();
+            assert_eq!(used, len, "{name}");
+            assert!(matches!(v, Val::Struct(_)));
+            assert!(decode_body(s, op, 1, &vec![0u8; len - 1]).is_err(), "{name} one byte short");
+        }
+        assert_eq!(crate::ops::lookup(0x608), Some(("POLL_BALLOT_SET", "PollBallotSet")));
+        assert!(s.op(0x608, 1).is_err(), "0x608 has no wire: refused in bound_tx");
     }
     fn record_size_of(k: &[u8], v: &[u8]) -> u64 { super::super::record_size(k, v) }
 }
