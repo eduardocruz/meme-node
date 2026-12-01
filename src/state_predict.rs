@@ -603,6 +603,21 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
     let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll.spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
+    // V74.5 [BIN]: `items::run_queue` (the daily apply) is the step after `attest::clean`, on what is left; the scans above read the prior day. Whether it takes its first item on a
+    // zero budget is open (`RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`): if not, the apply slips and its writes are dropped from this block.
+    if slot >= crate::day_roll::RULE7_FIRST_SLOT && tdh.iter().any(|(k, v)| k.as_slice() == [0x00, 0x01] && v.is_some()) {
+        let left = SYSTEM_BUDGET.saturating_sub(before_clean.saturating_add(clean_used));
+        let takes = crate::day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET && !cx.guess.roll_apply_slips;
+        let slips = crate::day_roll::apply_slips(takes, left);
+        eprintln!("[day-roll] block {}: daily apply (run_queue) with {left} compute left after attest::clean; first item on zero budget: {}{}", cx.seq.unwrap_or(0), if takes { "taken" } else { "refused" }, if slips { "; the apply slips one block" } else { "" });
+        if slips {
+            for (k, _) in tdh {
+                if matches!(k.as_slice(), [0x00, 0x01, ..] | [0x0d, 0x03 | 0x08 | 0x09, ..]) && k.len() <= 10 {
+                    ov.m.remove(k);
+                }
+            }
+        }
+    }
     // the rule-6 identity import runs after the system steps and takes what they left of the block's budget (V31.2)
     if let (Some(oracle), Some(h)) = (cx.import, cx.seq) {
         let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
