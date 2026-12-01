@@ -33,9 +33,9 @@ pub const WAVE_OFF_VERSION: usize = 4;
 pub const WAVE_OFF_POLICY_VERSION: usize = 150;
 pub const WAVE_OFF_DECISION_COUNT: usize = 226;
 pub const WAVE_OFF_STATUS: usize = 41;
-/// The `policy_hash` slot (@154) of a created or replaced wave: the formula is not decoded (V69.1 names a hash of the policy only), so zeros are written [INF: POLICY_HASH_STUB]
-/// and the handler records a note; Mac: diff bytes 154..186 of the first 0x501 / 0x502 0501 value.
-pub const POLICY_HASH_STUB: B32 = [0; 32];
+/// `policy_hash` (V76.1 [BIN]): keccak256 of the 0502 value without its 4-byte header (116 bytes: three GroupRefs, then the block height u64 BE), no tag and no length prefix; the 0501 b32 @154 is
+/// the hash of the current policy.
+pub fn policy_hash(policy_value_0502: &[u8]) -> B32 { crate::hash::k(&[&policy_value_0502[4..]]) }
 impl Wave {
     pub fn enc(&self) -> Vec<u8> {
         let w = W::rec(0x0501).u32(self.version).raw(&self.controller.unwrap_or(Z32)).u8(self.wave_type).u8(self.status);
@@ -53,7 +53,7 @@ impl Wave {
         (r.left() == 0).then_some(w)
     }
 }
-/// 0502 wave_policy (waveId, version): three GroupRefs and the created word, 116 value bytes (V42.3: 120 with the tag).
+/// 0502 wave_policy (waveId, version): three GroupRefs and the block height (V76.1), 116 value bytes (V42.3: 120 with the tag).
 pub fn policy_value(read: GRef, post: GRef, admin: GRef, created: u64) -> Vec<u8> { admin.put(post.put(read.put(W::rec(0x0502)))).u64(created).done() }
 
 /// 0403 role_grant value [BIN V70.2 `RoleGrant::to_fields`]: version u32, grantor b32, expiresAt u64 (48 bytes with the tag, record 179). expiresAt 0 = never.
@@ -193,8 +193,8 @@ pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms:
         0x501..=0x503 => super::waves::want_wave(op, get, scan, who, b),
         0x504 => super::waves::want_moderate(get, scan, who, b),
         0x605 => super::decisions::want_withdraw(get, b),
-        0x609 => super::decisions::want_settlement(b),
-        0x60a => super::decisions::want_release(b),
+        0x609 => super::decisions::want_settlement(get, b),
+        0x60a => super::decisions::want_release(get, b),
         _ => vec![],
     }
 }
@@ -320,7 +320,7 @@ mod vector_tests {
             assert_eq!(super::super::base_op_work(id, 7), w.as_u64(), "base work of {op}");
             assert_eq!(super::super::base_op_work(id, 6), None, "{op} is a rule-7 op");
         }
-        let n4 = super::super::polls::Poll { wave: Z32, options_hash: Z32, n: 4, max_choices: 1, close: 0, snapshot_day: 0, min_tdh: 0, only_posters: false, tallies: vec![0; 4], status: 1 };
+        let n4 = super::super::polls::Poll { wave: Z32, options_hash: Z32, n: 4, max_choices: 1, close: 0, snapshot_day: 0, tdh_root: Z32, min_tdh: 0, only_posters: false, status: 1, voters: 0, tallies: vec![0; 4], last: 0 };
         let r = &v["record_sizes"];
         assert_eq!(record_size_of(&key(0x060b, &[&Z32]), &n4.enc()), r["060b_n4"].as_u64().unwrap());
         assert_eq!(record_size_of(&key(0x0613, &[&Z32]), &super::super::polls::count_value(1)), r["0613_new"].as_u64().unwrap());

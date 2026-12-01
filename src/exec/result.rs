@@ -101,16 +101,16 @@ pub fn settle_decided(occurrence: u32, winners: Vec<Winner>, outcome_template_ha
     ResultRecord { occurrence, status: RESULT_DECIDED, pause_id: 0, winners, outcome_hash: outcome_template_hash, settled_height: time, stage: STAGE_FINAL, next: 0, origin: ORIGIN_NATIVE }
 }
 
-/// `pauses::opening` (V72.6) over the decision's 0614 rows (from, until, pauseId), index 0..livePauses: walks from the last index down; `until != 0 && until < time` removes the row,
-/// `from > time` skips it, anything else is open (a window ending exactly at `time` is open); `time` is the decision's nextResultTime. `pause_id` = the smallest open id.
-/// Returns (opened, pause_id, live_before, removed ids, kept rows). The kept order follows the spec vectors (original order); the on-chain swap-remove order of the rows is [INF].
-pub fn pauses_opening(rows: &[(u64, u64, u32)], time: u64) -> (bool, Option<u32>, u32, Vec<u32>, Vec<u32>) {
-    let (mut removed, mut open) = (vec![], vec![]);
-    for r in rows.iter().rev() {
-        if r.1 != 0 && r.1 < time { removed.push(r.2); } else if r.0 <= time { open.push(r.2); }
+/// `pauses::opening` (V72.6, V75.5) over the decision's 0614 rows (from, until, pauseId), index 0..livePauses: walks from the last index down; `until != 0 && until < time` removes the row
+/// (`pauses::remove` is a **swap-remove**: the last row moves into the slot and the list pops), `from > time` skips it, anything else is open (a window ending exactly at `time` is open);
+/// `time` is the decision's nextResultTime. `pause_id` = the smallest open id. Returns (opened, pause_id, live_before, removed ids, the rows after the sweep in storage order).
+pub fn pauses_opening(rows: &[(u64, u64, u32)], time: u64) -> (bool, Option<u32>, u32, Vec<u32>, Vec<(u64, u64, u32)>) {
+    let (mut list, mut removed, mut open) = (rows.to_vec(), vec![], vec![]);
+    for i in (0..rows.len()).rev() {
+        let r = list[i];
+        if r.1 != 0 && r.1 < time { removed.push(r.2); list.swap_remove(i); } else if r.0 <= time { open.push(r.2); }
     }
-    let kept = rows.iter().filter(|r| !removed.contains(&r.2)).map(|r| r.2).collect();
-    (!open.is_empty(), open.iter().copied().min(), rows.len() as u32, removed, kept)
+    (!open.is_empty(), open.iter().copied().min(), rows.len() as u32, removed, list)
 }
 
 /// 0612 vote-scan record (voters, scanDay, scanMatter, scanNext, finishedDay), V72.8. `scan_may_start`: import completed, votes_may_start (true at rule 7), `010d.doneDay >= Meta day`,
@@ -215,6 +215,7 @@ mod tests {
                 "r7.pause_open" => {
                     let rows: Vec<(u64, u64, u32)> = i["rows"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap(), r[2].as_u64().unwrap() as u32)).collect();
                     let (opened, id, live, mut removed, kept) = pauses_opening(&rows, i["time"].as_u64().unwrap());
+                    let kept: Vec<u32> = kept.iter().map(|r| r.2).collect();
                     removed.sort();
                     let ids = |k: &str| e[k].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect::<Vec<_>>();
                     assert_eq!((opened as u64, id.map(u64::from), live as u64, removed, kept), (e["opened"].as_u64().unwrap(), e["pause_id"].as_u64(), e["live_before"].as_u64().unwrap(), ids("removed_ids"), ids("kept_ids")), "{name}");
@@ -246,7 +247,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!((xy, tie, po, sr, sg, ss), (3, 5, 4, 3, 2, 5));
+        assert_eq!((xy, tie, po, sr, sg, ss), (3, 5, 5, 3, 2, 5));
     }
     #[test]
     fn score_edge_cases() {

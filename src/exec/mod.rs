@@ -21,8 +21,11 @@ pub mod polls;
 pub mod proposal;
 pub mod r7;
 pub mod result;
+pub mod series;
 #[cfg(test)]
 mod v73;
+#[cfg(test)]
+mod v76;
 pub mod rec;
 pub mod rules;
 pub mod run;
@@ -81,6 +84,8 @@ pub struct Ctx {
 pub struct Hooks {
     /// TDH weight of an address for `tdh::as_read` (proposal approvals); None = 0.
     pub tdh_weight: BTreeMap<Addr, u64>,
+    /// 0x608 `TdhInputs::leaf_under` (V76.4): the node holds the TDH day lists of the poll's snapshot day (and the root matches). false = the node cannot answer, which is never a tx result.
+    pub tdh_held: bool,
     /// `cap::cap` result for the rater (0x701); None = the cap cannot be computed (Gap).
     pub rating_cap: Option<u128>,
     /// `Credits::left` for 0x905.

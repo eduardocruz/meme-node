@@ -138,7 +138,7 @@ pub fn vote_item_price(item: VoteItem) -> u64 {
 }
 
 /// [BIN, V74.3] the voter list behind `0612.voters`, maintained by the voter budget code: `budget_create` writes `060f[voters] = voter` and `voters + 1` (other fields copied);
-/// `leave_list` swap-removes (the last voter moves into the freed slot). 0612 absent = all-zero record = 0 voters.
+/// `leave_list` swap-removes (the last voter moves into the freed slot, V76.2: also `scanNext := min(n - 1, scanNext)`, as `exec::decisions::leave_list`). 0612 absent = all-zero record = 0 voters.
 pub fn voter_add<T: Clone>(rec: &VoteScan, list: &[T], voter: T) -> (VoteScan, Vec<T>) {
     let mut l = list.to_vec();
     l.push(voter);
@@ -150,7 +150,7 @@ pub fn voter_leave<T: Clone>(rec: &VoteScan, list: &[T], slot: usize) -> (VoteSc
     if slot < l.len() {
         l[slot] = last;
     }
-    (VoteScan { voters: rec.voters - 1, ..rec.clone() }, l)
+    (VoteScan { voters: rec.voters - 1, next: rec.next.min(rec.voters - 1), ..rec.clone() }, l)
 }
 /// `scan::start` (V74.3): (voters, scanDay = A, 1, scanNext = voters, finishedDay unchanged)
 pub fn vote_scan_start_row(rec: &VoteScan, meta_day: u32) -> VoteScan {
@@ -830,6 +830,13 @@ mod tests {
             assert!(!apply_seen_by(&o, scan), "{scan} must not see the new day in the apply block");
         }
         assert!(ROLL_BEFORE_ROSTER_SCAN);
+    }
+
+    #[test]
+    fn voter_leave_clamps_scan_next_like_the_v76_leave_list() {
+        let rec = VoteScan { voters: 3, scan_day: 20789, matter: 1, next: 3, finished_day: 20788 };
+        let (r, l) = voter_leave(&rec, &["a", "b", "c"], 1);
+        assert_eq!((r.voters, r.next, l), (2, 2, vec!["a", "c"]));
     }
 
     #[test]
