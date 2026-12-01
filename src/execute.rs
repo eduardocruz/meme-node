@@ -523,32 +523,47 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // Rule 7 (slot 50400, height 46328) is not in any schedule file we have: its entry is [INF] the rule-6 entry with version 7 and the import hash
     // of the second import (family 050b holds the file hash, 32 bytes after a 4-byte tag or at the start). Which one is tried against the first
     // block's header state root (the schedule root is one of its words); the run says which variant matched.
-    let mut variants: Vec<Vec<crate::state::SchedEntry>> = vec![];
+    let mut variants: Vec<(String, Vec<crate::state::SchedEntry>)> = vec![];
     if snap >= 46_327 {
         let st = disk.get(&[0x05, 0x0b])?.unwrap_or_default();
-        let mut hashes: Vec<Option<Vec<u8>>> = vec![None];
+        let mut hashes: Vec<(String, Option<Vec<u8>>)> = vec![("rule6-hash".into(), None)];
         for off in [4usize, 0] {
             if st.len() >= off + 32 {
-                hashes.push(Some(st[off..off + 32].to_vec()));
+                hashes.push((format!("050b@{off}"), Some(st[off..off + 32].to_vec())));
             }
         }
-        for h in hashes {
-            let mut e = crate::predict_import::rule6_schedule_entry();
-            e.version = 7;
-            e.a = 50_400;
-            e.b = crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS;
-            if let Some(h) = h {
-                for p in e.params.iter_mut() {
-                    if p.0 == 0x061b {
-                        p.1 = h.clone();
+        let r6 = crate::predict_import::rule6_schedule_entry();
+        let mut n = 0;
+        for (hn, h) in &hashes {
+            // parameter sets: all eleven rule-6 params; only the import hash (the one param that differs between the rule-6 and rule-7 definitions
+            // if the 0.27.1 table is right: version 7 = the rule-6 Definition); no params at all; the eleven without the import hash
+            for (pn, mode) in [("full", 0), ("hash-only", 1), ("empty", 2), ("full-no-hash", 3)] {
+                for (wn, zero_word) in [("word0", true), ("word=hash", false)] {
+                    if !zero_word && h.is_none() {
+                        continue;
                     }
+                    let mut e = r6.clone();
+                    e.version = 7;
+                    e.a = 50_400;
+                    e.b = crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS;
+                    let hv = h.clone().unwrap_or_else(|| r6.params.iter().find(|p| p.0 == 0x061b).map(|p| p.1.clone()).unwrap_or_default());
+                    e.params = match mode {
+                        0 => r6.params.iter().map(|p| if p.0 == 0x061b { (p.0, hv.clone()) } else { p.clone() }).collect(),
+                        1 => vec![(0x061b, hv.clone())],
+                        2 => vec![],
+                        _ => r6.params.iter().filter(|p| p.0 != 0x061b).cloned().collect(),
+                    };
+                    if !zero_word {
+                        e.word = hv.clone().try_into().unwrap_or([0; 32]);
+                    }
+                    let mut v = sched.clone();
+                    v.push(e);
+                    n += 1;
+                    variants.push((format!("#{n} {hn} {pn} {wn}"), v));
                 }
             }
-            let mut v = sched.clone();
-            v.push(e);
-            variants.push(v);
         }
-        sched = variants[0].clone();
+        sched = variants[0].1.clone();
     }
     let first = o.from.max(snap) + 1;
     if first != snap + 1 {
@@ -679,16 +694,23 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         };
         let words = if h == first && !variants.is_empty() && commitment(&words) != hdr.state_root {
             let mut chosen = None;
-            for (i, v) in variants.iter().enumerate() {
+            for (vn, v) in variants.iter() {
                 let w2 = Words { sched: schedule_root(v, hdr.slot), ..words };
                 if commitment(&w2) == hdr.state_root {
-                    chosen = Some((i, v.clone(), w2));
+                    chosen = Some((vn.clone(), v.clone(), w2));
                     break;
                 }
             }
+            if chosen.is_none() {
+                // public commitment words (roots, no state content) so the schedule word can be searched offline: commitment(words) must equal the header root
+                eprintln!(
+                    "[execute] no schedule variant matched block {h} ({} tried); words: rule {} height {} slot_start_ms {} epoch {} tree1 {} tree2 {} b80 {} tdh {} roster_d {} roster_d1 {} next_day_slot {} txh {} sched(variant 1) {} header_state_root {}",
+                    variants.len(), words.rule, words.height, words.slot_start_ms, words.epoch, hex::encode(words.tree1), hex::encode(words.tree2), hex::encode(words.b80), hex::encode(words.tdh), hex::encode(words.roster_d), hex::encode(words.roster_d1), words.next_day_slot, hex::encode(words.txh), hex::encode(words.sched), hex::encode(hdr.state_root)
+                );
+            }
             match chosen {
-                Some((i, v, w2)) => {
-                    eprintln!("[execute] rule-7 schedule entry variant {i} reproduces the header state root of block {h} (0: rule-6 import hash, 1: 050b value from offset 4, 2: from offset 0)");
+                Some((vn, v, w2)) => {
+                    eprintln!("[execute] rule-7 schedule entry variant {vn} reproduces the header state root of block {h}");
                     sched = v;
                     w2
                 }
