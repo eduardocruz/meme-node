@@ -18,7 +18,7 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .verbadge{font-size:13px;font-weight:500;color:var(--mut)}#upd:empty{display:none}#upd.avail{color:var(--warn);font-weight:600}
-#detail{margin-top:10px}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
+#detail{margin-top:10px}.bgrid{display:grid;grid-template-columns:repeat(96,1fr);gap:2px;max-width:1000px;margin:8px 0}.bgrid i{aspect-ratio:1;border-radius:2px;background:var(--line);cursor:pointer}.bgrid i.g{background:#3fb97a}.bgrid i.a{background:#e3a83c}.bgrid i.r{background:#e5534b}.bgrid i.n{background:transparent;outline:1px solid var(--line);outline-offset:-1px;opacity:.7}.bgrid i.t{background:var(--line);opacity:.35}.bgrid i.sel{outline:2px solid #fff;outline-offset:1px}.gleg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:middle}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
@@ -74,7 +74,38 @@ const dayFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long',mont
 const monFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long',year:'numeric'});
 let selDay=null,DAYS={};
 function dayState(d,tip){const a=dayStart(d),b=dayStart(d+1);if(tip>=b-1)return 'done';if(tip>=a)return 'part';return 'todo'}
-function pickDay(d){selDay=d;const st=window._st;if(st)document.getElementById('calapp').innerHTML=calendar(st);}
+function pickDay(d){selDay=d;selCell=null;window._grid=null;const st=window._st;if(st)document.getElementById('calapp').innerHTML=calendar(st);loadGrid()}
+let selCell=null;
+const tfmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Recife',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+async function loadGrid(){
+  const d=selDay;if(d==null)return;
+  const G=window._grid;if(G&&G.day===d&&Date.now()-G.t<25000){drawGrid();return}
+  try{const j=await (await fetch('/api/day?d='+d)).json();if(selDay!==d)return;j.t=Date.now();window._grid=j}catch(_){window._grid=null;const e=document.getElementById('gridapp');if(e)e.textContent='Could not load this day.';return}
+  drawGrid();
+}
+function cellState(G,i,tip){const abs=G.start_slot+i;if(abs>tip)return 't';const c=G.st[i];return c==='g'?'g':c==='a'?'a':c==='r'?'r':(G.st.length?'n':'n')}
+function drawGrid(){
+  const e=document.getElementById('gridapp'),G=window._grid,st=window._st;if(!e)return;
+  if(selDay==null||!G||G.day!==selDay||!st){e.innerHTML='';return}
+  const tip=st.head_slot==null?-1:st.head_slot;let c={g:0,a:0,r:0,n:0,t:0},cells='';
+  for(let i=0;i<G.slots;i++){const k=cellState(G,i,tip);c[k]++;cells+=`<i class="${k}${selCell===i?' sel':''}" data-i="${i}"></i>`}
+  const name=dayFmt.format(new Date(selDay*86400000));
+  let h=`<h2>Blocks on ${esc(name)}</h2><p class="sub">Each square is one 30-second slot of the day, left to right and top to bottom, starting at 00:00 UTC (21:00 the evening before, your time). Click a square for its block.</p>`;
+  h+=`<div class="gleg sub"><i style="background:#3fb97a"></i>${nf(c.g)} checked fully<i style="background:#e3a83c"></i>${nf(c.a)} checked, new-rule state checks still to come<i style="background:#e5534b"></i>${nf(c.r)} failed<i style="background:transparent;outline:1px solid var(--line)"></i>${nf(c.n)} slots with no block<i style="background:var(--line);opacity:.4"></i>${nf(c.t)} not reached yet</div>`;
+  h+=`<div class="bgrid" id="bgrid">${cells}</div><div class="daybox" id="cellinfo">${cellInfo(G,selCell,tip)}</div>`;
+  e.innerHTML=h;
+  document.getElementById('bgrid').onclick=ev=>{const t=ev.target;if(t.dataset&&t.dataset.i!=null){selCell=+t.dataset.i;drawGrid()}};
+}
+function cellInfo(G,i,tip){
+  if(i==null)return 'Click a square to see which block it is.';
+  const abs=G.start_slot+i,when=esc(tfmt.format(new Date(slotMs(abs)))),k=cellState(G,i,tip);
+  if(k==='t')return `Slot ${nf(abs)} at ${when} (your time): not reached yet.`;
+  if(k==='n')return `Slot ${nf(abs)} at ${when} (your time): no block was made in this slot.`;
+  const ht=G.h[i];
+  if(k==='g')return `Block ${nf(ht)} at ${when} (your time): checked fully. The signature, the block maker, the votes and the rules all passed.`;
+  if(k==='a')return `Block ${nf(ht)} at ${when} (your time): checked. The signature, the block maker and the votes passed; the full state check for the new rules is not done yet (it will be in an update).`;
+  return `Block ${nf(ht)} at ${when} (your time): failed our checks. Details are in the engineer view below.`;
+}
 function calendar(st){
   const tip=st.head_slot,peer=st.peer_head_slot||tip;if(tip==null)return '';
   const first=20770,last=dayOf(Math.max(tip,peer));
@@ -123,7 +154,7 @@ function renderWatcher(st){
    `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
    `<div class="card"><b>${esc(ago(st.last_block_seconds_ago))}</b><span>Last block seen<br>block ${nf(vh)}</span></div></div>`;
   const A=st.activity||[],T=st.activity_totals||{},tk=Object.entries(T);
-  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div>';
+  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div><div id="gridapp"></div>';
   h+='<h2>What is happening on the chain</h2>';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
@@ -136,7 +167,8 @@ function renderWatcher(st){
    <div class="card"><b>${esc(st.state_root_check||'off')}</b><span>state-root re-execution</span></div>
    <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
    <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>average blocks per second since the app started (not live)</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
-  document.getElementById('app').innerHTML=h
+  document.getElementById('app').innerHTML=h;
+  loadGrid()
 }
 function blockOf(c){const m=/^block (\d+)\b/.exec(c.subject);return m?+m[1]:null}
 function render(){

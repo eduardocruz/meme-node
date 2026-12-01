@@ -49,6 +49,7 @@ fn plain_kind(op: u16) -> String {
 /// Called by the follower for each block the verifier accepted: remembers what happened in it (counts per kind of transaction).
 pub fn note_block(m: &crate::follower::blocks::BlockMessage) {
     LAST_BLOCK_AT.store(now(), Ordering::SeqCst);
+    grid_set(m.header.slot, m.header.height, if m.header.rule > crate::fork_schedule::MODELLED_RULE { b'a' } else { b'g' });
     let body = crate::body::parse_body(&m.body).ok();
     let ntx: u64 = body.as_ref().map(|b| b.sections.iter().filter(|(sid, _)| *sid == crate::body::SECTION_TXS).map(|(_, i)| i.len() as u64).sum()).unwrap_or(0);
     if m.header.height > DAYS_HI.load(Ordering::SeqCst) {
@@ -150,6 +151,76 @@ pub fn set_follower(s: Follower, note: Option<String>) {
 pub fn set_follower_dir(p: PathBuf) {
     load_days(&p);
     let _ = DIR.set(p);
+}
+
+/// Per-block picture of one chain day: one cell per 30 s slot. `st` is `g` (verified, nothing skipped), `a` (accepted, but part of the
+/// checks could not run: rule newer than this build models), `r` (refused: failed our checks) or `.` (no block seen in that slot).
+#[derive(Clone)]
+struct Grid {
+    st: Vec<u8>,
+    h: Vec<u32>,
+}
+static GRID: Mutex<BTreeMap<u32, Grid>> = Mutex::new(BTreeMap::new());
+
+fn day_start(d: u32) -> u64 {
+    if d <= 20770 {
+        0
+    } else {
+        2880 * (d as u64 - 20770) - 1440
+    }
+}
+
+fn grid_set(slot: u64, height: u64, ch: u8) {
+    let d = chain_day(slot);
+    let i = (slot - day_start(d)) as usize;
+    if i >= 2880 {
+        return;
+    }
+    let mut g = GRID.lock().unwrap_or_else(|e| e.into_inner());
+    let e = g.entry(d).or_insert_with(|| Grid { st: vec![b'.'; 2880], h: vec![0; 2880] });
+    // a refusal never hides an accepted block of the same slot, and a partial mark is never turned back into a full one
+    if ch == b'g' && e.st[i] == b'a' {
+        return;
+    }
+    if ch == b'r' && (e.st[i] == b'g' || e.st[i] == b'a') {
+        return;
+    }
+    e.st[i] = ch;
+    e.h[i] = height as u32;
+}
+
+/// The follower refused a block (it failed our checks): shown red in the day view.
+pub fn note_refused(slot: u64, height: u64) {
+    grid_set(slot, height, b'r');
+}
+
+/// Rebuild the per-block picture of past days from `light/headers.log` (length-prefixed signed headers of every accepted block).
+pub fn backfill_headers(path: PathBuf, len: u64) {
+    std::thread::spawn(move || {
+        let Ok(b) = std::fs::read(&path) else { return };
+        let b = &b[..(len as usize).min(b.len())];
+        let mut o = 0usize;
+        while o + 4 <= b.len() {
+            let n = u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+            o += 4;
+            if o + n > b.len() {
+                break;
+            }
+            if let Ok(h) = crate::header::parse_header(&b[o..o + n]) {
+                grid_set(h.slot, h.height, if h.rule > crate::fork_schedule::MODELLED_RULE { b'a' } else { b'g' });
+            }
+            o += n;
+        }
+    });
+}
+
+/// `/api/day?d=20787`: the cells of one chain day. `h` holds the block height per slot (0 where `st` is `.`).
+pub fn day_json(day: u32) -> Value {
+    let g = GRID.lock().unwrap_or_else(|e| e.into_inner());
+    match g.get(&day) {
+        Some(e) => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&e.st), "h": e.h}),
+        None => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": "", "h": []}),
+    }
 }
 
 /// What was checked on one chain day (UTC calendar day; `day = 20770 + (slot + 1440) / 2880`, genesis at 12:00 UTC of day 20770).
@@ -305,6 +376,24 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn day_grid_marks_blocks_and_refusals() {
+        // day 20790 starts at slot 2880 * 20 - 1440 = 56160
+        grid_set(56160, 100, b'g');
+        grid_set(56161, 101, b'a');
+        grid_set(56161, 101, b'g'); // a partial mark stays partial
+        grid_set(56163, 103, b'r');
+        grid_set(56160, 100, b'r'); // a refusal never hides an accepted block
+        let v = day_json(20790);
+        let st = v["st"].as_str().unwrap();
+        assert_eq!(&st[..4], "ga.r");
+        assert_eq!(v["h"][1], 101);
+        assert_eq!(v["slots"], 2880);
+        assert_eq!(day_json(20770)["slots"], 1440);
+        assert_eq!(chain_day(56160), 20790);
+        assert_eq!(chain_day(56159), 20789);
+    }
+
     use super::*;
     #[test]
     fn status_shape_and_heights() {
