@@ -39,7 +39,7 @@ async function loadVersion(){
     else{e.className='sub';e.textContent='Update: not checked yet (meme-watcher update --check)'}
   }catch(_){}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
-    n.textContent=st.needs_update?'Needs update \u2014 new chain rules. '+(st.error||'')+(st.update_available?' Update '+st.update_available+' is available (meme-watcher update).':' Run meme-watcher update --check.'):''}catch(_){}
+    n.textContent=(st.needs_update&&!partialOnly(st))?'This version needs an update to keep checking the chain.'+(st.update_available?' Version '+st.update_available+' is available.':''):''}catch(_){}
 }
 async function load(){
   loadVersion();
@@ -95,6 +95,7 @@ function calendar(st){
   }
   return h;
 }
+function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&st.first_unsupported_height==null&&!st.update_available&&!/protocol/.test(st.error||'')}
 function renderWatcher(st){
   window._st=st;
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
@@ -104,13 +105,14 @@ function renderWatcher(st){
   const behind=net?(net-vh>3):true;
   const connected=st.state==='following'||st.state==='synced'||st.state==='needs_update';
   let head,cls='';
-  if(st.state==='needs_update'){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
+  if(st.state==='needs_update'&&!partialOnly(st)){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
   else if(st.state==='offline'||st.state==='error'){head='Not connected right now. '+(st.error||'');cls='bad'}
   else if(st.state==='starting'||vh==null){head='Starting up: connecting to the network.'}
   else if(st.last_block_seconds_ago!=null&&st.last_block_seconds_ago>150&&behind){head='Stalled: no new block for '+ago(st.last_block_seconds_ago).replace(' ago','')+'. Stuck at block '+nf(vh)+' of about '+nf(net||0)+'. The app keeps retrying; this usually means the peer is not answering or the computer was asleep.';cls='warn'}
   else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
   else if(net==null){head='Checking the chain: '+nf(checked)+' blocks checked so far. Measuring how long the full chain is.'}
   else if(behind){const t=eta(vh,net);head='Catching up: checked '+nf(vh)+' of about '+nf(net)+' blocks ('+pct+'%)'+(t?', '+t+' left':'')+'.'}
+  else if(partialOnly(st)){head='Up to date. The network adopted new rules recently. Signatures and votes are still checked; full state checks for the new rules are coming in an update.';cls='warn'}
   else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
   let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
   if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked (block ${nf(vh)} of about ${nf(net)}).</div>`;
