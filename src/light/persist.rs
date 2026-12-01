@@ -72,6 +72,11 @@ pub struct Ckpt {
     /// Height from which the tx history accumulator has a hole (unknown tx types, newer rule): the state root check stays off after a restart.
     #[serde(default)]
     acc_gap_since: Option<u64>,
+    /// Blocks accepted only partly (newer rules) so far and the first of them: kept across restarts so the status stays honest.
+    #[serde(default)]
+    partial_blocks: u64,
+    #[serde(default)]
+    partial_first: Option<(u64, String)>,
     #[serde(default)]
     rosters_off: Option<String>,
     #[serde(default)]
@@ -100,6 +105,8 @@ impl LightVerifier {
         Some(Ckpt {
             rosters,
             acc_gap_since: self.compat.acc_gap_since,
+            partial_blocks: self.compat.partially_verified_blocks,
+            partial_first: self.compat.first_unsupported_height.zip(self.compat.first_unsupported_reason.clone()),
             rosters_off: self.feed.off_reason(),
             rosters_queue_len: rq.lines().count(),
             roster_queue: rq,
@@ -177,6 +184,11 @@ impl LightVerifier {
         (v.total_failures, v.hard_refusals, v.blocks_verified, v.side_blocks, v.head_not_tip) = (t[0], t[1], t[2], t[3], t[4]);
         v.set_tx_blocks(t[5]);
         v.compat.acc_gap_since = c.acc_gap_since;
+        if c.partial_blocks > 0 {
+            v.compat.partially_verified_blocks = c.partial_blocks;
+            let (h0, why) = c.partial_first.clone().map(|(a, b)| (Some(a), b)).unwrap_or((None, "newer chain rules".into()));
+            v.compat.note(h0, &why);
+        }
         // fork choice: window, votes, then a rebuild at the saved finalized checkpoint
         v.fc.window = c.window.iter().map(|w| Ok(WinBlock { height: w.height, slot: w.slot, root: p(&w.root)?, parent: p(&w.parent)?, cj: cp3(&w.cj)?, fin: cp3(&w.fin)? })).collect::<Result<_>>()?;
         v.fc.votes = c
