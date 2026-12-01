@@ -87,3 +87,7 @@ What we do before the date: watch the signed release list (`releases.json`) for 
 ## Observed rule 6 (run 4, validator 0.28.0)
 
 The chain runs rule 6 from slot 47520 (first header with rule 6: height 43511, slot 47521; spec STATE-TRANSITION V26.1; the slot is inferred from the day boundary). The 0.27.1 schedule file and `data/fork-schedule.json` are unchanged; `fork_schedule::OBSERVED_RULES` appends rule 6 for the header `rule` checks only (`verify-all` B4, the light verifier). Rules after 6 are not appended and stay "newer than this build". `MODELLED_RULE` (5) marks what the executor and the state root cover.
+
+## Observed rule 7 (run 7, validator 0.29.0)
+
+The chain runs rule 7 from slot 50400 (first header with rule 7: height 46328, slot 50400 = first slot of day 20788 = 2026-12-01 00:00 UTC; the last rule-6 header comes just before it). The slot is exact to the day boundary, like every earlier rule. Nothing is read of rule 7's parameters or state transitions: `OBSERVED_RULES` gets `(7, 50_400)` only so the header `rule` check passes, and blocks under it are partly verified exactly like rule 6 (the state root is not recomputed; `MODELLED_RULE` stays 5). The Meme Watcher therefore keeps following and verifying headers, proposers and votes through the rule-7 boundary and shows "partly verified" there. Needs the 0.29.0 binary or a captured RuleSchedule entry to say more.
