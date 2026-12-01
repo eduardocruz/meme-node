@@ -95,7 +95,7 @@ function calendar(st){
   }
   return h;
 }
-function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&st.first_unsupported_height==null&&!st.update_available&&!/protocol/.test(st.error||'')}
+function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}
 function renderWatcher(st){
   window._st=st;
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
