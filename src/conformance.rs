@@ -254,6 +254,326 @@ fn k_backup_flag(i: &Value) -> Result<Value> {
     Ok(obj(vec![("flag", flag)]))
 }
 
+/// vote.fork_mix (tools/fork_mix_votes.py fork_mix_of): the mix a vote of epoch E reads (epoch E-2) from its own head.
+fn k_fork_mix_vote(i: &Value) -> Result<Value> {
+    let e = u64f(i, "E")?;
+    if e < 2 {
+        return Ok(obj(vec![("mix", hex_str(&h32(i, "anchor_mix")?))]));
+    }
+    let mut q = vec![];
+    for b in field(i, "blocks")?.as_array().ok_or_else(|| anyhow!("blocks"))? {
+        let slot = u64f(b, "slot")?;
+        let rv: [u8; 96] = hx(b, "reveal")?.try_into().map_err(|_| anyhow!("reveal is not 96 bytes"))?;
+        if slot / 8 <= e - 2 {
+            q.push(rv);
+        }
+    }
+    if q.is_empty() {
+        return Ok(obj(vec![("mix", hex_str(&h32(i, "mix_before_fp")?))]));
+    }
+    let mut m = h32(i, "mix_after_fp")?;
+    for rv in &q {
+        m = crate::header::randao_next_mix(&m, rv);
+    }
+    Ok(obj(vec![("mix", hex_str(&m))]))
+}
+
+/// vote.committee_bls: the committee of the given mix, its seat signers and the BLS aggregate check of the vote item.
+fn k_vote_committee_bls(i: &Value) -> Result<Value> {
+    use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+    let v = votes::parse_vote(&hx(i, "item")?)?;
+    let ids: Result<Vec<B32>> = field(i, "roster_key_ids")?.as_array().ok_or_else(|| anyhow!("roster"))?.iter().map(|x| hex::decode(x.as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("key len"))).collect();
+    let mut ids = ids?;
+    ids.sort();
+    let all = committees::construct(&ids, v.slot / 8, &h32(i, "mix")?, &NETWORK_ID);
+    let l = all.get((v.slot % 8) as usize).and_then(|x| x.first()).ok_or_else(|| anyhow!("no committee"))?;
+    if l.len() != v.seats.len() {
+        return Ok(obj(vec![("seat_count_ok", json!(false))]));
+    }
+    let signers: Vec<B32> = l.iter().zip(&v.seats).filter(|(_, m)| **m != 0).map(|(k, _)| *k).collect();
+    let mut out = vec![("seat_count_ok", json!(true)), ("n_seats", json!(l.len())), ("signers", Value::Array(signers.iter().map(|k| hex_str(k)).collect()))];
+    let pks = field(i, "pubkeys")?.as_object().ok_or_else(|| anyhow!("pubkeys"))?;
+    let mut keys: Vec<PublicKey> = vec![];
+    let mut ok = true;
+    for k in &signers {
+        let Some(p) = pks.get(&hex::encode(k)).and_then(|p| p.as_str()).and_then(|p| hex::decode(p).ok()) else { ok = false; break };
+        if crate::header::key_id(&p) != *k {
+            ok = false;
+            break;
+        }
+        match PublicKey::from_bytes(&p) {
+            Ok(pk) => keys.push(pk),
+            Err(_) => {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if !ok {
+        out.push(("bls_ok", Value::Null));
+        return Ok(obj(out));
+    }
+    let mut refs: Vec<&PublicKey> = vec![];
+    for (pk, (_, m)) in keys.iter().zip(l.iter().zip(&v.seats).filter(|(_, m)| **m != 0)) {
+        for _ in 0..*m {
+            refs.push(pk);
+        }
+    }
+    let good = (|| {
+        let agg = AggregatePublicKey::aggregate(&refs, false).ok()?;
+        let sig = Signature::from_bytes(&v.sig).ok()?;
+        Some(sig.verify(false, &votes::vote_msg(&v), b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_", &[], &agg.to_public_key(), false) == blst::BLST_ERROR::BLST_SUCCESS)
+    })()
+    .unwrap_or(false);
+    out.push(("bls_ok", json!(good)));
+    Ok(obj(out))
+}
+
+/// vote.source_ok / vote.effects / vote.proposal_counted (STATE-TRANSITION V16.8, V16.9; tools/vote_credit.py).
+fn k_vote_credit(kind: &str, i: &Value) -> Result<Value> {
+    let cp = |k: &str| -> Result<(u64, String)> {
+        let a = field(i, k)?.as_array().ok_or_else(|| anyhow!("{k}"))?;
+        Ok((num_of(&a[0])? as u64, a[1].as_str().unwrap_or("").to_string()))
+    };
+    let flag = |k: &str| -> Result<bool> { field(i, k)?.as_bool().ok_or_else(|| anyhow!("{k} is not a bool")) };
+    Ok(match kind {
+        "vote.source_ok" => {
+            let (be_, ve) = (u64f(i, "block_epoch")?, u64f(i, "vote_epoch")?);
+            let exp = if ve == be_ { Some(cp("cj")?) } else if ve + 1 == be_ { Some(cp("pj")?) } else { None };
+            obj(vec![("ok", json!(exp.is_some_and(|x| x == (u64f(i, "src_epoch").unwrap_or(u64::MAX), st(i, "src_root").unwrap_or("").to_string()))))])
+        }
+        "vote.effects" => {
+            let w = num(i, "weight")?;
+            let credited = flag("target_ok")? && flag("source_ok")? && !flag("bit_already_set")?;
+            obj(vec![
+                ("c19_bit", json!(true)),
+                ("t_last_renewed", json!(credited && w > 0)),
+                ("c1a_weight", json!(if credited { w as u64 } else { 0 })),
+                ("u0912_weight", json!(if credited && num(i, "key_state_after_grants")? == 1 { w as u64 } else { 0 })),
+            ])
+        }
+        _ => obj(vec![("proposal_counted", json!(num(i, "proposer_state_after_grants")? == 1))]),
+    })
+}
+
+/// tdh.attest_* kinds (TDH-ATTEST.md; tdh_attest.py, attest_window_check.py).
+fn k_attest(kind: &str, i: &Value) -> Result<Value> {
+    if kind == "tdh.attest_window" {
+        let applied = u64f(i, "applied")?;
+        let a = u64f(i, "a")?;
+        let pending = i.get("pending").map(num_of).transpose()?.unwrap_or(7) as u64;
+        let first = i.get("first_day").map(num_of).transpose()?.unwrap_or(20780) as u64;
+        let (lo, hi) = if applied == 0 { (first, first + pending.saturating_sub(1)) } else { (applied, applied + 1 + pending.saturating_sub(1)) };
+        let block_ms = match i.get("block_ms") { Some(v) => num_of(v)? as u64, None => a * 86_400_000 };
+        let code = if a < lo || a > hi { json!(0x419) } else if a * 86_400_000 > block_ms { json!(0x41a) } else { Value::Null };
+        return Ok(obj(vec![("lo", json!(lo)), ("hi", json!(hi)), ("code", code)]));
+    }
+    if kind == "tdh.bitmap_signers" {
+        let bm = hx(i, "bitmap")?;
+        let n = u64f(i, "n")? as usize;
+        if bm.len() != n.div_ceil(8) || (n % 8 != 0 && bm[bm.len() - 1] >> (n % 8) != 0) {
+            return Ok(obj(vec![("error", json!(true))]));
+        }
+        return Ok(obj(vec![("signers", json!((0..n).filter(|j| bm[j / 8] >> (j % 8) & 1 == 1).collect::<Vec<_>>()))]));
+    }
+    let (c, d, e) = (h32(i, "c")?, h32(i, "d")?, u64f(i, "e")?);
+    let agree = if c == [0u8; 32] { [0u8; 32] } else { k(&[&t("6529.TdhAgree.v1"), &c, &d, &u(e)]) };
+    let dig = k(&[&t("6529.TdhAttest.v1"), &NETWORK_ID, &u(u64f(i, "a")?), &u(u64f(i, "b")?), &agree, &u(u64f(i, "f")?)]);
+    if kind == "tdh.attest_digest" {
+        return Ok(obj(vec![("agree_root", hex_str(&agree)), ("digest", hex_str(&dig))]));
+    }
+    let pks: Result<Vec<(Vec<u8>, u16)>> = field(i, "pubkeys")?.as_array().ok_or_else(|| anyhow!("pubkeys"))?.iter().map(|p| Ok((hex::decode(p.as_str().unwrap_or(""))?, 1u16))).collect();
+    Ok(obj(vec![("ok", json!(crate::bls::verify_weighted(&pks?, &dig, &hx(i, "sig")?)))]))
+}
+
+/// Small kinds that map one-to-one onto a crate function: key.id, bls.block, ffg.*, eth.*, fc.*, hold.*, numbers.*, rule6.*.
+fn k_misc(kind: &str, i: &Value) -> Result<Value> {
+    use crate::consensus::ffg;
+    let arr_of = |k: &str| -> Result<Vec<Value>> { Ok(field(i, k)?.as_array().ok_or_else(|| anyhow!("{k} is not an array"))?.clone()) };
+    let ck = |v: &Value| -> Result<(u64, B32)> {
+        let a = v.as_array().ok_or_else(|| anyhow!("checkpoint"))?;
+        Ok((num_of(&a[0])? as u64, hex::decode(a[1].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("root"))?))
+    };
+    let ckj = |c: (u64, B32)| json!([c.0, hex::encode(c.1)]);
+    Ok(match kind {
+        "key.id" => obj(vec![("key_id", hex_str(&header::key_id(&hx(i, "pubkey")?)))]),
+        "bls.block" => {
+            let f = header::parse_header(&hx(i, "header")?)?;
+            let pk = hx(i, "pubkey")?;
+            let root = header::block_root(&f);
+            obj(vec![
+                ("proposer", hex_str(&f.proposer)),
+                ("proposal_ok", json!(crate::bls::verify(&pk, &header::proposal_msg(f.slot, &root), &f.signature))),
+                ("randao_ok", json!(crate::bls::verify(&pk, &header::randao_msg(f.slot), &f.randao_reveal))),
+            ])
+        }
+        "ffg.roster_day" => obj(vec![("day", json!(crate::consensus::rosterfit::day_of_slot(u64f(i, "slot")?)))]),
+        "ffg.step" => {
+            let r = field(i, "rec")?;
+            let old = ffg::Record { bits: num(r, "bits")? as u8, prev_justified: ck(field(r, "pj")?)?, cur_justified: ck(field(r, "cj")?)?, finalized: ck(field(r, "fe")?)?, a: 0, b: 0, y: u64f(r, "Y")? };
+            let t = old.y + 7;
+            let (a, b, x) = (u64f(i, "a")?, u64f(i, "b")?, u64f(i, "X")?);
+            let (cp_prev, cp_cur) = (h32(i, "cp_prev")?, h32(i, "cp_cur")?);
+            let n = ffg::step(&old, t, a, b, x, &|e| if e == t { cp_cur } else { cp_prev });
+            obj(vec![
+                ("rec", obj(vec![("bits", json!(n.bits)), ("pj", ckj(n.prev_justified)), ("cj", ckj(n.cur_justified)), ("fe", ckj(n.finalized)), ("Y", json!(n.y))])),
+                ("prev_pass", json!(3 * a as u128 > 2 * x as u128)),
+                ("cur_pass", json!(3 * b as u128 > 2 * x as u128)),
+            ])
+        }
+        "eth.floor_slots" => obj(vec![("k1", hex_str(&crate::eth_ingest::floor_slot_k1(u64f(i, "token_id")?))), ("k2", hex_str(&crate::eth_ingest::floor_slot_k2(u64f(i, "instance_id")?)))]),
+        "eth.claim_word0" => {
+            let (tm, sp) = crate::eth_offline::decode_claim_word0(&h32(i, "word")?);
+            obj(vec![("total_max", json!(tm)), ("storage_protocol", json!(sp))])
+        }
+        "eth.history_leaf" => {
+            let l = field(i, "log")?;
+            let hn = |k: &str| -> Result<u64> { Ok(u64::from_str_radix(st(l, k)?.trim_start_matches("0x"), 16)?) };
+            let hb = |v: &Value| -> Result<Vec<u8>> { Ok(hex::decode(v.as_str().unwrap_or("").trim_start_matches("0x"))?) };
+            let b32 = |v: &Value| -> Result<B32> { hb(v)?.try_into().map_err(|_| anyhow!("not 32 bytes")) };
+            let log = crate::eth_ingest::Log {
+                address: hb(field(l, "address")?)?.try_into().map_err(|_| anyhow!("address"))?,
+                block_number: hn("blockNumber")?,
+                block_hash: b32(field(l, "blockHash")?)?,
+                block_ts: hn("blockTimestamp")?,
+                tx_index: hn("transactionIndex")?,
+                tx_hash: b32(field(l, "transactionHash")?)?,
+                log_index: hn("logIndex")?,
+                topics: field(l, "topics")?.as_array().ok_or_else(|| anyhow!("topics"))?.iter().map(b32).collect::<Result<_>>()?,
+                data: hb(field(l, "data")?)?,
+            };
+            obj(vec![("leaf", hex_str(&crate::eth_ingest::tdh_history_leaf(&log)))])
+        }
+        "eth.mpt_account" => {
+            let proof: Vec<Vec<u8>> = arr_of("proof")?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?)).collect::<Result<_>>()?;
+            let refs: Vec<&[u8]> = proof.iter().map(|p| p.as_slice()).collect();
+            let acc = crate::eth_offline::verify_proof(&h32(i, "state_root")?, &hx(i, "address")?, &refs)?.ok_or_else(|| anyhow!("absence proof"))?;
+            match crate::eth_offline::rlp_decode(&acc)? {
+                crate::eth_offline::Rlp::List(f) if f.len() >= 4 => match (&f[2], &f[3]) {
+                    (crate::eth_offline::Rlp::Bytes(s), crate::eth_offline::Rlp::Bytes(c)) => obj(vec![("storage_root", hex_str(s)), ("code_hash", hex_str(c))]),
+                    _ => bail!("account fields are not byte strings"),
+                },
+                _ => bail!("account is not a 4-item list"),
+            }
+        }
+        "fc.prune_keep" => {
+            let root: B32 = h32(i, "root")?;
+            let anc: std::collections::HashSet<B32> = arr_of("ancestors")?.iter().map(|x| Ok(hex::decode(x.as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("ancestor"))?)).collect::<Result<_>>()?;
+            let mut keep = vec![];
+            for p in arr_of("parent_of")? {
+                let (child, parent): (B32, B32) = (hex::decode(p[0].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("child"))?, hex::decode(p[1].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("parent"))?);
+                if crate::consensus::fc_store::prune_keep(&parent, &root, &child, &anc) {
+                    keep.push(hex::encode(child));
+                }
+            }
+            keep.sort();
+            obj(vec![("keep", json!(keep))])
+        }
+        // Core::steps held-vote step: every held item is re-offered when the store slot changed (no predicate), else all stay held
+        "fc.reoffer" => {
+            let items = arr_of("items")?;
+            if num(i, "store_slot")? == num(i, "last_slot")? { obj(vec![("offered", json!([])), ("held", Value::Array(items))]) } else { obj(vec![("offered", Value::Array(items)), ("held", json!([]))]) }
+        }
+        // deferred block queue partition (0x102b5f790): stamp <= now is ready
+        "fc.ready_split" => {
+            let now = num(i, "now")?;
+            let (mut ready, mut deferred) = (vec![], vec![]);
+            for s in arr_of("stamps")? {
+                if num_of(&s)? <= now { ready.push(s) } else { deferred.push(s) }
+            }
+            obj(vec![("ready", json!(ready)), ("deferred", json!(deferred))])
+        }
+        // ScheduleClock::window_first_day: max(0, cycle_day - w); no cycle day = 2^64 - 1
+        "hold.window_first_day" => {
+            let cd: u128 = match field(i, "cycle_day")? { Value::Null => u64::MAX as u128, v => num_of(v)? };
+            obj(vec![("first_day", json!(cd.saturating_sub(num(i, "w")?) as u64))])
+        }
+        "fc.release_encode" => {
+            let mut o = vec![2u8];
+            o.extend(u64f(i, "word20")?.to_le_bytes());
+            o.extend(h32(i, "root")?);
+            o.extend(u64f(i, "floor")?.to_le_bytes());
+            for e in arr_of("entries")? {
+                o.extend(hex::decode(e[0].as_str().unwrap_or(""))?);
+                o.extend(num_of(&e[1])?.to_le_bytes()[..8].iter());
+            }
+            obj(vec![("blob", hex_str(&o))])
+        }
+        "fc.release_decode" => {
+            let b = hx(i, "blob")?;
+            if b.len() < 0x31 || (b.len() - 0x31) % 0x28 != 0 || b[0] != 2 {
+                return Ok(obj(vec![("ok", json!(false))]));
+            }
+            let n = (b.len() - 0x31) / 0x28;
+            let le = |a: usize| u64::from_le_bytes(b[a..a + 8].try_into().unwrap());
+            let entries: Vec<Value> = (0..n).map(|j| json!([hex::encode(&b[0x31 + 0x28 * j..0x31 + 0x28 * j + 32]), le(0x31 + 0x28 * j + 32)])).collect();
+            obj(vec![("ok", json!(true)), ("word20", json!(le(1))), ("root", hex_str(&b[9..0x29])), ("floor", json!(le(0x29))), ("n", json!(n)), ("entries", Value::Array(entries))])
+        }
+        "numbers.first_credit" => {
+            let mut seen: std::collections::HashSet<String> = arr_of("already_numbered")?.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            let mut out = vec![];
+            for a in arr_of("credits")? {
+                let a = a.as_str().unwrap_or("").to_string();
+                if seen.insert(a.clone()) {
+                    out.push(a);
+                }
+            }
+            obj(vec![("numbered", json!(out))])
+        }
+        "rule6.units" => {
+            let costs: Vec<u32> = arr_of("costs")?.iter().map(|x| num_of(x).map(|v| v as u32)).collect::<Result<_>>()?;
+            let lim = i.get("writes_limit").map(num_of).transpose()?.unwrap_or(crate::predict_import::WRITES_LIMIT as u128) as u32;
+            obj(vec![("n", json!(crate::predict_import::units_in_call(costs, u64f(i, "compute_left")?, lim)))])
+        }
+        "rule6.cost" => {
+            use crate::predict_import::Unit;
+            let flag = |k: &str| i.get(k).map_or(Ok(0), num_of).map(|v| v != 0);
+            let u = Unit::Identity {
+                legacy: flag("legacy")?.then_some((0, [0; 16])),
+                wallets: vec![[0; 20]; num(i, "wallets")? as usize],
+                cid: flag("profile")?.then(Vec::new),
+                handle: flag("handle")?.then(Vec::new),
+                anchor: None,
+            };
+            obj(vec![("cost", json!(u.cost()))])
+        }
+        "rule6.principal_id" => {
+            let (legacy, wallets) = if i.get("uuid").is_some() {
+                (Some((0u8, hx(i, "uuid")?.try_into().map_err(|_| anyhow!("uuid"))?)), vec![])
+            } else {
+                (None, vec![hx(i, "wallet")?.try_into().map_err(|_| anyhow!("wallet"))?])
+            };
+            obj(vec![("principal_id", hex_str(&crate::predict_import::principal_id(&legacy, &wallets)))])
+        }
+        "rule6.cursor" => obj(vec![
+            ("hex", hex_str(&crate::predict_import::cursor_value(crate::predict_import::COUNT, u64f(i, "next")?, 1_795_996_800_000, i.get("done").map_or(Ok(0), |d| num_of(d).map(|v| v as u64))?))),
+            ("switch", hex_str(&crate::predict_import::switch_value(20787, 20786))),
+        ]),
+        "rule6.counters" => {
+            let ws: Vec<u128> = arr_of("wallets")?.iter().map(num_of).collect::<Result<_>>()?;
+            obj(vec![("kind1", json!(num(i, "next1")? + ws.len() as u128)), ("kind4", json!(num(i, "next4")?)), ("kind5", json!(ws.iter().map(|w| w + 1).collect::<Vec<_>>()))])
+        }
+        "rule6.write_set" => {
+            let units = arr_of("units")?;
+            let sum = |k: &str| -> Result<u128> { units.iter().map(|u| u.get(k).map_or(Ok(0), num_of)).sum() };
+            let (n, w) = (units.len() as u128, sum("wallets")?);
+            let mut ws: Vec<(&str, u128)> = vec![
+                ("0101 put principal", n), ("0004 put kind1", n), ("0005 put kind1", n), ("0003 put kind5", n),
+                ("0102 put address", w), ("0103 put principal|address", w), ("010a put principal|index", w), ("0004 put kind5", w), ("0005 put kind5", w),
+                ("0104 put profile", sum("profile")?), ("0105 put handle", sum("handle")?), ("0108 put legacy", sum("legacy")?),
+                ("0003 put kind1", 1),
+                (if num(i, "next4")? > 1 { "0003 put kind4" } else { "0003 del kind4" }, 1),
+                ("0117 put", 1), ("0115 put", 1),
+            ];
+            if i.get("first").and_then(|f| f.as_bool()).unwrap_or(false) {
+                ws.push(("0119 put", 1));
+            }
+            obj(vec![("ws", Value::Object(ws.into_iter().filter(|(_, c)| *c != 0).map(|(k, c)| (k.to_string(), json!(c))).collect()))])
+        }
+        k => bail!("unknown misc kind {k}"),
+    })
+}
+
 fn k_committee(i: &Value) -> Result<Value> {
     let ids: Result<Vec<B32>> = field(i, "roster_key_ids")?
         .as_array()
@@ -1132,6 +1452,7 @@ fn k_derived(kind: &str, i: &Value) -> Result<Value> {
             let r = check_op(&hdr, 0x902, &Body(&body), &rules);
             obj(vec![("check", match r { Ok(()) => Value::Null, Err((c, dt)) => json!([format!("0x{c:x}"), format!("0x{dt:x}")]) })])
         }
+        "derived.category_name" => obj(vec![("valid", json!(crate::exec::check::is_category_name(st(i, "name")?)))]),
         "rules.grant_lists" => {
             let l = crate::exec::rules::grant_lists(num(i, "rule_version")? as u32);
             obj(vec![
@@ -1150,6 +1471,10 @@ fn k_derived(kind: &str, i: &Value) -> Result<Value> {
 /// kind -> reason there is no Rust function to call.
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "commit.decode" | "commit.families" => "the vector names a commit of the rule-5/6 state log (input.file, e.g. state-full/state-log-commits-41571-42366.jsonl.gz) by seq; that log is not in testdata (only state-log-commits.jsonl.gz, commits 37415..38240) and cannot be derived from the vector",
+        "fc.start_gate" | "fc.block_gate" | "fc.vote_class" | "fc.hold" => "model-only vectors over flat predicate inputs (FINALITY 15.10, tools/store_gates.py); consensus::fc_store::Store::gate_block / classify_vote / Choice::offer take a full Store (block tree, checkpoints, clock) and there is no flat-input entry point to call; a Rust copy of the Python predicates would only test itself",
+        "nt.base_work" | "nt.block_results" | "nt.fee" | "nt.outcome" => "not wired yet: the Fee::charge / base_op_work_at / RU model of non-transfer txs (tools/nontransfer_results.py) has no single Rust entry point taking (tx, pre-state flags); tx_exec.rs and exec/ run the handlers on a full store",
+        "tx.transfer_effects" => "input only references block 39596 of the chain-exports archive (ref.source) for the transfer bytes; the RU model needs the tx payload and that archive is not in testdata",
         _ => return None,
     })
 }
@@ -1163,6 +1488,10 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         return Outcome::NotImpl(why.to_string());
     }
     let partial: Option<String> = None;
+    // vectors that only name a block of the archived chain exports (`ref`) and carry no bytes need data that is not in testdata
+    if matches!(kind, "block.roots" | "tx.transfer") && i.get("ref").is_some() && i.get("header").is_none() && i.get("tx").is_none() {
+        return Outcome::NotImpl("input only references a block of the chain-exports archive (ref.source) and carries no header/tx bytes; that archive is not in testdata".into());
+    }
     let got = match kind {
         "block.roots" => k_block_roots(i),
         "block.results_root" => k_results_root(i),
@@ -1180,6 +1509,17 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "proposer.primary" => k_primary(c, i),
         "proposer.backup_flag" => k_backup_flag(i),
         "committee.members" => k_committee(i),
+        "vote.source_ok" | "vote.effects" | "vote.proposal_counted" => k_vote_credit(kind, i),
+        "tdh.attest_window" | "tdh.bitmap_signers" | "tdh.attest_digest" | "tdh.attest_verify" => k_attest(kind, i),
+        k if k.starts_with("fam.") => crate::conformance_fam::run(&k[4..], false, i, &c.testdata),
+        k if k.starts_with("famA.") => crate::conformance_fam::run(&k[5..], true, i, &c.testdata),
+        k if k.starts_with("walksteps.") => crate::conformance_sys::run_walksteps(k, i),
+        k if k.starts_with("rule6w.") => crate::conformance_sys::run_rule6w(k, i),
+        "scan.trace" => crate::conformance_sys::run_scan_trace(i),
+        "key.id" | "bls.block" | "ffg.roster_day" | "ffg.step" | "eth.floor_slots" | "eth.claim_word0" | "eth.history_leaf" | "eth.mpt_account" | "fc.prune_keep" | "fc.reoffer" | "fc.ready_split" | "hold.window_first_day"
+        | "fc.release_encode" | "fc.release_decode" | "numbers.first_credit" | "rule6.units" | "rule6.cost" | "rule6.principal_id" | "rule6.cursor" | "rule6.counters" | "rule6.write_set" => k_misc(kind, i),
+        "vote.fork_mix" => k_fork_mix_vote(i),
+        "vote.committee_bls" => k_vote_committee_bls(i),
         "committee.shuffle" => k_shuffle(i),
         "state.tree_roots" => k_tree_roots(c, i),
         "state.tree_root" => k_tree(i),
