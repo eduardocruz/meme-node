@@ -462,3 +462,35 @@ Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and 
 
 - 0x604 membership, second Mac run (47059 stopped at "submit group has clauses"): V41 shows the 0404 index holds every member of a group including the ones its clauses select (materialised), key `0404 | group | version | side (1) | kind (1/2) | member`. The model now reads 0401, 0402 and then the 0404 evidence row (3 x 3,700) and admits the author on a row with side `MEMBER_SIDE` = 1 and the author principal as member word (kind unchecked, [INF]); this also explains why a clause group costs only 3 reads. Clause evaluation (`clause_value`, metric / category / rater / min / max) is still NOT decoded: a clause group whose 0404 rows do not contain the author stops with a Gap whose failure message carries the 0601 value, both groups' 0401/0402 hex and all 0404 rows.
 - 0x604 membership, third Mac run (V63): `is_member` now follows V63.4 (`GroupDef` codec, 0402 = 65 + 33 k + 81 c). Order: zero group id = open (0 reads); a ref version 0 reads 0401 first (one metered read [INF]); the 0402 read; exclusions (inline list, then side-2 0404 rows: present(kind 1), wallets, present per wallet); inclusions (same, side 1); mode 1 denies; clauses in order, first failure stops. 0404 key is `0404 | group | version | kind | side | member` (kind 1 principal / 2 wallet, side 1 include / 2 exclude: the V41 "side = 1 in all rows" byte is the kind). Clause metrics: 2 = 0701 `rater | CLAUSE_MATTER | 1 | member | category` (metered; matter 2 is [INF]), 3 = 0704 total (metered), 1 = `rating_cap` hook, 4 and a zero rater = Gap. Each metered read is 3,700. The Mac's 47059 submit group (0402 146 B: mode 2, one metric-2 clause, rater 2064a5ce.., min 1, max 2^53-1, ref version 0) is the unit-test fixture and costs 3 reads = 202,650. Under `-v` a refusal or a clause Gap carries the 0402 / 0401 / 0404 values and, per clause, the rater's 0701 rows on the member.
+
+## Rule-7 ops 0x401-0x404, 0x501-0x504, 0x605, 0x607-0x60a (spec V64-V69, PR #149; `exec/{r7,polls,decisions,waves,groups}.rs`)
+
+None of these ops is on chain yet (V58.1: only 0x606, 0x604, 0x301, 0x701, 0x103 were seen). Every order, code and byte count below is a [BIN] skeleton read of 0.29.0 (V65-V69),
+not data; the executor runs them ahead of time so a first occurrence does not stop it, and **each first occurrence must be diffed on the Mac, per key, before any of it is trusted**.
+`testdata/rule7_ops.json` holds the V50.1 base work and the record sizes the tests check (the spec has no machine-readable vectors for V65-V69). Shared: `exec/r7.rs`
+(0501 / 0502 / 0403 / 0401 codecs, `is_manager`, `check_controller`, `resolve`, `open_wave`, the prefetch helpers `want_member` / `want_manager` and `r7::wants`).
+Prefetch: every handler's keys are listed by one `want_*` function (tx_exec `bound_tx` calls `r7::wants`), and each handler's test runs the op a second time on a mini store holding
+only the listed keys and asserts the same status, work and writes (`r7::th::same_on_mini`), so a missed key cannot hide as an empty read.
+
+### Inferred constants (named in the code; replace each from the first on-chain tx)
+| constant | value | why |
+|---|---|---|
+| `r7::ROLE_MANAGER` / `ROLE_MODERATOR` | 1 / 2 | V69.1 says the creator gets role 1; the moderator number is unknown (V68.6 open) |
+| 0403 key / value | `0403 | scope | member | role`, value version u32, grantor b32, expiresAt u64 | V68.4 gives the three fields, not their order |
+| `r7::CREATED_IS_MS` | the 0501 / 0401 `created` word is a ms time | the real 47059 group's 0401 holds 0x1a1da652868 = 1,794,665,425,000 ms; the spec calls it "height" |
+| 0501 layout | 231 bytes, V42.3 data offsets; the **decision count of V65.6 / V69.3 has no slot** in it | 227 = 1 + 33 + 4 + 5 x 36 + 8 + 1 exactly; V69.1's field list (flags, policy hash, count) does not fit the data size |
+| `polls::POLL_CLOSE_KIND` | 0x0f34 | V67.1: the close item's 1102 kind is not given; 0x0f34..0x0f3b are the kinds 0.27.1 never uses |
+| `polls::POLL_PREPAY` | 0 | V67.1 `Meter::prepay`: amount not given |
+| `polls::BALLOT_FLAT_METER` | 3,700 | V67.2 "one flat Meter::add": amount not given |
+| `polls::SNAPSHOT_MISSING` | 0x1002 d 0x80000 | V67.1 step 6 `get_present` of 0d03: code not given (it only rejects) |
+| 060b layout | 125 + 4n (class E data); snapshotDay, a zero b32, minTdh, onlyPosters, a zero u8 in the 46 bytes @78; tallies @124; closed flag last | sizes and the bool at @122 are data, the mapping of body fields to those 46 bytes is inferred |
+| 060c value | u32 version, u8 k, k x u8 option index | V67.2: "a version and the selection" |
+
+### 0x607 POLL_CREATE (V67.1) and 0x608 POLL_BALLOT_SET (V67.2)
+0x607 is executed (rule 7): wave open (0x1002 / 0x2501 d 0x10000), `is_manager` (0x1004 d 0x10000), `0001` meta day == snapshotDay (0x1001 d 0x80000), 0613 count > 15 (0x261a), 0d03 present,
+then writes in order 060b, 0613 (u16 count + 1), the 1104 / 1102 / 1101 close item at closeTime (queue 1, objectRef the poll), prepay. RU = sig + 63,900 + 3,700 x is_manager reads + 50 x growth
+(`polls::create_ru`). **Size correction:** V67.1 prices the 060b record at 227 + 4n; the class E data say the *value* is 125 + 4n including the tag (V42.4), so the record is 64 + 34 + 125 + 4n = 223 + 4n
+(and a 6-byte 0613 value makes a new 0613 record 104 bytes, not 105). Mac check at the first 0x607: the 060b value length (125 + 4n), the 1102 item kind and data, the 0613 value, and the header RU.
+0x608 is a handler with tests on an inferred body (pollId, selection list, priorVersion) but is **refused in `bound_tx`** (`unsupported: POLL_BALLOT_SET: the body wire is not pinned`): the wire
+of `selection` / `priorVersion` is [INF] (V65.1), so the tx cannot be decoded or its txId computed. Its `tdh::as_read` needs the voter's TDH at the snapshot day (`hooks.tdh_weight`, Gap when a wallet is
+missing), and a session-key voter is a Gap (which wallet's 0102 is read is not decoded). 060c is written by the first 0x608 only.

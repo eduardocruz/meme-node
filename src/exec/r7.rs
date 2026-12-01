@@ -1,0 +1,246 @@
+//! Rule-7 mechanics shared by the group, wave, role, poll and decision ops (0x401-0x404, 0x501-0x504, 0x605, 0x607-0x60a). Spec STATE-TRANSITION V65.2
+//! (`is_manager`, `groups_and_credit`), V67 (polls), V68.1 (`check_controller`, `check_categories`), V69 (waves); the byte layouts are V42.3 / V47 (data-sized).
+//! Nothing here is on chain yet: every item is [BIN] skeleton unless the constant says [INF]. Inferred names are listed in docs/EXECUTOR.md (rule-7 ops).
+use super::rec::*;
+use super::submission::{is_member, resolve_group_version, GroupDef, CLAUSE_MATTER, MEMBER_READ, TOTAL_MATTER};
+use super::{fail, Exec, Res, R};
+use crate::hash::B32;
+
+/// Role numbers of 0403 [INF]: V69.1 "role 1 = the wave's first manager"; the moderator number is unknown (V68.6 open), 2 is a placeholder.
+pub const ROLE_MANAGER: u8 = 1;
+pub const ROLE_MODERATOR: u8 = 2;
+/// 0501 status byte [BIN V69.1 "status 1 (open)", V69.3 "status byte 2 (closed)"].
+pub const WAVE_OPEN: u8 = 1;
+pub const WAVE_CLOSED: u8 = 2;
+
+/// `GroupRef(bytes32 groupId, uint32 version)` = 36 bytes, id first (V42.3).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct GRef { pub id: B32, pub ver: u32 }
+impl GRef {
+    fn put(self, w: W) -> W { w.raw(&self.id).u32(self.ver) }
+    fn get(r: &mut Rd) -> Option<GRef> { Some(GRef { id: r.b32()?, ver: r.u32()? }) }
+}
+
+/// 0501 wave, 227 value bytes after the tag (V42.3 [data]: the size of all 1,096 imported waves; V69.1 gives the same 329-byte record):
+/// waveType u8, controller opt (1 + 32), version u32, five GroupRefs (read, post, admin, submit, vote), created u64, status u8.
+/// `created` is called "height" by the spec; the one timestamp-like field of the group records is a ms time (the 47059 fixture's 0401), so a ms time is written
+/// [INF: CREATED_IS_MS]. The decision count of V65.6 / V69.3 has **no slot** in this layout (see `wave_has_decisions`).
+pub const CREATED_IS_MS: bool = true;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wave { pub wave_type: u8, pub controller: Option<B32>, pub version: u32, pub read: GRef, pub post: GRef, pub admin: GRef, pub submit: GRef, pub vote: GRef, pub created: u64, pub status: u8 }
+pub const WAVE_OFF_VERSION: usize = 38;
+impl Wave {
+    pub fn enc(&self) -> Vec<u8> {
+        let w = W::rec(0x0501).u8(self.wave_type);
+        let w = match self.controller { Some(c) => w.u8(1).raw(&c), None => w.u8(0).raw(&Z32) };
+        let w = w.u32(self.version);
+        let w = self.vote.put(self.submit.put(self.admin.put(self.post.put(self.read.put(w)))));
+        w.u64(self.created).u8(self.status).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<Wave> {
+        if v.len() != 4 + 227 { return None; }
+        let mut r = Rd::val(v)?;
+        let wave_type = r.u8()?;
+        let pres = r.u8()?;
+        let c = r.b32()?;
+        let controller = if pres == 1 { Some(c) } else { None };
+        let version = r.u32()?;
+        let (read, post, admin, submit, vote) = (GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?);
+        Some(Wave { wave_type, controller, version, read, post, admin, submit, vote, created: r.u64()?, status: r.u8()? })
+    }
+}
+/// 0502 wave_policy (waveId, version): three GroupRefs and the created word, 116 value bytes (V42.3: 120 with the tag).
+pub fn policy_value(read: GRef, post: GRef, admin: GRef, created: u64) -> Vec<u8> { admin.put(post.put(read.put(W::rec(0x0502)))).u64(created).done() }
+
+/// 0403 role_grant value [BIN `to_fields`: a u32, a b32 and a u64; V68.4 order "version + 1, expiresAt, grantor" is the write order, the field order is
+/// version u32, grantor b32, expiresAt u64 [INF]]. Key `0403 | scope | member | role` [INF order].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleGrant { pub version: u32, pub grantor: B32, pub expires: u64 }
+impl RoleGrant {
+    pub fn enc(&self) -> Vec<u8> { W::rec(0x0403).u32(self.version).raw(&self.grantor).u64(self.expires).done() }
+    pub fn dec(v: &[u8]) -> Option<RoleGrant> { let mut r = Rd::val(v)?; Some(RoleGrant { version: r.u32()?, grantor: r.b32()?, expires: r.u64()? }) }
+}
+pub fn role_key(scope: &B32, member: &B32, role: u8) -> Vec<u8> { key(0x0403, &[scope, member, &[role]]) }
+
+/// 0401 group, 46 value bytes (the real 47059 group `G0401`: u32 version, b32 controller, u8 = 1, u64 ms time, u8 = 2). The two bytes are "controller present"
+/// and "visibility" [INF; V68.2 says two flag bytes 0x01 0x01, the fixture ends in 0x02].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group { pub version: u32, pub controller: B32, pub present: u8, pub created: u64, pub visibility: u8 }
+impl Group {
+    pub fn enc(&self) -> Vec<u8> { W::rec(0x0401).u32(self.version).raw(&self.controller).u8(self.present).u64(self.created).u8(self.visibility).done() }
+    pub fn dec(v: &[u8]) -> Option<Group> { let mut r = Rd::val(v)?; Some(Group { version: r.u32()?, controller: r.b32()?, present: r.u8()?, created: r.u64()?, visibility: r.u8()? }) }
+}
+
+fn reads(ex: &mut Exec, k: u64) -> R { ex.meter_add(MEMBER_READ * k) }
+
+/// `open_wave(scope)` (V68.1): 0501 absent 0x1002 (detail `item << 16`), status != 1 0x2501 WAVE_CLOSED. A plain get, no meter.
+pub fn open_wave(ex: &Exec, id: &B32) -> Result<Wave, Res> {
+    let v = ex.get(&key(0x0501, &[id])).ok_or(Res::Fail(0x1002, 0x10000))?;
+    let w = Wave::dec(v).ok_or(Res::State("0501 value is not the 231-byte wave layout (V42.3)"))?;
+    if w.status != WAVE_OPEN { return fail(0x2501, 0x10000); }
+    Ok(w)
+}
+
+/// `Reader::is_manager(principal, wave)` (V65.2): one metered read of the 0403 role row; when the row does not grant (absent, or expired) `is_member(admin group)`.
+pub fn is_manager(ex: &mut Exec, wave_id: &B32, w: &Wave, who: &B32) -> Result<bool, Res> {
+    reads(ex, 1)?;
+    if let Some(g) = ex.get(&role_key(wave_id, who, ROLE_MANAGER)).and_then(|v| RoleGrant::dec(v)) {
+        if g.expires == 0 || g.expires > ex.ctx.now_ms { return Ok(true); }
+    }
+    is_member(ex, &w.admin.id, w.admin.ver, who, &|_| String::new())
+}
+
+/// `check_controller(controller)` (V68.1): one metered `Reader::read` of 0101; the controller defaults to the tx principal; absent or not active (status 1) is
+/// 0x100f TARGET_INACTIVE (detail `field << 16`).
+pub fn check_controller(ex: &mut Exec, controller: Option<B32>, field: u32) -> R {
+    reads(ex, 1)?;
+    let c = controller.unwrap_or(ex.ctx.principal);
+    match ex.principal(&c) { Some(p) if p.status == 1 => Ok(()), _ => fail(0x100f, field << 16) }
+}
+/// `check_categories(clauses)` (V68.1): per metric-2 clause one metered read of 0705, absent 0x2703 CATEGORY_NOT_FOUND (detail = clause index << 16 [INF base 0]).
+pub fn check_categories(ex: &mut Exec, clauses: &[(u8, B32)]) -> R {
+    for (i, (metric, cat)) in clauses.iter().enumerate() {
+        if *metric != 2 { continue; }
+        reads(ex, 1)?;
+        if !ex.has(&key(0x0705, &[cat])) { return fail(0x2703, (i as u32) << 16); }
+    }
+    Ok(())
+}
+/// Number of metric-2 clauses (`c2` of the RU formulas).
+pub fn metric2(clauses: &[(u8, B32)]) -> u64 { clauses.iter().filter(|c| c.0 == 2).count() as u64 }
+
+/// `resolve(groupRef)` (V69.1): one metered read, version != 0 reads 0402 (group, version), version 0 reads 0401; absent 0x2401 GROUP_NOT_FOUND, detail
+/// `field << 16`. A zero group id is the open group and is not read [INF: RESOLVE_ZERO_IS_OPEN, as `is_member`].
+pub fn resolve(ex: &mut Exec, g: &GRef, field: u32) -> R {
+    if g.id == Z32 { return Ok(()); }
+    reads(ex, 1)?;
+    let present = if g.ver != 0 { ex.has(&key(0x0402, &[&g.id, &g.ver.to_be_bytes()])) } else { ex.has(&key(0x0401, &[&g.id])) };
+    if present { Ok(()) } else { fail(0x2401, field << 16) }
+}
+/// `resolve_admin` (V69.1): `resolve`, and the admin group must not be the open group (0x1004, detail `field << 16`).
+pub fn resolve_admin(ex: &mut Exec, g: &GRef, field: u32) -> R {
+    resolve(ex, g, field)?;
+    if g.id == Z32 { return fail(0x1004, field << 16); }
+    Ok(())
+}
+
+/// Decisions of a wave: V65.6 / V69.3 keep a "decision count" in 0501, but the 227-byte layout has no field for it. Every 0601 value starts with the wave id
+/// (slot 0, b32 at +4 [INF, V42.3: the group ids sit at +43 / +79 after a b32 and a u32]); when no decision names the wave the count is certainly 0.
+pub fn wave_has_decisions(ex: &Exec, wave: &B32) -> bool {
+    let p = key(0x0601, &[]);
+    ex.st.range(p.clone()..).take_while(|(k, _)| k.starts_with(&p)).any(|(_, v)| v.len() >= 36 && &v[4..36] == wave)
+}
+
+// ---- prefetch ('want' lists of the forward executor's mini store) ----
+pub type Get<'a> = &'a dyn Fn(&[u8]) -> Option<Vec<u8>>;
+pub type Scan<'a> = &'a dyn Fn(&[u8]) -> Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Keys `queue::add` (queue 1) reads for an item due at `due`: the head 1101 and the bucket 1104 of `max(head bucket, day(due))`.
+pub fn queue_keys(get: Get, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
+    let head = get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
+    let day = |ms: u64| ms / 86_400_000;
+    let mut out = vec![vec![0x11, 0x01, 1]];
+    for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
+        let mut kb = vec![0x11, 0x04, 1];
+        kb.extend(hb.max(day(due)).to_be_bytes());
+        out.push(kb);
+    }
+    out
+}
+/// Every key `is_member(group, member)` may read: the 0401 / 0402 rows at the resolved version, every 0404 row of the group (all versions), the member's 0103 wallet
+/// rows, the clause ratings (0701, matter `CLAUSE_MATTER`, and the rater's 0101) and totals (0704).
+pub fn want_member(get: Get, scan: Scan, want: &mut Vec<Vec<u8>>, g: &GRef, member: &B32) {
+    if g.id == Z32 { return; }
+    let ev = resolve_group_version(&|k| get(k), &g.id, g.ver);
+    want.extend([key(0x0401, &[&g.id]), key(0x0402, &[&g.id, &ev.to_be_bytes()])]);
+    want.extend(scan(&key(0x0404, &[&g.id])).into_iter().map(|x| x.0));
+    want.push(key(0x0101, &[member]));
+    want.extend(scan(&key(0x0103, &[member])).into_iter().map(|x| x.0));
+    if let Some(def) = get(&key(0x0402, &[&g.id, &ev.to_be_bytes()])).and_then(|v| GroupDef::dec(&v)) {
+        for c in &def.clauses {
+            match c.metric {
+                2 => want.extend([key(0x0701, &[&c.rater, &[CLAUSE_MATTER], &[1], member, &c.category]), key(0x0101, &[&c.rater])]),
+                3 => want.push(key(0x0704, &[&[1], member, &[TOTAL_MATTER], &Z32])),
+                _ => {}
+            }
+        }
+    }
+}
+/// Keys of `open_wave` + `is_manager`: the 0501 row, the 0403 manager row of the principal and the admin group's membership keys.
+pub fn want_manager(get: Get, scan: Scan, want: &mut Vec<Vec<u8>>, wave_id: &B32, who: &B32) {
+    want.extend([key(0x0501, &[wave_id]), role_key(wave_id, who, ROLE_MANAGER)]);
+    if let Some(w) = get(&key(0x0501, &[wave_id])).and_then(|v| Wave::dec(&v)) { want_member(get, scan, want, &w.admin, who); }
+}
+/// Keys of `resolve` for a GroupRef: the 0401 row (version 0) or the 0402 row.
+pub fn want_resolve(want: &mut Vec<Vec<u8>>, g: &GRef) {
+    if g.id == Z32 { return; }
+    want.push(if g.ver != 0 { key(0x0402, &[&g.id, &g.ver.to_be_bytes()]) } else { key(0x0401, &[&g.id]) });
+}
+
+/// The prefetch list of one rule-7 op (everything the handler of `op` reads besides the envelope's 0101 / 0109 / 0301 keys, which the caller adds).
+pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms: u64) -> Vec<Vec<u8>> {
+    match op {
+        0x607 => super::polls::want_create(get, scan, who, b, slot_ms),
+        _ => vec![],
+    }
+}
+
+#[cfg(test)]
+pub mod th {
+    //! Test harness: run one op through `apply` on a store, and run it again on a mini store holding only the keys the op's `wants` list names; the two runs must agree
+    //! (a missed prefetch makes reads silently empty, which this catches).
+    use super::*;
+    use crate::exec::check::Hdr;
+    use crate::exec::run::apply;
+    use crate::exec::{Ctx, Outcome, Rules};
+    use crate::opschema::Val;
+    use std::collections::BTreeMap;
+    pub type Store = BTreeMap<Vec<u8>, Vec<u8>>;
+    pub const P: B32 = [0xa7; 32];
+    pub fn hexb(s: &str) -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() }
+    pub fn ctx() -> Ctx {
+        let mut c = Ctx::new(Rules::chain(7));
+        c.principal = P;
+        c.actor_tag = 1;
+        c.height = 47_100;
+        c.now_ms = 1_794_700_000_000;
+        c.tx_id = [0x77; 32];
+        c
+    }
+    pub fn run(st: &Store, op: u16, body: &Val) -> (Outcome, Option<Store>) {
+        let c = ctx();
+        let hdr = Hdr { principal: P, key_id: Z32, auth_ref: None, not_before: 0 };
+        apply(st, c, &hdr, op, body)
+    }
+    pub fn principal_rec() -> Vec<u8> { Principal::new(1, 1, [9; 20], "p").enc() }
+    pub fn mini(st: &Store, wants: &[Vec<u8>]) -> Store { wants.iter().filter_map(|k| st.get(k).map(|v| (k.clone(), v.clone()))).collect() }
+    /// Run on the full store and on the prefetched mini store; assert identical status, work and writes; return the full run.
+    pub fn same_on_mini(st: &Store, wants: &[Vec<u8>], op: u16, body: &Val) -> (Outcome, Option<Store>) {
+        let (o, ns) = run(st, op, body);
+        let (o2, _) = run(&mini(st, wants), op, body);
+        assert_eq!((&o.status, o.work, o.growth), (&o2.status, o2.work, o2.growth), "prefetch missed a key: full {:?} vs mini {:?}", o.status, o2.status);
+        assert_eq!(o.writes, o2.writes);
+        (o, ns)
+    }
+    pub fn wave_with(admin: GRef, ctl: B32) -> Wave { Wave { wave_type: 1, controller: Some(ctl), version: 1, read: GRef::default(), post: GRef::default(), admin, submit: GRef::default(), vote: GRef::default(), created: 1_794_000_000_000, status: WAVE_OPEN } }
+}
+
+#[cfg(test)]
+mod vector_tests {
+    use super::*;
+    /// `testdata/rule7_ops.json` (V50.1 / V65..V69 numbers) against the code.
+    #[test]
+    fn rule7_ops_json_matches_the_code() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../testdata/rule7_ops.json")).unwrap();
+        for (op, w) in v["base_work"].as_object().unwrap() {
+            let id = u16::from_str_radix(&op[2..], 16).unwrap();
+            assert_eq!(super::super::base_op_work(id, 7), w.as_u64(), "base work of {op}");
+            assert_eq!(super::super::base_op_work(id, 6), None, "{op} is a rule-7 op");
+        }
+        let n4 = super::super::polls::Poll { wave: Z32, options_hash: Z32, n: 4, max_choices: 1, close: 0, snapshot_day: 0, min_tdh: 0, only_posters: false, tallies: vec![0; 4], closed: false };
+        let r = &v["record_sizes"];
+        assert_eq!(record_size_of(&key(0x060b, &[&Z32]), &n4.enc()), r["060b_n4"].as_u64().unwrap());
+        assert_eq!(record_size_of(&key(0x0613, &[&Z32]), &super::super::polls::count_value(1)), r["0613_new"].as_u64().unwrap());
+    }
+    fn record_size_of(k: &[u8], v: &[u8]) -> u64 { super::super::record_size(k, v) }
+}
