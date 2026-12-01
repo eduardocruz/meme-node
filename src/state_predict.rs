@@ -128,6 +128,8 @@ pub struct Ctx<'a> {
     pub fee_cover: crate::tx_exec::FeeCover,
     /// model guesses for undecoded steps (`tx_exec::Guess`)
     pub guess: crate::tx_exec::Guess,
+    /// TDH wallet leaves of the applied day for the rating scan's `cap::cap` (`day_roll::WalletLeaves`); None = no `tdh-wallet-leaves-<day>.json` loaded
+    pub leaves: Option<&'a crate::day_roll::WalletLeaves>,
 }
 
 pub fn predict(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
@@ -509,7 +511,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         m.insert(k, v);
     }
     let mut ov = crate::predict_sys::Ov { prior, m };
-    sys_items(&b, &mut ov, cx, slot, &tdh);
+    sys_items(&b, &mut ov, cx, slot, &tdh)?;
     let txs = b.sections.iter().find(|s| s.0 == crate::body::SECTION_TXS).map(|s| s.1.as_slice()).unwrap_or(&[]);
     let fee_items: Vec<crate::tx_exec::FeeItem> = credited
         .iter()
@@ -541,7 +543,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
 /// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
 pub const RULE6_SLOT: u64 = 47520;
 
-fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) {
+fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<()> {
     use crate::predict_sys::*;
     let prior = ov.prior;
     let applied = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(v, 4)).unwrap_or(0);
@@ -552,6 +554,14 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     if let Some(r) = &old16 {
         for i in 0..5 {
             f16[i] = u32at(r, 4 + 4 * i);
+        }
+    }
+    // rule 7: a grant or a Rejoin writes the account's weight of the APPLIED day. `grants` falls back to the old weight when the day has no table, which is right only
+    // before the table exists to be loaded: stop with the exact file instead (day roll, docs/EXECUTOR.md)
+    if slot >= crate::day_roll::RULE7_FIRST_SLOT && cx.tdh.is_some_and(|t| !t.has_day(applied)) {
+        let has_auth = b.sections.iter().find(|s| s.0 == 4).is_some_and(|s| s.1.iter().any(|it| matches!(crate::auth::parse_item(it), Ok(crate::auth::Item::Grant(_) | crate::auth::Item::Rejoin(_)))));
+        if has_auth {
+            return Err(crate::tx_exec::Unsupported(format!("day roll [tdh-weights]: a grant / Rejoin of the block writes the weight of applied day {applied}: {}", crate::day_roll::weights_need(applied))).into());
         }
     }
     grants(b, ov, cx, slot, applied, &mut f16);
@@ -566,7 +576,20 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
     let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
-    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_work.unwrap_or(0) + bind_spent));
+    // rule 7 daily passes (`day_roll`): rating scan + reduction and the vote scan take what the walk and the binding scan left; the roster scan below takes what they leave
+    // (46377: 339,900 left by the walk, the roll spends it and `0c16` moves one candidate). A block without a pending roll spends 0 and writes nothing.
+    let roll = crate::day_roll::run(
+        ov,
+        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs },
+    )
+    .map_err(|g| crate::tx_exec::Unsupported(g.to_string()))?;
+    for l in &roll.log {
+        eprintln!("[day-roll] block {}: {l}", cx.seq.unwrap_or(0));
+    }
+    if roll.spent > 0 {
+        eprintln!("[day-roll] block {}: applied day {applied}, scan steps {}, reduce steps {}, vote steps {}, compute {} (walk + bindings {})", cx.seq.unwrap_or(0), roll.scan_steps, roll.reduce_steps, roll.vote_steps, roll.spent, walk_work.unwrap_or(0).saturating_add(bind_spent));
+    }
+    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_work.unwrap_or(0) + bind_spent + roll.spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
         for x in f16 {
@@ -578,7 +601,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     let walk = walk_work.is_some();
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
-    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(scanned * SCAN_COST);
+    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll.spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
     // the rule-6 identity import runs after the system steps and takes what they left of the block's budget (V31.2)
     if let (Some(oracle), Some(h)) = (cx.import, cx.seq) {
@@ -599,6 +622,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     } else {
         unit_header_open(ov);
     }
+    Ok(())
 }
 
 /// `EXEC_IMPORT_SPLIT=log`: take the number of units of an import call from the real log instead of the meters (diagnostic).
@@ -925,7 +949,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None, fee_cover: Default::default(), guess: Default::default() }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));

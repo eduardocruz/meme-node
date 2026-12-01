@@ -214,6 +214,9 @@ pub struct Guess {
     pub lanes_used: bool,
     /// `rating::spend_grant` of a grantee: budget of kind = matter, spent += growth of |value|, viaGrant = the grant
     pub spend_grant: bool,
+    /// day roll (`day_roll`): no rating job and no vote job is ever opened, so the rating scan needs no `cap::cap` and the vote scan no credit data. Diagnostic only: the
+    /// first rater over its cap on the real chain makes the state root differ.
+    pub roll_no_jobs: bool,
 }
 impl Guess {
     pub fn parse(s: &str) -> Option<Guess> {
@@ -222,7 +225,8 @@ impl Guess {
             match p {
                 "lanes-used" => g.lanes_used = true,
                 "spend-grant" => g.spend_grant = true,
-                "all" => g = Guess { lanes_used: true, spend_grant: true },
+                "roll-no-jobs" => g.roll_no_jobs = true,
+                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true },
                 _ => return None,
             }
         }
