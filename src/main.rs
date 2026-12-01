@@ -386,7 +386,7 @@ enum Mode {
         #[arg(long)]
         snapshot: Option<PathBuf>,
         /// Who pays the fee of a principal-bound tx (STATE-TRANSITION V48.6): `signer` (0.27.1: the signer wallet), `anchor` (0.29.0 fee-cover layer: the principal's
-        /// anchor wallet) or `by-rule` (default: anchor at rule 7 and above, signer below). On a divergence in a 0901 key the report says whether the holder is the signer or the anchor.
+        /// anchor wallet) `waves` (V51.2: the signer pays if its kind-1 funds cover the fee, else the anchor) or `by-rule` (default: anchor at rule 7 and above, signer below). On a divergence in a 0901 key the report says whether the holder is the signer or the anchor.
         #[arg(long, default_value = "by-rule", value_parser = parse_fee_cover)]
         fee_cover: meme_node::tx_exec::FeeCover,
     },
@@ -753,5 +753,5 @@ fn main() -> Result<ExitCode> {
 }
 
 fn parse_fee_cover(s: &str) -> Result<meme_node::tx_exec::FeeCover, String> {
-    meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, by-rule)"))
+    meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, waves, by-rule)"))
 }
