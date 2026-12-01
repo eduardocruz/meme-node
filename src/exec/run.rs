@@ -35,6 +35,7 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x201 => grant::nonce_skip(ex, b),
         0x301 => grant::grant(ex, b),
         0x303 => grant::revoke(ex, b),
+        0x604 => submission::submission_create(ex, b),
         0x701 => money::rating_set(ex, b),
         0x901 => money::transfer(ex, b),
         0x902 => money::payout_set(ex, b),
