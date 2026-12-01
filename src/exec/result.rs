@@ -21,7 +21,7 @@ pub struct Winner { pub entry: B32, pub w8: u8, pub score: i128, pub w64a: u64, 
 impl Winner {
     fn put(&self, w: W) -> W { w.raw(&self.entry).u8(self.w8).u128(self.score as u128).u64(self.w64a).u64(self.w64b).u32(self.w32) }
     pub fn row(&self) -> Vec<u8> { self.put(W::default()).done() }
-    fn get(r: &mut Rd) -> Option<Winner> { Some(Winner { entry: r.b32()?, w8: r.u8()?, score: r.u128()? as i128, w64a: r.u64()?, w64b: r.u64()?, w32: r.u32()? }) }
+    pub fn get(r: &mut Rd) -> Option<Winner> { Some(Winner { entry: r.b32()?, w8: r.u8()?, score: r.u128()? as i128, w64a: r.u64()?, w64b: r.u64()?, w32: r.u32()? }) }
 }
 
 /// 060a value `63 + 69 n` bytes (V71.2 `to_fields` order): occurrence u32, status u8, pauseId u32, winners (u32 count, rows), outcomeHash b32, settledHeight u64, stage u8, next u32,
@@ -72,6 +72,61 @@ pub fn keep(list: &mut Vec<(B32, i128)>, new: (B32, i128), k: usize) {
     if pos >= k { return; }
     list.insert(pos, new);
     list.truncate(k);
+}
+
+/// V72.3 `keep` over winner rows: a descending top-k list on the key (score, Entry +0x88 = `w64a`, +0x90 = `w64b`, +0xc4 = `w32`, entryId bytes), all descending; the new row goes after
+/// every row with a larger key, a position >= k drops it. Entries never changed (imported) have the three words 0, so the larger entryId comes first. Supersedes `keep` for ties.
+pub fn keep_winner(list: &mut Vec<Winner>, new: Winner, k: usize) {
+    let key = |w: &Winner| (w.score, w.w64a, w.w64b, w.w32, w.entry);
+    let pos = list.iter().filter(|e| key(e) > key(&new)).count(); // = the first smaller row on a sorted list (the spec tool counts)
+    if pos >= k { return; }
+    list.insert(pos, new);
+    list.truncate(k);
+}
+
+/// V72.2: the window `settle_step` scores with: X = Decision nextResultTime (`+0x108`), Y = time_lock (`+0xa0`); hold_ms is not an argument. The Work word (V72.7) is
+/// the number of 0604 reads `score` made; `settle_step` returns the maximum over the entries.
+pub fn settle_xy(next_result_time: u64, time_lock: u64) -> (u64, u64) { (next_result_time, time_lock) }
+/// The live API's `leaderboard` view clamps X to `min(nextResultTime, now)` only for kind 1 with first_result != 0 and status 2 (published); Y is the same.
+pub fn leaderboard_xy(next_result_time: u64, time_lock: u64, now: u64, kind: u8, first_result: u64, status: u8) -> (u64, u64) {
+    (if kind == 1 && first_result != 0 && status == 2 { next_result_time.min(now) } else { next_result_time }, time_lock)
+}
+
+/// The three 060a shapes `settle_step` writes (V72.5): fresh / partial pass (status 0 counting, stage 1 scoring, no rows, hash 0, settledHeight 0), pause-skipped (status 1, pauseId,
+/// stage 3, settledHeight = the call's time) and decided (status 2, stage 3, rows, hash = the config's outcome_template_hash, settledHeight = the call's time). Origin 1, next 0 in all.
+/// Stage 2 is never written (the API prints it as `unknown`); status 3 `cancelled` has no writer.
+pub fn settle_counting(occurrence: u32) -> ResultRecord { ResultRecord { occurrence, status: RESULT_COUNTING, pause_id: 0, winners: vec![], outcome_hash: Z32, settled_height: 0, stage: 1, next: 0, origin: ORIGIN_NATIVE } }
+pub fn settle_skipped(occurrence: u32, pause_id: u32, time: u64) -> ResultRecord { ResultRecord { occurrence, status: 1, pause_id, winners: vec![], outcome_hash: Z32, settled_height: time, stage: STAGE_FINAL, next: 0, origin: ORIGIN_NATIVE } }
+pub fn settle_decided(occurrence: u32, winners: Vec<Winner>, outcome_template_hash: B32, time: u64) -> ResultRecord {
+    ResultRecord { occurrence, status: RESULT_DECIDED, pause_id: 0, winners, outcome_hash: outcome_template_hash, settled_height: time, stage: STAGE_FINAL, next: 0, origin: ORIGIN_NATIVE }
+}
+
+/// `pauses::opening` (V72.6) over the decision's 0614 rows (from, until, pauseId), index 0..livePauses: walks from the last index down; `until != 0 && until < time` removes the row,
+/// `from > time` skips it, anything else is open (a window ending exactly at `time` is open); `time` is the decision's nextResultTime. `pause_id` = the smallest open id.
+/// Returns (opened, pause_id, live_before, removed ids, kept rows). The kept order follows the spec vectors (original order); the on-chain swap-remove order of the rows is [INF].
+pub fn pauses_opening(rows: &[(u64, u64, u32)], time: u64) -> (bool, Option<u32>, u32, Vec<u32>, Vec<u32>) {
+    let (mut removed, mut open) = (vec![], vec![]);
+    for r in rows.iter().rev() {
+        if r.1 != 0 && r.1 < time { removed.push(r.2); } else if r.0 <= time { open.push(r.2); }
+    }
+    let kept = rows.iter().filter(|r| !removed.contains(&r.2)).map(|r| r.2).collect();
+    (!open.is_empty(), open.iter().copied().min(), rows.len() as u32, removed, kept)
+}
+
+/// 0612 vote-scan record (voters, scanDay, scanMatter, scanNext, finishedDay), V72.8. `scan_may_start`: import completed, votes_may_start (true at rule 7), `010d.doneDay >= Meta day`,
+/// `Meta day > finishedDay`, scanMatter 0. `scan_after_steps` models the per-commit steps: with scanMatter != 0 each step lowers scanNext by one; a step at scanNext 0 ends the scan
+/// with (voters, 0, 0, 0, finishedDay := scanDay); with scanMatter 0 a step does nothing. [data: 75 committed rows]. Not wired into an executor (no daily-roll hook in this branch).
+pub fn scan_may_start(import_completed: bool, may_start: bool, meta_day: u32, binding_done_day: u32, finished_day: u32, scan_matter: u8) -> bool {
+    import_completed && may_start && binding_done_day >= meta_day && meta_day > finished_day && scan_matter == 0
+}
+pub fn scan_after_steps(rec: (u32, u32, u8, u32, u32), steps: u32) -> (u32, u32, u8, u32, u32) {
+    let (voters, day, matter, mut next, fin) = rec;
+    if matter == 0 { return rec; }
+    for _ in 0..steps {
+        if next == 0 { return (voters, 0, 0, 0, day); }
+        next -= 1;
+    }
+    (voters, day, matter, next, fin)
 }
 
 /// `lifecycle::fixed_items` (V71.4): the DecisionConfig fields (numbered from `kind` = 0 over the 25-name Debug table) that cannot be replaced (0x100b FROZEN) in a decision's state:
@@ -135,6 +190,63 @@ mod tests {
             }
         }
         assert_eq!((sc, kp, wr, rr, fi), (6, 4, 2, 2, 3));
+    }
+    #[test]
+    fn v72_vectors() {
+        let d: serde_json::Value = serde_json::from_str(include_str!("../../testdata/rule7_v72.json")).unwrap();
+        let (mut xy, mut tie, mut po, mut sr, mut sg, mut ss) = (0, 0, 0, 0, 0, 0);
+        for x in d["vectors"].as_array().unwrap() {
+            let (i, e, name) = (&x["input"], &x["expected"], x["name"].as_str().unwrap());
+            match x["kind"].as_str().unwrap() {
+                "r7.score_xy" => {
+                    let (nrt, tl) = (i["next_result_time"].as_u64().unwrap(), i["time_lock"].as_u64().unwrap());
+                    let got = if i["live"].as_bool().unwrap_or(false) { leaderboard_xy(nrt, tl, i["now"].as_u64().unwrap(), 1, 1, i["status"].as_u64().unwrap_or(2) as u8) } else { settle_xy(nrt, tl) };
+                    assert_eq!(got, (e["X"].as_u64().unwrap(), e["Y"].as_u64().unwrap()), "{name}");
+                    xy += 1;
+                }
+                "r7.keep_tie" => {
+                    let w = |r: &serde_json::Value| Winner { entry: h32(r[0].as_str().unwrap()), w8: 0, score: r[1].as_i64().unwrap() as i128, w64a: r[2].as_u64().unwrap(), w64b: r[3].as_u64().unwrap(), w32: r[4].as_u64().unwrap() as u32 };
+                    let mut list: Vec<Winner> = i["rows"].as_array().unwrap().iter().map(w).collect();
+                    keep_winner(&mut list, w(&i["new"]), i["k"].as_u64().unwrap() as usize);
+                    let order: Vec<String> = list.iter().map(|w| format!("{:02x}", w.entry[0])).collect();
+                    assert_eq!(order, e["order"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect::<Vec<_>>(), "{name}");
+                    tie += 1;
+                }
+                "r7.pause_open" => {
+                    let rows: Vec<(u64, u64, u32)> = i["rows"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap(), r[2].as_u64().unwrap() as u32)).collect();
+                    let (opened, id, live, mut removed, kept) = pauses_opening(&rows, i["time"].as_u64().unwrap());
+                    removed.sort();
+                    let ids = |k: &str| e[k].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect::<Vec<_>>();
+                    assert_eq!((opened as u64, id.map(u64::from), live as u64, removed, kept), (e["opened"].as_u64().unwrap(), e["pause_id"].as_u64(), e["live_before"].as_u64().unwrap(), ids("removed_ids"), ids("kept_ids")), "{name}");
+                    po += 1;
+                }
+                "r7.settle_record" => {
+                    let (occ, time) = (i["occurrence"].as_u64().unwrap() as u32, i["time"].as_u64().unwrap());
+                    let rec = match i["case"].as_str().unwrap() {
+                        "skipped" => settle_skipped(occ, i["pause_id"].as_u64().unwrap() as u32, time),
+                        "counting" => settle_counting(occ),
+                        _ => settle_decided(occ, i["rows"].as_array().unwrap().iter().map(|r| { let b = [vec![0u8; 4], hex::decode(r.as_str().unwrap()).unwrap()].concat(); Winner::get(&mut Rd::val(&b).unwrap()).unwrap() }).collect(), h32(i["hash"].as_str().unwrap()), time),
+                    };
+                    let v = rec.enc();
+                    assert_eq!((hex::encode(&v), v.len() as u64, hex::encode(&v[..4])), (e["value"].as_str().unwrap().to_string(), e["value_len"].as_u64().unwrap(), e["header"].as_str().unwrap().to_string()), "{name}");
+                    sr += 1;
+                }
+                "r7.scan_gate2" => {
+                    let b = |k: &str| i[k].as_bool().unwrap();
+                    let n = |k: &str| i[k].as_u64().unwrap() as u32;
+                    assert_eq!(scan_may_start(b("import_completed"), b("may_start"), n("meta_day"), n("binding_done_day"), n("finished_day"), n("scan_matter") as u8), e["start"].as_bool().unwrap(), "{name}");
+                    sg += 1;
+                }
+                "r7.scan_steps" => {
+                    let r: Vec<u32> = i["rec"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect();
+                    let x: Vec<u32> = e["rec"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect();
+                    assert_eq!(scan_after_steps((r[0], r[1], r[2] as u8, r[3], r[4]), i["steps"].as_u64().unwrap() as u32), (x[0], x[1], x[2] as u8, x[3], x[4]), "{name}");
+                    ss += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((xy, tie, po, sr, sg, ss), (3, 5, 4, 3, 2, 5));
     }
     #[test]
     fn score_edge_cases() {

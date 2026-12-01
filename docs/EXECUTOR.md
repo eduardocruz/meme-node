@@ -569,3 +569,19 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
   status 2 at close are already used).
 * **Still gapped**: 0x609 (`settle_step`: outcomeHash, per-entry Work word, which config words are score X / Y, tie order, pauses::opening layout, the 0x1009 stop limit), 0x60a (walk constants, 0609 fields), 0x502 with a
   decisionId, the 0x608 wire (tx refused as unsupported), poll-close queue kind / prepay placeholders, 0x605 entry offsets, `outcome_hash`.
+
+### V72 (spec PR #152) folded in (`exec/result.rs`, vectors `testdata/rule7_v72.json`, 23 copied unchanged; the 22 non-replay ones run in `result::tests::v72_vectors`)
+* outcomeHash: `settle_step` copies Decision `+0xa8` (config `outcome_template_hash`) into the 060a; only `polls::close` hashes (`settle_decided`).
+* Score window: X = Decision `+0x108` (nextResultTime), Y = `+0xa0` (time_lock) (`settle_xy`); the live leaderboard clamps X to `min(X, now)` for kind 1, first_result != 0, status 2 (`leaderboard_xy`).
+* keep order: all descending on (score, Entry `+0x88` = Winner `w64a`, `+0x90` = `w64b`, `+0xc4` = `w32`, entryId bytes); imported entries (words 0) sort by larger entryId (`keep_winner`; it counts the rows with a larger
+  key like the spec tool, which is the same as a sorted insert for a sorted list). The old `keep` (ties after) is superseded.
+* 060a: header `060a0001`; shapes `settle_counting` (status 0 / stage 1), `settle_skipped` (1 / 3 + pauseId, settledHeight = time), `settle_decided` (2 / 3, rows, hash); stage 2 is never written (API prints `unknown`); status 3 has no
+  writer. The three vectors are byte-exact (63 / 63 / 201 bytes).
+* `pauses_opening`: rows (from, until, pauseId), walked from the last index; until != 0 && until < X removes, from > X skips, else open (window ending at X is open); smallest open id. Kept order follows the vector (original
+  order); the on-chain swap-remove order is [INF]. Return layout +4 opened, +8 pauseId, +0xc livePauses before.
+* Work word = number of 0604 reads `score` made, max over the entries is `settle_step`'s return (+0xc); per entry 12,600 and once 18,500 at table 2 [INF]. Not modelled: the executor charges no step cost yet.
+* 0612 (V72.8, corrects V71.5): start iff import completed, votes_may_start, `010d.doneDay >= Meta day`, `Meta day > finishedDay`, scanMatter 0 -> (voters, A, 1, voters, finishedDay); steps lower scanNext by 1, a step at 0
+  finishes with (voters, 0, 0, 0, scanDay) (`scan_may_start`, `scan_after_steps`, 7 vectors incl. the committed 0612 rows). Not wired: no daily-roll hook in this branch (the day-roll PR owns it).
+* **0x609 stays a Gap**, now with the exact remainder: `schedule_step` (`series::next_time`: new occurrence / due time or status 3) is undecoded, and the in-memory config offsets used above are not mapped to the 0601 wire
+  layout (351 + 8g); the per-call entry cap and the `Work` argument are open. **0x60a**: V72 does not touch the vote walk (0607 / 060e removals, charge_walk constants, 0609 fields): still a Gap. Day-20789 0911: one put per
+  commit and a delete of 0911[20788] in the walk's finishing commit (roll executor).
