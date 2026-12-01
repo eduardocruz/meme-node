@@ -563,6 +563,35 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
+        // The real entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
+        let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
+        let e7 = crate::state::SchedEntry {
+            version: 7,
+            params: vec![
+                (0x061d, be(7600, 4)),
+                (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
+                (0x0661, be(64, 2)),
+                (0x0662, be(255, 1)),
+                (0x0663, be(3_600_000, 8)),
+                (0x0664, be(0x5bc826a6000, 8)),
+                (0x0665, be(2_592_000_000, 8)),
+                (0x0666, be(16, 2)),
+                (0x0667, be(1024, 2)),
+                (0x0668, be(256, 2)),
+            ],
+            a: 50_400,
+            b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
+            word: [0; 32],
+        };
+        let mut with = sched.clone();
+        if !with.iter().any(|x| x.version == 6) {
+            with.push(r6.clone());
+        }
+        let mut plain = sched.clone();
+        plain.push(e7.clone());
+        with.push(e7);
+        variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
+        variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
     }
     let first = o.from.max(snap) + 1;
