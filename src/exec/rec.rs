@@ -59,6 +59,7 @@ impl<'a> Rd<'a> {
         Some(s)
     }
     pub fn u8(&mut self) -> Option<u8> { Some(self.take(1)?[0]) }
+    pub fn left(&self) -> usize { self.b.len() - self.p }
     pub fn u16(&mut self) -> Option<u16> { Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?)) }
     pub fn u32(&mut self) -> Option<u32> { Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?)) }
     pub fn u64(&mut self) -> Option<u64> { Some(u64::from_be_bytes(self.take(8)?.try_into().ok()?)) }

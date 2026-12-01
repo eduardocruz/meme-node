@@ -21,6 +21,8 @@ pub mod polls;
 pub mod proposal;
 pub mod r7;
 pub mod result;
+#[cfg(test)]
+mod v73;
 pub mod rec;
 pub mod rules;
 pub mod run;

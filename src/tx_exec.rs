@@ -269,7 +269,7 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// (the head bucket being day(now) for an empty queue).
 /// Ops of 0.29.0 whose body wire is taken from the registry strings of V65.1 (field names and widths; the order is the order listed there): a signer that does not
 /// recover is `unsupported`, never `invalid`.
-const NEW_WIRE_OPS: [u16; 3] = [0x607, 0x609, 0x60a];
+const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -296,9 +296,6 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
     if !(6..=7).contains(&e.rule_version) {
         return unsupported(format!("{opname} at rule version {} (only 6 and 7 are modelled)", e.rule_version));
-    }
-    if op == 0x608 {
-        return unsupported("POLL_BALLOT_SET: the body wire is not pinned (V65.1: `to_fields` has b32 + two u32-width words + a 20-byte value, the split of selection / priorVersion is [INF]); the handler `exec::polls::poll_ballot` is tested on an inferred body but a tx cannot be decoded or id'd");
     }
     if e.principal == [0u8; 32] {
         return unsupported(format!("{opname} of a bare key (no principal)"));
@@ -445,7 +442,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0x607 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
+        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
             // rule-7 handlers of `exec::{polls, decisions, waves, groups}`: each `want_*` lists every key its handler reads (a missed key reads as absent)
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             want.extend(crate::exec::r7::wants(op, &get, &scan, &e.principal, &b, slot_ms));

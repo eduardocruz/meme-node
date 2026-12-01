@@ -585,3 +585,22 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
 * **0x609 stays a Gap**, now with the exact remainder: `schedule_step` (`series::next_time`: new occurrence / due time or status 3) is undecoded, and the in-memory config offsets used above are not mapped to the 0601 wire
   layout (351 + 8g); the per-call entry cap and the `Work` argument are open. **0x60a**: V72 does not touch the vote walk (0607 / 060e removals, charge_walk constants, 0609 fields): still a Gap. Day-20789 0911: one put per
   commit and a delete of 0911[20788] in the walk's finishing commit (roll executor).
+
+### V73 (spec PR #153) folded in (`testdata/rule7_v73.json`, 31 vectors copied; 30 run in `exec/v73.rs`, the replay entry is the spec tool's)
+* **0501 is 231 bytes and the earlier hypothesis is replaced** (V73.7, `r7::Wave`): version u32 @4, controller b32 @8 [INF: zero = none], type @40, status @41 (1 open, 2 closed), read / post / admin GroupRefs @42 / @78 / @114,
+  **policyVersion @150, policy hash b32 @154..186, metadataCid (u32 length + data) @186, decisionCount @226, origin @230**. Three GroupRefs only (the five-ref reading and the 64-byte tail are gone); no `created` word.
+  The cid is the body's `metadataCid` (36 bytes gives the 231 / 329 sizes). 0x503's 0x2506 reads @226; 0x502 / 0x504 compare policyVersion @150. **The policy hash formula is not decoded: zeros are written
+  (`POLICY_HASH_STUB`) and a note is recorded** by 0x501 / 0x502, so those 0501 values differ from the chain until the hash is decoded (Mac: diff bytes 154..186 of the first 0501).
+* **0x607 close item** (V73.8): kind **0x0f37**, due = closeTime, objectRef = pollId, data = closeTime BE u64 (item record 141), `Meter::prepay(169)` = 8,450 RU added to the work (`POLL_PREPAY`). The 060b last byte is the
+  poll **status** (1 open, 2 closed), not a closed flag.
+* **0x608 is unblocked** (V73.6; schema entry `PollBallotSet`: pollId b32, selection u32 bitmask, priorVersion u32, voter address; 60 bytes; the voter's EIP-712 type is taken as `address` [INF]): order 060b (0x1002), closed or
+  `now >= closeTime` (0x2617) BEFORE the binding, 0102 of the body's voter address with identity word == principal (0x2111 d 0x40000), TDH vs minTdh (0x2619; `hooks.tdh_weight`, a missing value is a Gap when minTdh > 0, the
+  forward executor does not fill it yet), onlyPosters: flat 3,700 then `is_member(post)` else `is_manager` else 0x260a, 060c checks (0x1001 d 0x30000, 0x2618 range / popcount, 0x100c), tallies by bit, put 060b then put 060c
+  = (selection, stored version + 1) (12 bytes). **A first ballot is a named Gap**: it must bump the poll's voter counter (u32) and the 060b layout (125 + 4 n) has no located slot for it (`POLL_VOTER_COUNTER_OFF`); changes of
+  an existing ballot execute. The bound_tx refusal is removed and 0x608 joins `NEW_WIRE_OPS` and the prefetch (`want_ballot`).
+* **settle charges** (V73.3 corrects V72.7): `settle_limits(n)` = (n, 52 n + 4,000, 64 n + 5,000); `settle_charge` = n x livePauses + 196,400 per entry + 241,800 at the end of the pass (at n 3,700). **0x1009**: `Meter` total =
+  work + base + (envelope + written) x price, saturating, exhausted when total > limit; the limit is the tx's maxWork [INF: `METER_LIMIT_IS_TX_MAX_WORK`], which the executor's RU > max_work test already models.
+* **0x60a constants** (V73.4 / V73.5): walk from the last vote, `steps = min(count, 256)`, charge = examined x 7,900 + released x 12,600 (`Work::of` words w0, w1, `work_words`); 0609 = key `voter | decision`, 36 bytes
+  (u64, u32, u64, u32, u64), `budget_store`: f1 != 0 put, else remove (leave_list first when f3 != u32 max) (`VoterBudget`). The vote removal itself (0607 / 060e keys, weights, the keep test's entry byte) is not decoded.
+* **Still gapped**: 0x609 (`series::next_time` / schedule_step, mapping of the in-memory config offsets to the 0601 wire layout, per-call entry cap), 0x60a removal, 0x608 first ballot (voter counter slot) and TDH
+  hook filling, 0x502 with a decisionId, the policy hash, the 0612 / 0911 roll items (day-roll PR).

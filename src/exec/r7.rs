@@ -21,41 +21,36 @@ impl GRef {
     fn get(r: &mut Rd) -> Option<GRef> { Some(GRef { id: r.b32()?, ver: r.u32()? }) }
 }
 
-/// 0501 wave, 227 value bytes after the tag (V42.3 [data]: the size of all 1,096 imported waves; V69.1 gives the same 329-byte record):
-/// waveType u8, controller opt (1 + 32), version u32, read / post / admin GroupRefs, **policyVersion u32, decisionCount u32** (V71.3 / V70.6: the u32 at `+0xc8`
-/// = 1 at create, the u32 at `+0xcc` = 0; V65.6 / V69.3 read them), a 64-byte tail, created u64, status u8.
-/// [INF: the wire placement.] The in-memory struct of V71.3 has three GroupRefs `+0x5c/+0x80/+0xa4` then those two words; the data layout is 227 bytes with five
-/// 36-byte slots after the version, so the 4th slot (`@150`) is read as policyVersion + decisionCount and the rest of slots 4-5 (64 bytes) is carried verbatim
-/// (`tail`, zero when created). Unconfirmed against a real 0501 record: the Mac should check the first imported wave. The V71.3 flag names (type, status 1 open /
-/// 2 closed, origin 1 native / 2 legacy) have no certain wire offsets: `wave_type` stays where it was and the status stays last.
-/// `created` is called "height" by the spec; a ms time is written [INF: CREATED_IS_MS].
+/// 0501 wave, 231 value bytes with the tag [BIN V73.7 `Wave::to_fields` order + data: 1,096 of 1,096 imported values are 231 bytes]. Value offsets:
+/// version u32 @4, controller b32 @8 [INF: the controller principal; zero = none], type u8 @40, status u8 @41 (1 open, 2 closed), read GroupRef @42, post @78, admin @114,
+/// policyVersion u32 @150, policy hash b32 @154, metadataCid bytes (u32 length + data, 36 bytes at the data's size) @186, decisionCount u32 @226 (end of the cid when it is 36 bytes),
+/// origin u8 @230 (1 native, 2 legacy). Three GroupRefs only (V42.3's five-ref reading is superseded: submit / vote refs live in the decision). The wave has no `created` word.
+/// The cid is written as the body's `metadataCid` [INF]: a 36-byte one gives the 231 / 329-byte record; the offsets of decisionCount and origin follow the cid's length.
 pub const CREATED_IS_MS: bool = true;
 #[derive(Clone, Debug, PartialEq)]
-pub struct Wave { pub wave_type: u8, pub controller: Option<B32>, pub version: u32, pub read: GRef, pub post: GRef, pub admin: GRef, pub policy_version: u32, pub decision_count: u32, pub tail: [u8; 64], pub created: u64, pub status: u8 }
-pub const WAVE_OFF_VERSION: usize = 38;
-/// Value offsets (tag included) of policyVersion and decisionCount [INF].
+pub struct Wave { pub version: u32, pub controller: Option<B32>, pub wave_type: u8, pub status: u8, pub read: GRef, pub post: GRef, pub admin: GRef, pub policy_version: u32, pub policy_hash: B32, pub cid: Vec<u8>, pub decision_count: u32, pub origin: u8 }
+pub const WAVE_OFF_VERSION: usize = 4;
 pub const WAVE_OFF_POLICY_VERSION: usize = 150;
-pub const WAVE_OFF_DECISION_COUNT: usize = 154;
+pub const WAVE_OFF_DECISION_COUNT: usize = 226;
+pub const WAVE_OFF_STATUS: usize = 41;
+/// The `policy_hash` slot (@154) of a created or replaced wave: the formula is not decoded (V69.1 names a hash of the policy only), so zeros are written [INF: POLICY_HASH_STUB]
+/// and the handler records a note; Mac: diff bytes 154..186 of the first 0x501 / 0x502 0501 value.
+pub const POLICY_HASH_STUB: B32 = [0; 32];
 impl Wave {
     pub fn enc(&self) -> Vec<u8> {
-        let w = W::rec(0x0501).u8(self.wave_type);
-        let w = match self.controller { Some(c) => w.u8(1).raw(&c), None => w.u8(0).raw(&Z32) };
-        let w = w.u32(self.version);
+        let w = W::rec(0x0501).u32(self.version).raw(&self.controller.unwrap_or(Z32)).u8(self.wave_type).u8(self.status);
         let w = self.admin.put(self.post.put(self.read.put(w)));
-        w.u32(self.policy_version).u32(self.decision_count).raw(&self.tail).u64(self.created).u8(self.status).done()
+        w.u32(self.policy_version).raw(&self.policy_hash).bytes(&self.cid).u32(self.decision_count).u8(self.origin).done()
     }
     pub fn dec(v: &[u8]) -> Option<Wave> {
-        if v.len() != 4 + 227 { return None; }
         let mut r = Rd::val(v)?;
-        let wave_type = r.u8()?;
-        let pres = r.u8()?;
-        let c = r.b32()?;
-        let controller = if pres == 1 { Some(c) } else { None };
         let version = r.u32()?;
+        let c = r.b32()?;
+        let (wave_type, status) = (r.u8()?, r.u8()?);
         let (read, post, admin) = (GRef::get(&mut r)?, GRef::get(&mut r)?, GRef::get(&mut r)?);
-        let (policy_version, decision_count) = (r.u32()?, r.u32()?);
-        let tail: [u8; 64] = r.take(64)?.try_into().ok()?;
-        Some(Wave { wave_type, controller, version, read, post, admin, policy_version, decision_count, tail, created: r.u64()?, status: r.u8()? })
+        let (policy_version, policy_hash, cid) = (r.u32()?, r.b32()?, r.bytes()?);
+        let w = Wave { version, controller: if c == Z32 { None } else { Some(c) }, wave_type, status, read, post, admin, policy_version, policy_hash, cid, decision_count: r.u32()?, origin: r.u8()? };
+        (r.left() == 0).then_some(w)
     }
 }
 /// 0502 wave_policy (waveId, version): three GroupRefs and the created word, 116 value bytes (V42.3: 120 with the tag).
@@ -193,6 +188,7 @@ pub fn want_resolve(want: &mut Vec<Vec<u8>>, g: &GRef) {
 pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms: u64) -> Vec<Vec<u8>> {
     match op {
         0x607 => super::polls::want_create(get, scan, who, b, slot_ms),
+        0x608 => super::polls::want_ballot(get, scan, who, b),
         0x401..=0x404 => super::groups::want_group(op, get, scan, who, b),
         0x501..=0x503 => super::waves::want_wave(op, get, scan, who, b),
         0x504 => super::waves::want_moderate(get, scan, who, b),
@@ -240,7 +236,7 @@ pub mod th {
         assert_eq!(o.writes, o2.writes);
         (o, ns)
     }
-    pub fn wave_with(admin: GRef, ctl: B32) -> Wave { Wave { wave_type: 1, controller: Some(ctl), version: 1, read: GRef::default(), post: GRef::default(), admin, policy_version: 1, decision_count: 0, tail: [0; 64], created: 1_794_000_000_000, status: WAVE_OPEN } }
+    pub fn wave_with(admin: GRef, ctl: B32) -> Wave { Wave { wave_type: 1, controller: Some(ctl), version: 1, status: WAVE_OPEN, read: GRef::default(), post: GRef::default(), admin, policy_version: 1, policy_hash: [0; 32], cid: vec![0x63; 36], decision_count: 0, origin: 1 } }
 }
 
 #[cfg(test)]
@@ -324,7 +320,7 @@ mod vector_tests {
             assert_eq!(super::super::base_op_work(id, 7), w.as_u64(), "base work of {op}");
             assert_eq!(super::super::base_op_work(id, 6), None, "{op} is a rule-7 op");
         }
-        let n4 = super::super::polls::Poll { wave: Z32, options_hash: Z32, n: 4, max_choices: 1, close: 0, snapshot_day: 0, min_tdh: 0, only_posters: false, tallies: vec![0; 4], closed: false };
+        let n4 = super::super::polls::Poll { wave: Z32, options_hash: Z32, n: 4, max_choices: 1, close: 0, snapshot_day: 0, min_tdh: 0, only_posters: false, tallies: vec![0; 4], status: 1 };
         let r = &v["record_sizes"];
         assert_eq!(record_size_of(&key(0x060b, &[&Z32]), &n4.enc()), r["060b_n4"].as_u64().unwrap());
         assert_eq!(record_size_of(&key(0x0613, &[&Z32]), &super::super::polls::count_value(1)), r["0613_new"].as_u64().unwrap());
@@ -334,7 +330,7 @@ mod vector_tests {
     fn new_op_wires_have_the_v65_sizes() {
         use crate::opschema::{decode_body, schema, Val};
         let s = schema();
-        for (op, name, len) in [(0x607u16, "PollCreate", 87usize), (0x609, "SettlementRequest", 38), (0x60a, "VoteRelease", 64)] {
+        for (op, name, len) in [(0x607u16, "PollCreate", 87usize), (0x608, "PollBallotSet", 60), (0x609, "SettlementRequest", 38), (0x60a, "VoteRelease", 64)] {
             assert_eq!(s.op(op, 1).unwrap().0, name);
             let (v, used) = decode_body(s, op, 1, &vec![0u8; len]).unwrap();
             assert_eq!(used, len, "{name}");
@@ -342,7 +338,6 @@ mod vector_tests {
             assert!(decode_body(s, op, 1, &vec![0u8; len - 1]).is_err(), "{name} one byte short");
         }
         assert_eq!(crate::ops::lookup(0x608), Some(("POLL_BALLOT_SET", "PollBallotSet")));
-        assert!(s.op(0x608, 1).is_err(), "0x608 has no wire: refused in bound_tx");
     }
     fn record_size_of(k: &[u8], v: &[u8]) -> u64 { super::super::record_size(k, v) }
 }
