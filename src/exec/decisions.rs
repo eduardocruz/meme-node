@@ -26,11 +26,55 @@ pub const SETTLEMENT_BASE_WORK: u64 = 48_100;
 pub const RELEASE_BASE_WORK: u64 = 59_900;
 
 /// RU of a 0x609: sig + 48,100 + the settle step's own charge (V66.3, bounded by 64 n + 5,000 compute and 52 n + 4,000 records, n = 3,700) + 50 x (146 if nonce 0 + the step's new bytes).
-/// The step's charge and bytes are not decoded: the caller supplies them.
+/// The step's charge is `settle_charge` (V73.3: n x livePauses + 52 n + 4,000 per entry + 64 n + 5,000 when the pass ends); its new bytes are not decoded: the caller supplies them.
 pub fn settlement_ru(sig: u64, nonce: u64, step_work: u64, step_new_bytes: u64) -> u64 { sig + SETTLEMENT_BASE_WORK + step_work + 50 * ((if nonce == 0 { 146 } else { 0 }) + step_new_bytes) }
 /// RU of a 0x60a (V66.2): sig + 59,900 + `charge_walk(n_votes, n_entries)` + 50 x (146 if nonce 0) (no new bytes: removals and rewrites). The walk charge is `n_votes x c1 + n_entries x c2`
 /// with c1, c2 two of the ten Work-table words (V66.2: which ones is [INF]).
 pub fn release_ru(sig: u64, nonce: u64, walk_charge: u64) -> u64 { sig + RELEASE_BASE_WORK + walk_charge + 50 * if nonce == 0 { 146 } else { 0 } }
+
+/// `Work::of` (V73.1 [BIN]): the eleven words from the table's n (+0x10) and m (+0x18); table 2 (rule 7) is n 3,700, m 2,400. Only w0 and w1 are used by a caller of this batch (`charge_walk`).
+pub fn work_words(n: u64, m: u64) -> [u64; 11] { [2 * n + 500, 3 * n + 1_500, m + 3 * n + 5_000, 3 * n, 3 * n + 3_000, 5 * n + 3_000, 5 * n + 5_000, 3 * n + 500, 7 * n + 5_000, 2 * n, n] }
+pub const TABLE2_N: u64 = 3_700;
+pub const TABLE2_M: u64 = 2_400;
+
+/// `settlement::request` Limits(n) (V73.3 [BIN]): (n, 52 n + 4,000, 64 n + 5,000). Charged inside `settle_step`: `n x livePauses` once per call, 52 n + 4,000 per entry examined (before it is
+/// read), 64 n + 5,000 once when the pass ends. This corrects V72.7 (12,600 / 18,500 are NOT the settle charges).
+pub fn settle_limits(n: u64) -> (u64, u64, u64) { (n, 52 * n + 4_000, 64 * n + 5_000) }
+pub fn settle_charge(n: u64, live_pauses: u64, entries: u64, finished: bool) -> u64 {
+    let (pause, entry, end) = settle_limits(n);
+    pause * live_pauses + entry * entries + if finished { end } else { 0 }
+}
+
+/// The meter (V73.2 [BIN]): total = work + base + (envelope + written) x price, every add saturating; `add` / `prepay` end in 0x1009 WORK_EXHAUSTED (detail 0) and set the flag when total > limit;
+/// `wrote` only sets the flag (checked at the next charge). **The limit's source is [INF]: the tx's own work bound (`maxWork`, `Ctx::max_work`)**, named `METER_LIMIT_IS_TX_MAX_WORK`; the
+/// executor's `Exec::meter_add` / `run::apply` compare RU with it the same way (RU = sig work + base + work + 50 x bytes), so they already model this meter.
+pub const METER_LIMIT_IS_TX_MAX_WORK: bool = true;
+#[derive(Clone, Debug, Default)]
+pub struct Meter { pub limit: u64, pub base: u64, pub price: u64, pub work: u64, pub envelope: u64, pub written: u64, pub exhausted: bool }
+impl Meter {
+    pub fn total(&self) -> u64 { self.work.saturating_add(self.base).saturating_add(self.envelope.saturating_add(self.written).saturating_mul(self.price)) }
+    fn check(&mut self) -> Result<(), (u16, u32)> { if self.total() > self.limit { self.exhausted = true; Err((0x1009, 0)) } else { Ok(()) } }
+    pub fn add(&mut self, n: u64) -> Result<(), (u16, u32)> { self.work = self.work.saturating_add(n); self.check() }
+    pub fn prepay(&mut self, bytes: u64) -> Result<(), (u16, u32)> { self.written = self.written.saturating_add(bytes); self.check() }
+}
+
+/// 0x60a (V73.4 [BIN]): the walk visits the voter's votes from the last index downwards, `steps = min(count, max)` with max = Rules +0x458 = maxVotesPerVoter = 256; a vote is kept iff the
+/// decision status is 3 or 4 and one byte of the entry record is 1, every other vote is released (0607 / 060e removed, |weight| subtracted from 0609 f0). `charge_walk` = examined x w0 +
+/// released x w1 (7,900 and 12,600 at table 2); a full walk costs 256 x 20,500 = 5,248,000.
+pub const MAX_VOTES_PER_VOTER: u64 = 256;
+pub fn walk_steps(count: u64, max: u64) -> u64 { count.min(max) }
+pub fn release_walk_charge(examined: u64, released: u64, w: &[u64; 11]) -> u64 { examined * w[0] + released * w[1] }
+
+/// 0609 voter_budget value (V73.5 [BIN + data]): key `0609 | voter | decision` (66), value 36 bytes = header + f0 u64 + f1 u32 + f2 u64 + f3 u32 + f4 u64 (positions only: f0 is a weight total
+/// decreased per released vote, f1 the number of live votes, f3 a leave-list slot with u32 max = none; the other names are [INF] and not used in a wire spec).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoterBudget { pub f0: u64, pub f1: u32, pub f2: u64, pub f3: u32, pub f4: u64 }
+impl VoterBudget {
+    pub fn enc(&self) -> Vec<u8> { W::rec(0x0609).u64(self.f0).u32(self.f1).u64(self.f2).u32(self.f3).u64(self.f4).done() }
+    pub fn dec(v: &[u8]) -> Option<VoterBudget> { let mut r = Rd::val(v)?; let b = VoterBudget { f0: r.u64()?, f1: r.u32()?, f2: r.u64()?, f3: r.u32()?, f4: r.u64()? }; (r.left() == 0).then_some(b) }
+    /// `budget_store`: f1 != 0 puts the record; f1 == 0 with f3 == u32 max removes it; f1 == 0 with another f3 runs `leave_list` first, then removes.
+    pub fn store_action(&self) -> &'static str { if self.f1 != 0 { "put" } else if self.f3 == u32::MAX { "remove" } else { "leave_list+remove" } }
+}
 
 /// 0x609 `settlement::request` / `count_request` (V66.3): 0601 absent 0x1002 d 0x10000; then the status gate (0x2606), the occurrence / due-time gate (0x261b d 0x20000) and
 /// `settle_step`. The 0601 fields those gates read (status byte, next occurrence, schedule flag, due time) are not located in the 351 + 8g layout, and the write set of `settle_step`
@@ -44,23 +88,21 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     let (occ, due) = (u32::from_be_bytes(dv[292 + 8 * g..296 + 8 * g].try_into().unwrap()), u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()));
     if st == 2 && (b.u("occurrence") != u128::from(occ) || due == 0 || ex.ctx.now_ms < due) { return fail(0x261b, 0x20000); }
     ex.note("0x609: the schedule-flag part of 0x261b (config byte +0xdd) only rejects and is not evaluated");
-    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` writes 060a, 0603, 0610, 0605, 0601 (+ 0614 when a pause opens). Decoded since V71: score / keep (exec::result), the 060a record, the status / stage / origin bytes. Still open (V71.6): the outcomeHash computation, the per-entry Work word, the identity of score X / Y, the tie order of keep, the pauses::opening return layout and the 0x1009 stop limit"))
+    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` building blocks are decoded (exec::result: score / keep with the V72 tie key, the three 060a shapes, outcomeHash = config outcome_template_hash, pauses::opening, X / Y), but `schedule_step` needs `series::next_time` (new occurrence / due time or status 3), which is not decoded, and the in-memory config offsets (+0xa0 time_lock, +0xa8 hash, +0xdd kind, +0xe1 winners, +0x108 due) are not mapped to the 0601 wire layout"))
 }
 
-/// 0609 voter_budget key: the 0.29.0 builder is `b32, b32` (V45); the data say the **first field is the voter** (V42.5: 163 keys, 113 distinct first fields = voters, 10 distinct
-/// second fields = decisions), while V66.2 writes "(decision, voter)". The data order is taken [INF: VOTER_BUDGET_VOTER_FIRST].
+/// 0609 voter_budget key `0609 | voter | decision` [BIN V73.5; also the data: V42.5, 163 keys, 113 distinct first fields = voters, 10 distinct second fields = decisions]; V66.2's "(decision, voter)" is superseded.
 pub const VOTER_BUDGET_VOTER_FIRST: bool = true;
 pub fn budget_key(dec: &B32, voter: &B32) -> Vec<u8> { if VOTER_BUDGET_VOTER_FIRST { key(0x0609, &[voter, dec]) } else { key(0x0609, &[dec, voter]) } }
 
 /// 0x60a `vote::release` (V66.2): (1) 0609 absent 0x1002 d 0x20000; (2) `vote::reducing` 0x261c (a 0611 job of the voter) [not evaluated: the 0611 key is not a per-voter key]; (3) 0601; (4) `votes::walk`
-/// over the voter's 060e rows, each vote removed from 0607 and the 060e list swap-removed; (5) `charge_walk`; (6) `budget_store` rewrites 0609, nothing released is 0x100c. The 0609 value fields
-/// (V47.1: u64, u64, u64, u32, u32), the 0607 / 060e key orders and the two walk constants are not pinned, and **V70.5 closes the authority question: there is no principal check**; `votes::walk` releases a vote only when the decision's status is 3 or 4 or the voted entry is inactive (0603 active byte != 1). The handler refuses
-/// with a `Gap` after the 0609 existence check.
+/// over the voter's 060e rows, each vote removed from 0607 and the 060e list swap-removed; (5) `charge_walk`; (6) `budget_store` rewrites 0609, nothing released is 0x100c. V73.4 / V73.5 pin the constants (`release_walk_charge`, `MAX_VOTES_PER_VOTER`, `VoterBudget`) and the 0609 key `voter | decision`; **V70.5: no principal check**. What the walk still needs is the
+/// removal itself (0607 / 060e key orders, the vote's weight and entry effects, the entry byte that keeps a vote): the handler refuses with a `Gap` after the 0609 existence check.
 pub fn vote_release(ex: &mut Exec, b: &Body) -> R {
     let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
     if !ex.has(&budget_key(&dec, &voter)) { return fail(0x1002, 0x20000); }
     ex.note("0x60a: `vote::reducing` (0x261c) is not evaluated; whether another principal may release `voter`'s votes is open (V66.2)");
-    Err(Res::Gap("0x60a VOTE_RELEASE: the walk (0607 / 060e removals, charge_walk constants, 0609 `budget_store` fields) is not pinned (V66.2); V71 does not decode them"))
+    Err(Res::Gap("0x60a VOTE_RELEASE: the walk's vote removal (0607 / 060e keys, the vote weight and the entry byte of the keep test, leave_list) is not decoded; V73 pinned the constants (charge_walk, cap 256) and the 0609 record only"))
 }
 
 /// 0603 entry offsets (absolute, 4-byte tag included) of the value `submission::entry_value` writes (V61.2): decision b32 @4, author b32 @36, a u32 = 1 @68 (the entry **version**: V66.1 `withdraw`

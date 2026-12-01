@@ -103,7 +103,8 @@ pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     let wid = object_id(&ex.ctx.tx_id, 0, 0x501);
     let now = ex.ctx.now_ms;
     ex.put(key(0x0502, &[&wid, &1u32.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, read: rg, post: pg, admin: ag, policy_version: 1, decision_count: 0, tail: [0; 64], created: now, status: WAVE_OPEN };
+    let w = Wave { wave_type: b.u("waveType") as u8, controller: Some(ctl.unwrap_or(me)), version: 1, status: WAVE_OPEN, read: rg, post: pg, admin: ag, policy_version: 1, policy_hash: POLICY_HASH_STUB, cid: b.bytes("metadataCid"), decision_count: 0, origin: 1 };
+    ex.note("0x501: the 0501 policy hash (bytes 154..186) is not decoded; zeros are written (POLICY_HASH_STUB)");
     ex.put(key(0x0501, &[&wid]), w.enc());
     ex.put(role_key(&wid, &ctl.unwrap_or(me), ROLE_MANAGER), RoleGrant { version: 1, grantor: me, expires: 0 }.enc());
     numbers_assign(ex, WAVE_NUMBER_KIND, &Z32, &wid);
@@ -136,7 +137,8 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
     let npv = w.policy_version.checked_add(1).ok_or(Res::Internal("wave policy version overflow"))?;
     let now = ex.ctx.now_ms;
     ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), policy_value(rg, pg, ag, now));
-    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, ..w }.enc());
+    ex.note("0x502: the 0501 policy hash (bytes 154..186) is not decoded; zeros are written (POLICY_HASH_STUB)");
+    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, policy_hash: POLICY_HASH_STUB, ..w }.enc());
     Ok(())
 }
 
@@ -144,15 +146,15 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
 pub fn close_ru(sig: u64, nonce: u64) -> u64 { sig + CLOSE_BASE_WORK + 50 * if nonce == 0 { 146 } else { 0 } }
 
 /// 0x503 `wave_close` (V69.3): `open_wave`, only the wave's controller (0x1004 d 0x10000), `expectedVersion != version` (0x1001 d 0x20000 [INF detail]), live decisions 0x2506, then 0501 with version + 1 and status 2.
-/// The decision count is the u32 `+0xcc` of the in-memory 0501 (V71.3; wire slot `r7::WAVE_OFF_DECISION_COUNT` [INF]): non-zero -> 0x2506 (WAVE_HAS_DECISIONS, detail 0 [INF]).
-/// If the count reads 0 but a 0601 value still names the wave, the slot hypothesis is wrong for that record: a named `Gap` rather than closing a wave that has decisions.
+/// The decision count is the u32 `+0xcc` of the in-memory 0501 (V71.3; wire slot `r7::WAVE_OFF_DECISION_COUNT` = 226 [BIN V73.7]): non-zero -> 0x2506 (WAVE_HAS_DECISIONS, detail 0 [INF]).
+/// If the count reads 0 but a 0601 value still names the wave, the count is stale for that record: a named `Gap` rather than closing a wave that has decisions.
 pub fn wave_close(ex: &mut Exec, b: &Body) -> R {
     let wid = b.b32("waveId");
     let w = open_wave(ex, &wid)?;
     if w.controller != Some(ex.ctx.principal) { return fail(0x1004, 0x10000); }
     if b.u("expectedVersion") != u128::from(w.policy_version) { return fail(0x1001, 0x20000); }
     if w.decision_count != 0 { return fail(0x2506, 0); }
-    if wave_has_decisions(ex, &wid) { return Err(Res::Gap("0x503: a 0601 decision names the wave while the 0501 decision count (+0xcc, wire slot @154 [INF]) reads 0: the slot placement is wrong for this record")); }
+    if wave_has_decisions(ex, &wid) { return Err(Res::Gap("0x503: a 0601 decision names the wave while the 0501 decision count (@226) reads 0: the count is stale for this record")); }
     ex.put(key(0x0501, &[&wid]), Wave { version: w.version + 1, status: WAVE_CLOSED, ..w }.enc());
     Ok(())
 }
@@ -290,10 +292,13 @@ mod tests_wave {
         s2.insert(key(0x0601, &[&[0xd1; 32]]), dv);
         let (o, _) = same_on_mini(&s2, &wants_w(0x503, &s2, &cb(1)), 0x503, &cb(1));
         assert!(matches!(o.status, Status::Gap(_)));
-        // V71.3: the decision count u32 of the wave (`+0xcc`, wire @154 [INF]) non-zero is 0x2506
+        // V71.3: the decision count u32 of the wave (`+0xcc`, wire @226 [BIN V73.7]) non-zero is 0x2506
         let mut s4 = st.clone();
         s4.insert(key(0x0501, &[&wid]), Wave { decision_count: 2, ..Wave::dec(&st[&key(0x0501, &[&wid])]).unwrap() }.enc());
-        assert_eq!(s4[&key(0x0501, &[&wid])][154..158], 2u32.to_be_bytes());
+        assert_eq!(s4[&key(0x0501, &[&wid])][226..230], 2u32.to_be_bytes());
+        assert_eq!(s4[&key(0x0501, &[&wid])].len(), 231);
+        assert_eq!(s4[&key(0x0501, &[&wid])][230], 1, "origin native");
+        assert_eq!(s4[&key(0x0501, &[&wid])][40..42], [1, 1], "type, status");
         assert_eq!(s4[&key(0x0501, &[&wid])][150..154], 1u32.to_be_bytes(), "policyVersion = 1 at create");
         assert_eq!(run(&s4, 0x503, &cb(1)).0.status, Status::Fail(0x2506, 0));
         let (_, closed) = run(&st, 0x503, &cb(1));

@@ -2020,6 +2020,41 @@
    ]
   },
   {
+   "id": 1544,
+   "name": "POLL_BALLOT_SET",
+   "primary": "PollBallotSet",
+   "flag": 0,
+   "fields": [
+    [
+     "pollId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "selection",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "priorVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "voter",
+     [
+      "address"
+     ]
+    ]
+   ]
+  },
+  {
    "id": 1545,
    "name": "SETTLEMENT_REQUEST",
    "primary": "SettlementRequest",
