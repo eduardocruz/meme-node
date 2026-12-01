@@ -6,6 +6,21 @@ use super::{fail, Body, Exec, Res, R};
 use crate::hash::B32;
 
 
+/// 0601 value offsets (absolute, tag included; V70.6 `Decision::to_fields` slots, checked against the known ones: version @36, "has entries" flag @41, groups @43 / @79, entryCount @305 + 8g):
+/// status u8 @40 (1 draft, 2 open, 3 finished, 4 archived); after the config (`177 + 8g` bytes from @115): occurrence u32 @292 + 8g, due time u64 @296 + 8g, disposition u8 @304 + 8g
+/// (archive stores 2 iff the decision was open with a schedule and due; "archived with a result still to settle" = status 4 and disposition 2).
+pub const DEC_OFF_STATUS: usize = 40;
+pub fn dec_g(dv: &[u8]) -> Option<usize> {
+    let base = 4 + super::submission::DEC_FIXED + super::submission::DEC_CONFIG_BASE;
+    (dv.len() >= base && (dv.len() - base) % 8 == 0).then(|| (dv.len() - base) / 8)
+}
+/// The result window of V65.4 / V66.1 / V66.3: status 2 with the due time set and reached, or status 4 with disposition 2.
+pub fn in_result_window(dv: &[u8], now: u64) -> bool {
+    let Some(g) = dec_g(dv) else { return false };
+    let (due, disp) = (u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()), dv[304 + 8 * g]);
+    (dv[DEC_OFF_STATUS] == 2 && due != 0 && now >= due) || (dv[DEC_OFF_STATUS] == 4 && disp == 2)
+}
+
 pub const SETTLEMENT_BASE_WORK: u64 = 48_100;
 pub const RELEASE_BASE_WORK: u64 = 59_900;
 
@@ -21,9 +36,14 @@ pub fn release_ru(sig: u64, nonce: u64, walk_charge: u64) -> u64 { sig + RELEASE
 /// (060a result rows, entry scores, 0604 history) is not decoded: the handler refuses with a `Gap` after the existence check rather than guess.
 pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     let dec = b.b32("decisionId");
-    if !ex.has(&key(0x0601, &[&dec])) { return fail(0x1002, 0x10000); }
-    ex.note("0x609: the gates 0x2606 / 0x261b (status, occurrence, due time of the 0601 value) only reject and are not evaluated");
-    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: the write set of `settle_step` (060a result rows, entry scores, 0604 history) is not decoded (V66.3)"))
+    let dv = ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
+    let g = dec_g(&dv).ok_or(Res::State("0601 value size is not 351 + 8 g"))?;
+    let st = dv[DEC_OFF_STATUS];
+    if !(st == 2 || (st == 4 && dv[304 + 8 * g] == 2)) { return fail(0x2606, 0x10000); }
+    let (occ, due) = (u32::from_be_bytes(dv[292 + 8 * g..296 + 8 * g].try_into().unwrap()), u64::from_be_bytes(dv[296 + 8 * g..304 + 8 * g].try_into().unwrap()));
+    if st == 2 && (b.u("occurrence") != u128::from(occ) || due == 0 || ex.ctx.now_ms < due) { return fail(0x261b, 0x20000); }
+    ex.note("0x609: the schedule-flag part of 0x261b (config byte +0xdd) only rejects and is not evaluated");
+    Err(Res::Gap("0x609 SETTLEMENT_REQUEST: `settle_step` writes 060a, 0603, 0610, 0605, 0601 (+ 0614 when a pause opens; V70.3) but the `score::score` arithmetic, the result row layout and the stop limits are not decoded"))
 }
 
 /// 0609 voter_budget key: the 0.29.0 builder is `b32, b32` (V45); the data say the **first field is the voter** (V42.5: 163 keys, 113 distinct first fields = voters, 10 distinct
@@ -33,7 +53,7 @@ pub fn budget_key(dec: &B32, voter: &B32) -> Vec<u8> { if VOTER_BUDGET_VOTER_FIR
 
 /// 0x60a `vote::release` (V66.2): (1) 0609 absent 0x1002 d 0x20000; (2) `vote::reducing` 0x261c (a 0611 job of the voter) [not evaluated: the 0611 key is not a per-voter key]; (3) 0601; (4) `votes::walk`
 /// over the voter's 060e rows, each vote removed from 0607 and the 060e list swap-removed; (5) `charge_walk`; (6) `budget_store` rewrites 0609, nothing released is 0x100c. The 0609 value fields
-/// (V47.1: u64, u64, u64, u32, u32), the 0607 / 060e key orders and the two walk constants are not pinned, and V66.2 found **no check of the tx principal against `voter`**: the handler refuses
+/// (V47.1: u64, u64, u64, u32, u32), the 0607 / 060e key orders and the two walk constants are not pinned, and **V70.5 closes the authority question: there is no principal check**; `votes::walk` releases a vote only when the decision's status is 3 or 4 or the voted entry is inactive (0603 active byte != 1). The handler refuses
 /// with a `Gap` after the 0609 existence check.
 pub fn vote_release(ex: &mut Exec, b: &Body) -> R {
     let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
@@ -94,9 +114,8 @@ pub fn entry_leave(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> R {
     Ok(())
 }
 
-/// 0x605 `submission::withdraw` (V66.1): (1) 0603 (0x1002 d 0x10000); (2) author == tx principal (0x1004 d 0x10000); (3) version (0x1001 d 0x20000); (4) active byte (0x2609 d 0x10000);
-/// (5) 0601 and the result-window test (0x2601 d 0x10000: status 2 with the result time reached, or status 4 with the flag byte 2) [not evaluated: the status and result-time fields of the
-/// 0601 value are not located; it only rejects]; (6) `entry_leave(3)`; (7) put 0603 (inactive, version + 1). 0 new bytes, no `Meter::add`. Votes already cast on the entry are not released (V66.1 [INF]).
+/// 0x605 `submission::withdraw` (V66.1; status offsets V70.6): (1) 0603 (0x1002 d 0x10000); (2) author == tx principal (0x1004 d 0x10000); (3) version (0x1001 d 0x20000); (4) active byte (0x2609 d 0x10000);
+/// (5) 0601 and the result-window test (0x2601 d 0x10000: `in_result_window`); (6) `entry_leave(3)`; (7) put 0603 (inactive, version + 1). 0 new bytes, no `Meter::add`. Votes already cast on the entry are not released (V66.1 [INF]).
 pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     let eid = b.b32("entryId");
     let ek = key(0x0603, &[&eid]);
@@ -105,7 +124,9 @@ pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     if ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32] != ex.ctx.principal { return fail(0x1004, 0x10000); }
     if u128::from(u32_at(&ev, ENTRY_OFF_VERSION)) != b.u("expectedVersion") { return fail(0x1001, 0x20000); }
     if ev[ENTRY_OFF_ACTIVE] != ENTRY_ACTIVE { return fail(0x2609, 0x10000); }
-    ex.note("0x605: the result-window test 0x2601 (0601 status / result time) only rejects and is not evaluated");
+    let dec_id: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
+    let dv = ex.get(&key(0x0601, &[&dec_id])).cloned().ok_or(Res::State("0601 of the entry's decision"))?;
+    if in_result_window(&dv, ex.ctx.now_ms) { return fail(0x2601, 0x10000); }
     entry_leave(ex, &eid, &ev)?;
     ev[ENTRY_OFF_ACTIVE] = ENTRY_INACTIVE;
     let v = u32_at(&ev, ENTRY_OFF_VERSION).checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
@@ -197,6 +218,25 @@ mod tests {
         assert_eq!(o.ru, 58_200);
     }
     #[test]
+    fn withdraw_in_the_result_window_is_refused() {
+        let mut st = wstore(3);
+        let mut dv = st[&key(0x0601, &[&DEC])].clone();
+        let g = dec_g(&dv).unwrap();
+        // archived with disposition 2: the result is still to be settled
+        dv[DEC_OFF_STATUS] = 4;
+        dv[304 + 8 * g] = 2;
+        st.insert(key(0x0601, &[&DEC]), dv.clone());
+        assert_eq!(run(&st, 0x605, &wbody(0, 1)).0.status, Status::Fail(0x2601, 0x10000));
+        // open with the due time reached
+        dv[DEC_OFF_STATUS] = 2;
+        dv[296 + 8 * g..304 + 8 * g].copy_from_slice(&1_000u64.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), dv.clone());
+        assert_eq!(run(&st, 0x605, &wbody(0, 1)).0.status, Status::Fail(0x2601, 0x10000));
+        dv[296 + 8 * g..304 + 8 * g].copy_from_slice(&u64::MAX.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), dv);
+        assert_eq!(run(&st, 0x605, &wbody(0, 1)).0.status, Status::Ok);
+    }
+    #[test]
     fn withdraw_of_the_last_entry_and_refusals() {
         let st = wstore(3);
         let (o, ns) = run(&st, 0x605, &wbody(2, 1));
@@ -216,8 +256,27 @@ mod tests {
         let mut st = Store::new();
         assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x1002, 0x10000));
         st.insert(key(0x0601, &[&DEC]), vec![0; 355]);
+        // status 0 is neither open nor archived-with-a-result: 0x2606
+        assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x2606, 0x10000));
+        let mut dv = vec![0u8; 355];
+        dv[DEC_OFF_STATUS] = 2;
+        dv[292..296].copy_from_slice(&1u32.to_be_bytes());
+        dv[296..304].copy_from_slice(&1_700_000_000_000u64.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), dv.clone());
         let (o, ns) = same_on_mini(&st, &want_settlement(&Body(&sbody())), 0x609, &sbody());
         assert!(matches!(o.status, Status::Gap(m) if m.contains("settle_step")));
+        // a wrong occurrence or a due time in the future: 0x261b d 0x20000
+        let wrong = Val::Struct(vec![("decisionId".into(), Val::BytesN(DEC.to_vec())), ("occurrence".into(), Val::Uint(2)), ("maxEntries".into(), Val::Uint(16))]);
+        assert_eq!(run(&st, 0x609, &wrong).0.status, Status::Fail(0x261b, 0x20000));
+        dv[296..304].copy_from_slice(&u64::MAX.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), dv);
+        assert_eq!(run(&st, 0x609, &sbody()).0.status, Status::Fail(0x261b, 0x20000));
+        st.insert(key(0x0601, &[&DEC]), vec![0; 355]);
+        let mut d2 = vec![0u8; 355];
+        d2[DEC_OFF_STATUS] = 2;
+        d2[292..296].copy_from_slice(&1u32.to_be_bytes());
+        d2[296..304].copy_from_slice(&1_700_000_000_000u64.to_be_bytes());
+        st.insert(key(0x0601, &[&DEC]), d2);
         assert!(ns.is_none() && o.writes.is_empty());
         assert_eq!(o.work, SETTLEMENT_BASE_WORK);
         assert_eq!(settlement_ru(90_000, 0, 0, 0), 90_000 + 48_100 + 50 * 146);

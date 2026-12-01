@@ -6,7 +6,7 @@ use super::submission::{is_member, resolve_group_version, GroupDef, CLAUSE_MATTE
 use super::{fail, Exec, Res, R};
 use crate::hash::B32;
 
-/// Role numbers of 0403 [INF]: V69.1 "role 1 = the wave's first manager"; the moderator number is unknown (V68.6 open), 2 is a placeholder.
+/// Role numbers of 0403 [BIN V70.2]: `is_manager` reads role 1, `is_moderator` role 2.
 pub const ROLE_MANAGER: u8 = 1;
 pub const ROLE_MODERATOR: u8 = 2;
 /// 0501 status byte [BIN V69.1 "status 1 (open)", V69.3 "status byte 2 (closed)"].
@@ -52,15 +52,15 @@ impl Wave {
 /// 0502 wave_policy (waveId, version): three GroupRefs and the created word, 116 value bytes (V42.3: 120 with the tag).
 pub fn policy_value(read: GRef, post: GRef, admin: GRef, created: u64) -> Vec<u8> { admin.put(post.put(read.put(W::rec(0x0502)))).u64(created).done() }
 
-/// 0403 role_grant value [BIN `to_fields`: a u32, a b32 and a u64; V68.4 order "version + 1, expiresAt, grantor" is the write order, the field order is
-/// version u32, grantor b32, expiresAt u64 [INF]]. Key `0403 | scope | member | role` [INF order].
+/// 0403 role_grant value [BIN V70.2 `RoleGrant::to_fields`]: version u32, grantor b32, expiresAt u64 (48 bytes with the tag, record 179). expiresAt 0 = never.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoleGrant { pub version: u32, pub grantor: B32, pub expires: u64 }
 impl RoleGrant {
     pub fn enc(&self) -> Vec<u8> { W::rec(0x0403).u32(self.version).raw(&self.grantor).u64(self.expires).done() }
     pub fn dec(v: &[u8]) -> Option<RoleGrant> { let mut r = Rd::val(v)?; Some(RoleGrant { version: r.u32()?, grantor: r.b32()?, expires: r.u64()? }) }
 }
-pub fn role_key(scope: &B32, member: &B32, role: u8) -> Vec<u8> { key(0x0403, &[scope, member, &[role]]) }
+/// V70.2 [BIN `keys::role_grant`]: key = `0403 | scope b32 | role u8 | member b32` (67 bytes; the role sits between scope and member).
+pub fn role_key(scope: &B32, member: &B32, role: u8) -> Vec<u8> { key(0x0403, &[scope, &[role], member]) }
 
 /// 0401 group, 46 value bytes (the real 47059 group `G0401`: u32 version, b32 controller, u8 = 1, u64 ms time, u8 = 2). The two bytes are "controller present"
 /// and "visibility" [INF; V68.2 says two flag bytes 0x01 0x01, the fixture ends in 0x02].
@@ -81,13 +81,14 @@ pub fn open_wave(ex: &Exec, id: &B32) -> Result<Wave, Res> {
     Ok(w)
 }
 
-/// `Reader::is_manager(principal, wave)` (V65.2): one metered read of the 0403 role row; when the row does not grant (absent, or expired) `is_member(admin group)`.
+/// `Reader::is_manager(principal, wave)` (V65.2, V70.2 `0x1033903c0`): one metered read of the 0403 role row (role 1); a row with expiresAt 0 is a manager at once; otherwise
+/// `is_member(admin group)`, otherwise a row with `now < expiresAt`; an expired grant is ignored, not deleted.
 pub fn is_manager(ex: &mut Exec, wave_id: &B32, w: &Wave, who: &B32) -> Result<bool, Res> {
     reads(ex, 1)?;
-    if let Some(g) = ex.get(&role_key(wave_id, who, ROLE_MANAGER)).and_then(|v| RoleGrant::dec(v)) {
-        if g.expires == 0 || g.expires > ex.ctx.now_ms { return Ok(true); }
-    }
-    is_member(ex, &w.admin.id, w.admin.ver, who, &|_| String::new())
+    let row = ex.get(&role_key(wave_id, who, ROLE_MANAGER)).and_then(|v| RoleGrant::dec(v));
+    if matches!(&row, Some(g) if g.expires == 0) { return Ok(true); }
+    if is_member(ex, &w.admin.id, w.admin.ver, who, &|_| String::new())? { return Ok(true); }
+    Ok(matches!(&row, Some(g) if ex.ctx.now_ms < g.expires))
 }
 
 /// `check_controller(controller)` (V68.1): one metered `Reader::read` of 0101; the controller defaults to the tx principal; absent or not active (status 1) is
@@ -234,6 +235,75 @@ pub mod th {
 #[cfg(test)]
 mod vector_tests {
     use super::*;
+    /// `testdata/rule7_v70.json` (spec `rule7_ru.json` vectors of V70.1 / V70.2): the 0403 row bytes and the `is_member` read order.
+    #[test]
+    fn v70_vectors() {
+        use super::super::submission::GroupDef;
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../testdata/rule7_v70.json")).unwrap();
+        let h = |s: &str| -> B32 { (0..32).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap() };
+        let (mut rows, mut orders) = (0, 0);
+        for x in v["vectors"].as_array().unwrap() {
+            let (i, e) = (&x["input"], &x["expected"]);
+            match x["kind"].as_str().unwrap() {
+                "r7.role_grant_row" => {
+                    let (scope, member, grantor) = (h(i["scope"].as_str().unwrap()), h(i["member"].as_str().unwrap()), h(i["grantor"].as_str().unwrap()));
+                    let k = role_key(&scope, &member, i["role"].as_u64().unwrap() as u8);
+                    let val = RoleGrant { version: i["version"].as_u64().unwrap() as u32, grantor, expires: i["expires_at"].as_u64().unwrap() }.enc();
+                    let hx = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+                    assert_eq!((hx(&k), hx(&val)), (e["key"].as_str().unwrap().to_string(), e["value"].as_str().unwrap().to_string()), "{}", x["name"]);
+                    assert_eq!(super::super::record_size(&k, &val), e["record"].as_u64().unwrap());
+                    rows += 1;
+                }
+                "r7.is_member_order" => {
+                    // run `is_member` for a group with one metric-2 clause / one 0404 row and count the metered reads
+                    let n = member_reads(i["version_zero"].as_bool().unwrap(), i["clauses"].as_array().map_or(0, |c| c.len()), i["member_rows"].as_u64().unwrap_or(0) as u32);
+                    assert_eq!(n, e["reads"].as_u64().unwrap(), "{}", x["name"]);
+                    orders += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((rows, orders), (2, 3));
+    }
+    /// Metered reads of `is_member` for a group of the given shape: a version-0 ref reads 0401 first, a pinned ref only 0402 (V70.1).
+    fn member_reads(version_zero: bool, clauses: usize, member_rows: u32) -> u64 {
+        use super::super::submission::{row_key, Clause, KIND_PRINCIPAL, SIDE_INCLUDE};
+        let (g, me, cat, rater) = ([0x71; 32], [0xa7; 32], [0x72; 32], [0x73; 32]);
+        let mut st = std::collections::BTreeMap::new();
+        st.insert(key(0x0401, &[&g]), Group { version: 1, controller: me, present: 1, created: 1, visibility: 1 }.enc());
+        let cl: Vec<Clause> = (0..clauses).map(|_| Clause { metric: 2, category: cat, rater, min: 1, max: 10 }).collect();
+        st.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 0, clauses: cl, incl: vec![], excl: vec![], incl_refs: member_rows, excl_refs: 0 }.enc(&g));
+        if member_rows > 0 { st.insert(row_key(&g, 1, KIND_PRINCIPAL, SIDE_INCLUDE, &me), W::rec(0x0404).done()); }
+        st.insert(key(0x0701, &[&rater, &[CLAUSE_MATTER], &[1], &me, &cat]), Rating { value: 5, updated: 1, via_grant: None, index: 0 }.enc());
+        let mut c = super::th::ctx();
+        c.principal = me;
+        let mut ex = Exec::new(st, c, 0);
+        assert!(is_member(&mut ex, &g, if version_zero { 0 } else { 1 }, &me, &|_| String::new()).unwrap());
+        ex.work / MEMBER_READ
+    }
+    /// An expired manager grant is ignored (V70.2): with a row whose expiry has passed the principal is a manager only through the admin group; a live expiry grants after the group test (2 reads).
+    #[test]
+    fn manager_expiry_semantics() {
+        use super::th::*;
+        let wid = [0xe1; 32];
+        let mk = |expires: u64, admin_lists_me: bool| {
+            let mut st = Store::new();
+            let w = wave_with(GRef { id: [0xad; 32], ver: 1 }, P);
+            st.insert(key(0x0501, &[&wid]), w.enc());
+            st.insert(role_key(&wid, &P, ROLE_MANAGER), RoleGrant { version: 1, grantor: P, expires }.enc());
+            let def = GroupDef { mode: 1, clauses: vec![], incl: if admin_lists_me { vec![(1, P)] } else { vec![] }, excl: vec![], incl_refs: 0, excl_refs: 0 };
+            st.insert(key(0x0402, &[&[0xad; 32], &1u32.to_be_bytes()]), def.enc(&[0xad; 32]));
+            let mut ex = Exec::new(st, ctx(), 0);
+            let w = Wave::dec(ex.get(&key(0x0501, &[&wid])).unwrap()).unwrap();
+            let r = is_manager(&mut ex, &wid, &w, &P).unwrap();
+            (r, ex.work / MEMBER_READ)
+        };
+        let now = ctx().now_ms;
+        assert_eq!(mk(0, false), (true, 1), "expiresAt 0: manager at once");
+        assert_eq!(mk(now + 1, false), (true, 2), "live expiry: after the admin group test");
+        assert_eq!(mk(now, false), (false, 2), "expired: ignored");
+        assert_eq!(mk(5, true), (true, 2), "expired grant but the admin group lists the principal");
+    }
     /// `testdata/rule7_ops.json` (V50.1 / V65..V69 numbers) against the code.
     #[test]
     fn rule7_ops_json_matches_the_code() {

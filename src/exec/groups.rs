@@ -40,7 +40,7 @@ pub fn create_ru(sig: u64, nonce: u64, c: u64, c2: u64, k: u64) -> u64 { sig + C
 pub fn replace_ru(sig: u64, nonce: u64, c: u64, c2: u64, k: u64) -> u64 { sig + REPLACE_BASE_WORK + 3_700 * (1 + c2) + 50 * ((if nonce == 0 { 146 } else { 0 }) + def_bytes(c, k)) }
 
 /// 0x401 `group_create` (V68.2): `check_controller` (field 1), `check_categories`, groupId = object_id(txId, 0, 0x401), `records::write` 0401 then 0402 (groupId, 1). The 0401 value: version 1, the
-/// controller (default the tx principal), a present byte 1, the creation time in ms (the fixture's word, [INF CREATED_IS_MS]) and the visibility byte of the body. Admission limits (<= 16 items, ranges) only reject.
+/// controller (default the tx principal), both flag bytes the constant 1 (V70.6: `mov [..], 0x101`; the body's `visibility` is not stored there) and the creation time in ms ([INF CREATED_IS_MS]). Admission limits (<= 16 items, ranges) only reject.
 pub fn group_create(ex: &mut Exec, b: &Body) -> R {
     let d = def_of(b);
     let ctl = b.opt_b32("controller");
@@ -49,7 +49,7 @@ pub fn group_create(ex: &mut Exec, b: &Body) -> R {
     let gid = object_id(&ex.ctx.tx_id, 0, 0x401);
     let (me, now, h) = (ex.ctx.principal, ex.ctx.now_ms, ex.ctx.height);
     let def = definition(&d, &gid, h)?;
-    ex.put(key(0x0401, &[&gid]), Group { version: 1, controller: ctl.unwrap_or(me), present: 1, created: now, visibility: b.u("visibility") as u8 }.enc());
+    ex.put(key(0x0401, &[&gid]), Group { version: 1, controller: ctl.unwrap_or(me), present: 1, created: now, visibility: 1 }.enc());
     ex.put(key(0x0402, &[&gid, &1u32.to_be_bytes()]), def);
     Ok(())
 }
@@ -201,7 +201,10 @@ mod tests {
         assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
         let ns = ns.unwrap();
         let gid = crate::exec::ids::object_id(&ctx().tx_id, 0, 0x401);
-        assert_eq!(ns[&key(0x0401, &[&gid])], r1);
+        // the imported group's last byte is 2; `group_create` writes the constant 1 there (V70.6)
+        let mut r1c = r1.clone();
+        *r1c.last_mut().unwrap() = 1;
+        assert_eq!(ns[&key(0x0401, &[&gid])], r1c);
         assert_eq!(ns[&key(0x0402, &[&gid, &1u32.to_be_bytes()])], r2);
         assert_eq!(o.writes.iter().map(|w| w.tag).collect::<Vec<_>>(), vec![0x0401, 0x0402]);
         assert_eq!((o.growth, o.work), (148 + def_bytes(1, 0), CREATE_BASE_WORK + 2 * 3_700));
