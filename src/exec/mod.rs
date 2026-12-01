@@ -11,6 +11,7 @@
 pub mod check;
 pub mod decisions;
 pub mod grant;
+pub mod groups;
 pub mod h1xx;
 pub mod ids;
 pub mod member;
