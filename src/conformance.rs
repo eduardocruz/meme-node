@@ -1472,7 +1472,6 @@ fn k_derived(kind: &str, i: &Value) -> Result<Value> {
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "commit.decode" | "commit.families" => "the vector names a commit of the rule-5/6 state log (input.file, e.g. state-full/state-log-commits-41571-42366.jsonl.gz) by seq; that log is not in testdata (only state-log-commits.jsonl.gz, commits 37415..38240) and cannot be derived from the vector",
-        "fc.start_gate" | "fc.block_gate" | "fc.vote_class" | "fc.hold" => "model-only vectors over flat predicate inputs (FINALITY 15.10, tools/store_gates.py); consensus::fc_store::Store::gate_block / classify_vote / Choice::offer take a full Store (block tree, checkpoints, clock) and there is no flat-input entry point to call; a Rust copy of the Python predicates would only test itself",
         "tx.transfer_effects" => "input only references block 39596 of the chain-exports archive (ref.source) for the transfer bytes; the RU model needs the tx payload and that archive is not in testdata",
         _ => return None,
     })
@@ -1481,6 +1480,51 @@ fn not_implemented(kind: &str) -> Option<&'static str> {
 const PARTIAL: &[(&str, &str)] = &[("op.exec_model", "Op::check (code and detail) and base work are compared on every vector, and the handler is run on an empty store where the vector expects Ok; verdicts that need a pre-state the vector only describes in text (state codes 0x2xxx, \"see ...\" notes, non-empty-store Ok) are not compared (tests/ops_exec.rs covers them with hand-built stores)")];
 #[allow(dead_code)]
 const OLD_PARTIAL: &[(&str, &str)] = &[("tx.op", "txId, sender and byte length are compared; `sig_list` (admission) and `op_check` (op validity) have no Rust implementation and are only compared when the vector expects null (then they are not checked either)")];
+
+/// Fork-choice store gate predicates (`consensus::fc_gates`, the functions `Store::{install_start, gate_block, classify_vote}` and `Choice::offer` call).
+fn k_fc_gate(kind: &str, i: &Value) -> Result<Value> {
+    use crate::consensus::fc_gates as g;
+    use crate::consensus::fc_store::Reject;
+    let b = |k: &str| -> Result<bool> { Ok(num_or_bool(field(i, k)?)? != 0) };
+    let verdict = |r: std::result::Result<(), Reject>| -> Value {
+        match r {
+            Ok(()) => json!({"ok": true}),
+            Err(Reject::Refused(c)) => json!({"refuse": c.code()}),
+            Err(e) => match e.error_text() {
+                Some(t) => json!({"error": t}),
+                None => json!({"error": format!("{e:?}")}),
+            },
+        }
+    };
+    Ok(match kind {
+        "fc.start_gate" => verdict(g::start_gate(b("installed")?, u64f(i, "tree_len")? as usize)),
+        "fc.block_gate" => {
+            let gi = g::BlockGateIn { key_zero: b("key_zero")?, tree_empty: b("tree_empty")?, key_known: b("key_known")?, slot: u64f(i, "slot")?, key_slot: u64f(i, "key_slot")?, now_slot: u64f(i, "now_slot")?, release_installed: b("release_installed")?, fin_slot: u64f(i, "fin_slot")?, floor: u64f(i, "floor")? };
+            let (a, p, r) = (b("anc_at_fin_first_slot_eq_fin_root")?, b("slot_in_pre_map")?, b("anc_eq_release_root")?);
+            verdict(g::block_gate(&gi, || Some(a), || p, || Some(r)))
+        }
+        "fc.vote_class" => {
+            let vi = g::VoteIn { from_block: b("f")?, cur_epoch: u64f(i, "cur_epoch")?, target_zero: b("target_zero")?, target_epoch: u64f(i, "target_epoch")?, head_known: b("head_known")?, target_known: b("target_known")?, target_slot: u64f(i, "target_slot")?, vote_slot: u64f(i, "vote_slot")?, now_slot: u64f(i, "now_slot")? };
+            let under = b("head_under_target")?;
+            let c = g::vote_class(&vi, || under);
+            json!({"al": c.al, "dl": c.dl})
+        }
+        _ => {
+            let a = match g::hold_action(u64f(i, "al")? as u8, u64f(i, "held")? as usize) {
+                g::HoldAction::Drop => "drop",
+                g::HoldAction::Hold => "hold",
+                g::HoldAction::Overflow => "overflow",
+            };
+            json!({"action": a})
+        }
+    })
+}
+fn num_or_bool(x: &Value) -> Result<u128> {
+    match x {
+        Value::Bool(b) => Ok(*b as u128),
+        o => num_of(o),
+    }
+}
 
 /// Non-transfer fee / RU / outcome model (`nontransfer_model`, FEE-MARKET 5).
 fn k_nt(kind: &str, i: &Value) -> Result<Value> {
@@ -1540,6 +1584,7 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         }
         "tx.eip712_type" => k_eip712(i),
         "op.exec_model" => return k_exec_model(i, e),
+        "fc.start_gate" | "fc.block_gate" | "fc.vote_class" | "fc.hold" => k_fc_gate(kind, i),
         "nt.base_work" | "nt.fee" | "nt.outcome" | "nt.block_results" => k_nt(kind, i),
         "net.peer_id" => k_peer_id(i),
         "replay.cmd" => return k_replay(c, i, e),
