@@ -254,6 +254,138 @@ fn k_backup_flag(i: &Value) -> Result<Value> {
     Ok(obj(vec![("flag", flag)]))
 }
 
+/// vote.fork_mix (tools/fork_mix_votes.py fork_mix_of): the mix a vote of epoch E reads (epoch E-2) from its own head.
+fn k_fork_mix_vote(i: &Value) -> Result<Value> {
+    let e = u64f(i, "E")?;
+    if e < 2 {
+        return Ok(obj(vec![("mix", hex_str(&h32(i, "anchor_mix")?))]));
+    }
+    let mut q = vec![];
+    for b in field(i, "blocks")?.as_array().ok_or_else(|| anyhow!("blocks"))? {
+        let slot = u64f(b, "slot")?;
+        let rv: [u8; 96] = hx(b, "reveal")?.try_into().map_err(|_| anyhow!("reveal is not 96 bytes"))?;
+        if slot / 8 <= e - 2 {
+            q.push(rv);
+        }
+    }
+    if q.is_empty() {
+        return Ok(obj(vec![("mix", hex_str(&h32(i, "mix_before_fp")?))]));
+    }
+    let mut m = h32(i, "mix_after_fp")?;
+    for rv in &q {
+        m = crate::header::randao_next_mix(&m, rv);
+    }
+    Ok(obj(vec![("mix", hex_str(&m))]))
+}
+
+/// vote.committee_bls: the committee of the given mix, its seat signers and the BLS aggregate check of the vote item.
+fn k_vote_committee_bls(i: &Value) -> Result<Value> {
+    use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+    let v = votes::parse_vote(&hx(i, "item")?)?;
+    let ids: Result<Vec<B32>> = field(i, "roster_key_ids")?.as_array().ok_or_else(|| anyhow!("roster"))?.iter().map(|x| hex::decode(x.as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("key len"))).collect();
+    let mut ids = ids?;
+    ids.sort();
+    let all = committees::construct(&ids, v.slot / 8, &h32(i, "mix")?, &NETWORK_ID);
+    let l = all.get((v.slot % 8) as usize).and_then(|x| x.first()).ok_or_else(|| anyhow!("no committee"))?;
+    if l.len() != v.seats.len() {
+        return Ok(obj(vec![("seat_count_ok", json!(false))]));
+    }
+    let signers: Vec<B32> = l.iter().zip(&v.seats).filter(|(_, m)| **m != 0).map(|(k, _)| *k).collect();
+    let mut out = vec![("seat_count_ok", json!(true)), ("n_seats", json!(l.len())), ("signers", Value::Array(signers.iter().map(|k| hex_str(k)).collect()))];
+    let pks = field(i, "pubkeys")?.as_object().ok_or_else(|| anyhow!("pubkeys"))?;
+    let mut keys: Vec<PublicKey> = vec![];
+    let mut ok = true;
+    for k in &signers {
+        let Some(p) = pks.get(&hex::encode(k)).and_then(|p| p.as_str()).and_then(|p| hex::decode(p).ok()) else { ok = false; break };
+        if crate::header::key_id(&p) != *k {
+            ok = false;
+            break;
+        }
+        match PublicKey::from_bytes(&p) {
+            Ok(pk) => keys.push(pk),
+            Err(_) => {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if !ok {
+        out.push(("bls_ok", Value::Null));
+        return Ok(obj(out));
+    }
+    let mut refs: Vec<&PublicKey> = vec![];
+    for (pk, (_, m)) in keys.iter().zip(l.iter().zip(&v.seats).filter(|(_, m)| **m != 0)) {
+        for _ in 0..*m {
+            refs.push(pk);
+        }
+    }
+    let good = (|| {
+        let agg = AggregatePublicKey::aggregate(&refs, false).ok()?;
+        let sig = Signature::from_bytes(&v.sig).ok()?;
+        Some(sig.verify(false, &votes::vote_msg(&v), b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_", &[], &agg.to_public_key(), false) == blst::BLST_ERROR::BLST_SUCCESS)
+    })()
+    .unwrap_or(false);
+    out.push(("bls_ok", json!(good)));
+    Ok(obj(out))
+}
+
+/// vote.source_ok / vote.effects / vote.proposal_counted (STATE-TRANSITION V16.8, V16.9; tools/vote_credit.py).
+fn k_vote_credit(kind: &str, i: &Value) -> Result<Value> {
+    let cp = |k: &str| -> Result<(u64, String)> {
+        let a = field(i, k)?.as_array().ok_or_else(|| anyhow!("{k}"))?;
+        Ok((num_of(&a[0])? as u64, a[1].as_str().unwrap_or("").to_string()))
+    };
+    let flag = |k: &str| -> Result<bool> { field(i, k)?.as_bool().ok_or_else(|| anyhow!("{k} is not a bool")) };
+    Ok(match kind {
+        "vote.source_ok" => {
+            let (be_, ve) = (u64f(i, "block_epoch")?, u64f(i, "vote_epoch")?);
+            let exp = if ve == be_ { Some(cp("cj")?) } else if ve + 1 == be_ { Some(cp("pj")?) } else { None };
+            obj(vec![("ok", json!(exp.is_some_and(|x| x == (u64f(i, "src_epoch").unwrap_or(u64::MAX), st(i, "src_root").unwrap_or("").to_string()))))])
+        }
+        "vote.effects" => {
+            let w = num(i, "weight")?;
+            let credited = flag("target_ok")? && flag("source_ok")? && !flag("bit_already_set")?;
+            obj(vec![
+                ("c19_bit", json!(true)),
+                ("t_last_renewed", json!(credited && w > 0)),
+                ("c1a_weight", json!(if credited { w as u64 } else { 0 })),
+                ("u0912_weight", json!(if credited && num(i, "key_state_after_grants")? == 1 { w as u64 } else { 0 })),
+            ])
+        }
+        _ => obj(vec![("proposal_counted", json!(num(i, "proposer_state_after_grants")? == 1))]),
+    })
+}
+
+/// tdh.attest_* kinds (TDH-ATTEST.md; tdh_attest.py, attest_window_check.py).
+fn k_attest(kind: &str, i: &Value) -> Result<Value> {
+    if kind == "tdh.attest_window" {
+        let applied = u64f(i, "applied")?;
+        let a = u64f(i, "a")?;
+        let pending = i.get("pending").map(num_of).transpose()?.unwrap_or(7) as u64;
+        let first = i.get("first_day").map(num_of).transpose()?.unwrap_or(20780) as u64;
+        let (lo, hi) = if applied == 0 { (first, first + pending.saturating_sub(1)) } else { (applied, applied + 1 + pending.saturating_sub(1)) };
+        let block_ms = match i.get("block_ms") { Some(v) => num_of(v)? as u64, None => a * 86_400_000 };
+        let code = if a < lo || a > hi { json!(0x419) } else if a * 86_400_000 > block_ms { json!(0x41a) } else { Value::Null };
+        return Ok(obj(vec![("lo", json!(lo)), ("hi", json!(hi)), ("code", code)]));
+    }
+    if kind == "tdh.bitmap_signers" {
+        let bm = hx(i, "bitmap")?;
+        let n = u64f(i, "n")? as usize;
+        if bm.len() != n.div_ceil(8) || (n % 8 != 0 && bm[bm.len() - 1] >> (n % 8) != 0) {
+            return Ok(obj(vec![("error", json!(true))]));
+        }
+        return Ok(obj(vec![("signers", json!((0..n).filter(|j| bm[j / 8] >> (j % 8) & 1 == 1).collect::<Vec<_>>()))]));
+    }
+    let (c, d, e) = (h32(i, "c")?, h32(i, "d")?, u64f(i, "e")?);
+    let agree = if c == [0u8; 32] { [0u8; 32] } else { k(&[&t("6529.TdhAgree.v1"), &c, &d, &u(e)]) };
+    let dig = k(&[&t("6529.TdhAttest.v1"), &NETWORK_ID, &u(u64f(i, "a")?), &u(u64f(i, "b")?), &agree, &u(u64f(i, "f")?)]);
+    if kind == "tdh.attest_digest" {
+        return Ok(obj(vec![("agree_root", hex_str(&agree)), ("digest", hex_str(&dig))]));
+    }
+    let pks: Result<Vec<(Vec<u8>, u16)>> = field(i, "pubkeys")?.as_array().ok_or_else(|| anyhow!("pubkeys"))?.iter().map(|p| Ok((hex::decode(p.as_str().unwrap_or(""))?, 1u16))).collect();
+    Ok(obj(vec![("ok", json!(crate::bls::verify_weighted(&pks?, &dig, &hx(i, "sig")?)))]))
+}
+
 fn k_committee(i: &Value) -> Result<Value> {
     let ids: Result<Vec<B32>> = field(i, "roster_key_ids")?
         .as_array()
@@ -1132,6 +1264,7 @@ fn k_derived(kind: &str, i: &Value) -> Result<Value> {
             let r = check_op(&hdr, 0x902, &Body(&body), &rules);
             obj(vec![("check", match r { Ok(()) => Value::Null, Err((c, dt)) => json!([format!("0x{c:x}"), format!("0x{dt:x}")]) })])
         }
+        "derived.category_name" => obj(vec![("valid", json!(crate::exec::check::is_category_name(st(i, "name")?)))]),
         "rules.grant_lists" => {
             let l = crate::exec::rules::grant_lists(num(i, "rule_version")? as u32);
             obj(vec![
@@ -1150,6 +1283,7 @@ fn k_derived(kind: &str, i: &Value) -> Result<Value> {
 /// kind -> reason there is no Rust function to call.
 fn not_implemented(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "tx.transfer_effects" => "input only references block 39596 of the chain-exports archive (ref.source) for the transfer bytes; the RU model needs the tx payload and that archive is not in testdata",
         _ => return None,
     })
 }
@@ -1163,6 +1297,10 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         return Outcome::NotImpl(why.to_string());
     }
     let partial: Option<String> = None;
+    // vectors that only name a block of the archived chain exports (`ref`) and carry no bytes need data that is not in testdata
+    if matches!(kind, "block.roots" | "tx.transfer") && i.get("ref").is_some() && i.get("header").is_none() && i.get("tx").is_none() {
+        return Outcome::NotImpl("input only references a block of the chain-exports archive (ref.source) and carries no header/tx bytes; that archive is not in testdata".into());
+    }
     let got = match kind {
         "block.roots" => k_block_roots(i),
         "block.results_root" => k_results_root(i),
@@ -1180,6 +1318,12 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "proposer.primary" => k_primary(c, i),
         "proposer.backup_flag" => k_backup_flag(i),
         "committee.members" => k_committee(i),
+        "vote.source_ok" | "vote.effects" | "vote.proposal_counted" => k_vote_credit(kind, i),
+        "tdh.attest_window" | "tdh.bitmap_signers" | "tdh.attest_digest" | "tdh.attest_verify" => k_attest(kind, i),
+        k if k.starts_with("fam.") => crate::conformance_fam::run(&k[4..], false, i, &c.testdata),
+        k if k.starts_with("famA.") => crate::conformance_fam::run(&k[5..], true, i, &c.testdata),
+        "vote.fork_mix" => k_fork_mix_vote(i),
+        "vote.committee_bls" => k_vote_committee_bls(i),
         "committee.shuffle" => k_shuffle(i),
         "state.tree_roots" => k_tree_roots(c, i),
         "state.tree_root" => k_tree(i),
