@@ -284,7 +284,7 @@ fn rule_newer_than_the_schedule_is_flagged() {
 fn rule_6_block_passes_the_rule_check_and_is_partial() {
     let c = Chain::new();
     let mut v = c.verifier();
-    assert_eq!(v.max_rule(), 6);
+    assert_eq!(v.max_rule(), 7);
     assert_eq!(v.rd.rule_at(47_519), 5);
     assert_eq!(v.rd.rule_at(47_520), 6);
     let (tip_h, tip_slot) = (43_510u64, 47_519u64);
@@ -313,20 +313,38 @@ fn rule_5_header_at_a_rule_6_slot_fails_the_rule_check() {
     assert!(rep.failures.iter().any(|f| f.check == "rule"), "{:?}", rep.failures);
 }
 
-/// Rule 7 is not in the schedule: still "newer than this build" (Skip, partial), never a failure.
+/// Rule 8 is not in the schedule: still "newer than this build" (Skip, partial), never a failure.
 #[test]
-fn rule_7_stays_newer_than_the_schedule() {
+fn rule_8_stays_newer_than_the_schedule() {
     let c = Chain::new();
     let mut v = c.verifier();
     let (tip_h, tip_slot) = (43_510u64, 47_519u64);
     v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
     let slot = 47_521;
-    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 7, plain_body(slot, 7, &TIP_ROOT, vec![]), None, true);
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 8, plain_body(slot, 8, &TIP_ROOT, vec![]), None, true);
     let rep = v.on_block(&m);
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 1);
     assert!(rep.partial.iter().any(|p| p.contains("newer than this build")));
     assert!(rep.failures.iter().all(|f| f.check != "rule"));
+}
+
+/// Rule 7 (validator 0.29.0, first header at height 46328, slot 50400 = first slot of day 20788): in the observed schedule, so the rule check
+/// passes; its state transitions are not modelled, so the block is only partly verified like a rule-6 block. Never a `rule` failure.
+#[test]
+fn rule_7_block_passes_the_rule_check_and_is_partial() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    assert_eq!((v.rd.rule_at(50_399), v.rd.rule_at(50_400)), (6, 7));
+    let (tip_h, tip_slot) = (46_327u64, 50_399u64);
+    v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+    let slot = 50_400;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 7, plain_body(slot, 7, &TIP_ROOT, vec![]), None, true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(skips(&rep, "rule"), 0);
+    assert!(rep.failures.iter().all(|f| f.check != "rule"), "{:?}", rep.failures);
+    assert!(rep.partial.iter().any(|p| p.contains("rule 7") && p.contains("not modelled")), "{:?}", rep.partial);
 }
 
 #[test]
