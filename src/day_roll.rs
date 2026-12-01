@@ -39,8 +39,6 @@ pub const VOTE_SCAN_K: u64 = 1;
 pub const MATTER3_HAS_JOBS: bool = false;
 /// [INF, V39.3 / V40.4] matter 2 -> 3 sets `scanNext := 070a[3]` (the one-u32 family), matter 3 -> end rewrites `0708 := (scanDay 0, scanMatter 0, finishedDay := scanDay)`.
 pub const MATTER_LAST: u8 = 3;
-/// [INF, V53.4] the vote scan starts only while the binding scan `010d` is idle for the applied day (the roster scan's own test), besides the V71.5 gate.
-pub const VOTE_SCAN_NEEDS_BINDINGS_IDLE: bool = true;
 /// [INF] `reduce_one` rewrites `0701` without touching `updatedHeight` (the scan has no tx height); V39.3 says only "rewrites 0701".
 pub const REDUCE_KEEPS_UPDATED_HEIGHT: bool = true;
 /// [INF, V39.3 F3 + V38: the roster scan (`0c16`) is at its floor of one candidate while the roll spends the budget] order of one system call:
@@ -138,12 +136,11 @@ impl ReduceJob {
     }
 }
 
-// ---- the vote-scan start gate (V71.5, vectors r7.scan_gate) ----
+// ---- the vote-scan start gate (V72.8 [BIN], corrects V71.5; vectors r7.scan_gate2) ----
 
-/// `decisions::scan::start` gate [BIN]: `votes_may_start` (true while `Rules::ptdh()` is false, as at rule 7), the waves import is completed, the second u32 of the
-/// meta input is >= D, D > finishedDay and scanMatter == 0. `second_u32` is [INF] the applied day (`0001` meta word) and D the applied day.
-pub fn vote_scan_gate(may_start: bool, import_completed: bool, second_u32: u32, d: u32, finished_day: u32, scan_matter: u8) -> bool {
-    may_start && import_completed && second_u32 >= d && d > finished_day && scan_matter == 0
+/// `decisions::scan::start` gate: import completed, `votes_may_start` (true at rule 7), `010d.doneDay >= Meta day` (A = the applied day), `A > 0612.finishedDay`, `scanMatter == 0`.
+pub fn vote_scan_gate(may_start: bool, import_completed: bool, meta_day: u32, binding_done_day: u32, finished_day: u32, scan_matter: u8) -> bool {
+    may_start && import_completed && binding_done_day >= meta_day && meta_day > finished_day && scan_matter == 0
 }
 
 // ---- wallet leaves (cap::cap) ----
@@ -509,7 +506,8 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         if v.matter == 0 {
             let may = waves_import_complete(ov);
             let Some(done) = may else { return gap("050b-absent", "the waves import cursor 050b is absent: vote_scan_gate cannot read 'import completed'") };
-            if vote_scan_gate(true, done, applied, applied, v.finished_day, v.matter) && (idle || !VOTE_SCAN_NEEDS_BINDINGS_IDLE) {
+            let bdone = ov.get(&key(0x010d, &[])).filter(|b| b.len() >= 21).map(|b| crate::predict_sys::u32at(&b, 17)).unwrap_or(0);
+            if vote_scan_gate(true, done, applied, bdone, v.finished_day, v.matter) {
                 v.scan_day = applied;
                 v.matter = 1;
                 v.next = v.voters;
@@ -522,15 +520,17 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         }
         let mut taken = false;
         while v.matter != 0 {
+            let price = meter::vote_scan_step_price(VOTE_SCAN_K);
+            if taken && used + price > budget {
+                break;
+            }
             if v.next == 0 {
+                // V72.8: a step that finds scanNext == 0 closes the scan (the 46453 commit is 71 voters + this closing step = 72 steps); priced like a step [INF]
                 out.log.push(format!("vote scan of day {} ends", v.scan_day));
+                used += price;
                 v.finished_day = v.scan_day;
                 v.scan_day = 0;
                 v.matter = 0;
-                break;
-            }
-            let price = meter::vote_scan_step_price(VOTE_SCAN_K);
-            if taken && used + price > budget {
                 break;
             }
             if !inp.no_jobs {
@@ -664,20 +664,44 @@ mod tests {
         assert_eq!(ReduceJob::dec(&j.enc()), Some(j));
     }
 
+    fn v72() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("../testdata/rule7_v72.json")).unwrap()["vectors"].as_array().unwrap().clone()
+    }
     #[test]
-    fn vote_scan_gate_vectors_of_v71() {
-        let mut n = 0;
-        for v in vectors().iter().filter(|v| v["kind"] == "r7.scan_gate") {
+    fn vote_scan_gate_and_step_vectors_of_v72() {
+        let (mut g, mut st) = (0, 0);
+        for v in v72() {
             let i = &v["input"];
-            let g = vote_scan_gate(i["may_start"].as_bool().unwrap(), i["import_completed"].as_bool().unwrap(), i["second_u32"].as_u64().unwrap() as u32, i["D"].as_u64().unwrap() as u32, i["finished_day"].as_u64().unwrap() as u32, i["scan_matter"].as_u64().unwrap() as u8);
-            assert_eq!(g, v["expected"]["start"].as_bool().unwrap(), "{}", v["name"]);
-            n += 1;
+            match v["kind"].as_str().unwrap() {
+                "r7.scan_gate2" => {
+                    let u = |k: &str| i[k].as_u64().unwrap() as u32;
+                    assert_eq!(vote_scan_gate(i["may_start"].as_bool().unwrap(), i["import_completed"].as_bool().unwrap(), u("meta_day"), u("binding_done_day"), u("finished_day"), u("scan_matter") as u8), v["expected"]["start"].as_bool().unwrap(), "{}", v["name"]);
+                    g += 1;
+                }
+                "r7.scan_steps" => {
+                    let r: Vec<u32> = i["rec"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+                    let e: Vec<u32> = v["expected"]["rec"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+                    let rec = VoteScan { voters: r[0], scan_day: r[1], matter: r[2] as u8, next: r[3], finished_day: r[4] };
+                    let got = vote_call_from(rec, i["steps"].as_u64().unwrap());
+                    assert_eq!(vec![got.voters, got.scan_day, got.matter as u32, got.next, got.finished_day], e, "{}", v["name"]);
+                    st += 1;
+                }
+                _ => {}
+            }
         }
-        assert_eq!(n, 3);
-        // the two terms the vectors do not vary
+        assert!(g >= 2 && st >= 5, "{g} {st}");
         assert!(!vote_scan_gate(false, true, 20789, 20789, 20788, 0));
         assert!(!vote_scan_gate(true, false, 20789, 20789, 20788, 0));
-        assert!(!vote_scan_gate(true, true, 20788, 20789, 20788, 0));
+    }
+    /// n steps of a vote scan from `rec` (rule-7 slot, finished == applied day so no rating scan; the 010d doneDay is the record's day or finishedDay + 1).
+    fn vote_call_from(rec: VoteScan, n: u64) -> VoteScan {
+        let applied = if rec.matter != 0 { rec.scan_day } else { rec.finished_day };
+        let mut m = state(&[1], &[10], applied, applied);
+        m.0.insert(key(0x0612, &[]), rec.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let used = (2_000_000 - n * meter::vote_scan_step_price(VOTE_SCAN_K)) as u32;
+        run(&mut ov, &RollIn { slot: 50_500, applied, used, tdh: None, leaves: None, no_jobs: true }).unwrap();
+        VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap()
     }
 
     #[test]
@@ -889,7 +913,7 @@ mod tests {
         m2.0.insert(key(0x0612, &[]), VoteScan { voters: 163, scan_day: 20788, matter: 1, next: 71, finished_day: 20787 }.enc());
         let mut ov = Ov { prior: &m2, m: Default::default() };
         let out = run(&mut ov, &RollIn { slot: 50_600, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: true }).unwrap();
-        assert_eq!(out.vote_steps, 71);
+        assert_eq!(out.vote_steps, 71); // the 72nd (closing) step is not a voter
         assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
     }
 
@@ -935,7 +959,7 @@ mod tests {
     #[test]
     fn real_0612_rows_of_day_20788_start_step_and_end() {
         let rows = rows_0612();
-        assert_eq!(rows.len(), 75);
+        assert_eq!(rows.len(), 75); // 74 rows to 46453 + the 46522 row (voters 164)
         let at = |h: u64| rows.iter().find(|r| r.0 == h).unwrap().1.clone();
         // V40.3 / V53.4: 46364 is the start commit (163, 20788, 1, 162, 20787): the start gate plus the first step
         let pre = VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20787 };
@@ -948,8 +972,24 @@ mod tests {
         assert_eq!(vote_call(at(46382), 20788, 2, 50_500), at(46383));
         // 46452 runs 18 voters (89 -> 71), 46453 the last 71 and the end row (163, 0, 0, 0, 20788)
         assert_eq!(vote_call(at(46451), 20788, 18, 50_500), at(46452));
-        assert_eq!(vote_call(at(46452), 20788, 71, 50_500), at(46453));
+        assert_eq!(vote_call(at(46452), 20788, 72, 50_500), at(46453)); // 71 voters + the closing step
         assert_eq!(at(46453), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
+    }
+    #[test]
+    fn every_consecutive_real_0612_row_pair_is_reproduced() {
+        // V72.8: every pair of rows in adjacent commits; the step count is the drop of scanNext (72 for the closing commit)
+        let rows = rows_0612();
+        let mut n = 0;
+        for w in rows.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if b.0 != a.0 + 1 || b.1.voters != a.1.voters {
+                continue;
+            }
+            let steps = if b.1.matter == 0 { a.1.next as u64 + 1 } else { (a.1.next - b.1.next) as u64 };
+            assert_eq!(vote_call_from(a.1.clone(), steps), b.1, "commit {}", b.0);
+            n += 1;
+        }
+        assert!(n >= 60, "{n} adjacent pairs");
     }
     #[test]
     fn real_0709_job_of_46377_falls_to_next_22_in_one_full_block() {
