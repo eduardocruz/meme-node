@@ -391,6 +391,27 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(e.rule_version).handle_cooldown_ms)));
             }
         }
+        0x604 => {
+            // the decision, the author's 0605 count, the next 0610 slot, the submit group's 0402 / 0401 / 0404 rows and the kind-10 number counter
+            use crate::exec::submission::{DEC_OFF_COUNT_BASE, DEC_OFF_SUBMIT_GROUP};
+            let dec = b.b32("decisionId");
+            want.extend([ekey(0x0601, &[&dec]), ekey(0x0605, &[&dec, &e.principal]), ekey(0x0003, &[&[10], &[0u8; 32]])]);
+            if let Some(dv) = ov.get(&ekey(0x0601, &[&dec])).filter(|v| v.len() >= 4 + 174 + 177 && (v.len() - 355) % 8 == 0) {
+                let g = (dv.len() - 355) / 8;
+                let co = DEC_OFF_COUNT_BASE + 8 * g;
+                want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
+                let (grp, ver) = (&dv[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32], &dv[DEC_OFF_SUBMIT_GROUP + 32..DEC_OFF_SUBMIT_GROUP + 36]);
+                want.extend([ekey(0x0402, &[grp, ver]), ekey(0x0401, &[grp])]);
+                for (k, _) in ov.scan(&ekey(0x0404, &[grp, ver])) {
+                    want.push(k);
+                }
+            }
+            if let Some(v) = ov.get(&ekey(0x0003, &[&[10], &[0u8; 32]])) {
+                if v.len() == 12 {
+                    want.push(ekey(0x0004, &[&[10], &[0u8; 32], &v[4..12]]));
+                }
+            }
+        }
         0x701 => {
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
             let (target, cat) = (b.b32("target"), b.b32("category"));
@@ -576,7 +597,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x103 | 0x301 | 0x701) {
+        if matches!(x.op_type, 0x103 | 0x301 | 0x604 | 0x701) {
             let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
@@ -586,9 +607,6 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             continue;
         }
         let Op::Transfer(t) = &x.op else {
-            if x.op_type == 0x604 {
-                return unsupported("op 0x604 SUBMISSION_CREATE: RU is modelled (exec::submission, V60) but the 0601 decision / 0603 entry field layouts, the key and kind of its numbers::assign and the wave membership reads (3,700 each, state-dependent) are not decoded, so the writes are not executed");
-            }
             return unsupported(format!("op 0x{:03x} {}", x.op_type, crate::ops::lookup(x.op_type).map_or("(no such op)", |o| o.0)));
         };
         let e = &x.env;
