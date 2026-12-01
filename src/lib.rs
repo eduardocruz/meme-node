@@ -30,6 +30,7 @@ pub mod hash;
 pub mod light;
 pub mod opcheck;
 pub mod opschema;
+pub mod nontransfer_model;
 pub mod ops;
 pub mod header;
 pub mod release;
