@@ -265,6 +265,20 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// 0201 active and its grant = authRef, capability live and in its window, op in the capability's ops), nonce check, V52 `cover` (payer, reserve, faults), envelope
 /// (`0202` + 1), handler (`exec::run::apply`: `Op::check` then the handler on the keys it reads), RU = sigWork + opWork (+ 12 x len(0109)) + meters + 50 x new
 /// bytes, `Fee::charge`, `pay` (net debit of the payer, FEE_POOL, `0a07`, a session key's capability budget kind 4 `spent` += fee).
+/// Keys `queue_add` (queue 1) reads for an item due at `due`: the head `1101` and the bucket row `1104` of `max(head bucket, day(due))`
+/// (the head bucket being day(now) for an empty queue).
+fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
+    let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
+    let day = |ms: u64| ms / 86_400_000;
+    let mut out = vec![vec![0x11, 0x01, 1]];
+    for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
+        let mut kb = vec![0x11, 0x04, 1];
+        kb.extend(hb.max(day(due)).to_be_bytes());
+        out.push(kb);
+    }
+    out
+}
+
 /// Refused with a named `unsupported:` (never guessed): a policy account whose co-signers must sign, a failed handler (its leaf and RU are never seen on chain),
 /// a grant to a principal, a RATING_SET of targetKind 2, `check_scope`, the undecoded `spend_grant` and (without `Guess`) the `lanesUsed` bump; the ed25519
 /// message is taken to be the txId digest [INF: `envelope::resolve` 0x103340560 is not decoded]; a signature that does not verify is `unsupported`, not invalid.
@@ -365,15 +379,16 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 if grantee[..12] == [0u8; 12] {
                     want.push(ekey(0x0102, &[&grantee[12..]]));
                 }
-                let exp = b.u("expiresAt") as u64;
-                let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
-                let day = |ms: u64| ms / 86_400_000;
-                // the bucket of the new item: max(head bucket, day(due)), the head bucket being day(now) for an empty queue
-                for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
-                    let mut kb = vec![0x11, 0x04, 1];
-                    kb.extend(hb.max(day(exp)).to_be_bytes());
-                    want.push(kb);
-                }
+                want.extend(queue1_keys(ov, slot_ms, b.u("expiresAt") as u64));
+            }
+        }
+        0x103 => {
+            // the new handle's 0105 row, the old one's (it becomes a status-2 reservation) and the cooldown-end queue item of the old one
+            let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
+            want.push(crate::exec::h1xx::handle_key(&new));
+            if !cur.is_empty() {
+                want.push(crate::exec::h1xx::handle_key(&cur));
+                want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(e.rule_version).handle_cooldown_ms)));
             }
         }
         0x701 => {
@@ -561,7 +576,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x301 | 0x701) {
+        if matches!(x.op_type, 0x103 | 0x301 | 0x701) {
             let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
@@ -571,6 +586,9 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             continue;
         }
         let Op::Transfer(t) = &x.op else {
+            if x.op_type == 0x604 {
+                return unsupported("op 0x604 SUBMISSION_CREATE: RU is modelled (exec::submission, V60) but the 0601 decision / 0603 entry field layouts, the key and kind of its numbers::assign and the wave membership reads (3,700 each, state-dependent) are not decoded, so the writes are not executed");
+            }
             return unsupported(format!("op 0x{:03x} {}", x.op_type, crate::ops::lookup(x.op_type).map_or("(no such op)", |o| o.0)));
         };
         let e = &x.env;

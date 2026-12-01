@@ -5,9 +5,12 @@ use super::rec::*;
 use super::{fail, Body, Exec, Res, R};
 use crate::hash::B32;
 
+/// `keys::handle` 0x1032b7da0: `0105 || u32 BE len || handle bytes` (STATE-FAMILIES-A 0105; the record is `123 + h` bytes, not `119 + h`).
+pub fn handle_key(h: &str) -> Vec<u8> { key(0x0105, &[&(h.len() as u32).to_be_bytes(), h.as_bytes()]) }
+
 /// Free-handle test shared by 0x101, 0x103: status 1 -> HANDLE_TAKEN, status 2 with `reservedUntil > now` -> HANDLE_RESERVED.
 fn handle_free(ex: &Exec, h: &str, detail: u32) -> R {
-    if let Some(r) = ex.get(&key(0x0105, &[h.as_bytes()])).and_then(|v| Handle::dec(v)) {
+    if let Some(r) = ex.get(&handle_key(h)).and_then(|v| Handle::dec(v)) {
         if r.status == 1 { return fail(0x2103, detail); }
         if r.status == 2 && r.reserved_until > ex.ctx.now_ms { return fail(0x2104, detail); }
     }
@@ -38,7 +41,7 @@ pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
     if !native { ex.note("legacy create: Meter::add(bind work) amount not decoded"); }
     if !handle.is_empty() {
         let since = if native { now } else { height };
-        ex.put(key(0x0105, &[handle.as_bytes()]), Handle { principal: pid, status: 1, since, reserved_until: 0 }.enc());
+        ex.put(handle_key(&handle), Handle { principal: pid, status: 1, since, reserved_until: 0 }.enc());
     }
     if !native {
         ex.put(key(0x0104, &[&pid]), Profile { version: 1, doc: cid, updated: height }.enc());
@@ -71,11 +74,11 @@ pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
     if p.handle != cur { return fail(0x1001, 0x20000); }
     handle_free(ex, &new, 0x10000)?;
     let now = ex.ctx.now_ms;
-    ex.put(key(0x0105, &[new.as_bytes()]), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
+    ex.put(handle_key(&new), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
     if !cur.is_empty() {
         let cooldown = ex.ctx.rules.handle_cooldown_ms;
         let until = now.saturating_add(cooldown);
-        ex.put(key(0x0105, &[cur.as_bytes()]), Handle { principal: Z32, status: 2, since: now, reserved_until: until }.enc());
+        ex.put(handle_key(&cur), Handle { principal: Z32, status: 2, since: now, reserved_until: until }.enc());
         queue_add(ex, 1, until, 0x0f32, &Z32, cur.as_bytes());
     }
     p.handle = new;
