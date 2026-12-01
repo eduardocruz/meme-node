@@ -59,12 +59,9 @@ fn diag(ex: &Exec, dv: &[u8], dec: &B32, member: &B32, tried: (&B32, u32, u32)) 
         o += &format!(" 0404 rows (all versions, max 40; key = 0404|group|ver u32|kind|side|member): [{}]", rows.join(","));
         if let Some(def) = ex.get(&key(0x0402, &[&g, &ev.to_be_bytes()])).and_then(|v| GroupDef::dec(v)) {
             for (i, c) in def.clauses.iter().enumerate() {
-                let rows: Vec<String> = match c.metric {
-                    2 => { let p = key(0x0701, &[&c.rater]); ex.st.range(p.clone()..).take_while(|(k, _)| k.starts_with(&p)).filter(|(k, _)| k.len() >= 2 + 32 + 1 + 1 + 64 && &k[36..68] == member).take(10).map(|(k, v)| format!("{}={}", hx(k), hx(v))).collect() }
-                    3 => ex.get(&key(0x0704, &[&[1], member, &[TOTAL_MATTER], &Z32])).map(|v| vec![hx(v)]).unwrap_or_default(),
-                    _ => vec![],
-                };
-                o += &format!(" clause {i}: metric {} category {} rater {} min {} max {} evidence rows (0701 of the rater on the member / 0704 total): [{}]", c.metric, hx(&c.category), hx(&c.rater), c.min, c.max, rows.join(","));
+                o += &format!(" clause {i}: metric {} category {} rater {} min {} max {}", c.metric, hx(&c.category), hx(&c.rater), c.min, c.max);
+                if c.metric == 2 { o += &rating_evidence(ex, member, &c.rater, &c.category); }
+                if c.metric == 3 { o += &format!(" 0704 total {:?}", ex.get(&key(0x0704, &[&[1], member, &[TOTAL_MATTER], &Z32])).map(|v| hx(v))); }
             }
         }
     }
@@ -115,6 +112,24 @@ pub const SIDE_EXCLUDE: u8 = 2;
 /// 0404 `present(group, version, kind, side, member)`: key `0404 | group | version u32 | kind u8 | side u8 | member b32` [BIN V63.4; the 1,740 rows of V41 all have kind 1 and sides 1 / 2].
 pub fn row_key(g: &B32, ver: u32, kind: u8, side: u8, member: &B32) -> Vec<u8> { key(0x0404, &[g, &ver.to_be_bytes(), &[kind], &[side], member]) }
 
+/// Wide evidence for a metric-2 clause that read no rating (one Mac run settles the key shape): (a) every 0701 row of the rater (cap 40), (b) every 0701 row whose key
+/// holds the member word anywhere (cap 40), (c) 0702 reverse-index rows and 0704 totals of the member or the rater (cap 20 each), (d) the member word as the executor
+/// holds it and whether 0101 has it, (e) the rater's 0701 row count and whether 0101 has the rater.
+fn rating_evidence(ex: &Exec, member: &B32, rater: &B32, cat: &B32) -> String {
+    let scan = |tag: u16, cap: usize, f: &dyn Fn(&[u8]) -> bool| -> Vec<String> {
+        let p = key(tag, &[]);
+        ex.st.range(p.clone()..).take_while(|(k, _)| k.starts_with(&p)).filter(|(k, _)| f(k)).take(cap).map(|(k, v)| format!("{}={}", hx(k), hx(v))).collect()
+    };
+    let contains = |k: &[u8], w: &B32| k.windows(32).any(|x| x == w);
+    let rater_rows: Vec<String> = { let p = key(0x0701, &[rater]); ex.st.range(p.clone()..).take_while(|(k, _)| k.starts_with(&p)).take(40).map(|(k, v)| format!("{}={}", hx(k), hx(v))).collect() };
+    let rater_count = { let p = key(0x0701, &[rater]); ex.st.range(p.clone()..).take_while(|(k, _)| k.starts_with(&p)).count() };
+    let on_member = scan(0x0701, 40, &|k| contains(k, member));
+    let on_cat = scan(0x0701, 20, &|k| contains(k, cat) && contains(k, rater));
+    let rev = scan(0x0702, 20, &|k| contains(k, member));
+    let tot: Vec<String> = scan(0x0704, 20, &|k| contains(k, member) || contains(k, rater));
+    format!(" RATING EVIDENCE (expected key 0701|rater|matter {CLAUSE_MATTER}|tk 1|member|category): (a) 0701 rows of the rater (cap 40) [{}]; (b) 0701 rows containing the member word (cap 40) [{}]; (b2) 0701 rows with rater and category (cap 20) [{}]; (c) 0702 rows on the member (cap 20) [{}] and 0704 rows on the member or rater (cap 20) [{}]; (d) member word {} (0101 present: {}); (e) rater {} 0701 row count {rater_count} (0101 present: {})",
+        rater_rows.join(","), on_member.join(","), on_cat.join(","), rev.join(","), tot.join(","), hx(member), ex.has(&key(0x0101, &[member])), hx(rater), ex.has(&key(0x0101, &[rater])))
+}
 /// `waves::membership::Reader::is_member` 0x103394db0 in the order of V63.4. Every `present`, `wallets` and metered `clause_value` is one `Meter::add` of 3,700; the
 /// group-definition read is the first. A zero group id is open (0 reads); an absent definition is charged and false. A clause metric that is not decoded
 /// (metric 1 `Reader::cap` without the `rating_cap` hook, metric 4 precomputed, metric 2 with a zero rater) is a `Res::Gap` carrying the evidence dump.
@@ -311,7 +326,7 @@ mod tests {
         st.insert(rating_key(), rating_row(0)); // below min 1
         let (o, _) = run(&st, 36);
         assert_eq!(o.status, Status::Fail(0x260a, 0x10000));
-        assert!(o.notes.iter().any(|n| n.contains("NOT_ELIGIBLE diag") && n.contains("evidence rows")));
+        assert!(o.notes.iter().any(|n| n.contains("NOT_ELIGIBLE diag") && n.contains("RATING EVIDENCE") && n.contains("(e) rater")));
         let mut st = store(0, Some(1), true);
         st.remove(&rating_key()); // no rating: value 0
         assert_eq!(run(&st, 36).0.status, Status::Fail(0x260a, 0x10000));
