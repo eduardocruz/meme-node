@@ -218,7 +218,7 @@ fn check_grant(h: &Hdr, b: &Body, r: &Rules) -> Chk {
     let ops: Vec<u16> = b.arr("ops").iter().map(|x| x.as_u() as u16).collect();
     if ops.is_empty() { return e(BOUND, 5, 0); }
     for (i, o) in ops.iter().enumerate() {
-        let registered = super::run::is_registered_op(*o);
+        let registered = super::run::is_registered_op(*o) || (r.version >= 7 && super::rules::RULE7_OPS.contains(o));
         let flagged = r.op_flags.iter().any(|(x, f)| x == o && *f != 0);
         if !(*o == 0x5f0 && key) && (GRANT_NOT_OPS.contains(o) || !registered || flagged) { return e(FIELD, 5, i as u32 + 1); }
         if !r.grant_ops.contains(o) { return e(FIELD, 5, i as u32 + 1); }

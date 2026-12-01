@@ -81,8 +81,17 @@ pub fn grant_lists(v: u32) -> GrantLists {
     } else {
         [0x901u16, 0x101, 0x102, 0x103, 0x201, 0x301, 0x303, 0x701, 0x10f, 0x110, 0x120, 0x121, 0x904, 0x905].iter().map(|o| (*o, 1)).collect()
     };
-    GrantLists { grant_kinds: vec![1], grant_key_types: vec![1, 2], accept_modes: vec![1], grant_ops: vec![0x102, 0x701], budget_kinds: vec![1, 2, 4], accept_ops }
+    let mut grant_ops = vec![0x102, 0x701];
+    if v >= 7 {
+        // Rule 7 (`rule_version_7` = `waves::open`, STATE-TRANSITION V44.4) registers the waves/groups/decisions ops; the first rule-7 CAPABILITY_GRANT (block 46788) lists
+        // 0x102, 0x606, 0x608, 0x701 and the chain accepts it, so grantOps grows by the new ops [INF: the whole new set, only 0x606 and 0x608 are observed].
+        grant_ops.extend(RULE7_OPS);
+    }
+    GrantLists { grant_kinds: vec![1], grant_key_types: vec![1, 2], accept_modes: vec![1], grant_ops, budget_kinds: vec![1, 2, 4], accept_ops }
 }
+
+/// The ops that rule 7 registers (V44.4): 0x401..0x404, 0x501..0x504, 0x601..0x60a, 0x610, 0x611.
+pub const RULE7_OPS: [u16; 20] = [0x401, 0x402, 0x403, 0x404, 0x501, 0x502, 0x503, 0x504, 0x601, 0x602, 0x603, 0x604, 0x605, 0x606, 0x607, 0x608, 0x609, 0x60a, 0x610, 0x611];
 
 pub const NATIVE_ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
