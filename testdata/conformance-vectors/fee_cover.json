@@ -1,0 +1,3219 @@
+{
+ "area": "fee-cover",
+ "doc": "STATE-TRANSITION.md V52, tools/fee_cover.py",
+ "regenerate": "python3 conformance/gen_fee_cover.py",
+ "source_tools": [
+  "tools/fee_cover.py"
+ ],
+ "evidence_legend": {
+  "data": "the 18 archived non-transfer txs (blocks accepted by the network): maxFee >= size*p1 + maxWork*p2, reserve >= fee, RU/fee from the header",
+  "model": "[BIN] 0.29.0 fee-cover layer, never seen on chain"
+ },
+ "count": 67,
+ "vectors": [
+  {
+   "name": "payer class of op 0x101, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 257,
+    "principal": false
+   },
+   "expected": {
+    "cls": 1
+   }
+  },
+  {
+   "name": "payer class of op 0x102, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 258,
+    "principal": false
+   },
+   "expected": {
+    "cls": 2
+   }
+  },
+  {
+   "name": "payer class of op 0x102, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 258,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x301, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 769,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x701, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 1793,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x901, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2305,
+    "principal": false
+   },
+   "expected": {
+    "cls": 2
+   }
+  },
+  {
+   "name": "payer class of op 0x105, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 261,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x10d, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 269,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x10e, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 270,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x903, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2307,
+    "principal": false
+   },
+   "expected": {
+    "cls": 0
+   }
+  },
+  {
+   "name": "payer class of op 0x903, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2307,
+    "principal": true
+   },
+   "expected": {
+    "cls": 0
+   }
+  },
+  {
+   "name": "payer class of op 0x904, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2308,
+    "principal": false
+   },
+   "expected": {
+    "cls": 2
+   }
+  },
+  {
+   "name": "payer class of op 0x904, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2308,
+    "principal": true
+   },
+   "expected": {
+    "cls": 4
+   }
+  },
+  {
+   "name": "payer class of op 0x905, principal zero",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2309,
+    "principal": false
+   },
+   "expected": {
+    "cls": 3
+   }
+  },
+  {
+   "name": "payer class of op 0x905, principal bound",
+   "kind": "fc.class",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "op": 2309,
+    "principal": true
+   },
+   "expected": {
+    "cls": 3
+   }
+  },
+  {
+   "name": "archived 0x701 at 44988: covers with exactly its reserve, reserve - fee = refund (header RU 207050)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "86020bebc931f813cc7207ef9bbd26ec1cb63b38a33b2e433e4479eada29ff13",
+     "key_id": "0000000000000000000000008d7f598347e1d526e02e51e663ba837393068e6e",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15048000000000000",
+     "tip": "0",
+     "size": 354,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "86020bebc931f813cc7207ef9bbd26ec1cb63b38a33b2e433e4479eada29ff13",
+       "6688000000000000"
+      ]
+     ]
+    },
+    "ru": 207050
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6688000000000000",
+    "reserve": "6688000000000000",
+    "flag": true,
+    "base_max": "6688000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "86020bebc931f813cc7207ef9bbd26ec1cb63b38a33b2e433e4479eada29ff13",
+     "6688000000000000"
+    ],
+    "charge": {
+     "base": "3879200000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3879200000000000",
+     "refund": "2808800000000000",
+     "ru": 207050
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3879200000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "86020bebc931f813cc7207ef9bbd26ec1cb63b38a33b2e433e4479eada29ff13",
+      "2808800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45006: covers with exactly its reserve, reserve - fee = refund (header RU 243000)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "5cd42654de2dfe9e05aaae167d3ddc0c58d8d31d8b05843fe47a7776f395e4d1",
+     "key_id": "000000000000000000000000a85061a6f9bb26ca0789d0b14925a33eccf72d91",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "5cd42654de2dfe9e05aaae167d3ddc0c58d8d31d8b05843fe47a7776f395e4d1",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 243000
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "5cd42654de2dfe9e05aaae167d3ddc0c58d8d31d8b05843fe47a7776f395e4d1",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4707200000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4707200000000000",
+     "refund": "1052800000000000",
+     "ru": 243000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4707200000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "5cd42654de2dfe9e05aaae167d3ddc0c58d8d31d8b05843fe47a7776f395e4d1",
+      "1052800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x102 at 45091: covers with exactly its reserve, reserve - fee = refund (header RU 134600)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 1,
+     "principal": "fa48fe9a27dec0d8e511a3fba44f53cce0a756222eb1f9d01d6201e274f5c0af",
+     "key_id": "0000000000000000000000000abe9de0e25f581abdc635c11e4dcc02872ecccc",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "11502000000000000",
+     "tip": "0",
+     "size": 304,
+     "max_work": 289100
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "fa48fe9a27dec0d8e511a3fba44f53cce0a756222eb1f9d01d6201e274f5c0af",
+       "5112000000000000"
+      ]
+     ]
+    },
+    "ru": 134600
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5112000000000000",
+    "reserve": "5112000000000000",
+    "flag": true,
+    "base_max": "5112000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "fa48fe9a27dec0d8e511a3fba44f53cce0a756222eb1f9d01d6201e274f5c0af",
+     "5112000000000000"
+    ],
+    "charge": {
+     "base": "2640000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "2640000000000000",
+     "refund": "2472000000000000",
+     "ru": 134600
+    },
+    "effects": [
+     [
+      "pool_add",
+      "2640000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "fa48fe9a27dec0d8e511a3fba44f53cce0a756222eb1f9d01d6201e274f5c0af",
+      "2472000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x102 at 45113: covers with exactly its reserve, reserve - fee = refund (header RU 134600)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 1,
+     "principal": "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+     "key_id": "00000000000000000000000092c70f31efa47bd08b65f36079fba5668f3050c4",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "11502000000000000",
+     "tip": "0",
+     "size": 304,
+     "max_work": 289100
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+       "5112000000000000"
+      ]
+     ]
+    },
+    "ru": 134600
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5112000000000000",
+    "reserve": "5112000000000000",
+    "flag": true,
+    "base_max": "5112000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+     "5112000000000000"
+    ],
+    "charge": {
+     "base": "2640000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "2640000000000000",
+     "refund": "2472000000000000",
+     "ru": 134600
+    },
+    "effects": [
+     [
+      "pool_add",
+      "2640000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+      "2472000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 45115: covers with exactly its reserve, reserve - fee = refund (header RU 199050)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "7aa11700c17926a1e8b49867fee9ff79a0a823737b161662200270134471132d",
+     "key_id": "000000000000000000000000ebfe1ab93d1122e065adcafd8c3174261e8e726f",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15019200000000000",
+     "tip": "0",
+     "size": 346,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "7aa11700c17926a1e8b49867fee9ff79a0a823737b161662200270134471132d",
+       "6675200000000000"
+      ]
+     ]
+    },
+    "ru": 199050
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6675200000000000",
+    "reserve": "6675200000000000",
+    "flag": true,
+    "base_max": "6675200000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "7aa11700c17926a1e8b49867fee9ff79a0a823737b161662200270134471132d",
+     "6675200000000000"
+    ],
+    "charge": {
+     "base": "3738400000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3738400000000000",
+     "refund": "2936800000000000",
+     "ru": 199050
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3738400000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "7aa11700c17926a1e8b49867fee9ff79a0a823737b161662200270134471132d",
+      "2936800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45125: covers with exactly its reserve, reserve - fee = refund (header RU 226600)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+     "key_id": "00000000000000000000000092c70f31efa47bd08b65f36079fba5668f3050c4",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 226600
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4444800000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4444800000000000",
+     "refund": "1315200000000000",
+     "ru": 226600
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4444800000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "c65af406309c2b0fd4bac0b7d84c68bce4890051b4d593bacade03d093bdb3a9",
+      "1315200000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45158: covers with exactly its reserve, reserve - fee = refund (header RU 233900)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+     "key_id": "0000000000000000000000001206204292d706d6e684cf6f425bd89f179041b2",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 233900
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4561600000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4561600000000000",
+     "refund": "1198400000000000",
+     "ru": 233900
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4561600000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+      "1198400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45304: covers with exactly its reserve, reserve - fee = refund (header RU 233900)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "0caf34d1a7274fef821dd949cf1bd2a42d1173e44ce22e665cf7f23e268a4f47",
+     "key_id": "000000000000000000000000c132224d1b8254dd104d8fb6d41f69dc671748a0",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "0caf34d1a7274fef821dd949cf1bd2a42d1173e44ce22e665cf7f23e268a4f47",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 233900
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "0caf34d1a7274fef821dd949cf1bd2a42d1173e44ce22e665cf7f23e268a4f47",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4561600000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4561600000000000",
+     "refund": "1198400000000000",
+     "ru": 233900
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4561600000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "0caf34d1a7274fef821dd949cf1bd2a42d1173e44ce22e665cf7f23e268a4f47",
+      "1198400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 45669: covers with exactly its reserve, reserve - fee = refund (header RU 176300)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "9d30efce43e76b1431f01241dd07c2d3697ac3e7a54a48dd85e2985a596a382f",
+     "key_id": "0000000000000000000000000f274ecd2ce987912f757175e753651d63d2a178",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15019200000000000",
+     "tip": "0",
+     "size": 346,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "9d30efce43e76b1431f01241dd07c2d3697ac3e7a54a48dd85e2985a596a382f",
+       "6675200000000000"
+      ]
+     ]
+    },
+    "ru": 176300
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6675200000000000",
+    "reserve": "6675200000000000",
+    "flag": true,
+    "base_max": "6675200000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "9d30efce43e76b1431f01241dd07c2d3697ac3e7a54a48dd85e2985a596a382f",
+     "6675200000000000"
+    ],
+    "charge": {
+     "base": "3374400000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3374400000000000",
+     "refund": "3300800000000000",
+     "ru": 176300
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3374400000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "9d30efce43e76b1431f01241dd07c2d3697ac3e7a54a48dd85e2985a596a382f",
+      "3300800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 45862: covers with exactly its reserve, reserve - fee = refund (header RU 176300)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+     "key_id": "000000000000000000000000c147faf0120101d8c4d41a4d81ee5276b8d24cdc",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15033600000000000",
+     "tip": "0",
+     "size": 350,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+       "6681600000000000"
+      ]
+     ]
+    },
+    "ru": 176300
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6681600000000000",
+    "reserve": "6681600000000000",
+    "flag": true,
+    "base_max": "6681600000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+     "6681600000000000"
+    ],
+    "charge": {
+     "base": "3380800000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3380800000000000",
+     "refund": "3300800000000000",
+     "ru": 176300
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3380800000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+      "3300800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45914: covers with exactly its reserve, reserve - fee = refund (header RU 233900)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "key_id": "000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 233900
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4561600000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4561600000000000",
+     "refund": "1198400000000000",
+     "ru": 233900
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4561600000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+      "1198400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 45919: covers with exactly its reserve, reserve - fee = refund (header RU 172700)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "key_id": "000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15062400000000000",
+     "tip": "0",
+     "size": 358,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+       "6694400000000000"
+      ]
+     ]
+    },
+    "ru": 172700
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6694400000000000",
+    "reserve": "6694400000000000",
+    "flag": true,
+    "base_max": "6694400000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "6694400000000000"
+    ],
+    "charge": {
+     "base": "3336000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3336000000000000",
+     "refund": "3358400000000000",
+     "ru": 172700
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3336000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+      "3358400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 45923: covers with exactly its reserve, reserve - fee = refund (header RU 199150)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "key_id": "000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15051600000000000",
+     "tip": "0",
+     "size": 355,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+       "6689600000000000"
+      ]
+     ]
+    },
+    "ru": 199150
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6689600000000000",
+    "reserve": "6689600000000000",
+    "flag": true,
+    "base_max": "6689600000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+     "6689600000000000"
+    ],
+    "charge": {
+     "base": "3754400000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3754400000000000",
+     "refund": "2935200000000000",
+     "ru": 199150
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3754400000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "0cef9f878b12beb90fe205355737f7e0f9572dc6457b8c66c096ceefb62cdc75",
+      "2935200000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x101 at 45960: covers with exactly its reserve, reserve - fee = refund (header RU 229350)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 0,
+     "principal": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_id": "000000000000000000000000b4d00daa8b068a594d32c8abff671817fba38e38",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12265200000000000",
+     "tip": "0",
+     "size": 276,
+     "max_work": 313100
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       2,
+       "000000000000000000000000b4d00daa8b068a594d32c8abff671817fba38e38",
+       "5451200000000000"
+      ]
+     ]
+    },
+    "ru": 229350
+   },
+   "expected": {
+    "ok": true,
+    "cls": 1,
+    "anchor": null,
+    "funds": "5451200000000000",
+    "reserve": "5451200000000000",
+    "flag": true,
+    "base_max": "5451200000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "000000000000000000000000b4d00daa8b068a594d32c8abff671817fba38e38",
+     "5451200000000000"
+    ],
+    "charge": {
+     "base": "4111200000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4111200000000000",
+     "refund": "1340000000000000",
+     "ru": 229350
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4111200000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      2,
+      "000000000000000000000000b4d00daa8b068a594d32c8abff671817fba38e38",
+      "1340000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 45995: covers with exactly its reserve, reserve - fee = refund (header RU 215500)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+     "key_id": "0000000000000000000000001206204292d706d6e684cf6f425bd89f179041b2",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 215500
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4267200000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4267200000000000",
+     "refund": "1492800000000000",
+     "ru": 215500
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4267200000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "1b60839c947192b1d5a3f53595c88a53501956d4a25500c4d534fdfa883b5ba5",
+      "1492800000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x701 at 46039: covers with exactly its reserve, reserve - fee = refund (header RU 195450)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+     "key_id": "000000000000000000000000c147faf0120101d8c4d41a4d81ee5276b8d24cdc",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "15073200000000000",
+     "tip": "0",
+     "size": 361,
+     "max_work": 382600
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+       "6699200000000000"
+      ]
+     ]
+    },
+    "ru": 195450
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "6699200000000000",
+    "reserve": "6699200000000000",
+    "flag": true,
+    "base_max": "6699200000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+     "6699200000000000"
+    ],
+    "charge": {
+     "base": "3704800000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3704800000000000",
+     "refund": "2994400000000000",
+     "ru": 195450
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3704800000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "5d87ec71f4d1d1c4d165e44319af85f9055e6ea3c44d5c67312fc5b1d72e9799",
+      "2994400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x101 at 46118: covers with exactly its reserve, reserve - fee = refund (header RU 229450)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 0,
+     "principal": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_id": "00000000000000000000000063e649a9397b9fb703bc9332e44aadd115c288ae",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12268800000000000",
+     "tip": "0",
+     "size": 277,
+     "max_work": 313100
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       2,
+       "00000000000000000000000063e649a9397b9fb703bc9332e44aadd115c288ae",
+       "5452800000000000"
+      ]
+     ]
+    },
+    "ru": 229450
+   },
+   "expected": {
+    "ok": true,
+    "cls": 1,
+    "anchor": null,
+    "funds": "5452800000000000",
+    "reserve": "5452800000000000",
+    "flag": true,
+    "base_max": "5452800000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "00000000000000000000000063e649a9397b9fb703bc9332e44aadd115c288ae",
+     "5452800000000000"
+    ],
+    "charge": {
+     "base": "4114400000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4114400000000000",
+     "refund": "1338400000000000",
+     "ru": 229450
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4114400000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      2,
+      "00000000000000000000000063e649a9397b9fb703bc9332e44aadd115c288ae",
+      "1338400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "archived 0x301 at 46125: covers with exactly its reserve, reserve - fee = refund (header RU 233900)",
+   "kind": "fc.cover",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V52.6; header resource-2 used = RU",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "e8e0974d62df8eb47c34e75863aa3d64b997b75e7f2be12949ccef212ba7ab2f",
+     "key_id": "00000000000000000000000063e649a9397b9fb703bc9332e44aadd115c288ae",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "12960000000000000",
+     "tip": "0",
+     "size": 512,
+     "max_work": 308800
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "e8e0974d62df8eb47c34e75863aa3d64b997b75e7f2be12949ccef212ba7ab2f",
+       "5760000000000000"
+      ]
+     ]
+    },
+    "ru": 233900
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5760000000000000",
+    "reserve": "5760000000000000",
+    "flag": true,
+    "base_max": "5760000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "e8e0974d62df8eb47c34e75863aa3d64b997b75e7f2be12949ccef212ba7ab2f",
+     "5760000000000000"
+    ],
+    "charge": {
+     "base": "4561600000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4561600000000000",
+     "refund": "1198400000000000",
+     "ru": 233900
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4561600000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "e8e0974d62df8eb47c34e75863aa3d64b997b75e7f2be12949ccef212ba7ab2f",
+      "1198400000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "class 4 funded exactly (rule 6): ok, debit kind 1 of the principal",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000000000000"
+    ]
+   }
+  },
+  {
+   "name": "class 4 one unit short, rule 6: coverage fault 3 (funds < reserve), code 0x305 detail 0",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5439999999999999"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5439999999999999",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "class 4 short, rule 7, wallet-signed, principal kind 1 with an anchor: the SIGNER pays (kind 2 of keyId), class 2, anchor = signer address",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ],
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "5440000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 2,
+    "anchor": "1111111111111111111111111111111111111111",
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "0000000000000000000000001111111111111111111111111111111111111111",
+     "5440000000000000"
+    ]
+   }
+  },
+  {
+   "name": "class 4 short, rule 7, wallet-signed, signer has no funds either: fault 3 with class 2",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 2,
+    "anchor": "1111111111111111111111111111111111111111",
+    "funds": "0",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "class 4 short, rule 7, principal without a record: stays class 4, fault 3",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ],
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "5440000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "0",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "class 4 short, rule 7, shared account (kind 2): no anchor branch, fault 3",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "5440000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 2,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "0",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "class 4 funded, rule 7: kind 1 pays, no anchor",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ],
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "5440000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000000000000"
+    ]
+   }
+  },
+  {
+   "name": "session key, rule 7, principal short: the principal's ANCHOR wallet pays (kind 2), class 2; capability fee budget covers the reserve",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "ru": 200000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ],
+      [
+       2,
+       "0000000000000000000000003333333333333333333333333333333333333333",
+       "5440000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     },
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "5440000000000005",
+        "spent": "5"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 2,
+    "anchor": "3333333333333333333333333333333333333333",
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "0000000000000000000000003333333333333333333333333333333333333333",
+     "5440000000000000"
+    ],
+    "charge": {
+     "base": "3840000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3840000000000000",
+     "refund": "1600000000000000",
+     "ru": 200000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3840000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      2,
+      "0000000000000000000000003333333333333333333333333333333333333333",
+      "1600000000000000"
+     ],
+     [
+      "capability_spent",
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "3840000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "session key, rule 7, principal funded: kind 1 pays; capability budget exactly the reserve",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "ru": 200000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     },
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "5440000000000000",
+        "spent": "0"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000000000000"
+    ],
+    "charge": {
+     "base": "3840000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "3840000000000000",
+     "refund": "1600000000000000",
+     "ru": 200000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3840000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "1600000000000000"
+     ],
+     [
+      "capability_spent",
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "3840000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "session key, capability budget one unit short: coverage fault 4, detail 0x1050000",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ],
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "5439999999999999",
+        "spent": "0"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "4",
+     "0x305",
+     "0x1050000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "session key, capability record missing: fault 4",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "4",
+     "0x305",
+     "0x1050000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "session key, capability has only a non-fee budget (kind 3): fault 4",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ],
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 3,
+        "asset": "native",
+        "limit": "100000000000000000000",
+        "spent": "0"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "4",
+     "0x305",
+     "0x1050000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "session key, spent above limit saturates at 0: fault 4",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ],
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "5",
+        "spent": "9"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "4",
+     "0x305",
+     "0x1050000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "session key with a tip, principal short: anchor pays, fees::anchor_tip rejects (0x305 detail 0x10f0000)",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "1000",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ],
+      [
+       2,
+       "0000000000000000000000003333333333333333333333333333333333333333",
+       "5440000300000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     },
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "100000000000000000",
+        "spent": "0"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 2,
+    "anchor": "3333333333333333333333333333333333333333",
+    "funds": "5440000300000000",
+    "reserve": "5440000300000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "anchor_tip",
+     "0x305",
+     "0x10f0000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "session key with a tip, principal funded: no anchor, tip allowed; effects: pool base, tip, refund, capability spent",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 8,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000002222222222222222222222222222222222222222",
+     "auth_ref": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "key_type": 2,
+     "max_fee": "13000000000000000",
+     "tip": "1000",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "ru": 200000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000300000000"
+      ]
+     ],
+     "cap": {
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [
+       {
+        "kind": 4,
+        "asset": "native",
+        "limit": "100000000000000000",
+        "spent": "0"
+       }
+      ]
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000300000000",
+    "reserve": "5440000300000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000300000000"
+    ],
+    "charge": {
+     "base": "3840000000000000",
+     "tip_per_ru": "1000",
+     "tip_total": "200000000",
+     "fee": "3840000200000000",
+     "refund": "1600000100000000",
+     "ru": 200000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "3840000000000000"
+     ],
+     [
+      "tip",
+      200000000
+     ],
+     [
+      "refund",
+      1,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "1600000100000000"
+     ],
+     [
+      "capability_spent",
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "3840000200000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "maxFee below size*p1 + maxWork*p2: coverage fault 2, detail 0x10d0000 (first fault wins over the funds fault)",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "5439999999999999",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "0",
+    "reserve": "5439999999999999",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": [
+     "2",
+     "0x305",
+     "0x10d0000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "size * p1 overflows u128: overflow flag, fault 2",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 1180591620717411303424,
+     "max_work": 300000
+    },
+    "p1": "1267650600228229401496703205376",
+    "p2": "16000000000",
+    "waves": false,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 4,
+    "anchor": null,
+    "funds": "0",
+    "reserve": "13000000000000000",
+    "flag": true,
+    "base_max": "340282366920938463463374607431768211455",
+    "fault": [
+     "2",
+     "0x305",
+     "0x10d0000"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "IDENTITY_CREATE (tag 0, bare wallet): class 1, kind 2 of keyId; refund goes back to kind 2 of keyId",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 0,
+     "principal": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 276,
+     "max_work": 313100
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "ru": 229350,
+    "state": {
+     "bal": [
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "5451200000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 1,
+    "anchor": null,
+    "funds": "5451200000000000",
+    "reserve": "5451200000000000",
+    "flag": true,
+    "base_max": "5451200000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "0000000000000000000000001111111111111111111111111111111111111111",
+     "5451200000000000"
+    ],
+    "charge": {
+     "base": "4111200000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "4111200000000000",
+     "refund": "1340000000000000",
+     "ru": 229350
+    },
+    "effects": [
+     [
+      "pool_add",
+      "4111200000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      2,
+      "0000000000000000000000001111111111111111111111111111111111111111",
+      "1340000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "bare wallet PROFILE_REPLACE: class 2 (kind 2 of keyId), no anchor even at rule 7",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 1,
+     "principal": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 304,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "0"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 2,
+    "anchor": null,
+    "funds": "0",
+    "reserve": "5286400000000000",
+    "flag": true,
+    "base_max": "5286400000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "IDENTITY_KEEP, funds below size*p1 + cap*p2: flag 0, reserve 0, no fault, nothing charged",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 21,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 300,
+     "max_work": 100000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "keep_cap": 10000,
+    "ru": 5000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "639999999999999"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "639999999999999",
+    "reserve": "0",
+    "flag": false,
+    "base_max": "2080000000000000",
+    "fault": null,
+    "debit": null,
+    "charge": {
+     "base": "0",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "0",
+     "refund": "0",
+     "ru": 5000
+    },
+    "effects": []
+   }
+  },
+  {
+   "name": "IDENTITY_KEEP, funds exactly size*p1 + cap*p2: flag 1, reserve min(maxFee, base_max)",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 21,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 300,
+     "max_work": 100000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "keep_cap": 10000,
+    "ru": 5000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "2080000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "2080000000000000",
+    "reserve": "2080000000000000",
+    "flag": true,
+    "base_max": "2080000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "2080000000000000"
+    ],
+    "charge": {
+     "base": "560000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "560000000000000",
+     "refund": "1520000000000000",
+     "ru": 5000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "560000000000000"
+     ],
+     [
+      "tip",
+      0
+     ],
+     [
+      "refund",
+      1,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "1520000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "IDENTITY_LEAVE, rule 7, principal short, signer holds funds: first fee call has no cap so the anchor branch runs; signer pays",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 22,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 300,
+     "max_work": 100000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "keep_cap": 10000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "0"
+      ],
+      [
+       2,
+       "0000000000000000000000001111111111111111111111111111111111111111",
+       "2080000000000000"
+      ]
+     ],
+     "principal": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+       "kind": 1,
+       "anchor": "3333333333333333333333333333333333333333"
+      }
+     }
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 2,
+    "anchor": "1111111111111111111111111111111111111111",
+    "funds": "2080000000000000",
+    "reserve": "2080000000000000",
+    "flag": true,
+    "base_max": "2080000000000000",
+    "fault": null,
+    "debit": [
+     2,
+     "0000000000000000000000001111111111111111111111111111111111111111",
+     "2080000000000000"
+    ]
+   }
+  },
+  {
+   "name": "PENDING_CLAIM: class 0, funds = sum of kind 0xf escrows of the claimed items; no anchor branch",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 18,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 200,
+     "max_work": 50000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "bal": [
+      [
+       15,
+       "0101010101010101010101010101010101010101010101010101010101010101",
+       "1000"
+      ],
+      [
+       15,
+       "0202020202020202020202020202020202020202020202020202020202020202",
+       "2000"
+      ]
+     ],
+     "items": [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      "0202020202020202020202020202020202020202020202020202020202020202"
+     ]
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 0,
+    "anchor": null,
+    "funds": "3000",
+    "reserve": "1120000000000000",
+    "flag": true,
+    "base_max": "1120000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "AWARD_CLAIM: class 3, funds from the delivery record of the principal word",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 20,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 200,
+     "max_work": 50000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": true,
+    "state": {
+     "delivery": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "777"
+     }
+    }
+   },
+   "expected": {
+    "ok": false,
+    "cls": 3,
+    "anchor": null,
+    "funds": "777",
+    "reserve": "1120000000000000",
+    "flag": true,
+    "base_max": "1120000000000000",
+    "fault": [
+     "3",
+     "0x305",
+     "0x0"
+    ],
+    "debit": null
+   }
+  },
+  {
+   "name": "tip: tipPerRU' = min((maxFee - base) // ru, tipPerRU); fee = base + tip' * ru; refund = reserve - fee",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "1000",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "ru": 3000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000300000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000300000000",
+    "reserve": "5440000300000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000300000000"
+    ],
+    "charge": {
+     "base": "688000000000000",
+     "tip_per_ru": "1000",
+     "tip_total": "3000000",
+     "fee": "688000003000000",
+     "refund": "4752000297000000",
+     "ru": 3000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "688000000000000"
+     ],
+     [
+      "tip",
+      3000000
+     ],
+     [
+      "refund",
+      1,
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "4752000297000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "tip capped by maxFee: tipPerRU' = (maxFee - base(ru)) // ru < tipPerRU",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "8440000000000000",
+     "tip": "10000000000000",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "ru": 100000,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "8440000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "8440000000000000",
+    "reserve": "8440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "8440000000000000"
+    ],
+    "charge": {
+     "base": "2240000000000000",
+     "tip_per_ru": "62000000000",
+     "tip_total": "6200000000000000",
+     "fee": "8440000000000000",
+     "refund": "0",
+     "ru": 100000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "2240000000000000"
+     ],
+     [
+      "tip",
+      "6200000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "work exhausted (code 0x1009): ru = maxWork, fee = reserve base at maxWork",
+   "kind": "fc.cover",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "tx": {
+     "tag": 5,
+     "principal": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "key_id": "0000000000000000000000001111111111111111111111111111111111111111",
+     "auth_ref": "0000000000000000000000000000000000000000000000000000000000000000",
+     "key_type": 1,
+     "max_fee": "13000000000000000",
+     "tip": "0",
+     "size": 400,
+     "max_work": 300000
+    },
+    "p1": "1600000000000",
+    "p2": "16000000000",
+    "waves": false,
+    "ru": 5,
+    "code": 4105,
+    "state": {
+     "bal": [
+      [
+       1,
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "5440000000000000"
+      ]
+     ]
+    }
+   },
+   "expected": {
+    "ok": true,
+    "cls": 4,
+    "anchor": null,
+    "funds": "5440000000000000",
+    "reserve": "5440000000000000",
+    "flag": true,
+    "base_max": "5440000000000000",
+    "fault": null,
+    "debit": [
+     1,
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "5440000000000000"
+    ],
+    "charge": {
+     "base": "5440000000000000",
+     "tip_per_ru": "0",
+     "tip_total": "0",
+     "fee": "5440000000000000",
+     "refund": "0",
+     "ru": 300000
+    },
+    "effects": [
+     [
+      "pool_add",
+      "5440000000000000"
+     ],
+     [
+      "tip",
+      0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fees::check: flag off",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": null,
+    "now_ms": 1796083200000,
+    "limit": "10",
+    "flag": false
+   },
+   "expected": {
+    "result": null
+   }
+  },
+  {
+   "name": "fees::check: no record",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": null,
+    "now_ms": 1796083200000,
+    "limit": "10",
+    "flag": true
+   },
+   "expected": {
+    "result": null
+   }
+  },
+  {
+   "name": "fees::check: record of today, spent below",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": [
+     20788,
+     "9"
+    ],
+    "now_ms": 1796083200000,
+    "limit": "10",
+    "flag": true
+   },
+   "expected": {
+    "result": null
+   }
+  },
+  {
+   "name": "fees::check: record of today, spent == limit",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": [
+     20788,
+     "10"
+    ],
+    "now_ms": 1796083200000,
+    "limit": "10",
+    "flag": true
+   },
+   "expected": {
+    "result": [
+     "532",
+     "0x0"
+    ]
+   }
+  },
+  {
+   "name": "fees::check: record of yesterday restarts",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": [
+     20787,
+     "99"
+    ],
+    "now_ms": 1796083200000,
+    "limit": "10",
+    "flag": true
+   },
+   "expected": {
+    "result": null
+   }
+  },
+  {
+   "name": "fees::check: limit 0",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": null,
+    "now_ms": 1796083200000,
+    "limit": "0",
+    "flag": true
+   },
+   "expected": {
+    "result": [
+     "532",
+     "0x0"
+    ]
+   }
+  },
+  {
+   "name": "fees::check: time out of range is an internal error",
+   "kind": "fc.spend_check",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V52",
+   "input": {
+    "rec": null,
+    "now_ms": 371085174374400000,
+    "limit": "10",
+    "flag": true
+   },
+   "expected": {
+    "result": [
+     "internal",
+     "0x0"
+    ]
+   }
+  }
+ ]
+}

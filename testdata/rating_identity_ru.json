@@ -1,0 +1,440 @@
+{
+ "area": "rating-identity-ru",
+ "doc": "STATE-TRANSITION.md V55, tools/rating_identity_ru.py",
+ "regenerate": "python3 conformance/gen_rating_identity.py",
+ "source_tools": [
+  "tools/rating_identity_ru.py"
+ ],
+ "count": 26,
+ "evidence_legend": {
+  "data": "9 archived blocks (header RU), flags N/totals fitted",
+  "model": "[BIN] sizes and per-wallet price, never seen on chain"
+ },
+ "vectors": [
+  {
+   "name": "archived RATING_SET at 44988: header RU 207050 (matter 1, new rating, N=1 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "totals_new": 1
+   },
+   "expected": {
+    "ru": 207050
+   }
+  },
+  {
+   "name": "archived RATING_SET at 45115: header RU 199050 (matter 2, new rating, N=1 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "matter": 2,
+    "prior_version": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "ru": 199050
+   }
+  },
+  {
+   "name": "archived RATING_SET at 45669: header RU 176300 (matter 2, update of a rating, N=2 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "matter": 2,
+    "prior_version": 1,
+    "wallets": 2
+   },
+   "expected": {
+    "ru": 176300
+   }
+  },
+  {
+   "name": "archived RATING_SET at 45862: header RU 176300 (matter 1, update of a rating, N=2 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 2
+   },
+   "expected": {
+    "ru": 176300
+   }
+  },
+  {
+   "name": "archived RATING_SET at 45919: header RU 172700 (matter 1, update of a rating, N=3 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 3
+   },
+   "expected": {
+    "ru": 172700
+   }
+  },
+  {
+   "name": "archived RATING_SET at 45923: header RU 199150 (matter 1, new rating, N=3 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 2,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 3
+   },
+   "expected": {
+    "ru": 199150
+   }
+  },
+  {
+   "name": "archived IDENTITY_CREATE at 45960: header RU 229350 (handle 7 chars)",
+   "kind": "ri.identity_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 7
+   },
+   "expected": {
+    "ru": 229350
+   }
+  },
+  {
+   "name": "archived RATING_SET at 46039: header RU 195450 (matter 1, new rating, N=2 bound wallets)",
+   "kind": "ri.rating_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 2
+   },
+   "expected": {
+    "ru": 195450
+   }
+  },
+  {
+   "name": "archived IDENTITY_CREATE at 46118: header RU 229450 (handle 8 chars)",
+   "kind": "ri.identity_ru",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 8
+   },
+   "expected": {
+    "ru": 229450
+   }
+  },
+  {
+   "name": "new matter-1 rating, rater listed, totals exist, N=1",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1
+   },
+   "expected": {
+    "ru": 191750
+   }
+  },
+  {
+   "name": "new matter-1 rating, both 0704 keys new (exact + all-ones aggregate)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "totals_new": 2
+   },
+   "expected": {
+    "ru": 207750
+   }
+  },
+  {
+   "name": "new matter-2 rating: only one 0704 key",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 2,
+    "prior_version": 0,
+    "wallets": 1,
+    "totals_new": 1
+   },
+   "expected": {
+    "ru": 199750
+   }
+  },
+  {
+   "name": "new rating, rater's first in the matter (0707) with 0703 present",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "rater": "first"
+   },
+   "expected": {
+    "ru": 197100
+   }
+  },
+  {
+   "name": "new rating, first rater of the matter ever (0707 + 0708)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "rater": "first",
+    "scan_new": true
+   },
+   "expected": {
+    "ru": 201650
+   }
+  },
+  {
+   "name": "new rating, rater without 0703 (0703 + 0707)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "rater": "first_no_budget"
+   },
+   "expected": {
+    "ru": 203050
+   }
+  },
+  {
+   "name": "new rating through a grant (viaGrant adds 32 bytes to 0701)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "via_grant": true
+   },
+   "expected": {
+    "ru": 193350
+   }
+  },
+  {
+   "name": "new rating that creates the category (0705 114+name, numbers kind 4, counter new)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "cat_new": true,
+    "cat_name_len": 5,
+    "counter_new": true
+   },
+   "expected": {
+    "ru": 218350
+   }
+  },
+  {
+   "name": "update of an existing rating, nonce 0: only the nonce record",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 1
+   },
+   "expected": {
+    "ru": 172600
+   }
+  },
+  {
+   "name": "ed25519 session-key rating, 0109 policy of 40 bytes (+12 each)",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 2,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 1,
+    "policy_len": 40
+   },
+   "expected": {
+    "ru": 95780
+   }
+  },
+  {
+   "name": "bare-wallet rating without 0904 marker: +90 bytes",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 1,
+    "bare_wallet": true,
+    "marker_present": false
+   },
+   "expected": {
+    "ru": 169800
+   }
+  },
+  {
+   "name": "IDENTITY_CREATE, 15-character handle",
+   "kind": "ri.identity_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 15
+   },
+   "expected": {
+    "ru": 230150
+   }
+  },
+  {
+   "name": "IDENTITY_CREATE, marker absent (+90) and first 0117 log (+114)",
+   "kind": "ri.identity_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 7,
+    "marker_present": false,
+    "log_first": true
+   },
+   "expected": {
+    "ru": 239550
+   }
+  },
+  {
+   "name": "IDENTITY_CREATE with a profileDocCid of 36 bytes (0104: 118+36)",
+   "kind": "ri.identity_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 7,
+    "cid_len": 36
+   },
+   "expected": {
+    "ru": 237050
+   }
+  },
+  {
+   "name": "IDENTITY_CREATE, kind-1 counter new (+111)",
+   "kind": "ri.identity_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V55",
+   "input": {
+    "nonce": 0,
+    "key_type": 1,
+    "handle_len": 7,
+    "counter1_new": true
+   },
+   "expected": {
+    "ru": 234900
+   }
+  },
+  {
+   "name": "wave-target rating update (targetKind 2): 3 x 3,700 prefix, no per-wallet charge",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V56",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 1,
+    "wallets": 1,
+    "wave": true
+   },
+   "expected": {
+    "ru": 172700
+   }
+  },
+  {
+   "name": "new wave-target rating, totals both new",
+   "kind": "ri.rating_ru",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V56",
+   "input": {
+    "nonce": 1,
+    "key_type": 1,
+    "matter": 1,
+    "prior_version": 0,
+    "wallets": 1,
+    "wave": true,
+    "totals_new": 2
+   },
+   "expected": {
+    "ru": 215150
+   }
+  }
+ ]
+}

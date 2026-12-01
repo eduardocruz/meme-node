@@ -198,7 +198,7 @@ fn fee_cover_switch_moves_the_debit_and_the_report_names_the_wallet() {
     assert_eq!(bal_of(&ov2.m, &m, &ak), BAL - fee);
     // by rule: rule 6 -> signer, rule 7 and above -> anchor
     assert_eq!(FeeCover::ByRule.resolve(6), FeeCover::Signer);
-    assert_eq!(FeeCover::ByRule.resolve(7), FeeCover::Anchor);
+    assert_eq!(FeeCover::ByRule.resolve(7), FeeCover::V52);
     assert_eq!(FeeCover::Signer.resolve(7), FeeCover::Signer);
     let (r3, ov3) = run(&m, &c, FeeCover::ByRule);
     assert_eq!(bal_of(&ov3.m, &m, &sk), BAL - r3.unwrap().fee_total);

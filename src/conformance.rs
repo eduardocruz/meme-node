@@ -89,7 +89,7 @@ fn h32(v: &Value, k: &str) -> Result<B32> {
 fn num_of(x: &Value) -> Result<u128> {
     match x {
         Value::String(s) => Ok(s.parse()?),
-        Value::Number(n) => n.as_u64().map(|u| u as u128).ok_or_else(|| anyhow!("number {n} is not a u64")),
+        Value::Number(n) => n.as_u64().map(|u| u as u128).or_else(|| n.as_f64().filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f < 3.4e38).map(|f| f as u128)).ok_or_else(|| anyhow!("number {n} is not an integer")),
         _ => bail!("not a number: {x}"),
     }
 }
@@ -1526,6 +1526,123 @@ fn num_or_bool(x: &Value) -> Result<u128> {
     }
 }
 
+/// Fee cover (STATE-TRANSITION V52, `fee_cover`): payer class, `cover` + `Fee::charge` + `pay` effects, `fees::check`.
+fn k_fee_cover(kind: &str, i: &Value) -> Result<Value> {
+    use crate::fee_cover as fcv;
+    use std::collections::BTreeMap;
+    match kind {
+        "fc.class" => Ok(obj(vec![("cls", json!(fcv::payer_class(fcv::tag_of(num(i, "op")? as u16).ok_or_else(|| anyhow!("op without a tag"))?, i.get("principal").and_then(|x| x.as_bool()).unwrap_or(false))))])),
+        "fc.spend_check" => {
+            let rec = match field(i, "rec")? {
+                Value::Null => None,
+                r => Some((r[0].as_u64().ok_or_else(|| anyhow!("rec day"))?, num_of(&r[1])?)),
+            };
+            let r = fcv::spend_check(rec, u64f(i, "now_ms")?, num(i, "limit")?, field(i, "flag")?.as_bool().unwrap_or(false));
+            Ok(obj(vec![("result", r.map_or(Value::Null, |(c, d)| json!([c, format!("0x{d:x}")])))]))
+        }
+        _ => {
+            struct V {
+                bal: BTreeMap<(u8, B32), u128>,
+                principal: BTreeMap<B32, (u8, [u8; 20])>,
+                cap: BTreeMap<B32, Vec<(u8, bool, u128, u128)>>,
+                delivery: BTreeMap<B32, u128>,
+            }
+            impl fcv::CoverView for V {
+                fn bal(&self, kind: u8, holder: &B32) -> u128 {
+                    self.bal.get(&(kind, *holder)).copied().unwrap_or(0)
+                }
+                fn principal(&self, id: &B32) -> Option<(u8, [u8; 20])> {
+                    self.principal.get(id).copied()
+                }
+                fn fee_budget(&self, a: &B32) -> Option<(u128, u128)> {
+                    self.cap.get(a).and_then(|bs| bs.iter().find(|b| b.0 == 4 && b.1).map(|b| (b.2, b.3)))
+                }
+                fn delivery(&self, w: &B32) -> u128 {
+                    self.delivery.get(w).copied().unwrap_or(0)
+                }
+            }
+            let t = field(i, "tx")?;
+            let s = field(i, "state")?;
+            let b32 = |x: &str| -> Result<B32> { hex::decode(x)?.try_into().map_err(|_| anyhow!("not 32 bytes")) };
+            let mut v = V { bal: BTreeMap::new(), principal: BTreeMap::new(), cap: BTreeMap::new(), delivery: BTreeMap::new() };
+            for b in s.get("bal").and_then(|x| x.as_array()).into_iter().flatten() {
+                v.bal.insert((b[0].as_u64().ok_or_else(|| anyhow!("kind"))? as u8, b32(b[1].as_str().unwrap_or(""))?), num_of(&b[2])?);
+            }
+            for (k, p) in s.get("principal").and_then(|x| x.as_object()).into_iter().flatten() {
+                v.principal.insert(b32(k)?, (p["kind"].as_u64().unwrap_or(0) as u8, hex::decode(p["anchor"].as_str().unwrap_or(""))?.try_into().map_err(|_| anyhow!("anchor"))?));
+            }
+            for (k, bs) in s.get("cap").and_then(|x| x.as_object()).into_iter().flatten() {
+                let mut l = vec![];
+                for b in bs.as_array().into_iter().flatten() {
+                    l.push((b["kind"].as_u64().unwrap_or(0) as u8, b["asset"].as_str() == Some("native"), num(b, "limit")?, num(b, "spent")?));
+                }
+                v.cap.insert(b32(k)?, l);
+            }
+            for (k, x) in s.get("delivery").and_then(|x| x.as_object()).into_iter().flatten() {
+                v.delivery.insert(b32(k)?, num_of(x)?);
+            }
+            let items: Vec<B32> = s.get("items").and_then(|x| x.as_array()).into_iter().flatten().map(|x| b32(x.as_str().unwrap_or(""))).collect::<Result<_>>()?;
+            let tx = fcv::CoverTx {
+                tag: u64f(t, "tag")? as u8,
+                principal: b32(st(t, "principal")?)?,
+                key_id: b32(st(t, "key_id")?)?,
+                auth_ref: b32(st(t, "auth_ref")?)?,
+                key_type: u64f(t, "key_type")? as u8,
+                max_fee: num(t, "max_fee")?,
+                tip: num(t, "tip")?,
+                size: num(t, "size")?,
+                max_work: u64f(t, "max_work")?,
+                items,
+            };
+            let prices = (num(i, "p1")?, num(i, "p2")?);
+            let cov = fcv::cover(&tx, prices, &v, field(i, "waves")?.as_bool().unwrap_or(false), i.get("keep_cap").map_or(Ok(0), |_| u64f(i, "keep_cap"))?).map_err(|e| anyhow!(e))?;
+            let deb = if cov.ok { fcv::reserve_debit(&cov, &tx) } else { None };
+            let fc = &cov.fee;
+            let mut r = vec![
+                ("ok", json!(cov.ok)),
+                ("cls", json!(cov.class)),
+                ("anchor", cov.anchor.map_or(Value::Null, |a| json!(hex::encode(a)))),
+                ("funds", dec(cov.funds)),
+                ("reserve", dec(fc.reserve)),
+                ("flag", json!(fc.flag)),
+                ("base_max", dec(fc.base_max)),
+                ("fault", cov.fault.as_ref().map_or(Value::Null, |f| json!([f.kind, format!("0x{:x}", f.code), format!("0x{:x}", f.detail)]))),
+                (
+                    "debit",
+                    match deb {
+                        None => Value::Null,
+                        Some(fcv::Debit::Bal(k, h, a)) => json!([k, hex::encode(h), a.to_string()]),
+                        Some(fcv::Debit::Delivery(h, a)) => json!(["delivery", hex::encode(h), a.to_string()]),
+                    },
+                ),
+            ];
+            if i.get("ru").is_some() && cov.ok {
+                let code = i.get("code").map_or(Ok(0), |_| u64f(i, "code"))? as u16;
+                match fcv::charge(fc, prices.0, prices.1, tx.max_fee, tx.tip, tx.size, tx.max_work, u64f(i, "ru")?, code) {
+                    Err(e) => r.push(("charge", json!({"error": match e { fcv::ChargeErr::Internal => "internal", fcv::ChargeErr::Reject8 => "reject8" }}))),
+                    Ok(ch) => {
+                        r.push(("charge", json!({"base": ch.base.to_string(), "tip_per_ru": ch.tip_per_ru.to_string(), "tip_total": ch.tip_total.to_string(), "fee": ch.fee.to_string(), "refund": ch.refund.to_string(), "ru": ch.ru})));
+                        let big = |x: u128| if x > 0xffff_ffff { json!(x.to_string()) } else { json!(x as u64) };
+                        let eff: Vec<Value> = fcv::pay_effects(&cov, &tx, &ch, i.get("tracking").and_then(|x| x.as_bool()).unwrap_or(false))
+                            .into_iter()
+                            .map(|e| match e {
+                                fcv::Effect::PoolAdd(a) => json!(["pool_add", big(a)]),
+                                fcv::Effect::Tip(a) => json!(["tip", big(a)]),
+                                fcv::Effect::Refund(fcv::RefundTo::Bal(k, h), a) => json!(["refund", k, hex::encode(h), big(a)]),
+                                fcv::Effect::Refund(fcv::RefundTo::Class(c), a) => json!(["refund", format!("class{c}"), Value::Null, big(a)]),
+                                fcv::Effect::FeeSpend(p, a) => json!(["fee_spend", hex::encode(p), big(a)]),
+                                fcv::Effect::CapabilitySpent(p, a) => json!(["capability_spent", hex::encode(p), big(a)]),
+                            })
+                            .collect();
+                        r.push(("effects", Value::Array(eff)));
+                    }
+                }
+            }
+            Ok(obj(r))
+        }
+    }
+}
+
 /// Non-transfer fee / RU / outcome model (`nontransfer_model`, FEE-MARKET 5).
 fn k_nt(kind: &str, i: &Value) -> Result<Value> {
     use crate::nontransfer_model as m;
@@ -1586,6 +1703,7 @@ fn run_kind(c: &mut Ctx, kind: &str, i: &Value, e: &Value) -> Outcome {
         "op.exec_model" => return k_exec_model(i, e),
         "fc.start_gate" | "fc.block_gate" | "fc.vote_class" | "fc.hold" => k_fc_gate(kind, i),
         "nt.base_work" | "nt.fee" | "nt.outcome" | "nt.block_results" => k_nt(kind, i),
+        "fc.class" | "fc.cover" | "fc.spend_check" => k_fee_cover(kind, i),
         "net.peer_id" => k_peer_id(i),
         "replay.cmd" => return k_replay(c, i, e),
         "randao.anchor" => k_anchor(i),
