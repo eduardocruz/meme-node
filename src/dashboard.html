@@ -127,7 +127,7 @@ function renderWatcher(st){
   h+='<h2>What is happening on the chain</h2>';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
-  else h+='<p class="sub">Nothing with transactions yet. Many blocks are empty; entries appear here as blocks with transfers, ratings or profile changes are checked.</p>';
+  else h+='<p class="sub">No blocks with transactions seen since this app was last started. Most blocks are empty. Per-day transaction counts are in the day view above; entries appear here as blocks with transfers, ratings or profile changes arrive.</p>';
   h+=`<details><summary>Details for engineers</summary><div class="cards">
    <div class="card"><b>${esc(st.state)}</b><span>follower state</span></div>
    <div class="card"><b>${nf(st.head_height)}</b><span>head height (our verified tip)</span></div>
