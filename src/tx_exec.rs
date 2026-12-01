@@ -409,7 +409,26 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                     for (k, _) in ov.scan(&ekey(0x0404, &[&grp])) {
                         want.push(k);
                     }
+                    // V63 clause evaluation reads state the mini store must hold: the rating of the author by each metric-2 rater (0701), the metric-3 total (0704), the
+                    // rater / author records and wallets (diagnostics, `Reader::wallets`), and the wide rating evidence (0701 rows of the rater / on the author, 0702, 0704)
+                    if let Some(def) = ov.get(&ekey(0x0402, &[&grp, &ev.to_be_bytes()])).and_then(|v| crate::exec::submission::GroupDef::dec(&v)) {
+                        for c in &def.clauses {
+                            use crate::exec::submission::{CLAUSE_MATTER, TOTAL_MATTER};
+                            match c.metric {
+                                2 => {
+                                    want.extend([ekey(0x0701, &[&c.rater, &[CLAUSE_MATTER], &[1], &e.principal, &c.category]), ekey(0x0101, &[&c.rater])]);
+                                    want.extend(ov.scan(&ekey(0x0701, &[&c.rater])).into_iter().take(40).map(|(k, _)| k));
+                                }
+                                3 => want.push(ekey(0x0704, &[&[1], &e.principal, &[TOTAL_MATTER], &[0u8; 32]])),
+                                _ => {}
+                            }
+                        }
+                    }
                 }
+                want.push(ekey(0x0101, &[&e.principal]));
+                for w in ov.scan(&ekey(0x0103, &[&e.principal])) { want.push(w.0); }
+                want.extend(ov.scan(&ekey(0x0701, &[])).into_iter().filter(|(k, _)| k.windows(32).any(|x| x == e.principal)).take(40).map(|(k, _)| k));
+                want.extend(ov.scan(&ekey(0x0702, &[&[1], &e.principal])).into_iter().take(20).map(|(k, _)| k));
             }
             if let Some(v) = ov.get(&ekey(0x0003, &[&[10], &[0u8; 32]])) {
                 if v.len() == 12 {
