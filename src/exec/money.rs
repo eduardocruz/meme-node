@@ -172,19 +172,32 @@ fn scan_put(ex: &mut Exec, a: u32, b: u32, rest: &[u8]) { ex.put(key(0x0708, &[]
 /// 3,700 per bound wallet: `Prices` table 0, fits the header RU of all 7 archived blocks, V50.2), stale check, spend_grant, over budget, writes.
 /// Gaps (stop with `Res::Gap`): `check_scope` against grant scopes, `spend_grant` of a grantee (unless `hooks.guess_spend_grant`), a running 0709 job (the
 /// `scan::reducing` predicate of this op is not decoded), and `cap::cap` itself (hook `rating_cap`; with `hooks.cap_unchecked` the 0x2702 test is skipped and noted).
-/// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 stops with a Gap.
+/// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 is `wave_rep::set` (V56.1, first on chain: 48305).
 pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     let (pid, matter, tk, target, cat) = (ex.ctx.principal, b.u("matter") as u8, b.u("targetKind") as u8, b.b32("target"), b.b32("category"));
-    if tk == 2 { return Err(Res::Gap("RATING_SET with targetKind 2 (wave target): handlers::wave_rep::set 0x103261e30 (V56.1/V58.4: 11,100 RU prefix + 3,700 per group read of Reader::is_member / Reader::cap, wave record, membership) needs the 0501 wave record layout and waves::membership, not modelled")); }
+    if tk == 2 {
+        // `wave_rep::set` 0x103261e30 (V56.1): inline Meter 3 x 3,700 first (Rules::waves() is checked by Op::check)
+        ex.meter_add(11_100)?;
+    }
     if ex.has(&key(0x0709, &[])) { return Err(Res::Gap("RATING_SET while a 0709 reduction job exists: the scan::reducing / merging predicate of rating::set is not decoded")); }
     if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() { return Err(Res::Gap("rating::check_scope against grant scopes")); }
-    let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
-    if holder == pid { return fail(0x2701, 0x30000); }
+    if tk == 2 {
+        // wave target: the wave record (0x1002), the rater is not the wave's controller [INF which word] (0x2701), `Reader::is_member(rater)` on the wave's read group (0x260a);
+        // 3,700 per group read inside is_member (V58.4 correction): the real 48305 fits two reads (0401 + 0402 of the read group) and no 3,700 x wallets
+        let w = ex.get(&key(0x0501, &[&target])).and_then(|v| super::r7::Wave::dec(v)).ok_or(Res::Fail(0x1002, 0x30000))?;
+        if w.controller == Some(pid) { return fail(0x2701, 0x30000); }
+        if !super::submission::is_member(ex, &w.read.id, w.read.ver, &pid, &|_| String::new())? { return fail(0x260a, 0x30000); }
+    } else {
+        let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
+        if holder == pid { return fail(0x2701, 0x30000); }
+    }
     let new_cat = matter == 1 && !ex.has(&key(0x0705, &[&cat]));
     let cat_name = b.s("categoryName");
     if new_cat && cat_name.is_empty() { return fail(0x2703, 0x40000); }
-    let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
-    ex.meter_add(3_700 * wallets)?;
+    if tk == 1 {
+        let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
+        ex.meter_add(3_700 * wallets)?;
+    }
     let bk = key(0x0703, &[&pid, &[matter]]);
     let mut bud = ex.get(&bk).and_then(|v| RaterBudget::dec(v)).unwrap_or_default();
     let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);

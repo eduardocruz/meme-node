@@ -765,6 +765,16 @@ pays the fee, and its computation is sigWork + opWork (+ envelope bytes) = 129,7
 (`leaf`) only when the handler metered nothing but the base work and wrote nothing (`out.work == base_op_work + 12 x len(0109)`, `out.growth == 0`); any other failure stays `unsupported` (whether a failed handler's
 `Meter::add` work or growth is kept in the charge is not known). Block 49286 is rule 8: `bound_tx` accepts rule 8 and models it as rule 7 (the spec has no rule-8 entry; a note is printed).
 
+**RATING_SET with targetKind 2 (wave target), first at block 48305.** The Mac stopped with `Op::check rejected the RATING_SET (0x10d, 0x40000)`: the rule in `check_rating` was `matter == 1 && targetKind == 1 => category rules`,
+so a matter-1 rating of a wave fell to the branch that wants a zero category. The real tx (matter 1, `quality` = category `5d871351..`, value 1000, priorVersion 0) is valid: **matter 1 follows the category rules for both
+target kinds** (`if m == 1`). The handler `rating_set` then runs `wave_rep::set` (V56.1): an inline `Meter` of 3 x 3,700 = 11,100 first (before any check), the wave record `0501 || wave` (0x1002 if absent), the rater is not the
+wave's controller (0x2701), `Reader::is_member(rater)` on the wave's read group (0x260a, `submission::is_member`: 3,700 per group read, 2 reads = 0401 + 0402 for a read group with version 0; the zero group is public
+and free), and then the same rating write set as kind 1 (`0701`, `0702`, `0706`, `0703`, the two `0704` totals rows of kind 2) with **no per-wallet 3,700** (that charge is kind 1 only). Reproduced: the
+two `wave` vectors of `rating_identity_ru.json` (172,700 and 215,150; `tests/rating_exec.rs` now runs 19 of 20) and the real 48305: RU 213,850 = 90,000 + 11,100 + 2 x 3,700 + 50 x (353 + new bytes) with both totals rows existing
+(each missing row is +160 bytes = +8,000 RU), results root `c8e8ed7b...`. The test (`wave_rating_of_48305_matches_the_header`) builds a synthetic pre-state (a read group whose include list holds the rater);
+on the Mac the real read group may differ: what the diff can show is (a) whether the group reads are really two (RU), (b) `0704 02 <wave> 01 ffff..` / `... 5d87..` raters/sum, (c) `0703`, `0706`, `0702 02 ..`.
+Open [INF]: which word of the wave is the "owner" for 0x2701 (the controller is used), `Reader::cap` (metric 1 clauses) is not metered, a kind-2 rating with a zero category (matter 2) is untested.
+
 **Section-4 items of 47643..49298 (11): 47680 (grant, rejoin, grant), 48578, 49196, 49197 (x2), 49199 (x3), 49298, all grants (0002...) except the 166-byte rejoin.** `predict_sys::grants` executes grants and
 rejoins (V11.1); nothing is refused. The one silent input is the account weight at join of a *new* account (`cx.tdh.weight_of(applied, ..)`, falls back to 0 when the applied day's TDH table is not loaded):
 a mismatch in `0c12` bytes 74..82 / `0c15` of those blocks (49196..49199, 49298) means that table was missing, not that the grant model is wrong.

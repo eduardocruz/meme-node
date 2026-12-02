@@ -503,6 +503,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
             let (target, cat) = (b.b32("target"), b.b32("category"));
             want.extend([ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
+            if tk == 2 {
+                // wave target (V56.1): the wave record and the read group's membership reads
+                want.push(ekey(0x0501, &[&target]));
+                if let Some(w) = ov.get(&ekey(0x0501, &[&target])).and_then(|v| crate::exec::r7::Wave::dec(&v)) {
+                    let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
+                    crate::exec::r7::want_member(&get, &scan, &mut want, &w.read, &e.principal);
+                }
+            }
             want.push(ekey(0x0703, &[&e.principal, &[matter]]));
             want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
             for c in [cat, [0xffu8; 32]] {
@@ -1062,6 +1070,77 @@ mod tests {
         let (mut m, _) = pre_state_47814(None);
         m.0.insert(key(0x0003, &[&[3], &[0u8; 32]]), val(0x0003, &[&295u64.to_be_bytes()]));
         assert_eq!(run_47814(&m).0.unwrap().used_ru, 167_950);
+    }
+
+    /// Block 48305 (rule 7, the first RATING_SET of targetKind 2, a wave target): 353 bytes, matter 1, category `quality` (existing), value 1000, nonce 0, header RU 213,850,
+    /// results root of the header. RU = 90,000 + 11,100 + 2 x 3,700 + 50 x new bytes; docs/EXECUTOR.md.
+    pub const TX_48305: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000070e21edb87522367b60f55a83767b0db5135a53b62ae7bbb2deb00abb142fdaa901000000000000000000000000a454daff2609603b169e6290fe69667705ed11fb00000000000000000000000000000001a2327de260000001a232b5bb400003000000000000000000004f79c2a17bc000000000000008f17400000000000000000000000000000000070100010102a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c000000077175616c69747900000000000003e80000000000000000000000010001000000419ef84a7fa00395280d6b49c96b68203300b57bcf553b30ad504125220ac4a0a90d54d158f0f836eeb14309dbd7efbc1427d8b6ea8e9aababad1d353b34ccfea21c00000000";
+
+    /// Pre-state of 48305: the principal `0e21..` bound to the signer wallet, an existing rater budget (not the rater's first rating), category `quality`, the wave `a946..`
+    /// (controller another principal) whose read group has 0401 (version 1) + 0402 with the rater in its include list: two metered group reads. `totals_old` of the two totals
+    /// rows (all-categories `ff..` and `quality`) of the wave exist.
+    fn pre_state_48305(totals_old: usize, marker: bool) -> M {
+        use crate::exec::r7::{GRef, Group, Wave};
+        use crate::exec::rec::{Binding, Principal, RaterBudget, Total, W};
+        use crate::exec::submission::GroupDef;
+        let native = native_asset();
+        let x = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap();
+        let (pid, wave, cat) = (x.env.principal, hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap());
+        let signer = hex::decode("a454daff2609603b169e6290fe69667705ed11fb").unwrap();
+        let mut sw = [0u8; 32];
+        sw[12..].copy_from_slice(&signer);
+        let g = [0x77u8; 32];
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0a05, &[&[1]]), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &52414u64.to_be_bytes(), &0u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[2], &sw, &native]), val(0x0901, &[&500_000_000_000_000_000_000u128.to_be_bytes()]));
+        if marker {
+            m.insert(key(0x0904, &[&signer]), val(0x0904, &[]));
+        }
+        let mut p = Principal::new(1, 1000, signer.clone().try_into().unwrap(), "rater");
+        p.wallets = 1;
+        m.insert(key(0x0101, &[&pid]), p.enc());
+        m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
+        m.insert(key(0x0705, &[&cat]), W::rec(0x0705).bytes(b"quality").u64(1).done());
+        m.insert(key(0x0703, &[&pid, &[1]]), RaterBudget { spent: 10, count: 3, rater_index: 5 }.enc());
+        let z = GRef { id: [0; 32], ver: 0 };
+        let w = Wave { version: 1, controller: Some([0x33; 32]), wave_type: 1, status: 1, read: GRef { id: g, ver: 0 }, post: z.clone(), admin: z, policy_version: 1, policy_hash: [0; 32], cid: vec![], decision_count: 0, origin: 1 };
+        m.insert(key(0x0501, &[&wave]), w.enc());
+        m.insert(key(0x0401, &[&g]), Group { version: 1, controller: [0x33; 32], visibility: 1, active_from: 1, origin: 1 }.enc());
+        m.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 0, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        for (i, c) in [[0xffu8; 32].to_vec(), cat.clone()].into_iter().enumerate().take(totals_old) {
+            m.insert(key(0x0704, &[&[2], &wave, &[1], &c]), Total { sum: 4, raters: 1 }.enc());
+            let _ = i;
+        }
+        M(m)
+    }
+
+    fn run_48305<'a>(m: &'a M) -> (anyhow::Result<TxReport>, Ov<'a>) {
+        let mut ov = Ov { prior: m, m: BTreeMap::new() };
+        let r = execute_txs(&[hex::decode(TX_48305).unwrap()], &mut ov, 48305, 52414, 1_796_143_441_480, Some(52413));
+        (r, ov)
+    }
+
+    #[test]
+    fn wave_rating_of_48305_matches_the_header() {
+        let m = pre_state_48305(2, true);
+        let (r, ov) = run_48305(&m);
+        let rep = r.unwrap();
+        // 90,000 sig + 11,100 inline prefix + 2 x 3,700 group reads (0401 + 0402) + 50 x (353 + 0701 + 0702 + 0706 new bytes) = header resource 2 of 48305
+        assert_eq!((rep.used_bytes, rep.used_ru), (353, 213_850));
+        assert_eq!(hex::encode(rep.results_root), "c8e8ed7bdade5291c2e86451a22e67df6d80e59e208d537e25725ac28a102ffb");
+        let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
+        assert!(ov.m.contains_key(&key(0x0701, &[&pid, &[1], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])));
+        // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
+        assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
+        // a rater outside the read group fails 0x260a after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
+        let mut m2 = pre_state_48305(2, true);
+        let g = [0x77u8; 32];
+        m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        let e = run_48305(&m2).0.unwrap_err();
+        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x260a"));
     }
 
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.

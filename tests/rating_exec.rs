@@ -15,8 +15,9 @@ const T1: B32 = [2; 32];
 const T2: B32 = [3; 32];
 const ME: B32 = [1; 32];
 
-fn body(matter: u64, target: &B32, cat: &B32, name: &str, val: i128, prior: u128) -> Val {
-    Val::Struct(vec![("matter".into(), Val::Uint(matter as u128)), ("targetKind".into(), Val::Uint(1)), ("target".into(), Val::BytesN(target.to_vec())), ("category".into(), Val::BytesN(cat.to_vec())),
+fn body(matter: u64, target: &B32, cat: &B32, name: &str, val: i128, prior: u128) -> Val { body_k(1, matter, target, cat, name, val, prior) }
+fn body_k(tk: u128, matter: u64, target: &B32, cat: &B32, name: &str, val: i128, prior: u128) -> Val {
+    Val::Struct(vec![("matter".into(), Val::Uint(matter as u128)), ("targetKind".into(), Val::Uint(tk)), ("target".into(), Val::BytesN(target.to_vec())), ("category".into(), Val::BytesN(cat.to_vec())),
         ("categoryName".into(), Val::Str(name.into())), ("value".into(), Val::Int(val)), ("priorVersion".into(), Val::Uint(prior))])
 }
 fn ctx(height: u64, sig: u64) -> Ctx {
@@ -45,6 +46,8 @@ fn ru_of(i: &serde_json::Value) -> u64 {
     let f = |k: &str, d: bool| i.get(k).and_then(|x| x.as_bool()).unwrap_or(d);
     let (nonce, kt, matter, prior, n) = (g("nonce"), g("key_type"), g("matter"), g("prior_version"), g("wallets"));
     let totals_new = g("totals_new") as usize;
+    let wave = f("wave", false);
+    let tk: u128 = if wave { 2 } else { 1 };
     let rater = i.get("rater").and_then(|x| x.as_str()).unwrap_or("listed");
     let (cat_new, scan_new, policy_len) = (f("cat_new", false), f("scan_new", false), g("policy_len") as usize);
     let mut s = Store::new();
@@ -53,6 +56,12 @@ fn ru_of(i: &serde_json::Value) -> u64 {
         p.wallets = w;
         s.insert(key(0x0101, &[&id]), p.enc());
     }
+    if wave {
+        // the rated wave: a public read group (zero id) is a member test without reads; the prefix is the inline 3 x 3,700
+        let z = meme_node::exec::r7::GRef { id: Z32, ver: 0 };
+        let w = meme_node::exec::r7::Wave { version: 1, controller: Some(T1), wave_type: 1, status: 1, read: z.clone(), post: z.clone(), admin: z, policy_version: 1, policy_hash: Z32, cid: vec![], decision_count: 0, origin: 1 };
+        s.insert(key(0x0501, &[&T2]), w.enc());
+    }
     if policy_len > 0 { s.insert(key(0x0109, &[&ME]), vec![0; policy_len]); }
     let cat = if matter == 1 { if cat_new { c1 } else { C0 } } else { Z32 };
     let name = if cat_new { "abcde" } else { "" };
@@ -60,7 +69,7 @@ fn ru_of(i: &serde_json::Value) -> u64 {
     let seed_cat = if matter == 1 { C0 } else { Z32 };
     // the rater's listing state
     if prior != 0 {
-        s = run(&s, ctx(prior, 90_000), &body(matter, &T2, &cat, name, 5, 0)).1;
+        s = run(&s, ctx(prior, 90_000), &body_k(tk, matter, &T2, &cat, name, 5, 0)).1;
     } else {
         match rater {
             "listed" | "first" | "first_no_budget" => {
@@ -74,10 +83,10 @@ fn ru_of(i: &serde_json::Value) -> u64 {
         // totals of the rated target: `totals_new` of its keys are fresh
         let keys: Vec<B32> = if matter == 1 { vec![[0xff; 32], cat] } else { vec![cat] };
         let n_keys = if matter == 1 { 2 } else { 1 };
-        for c in keys.iter().take(n_keys - totals_new) { s.insert(key(0x0704, &[&[1], &T2, &[matter as u8], c]), Total::default().enc()); }
+        for c in keys.iter().take(n_keys - totals_new) { s.insert(key(0x0704, &[&[tk as u8], &T2, &[matter as u8], c]), Total::default().enc()); }
     }
     let final_val = if prior != 0 { 6 } else { 5 };
-    let (o, _) = run(&s, ctx(1000, [0, 90_000, 20_000][kt as usize]), &body(matter, &T2, &cat, name, final_val, prior as u128));
+    let (o, _) = run(&s, ctx(1000, [0, 90_000, 20_000][kt as usize]), &body_k(tk, matter, &T2, &cat, name, final_val, prior as u128));
     let bare = f("bare_wallet", false) && !f("marker_present", true);
     let env = if nonce == 0 { 146 } else { 0 } + if bare { 90 } else { 0 };
     ctx(0, [0, 90_000, 20_000][kt as usize]).sig_work + o.work + 50 * (o.growth + env)
@@ -90,21 +99,10 @@ fn rating_ru_vectors() {
     for v in j["vectors"].as_array().unwrap() {
         if v["kind"] != "ri.rating_ru" { continue; }
         let i = &v["input"];
-        if i.get("wave").and_then(|x| x.as_bool()).unwrap_or(false) || i.get("via_grant").and_then(|x| x.as_bool()).unwrap_or(false) { skipped += 1; continue; }
+        if i.get("via_grant").and_then(|x| x.as_bool()).unwrap_or(false) { skipped += 1; continue; }
         assert_eq!(ru_of(i), v["expected"]["ru"].as_u64().unwrap(), "{}", v["name"]);
         ran += 1;
     }
-    assert_eq!((ran, skipped), (17, 3));
+    assert_eq!((ran, skipped), (19, 1));
 }
 
-#[test]
-fn wave_target_is_a_named_gap() {
-    let mut s = Store::new();
-    let mut p = Principal::new(1, 1, [1; 20], "");
-    p.wallets = 1;
-    s.insert(key(0x0101, &[&ME]), p.enc());
-    let b = Val::Struct(vec![("matter".into(), Val::Uint(1)), ("targetKind".into(), Val::Uint(2)), ("target".into(), Val::BytesN(vec![5; 32])), ("category".into(), Val::BytesN(vec![0; 32])),
-        ("categoryName".into(), Val::Str("".into())), ("value".into(), Val::Int(1)), ("priorVersion".into(), Val::Uint(0))]);
-    let (o, _) = apply(&s, ctx(1000, 90_000), &hdr(), 0x701, &b);
-    assert!(matches!(o.status, Status::Gap(m) if m.contains("wave_rep::set")), "{:?}", o);
-}
