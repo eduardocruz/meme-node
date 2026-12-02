@@ -790,3 +790,12 @@ a mismatch in `0c12` bytes 74..82 / `0c15` of those blocks (49196..49199, 49298)
 sender `0901 02 <a96d4549..>` (amount + fee).
  The later bare-wallet transfer blocks with RU 145,300 (nonce > 0; 48107, 48174, 48212, 48413, 48514, 48530, 48548, 48578, 49070) add no record, so they credit an existing kind-2 row (bound or not; never a kind-1 row); blocks with 167,950 (47964, 47975, 48109, 48255, 48318, 48466, 48479, 48565, 48842, 48846,
 49031, 49290) are new unbound recipients (kind 2 + number); 47934 (157,100) and 49205 (152,600) are nonce-0 / marker cases of an existing recipient.
+
+## Rule 8 at block 49159 (header rule 8, schedule rule 7)
+
+The Mac executor matches 2,523 blocks (46636..49158) and stops at 49159: state root predicted from rule 7, header `rule` 8. Headers of the export: 49158 is slot 53279 with rule 7, 49159 slot 53280 with rule 8, so the activation slot `a` of the rule-8
+schedule entry is **53280** (the first slot of day 20789; rule 7 started at the first slot of day 20788, 50400). The commitment's `rule` word and the schedule root (`RuleScheduleRoot` over the entries with `a <= slot`) both change there.
+No binary we hold has the entry: 0.29.0 (`validator-0.29.0`) registers versions 1..7 (RULE-SCHEDULE.md, REGISTRY of 7 lists, v7 = v6 + the 0x0660..0x0668 params), and only names the ptdh / moderation families "unused until rule 8" (V46.3).
+So the entry is derived, [INF]: `execute::rule_next_candidates` builds v8 (a = 53280, b = slot time or 0, word 0) with the previous entry's params, none, only 0x061d, or without 0x061d, and `execute` tries the rule word alone and then each candidate against
+the header state root of the first block whose header rule is newer than the schedule (the tree roots are right, only the rule word and the schedule root move). A match is adopted for the rest of the run ("rule-8 schedule entry candidate `..` reproduces the header state root", with the
+candidate name = the evidence); without a match the run prints the commitment words (`no rule-8 schedule entry candidate matched ...: tree1 .. sched .. header_state_root ..`) so the schedule root can be searched offline over other parameter sets. Not verifiable here (no snapshot in this checkout): the Mac run decides.
