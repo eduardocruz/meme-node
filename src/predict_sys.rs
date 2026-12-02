@@ -973,3 +973,103 @@ pub fn walk_begin(rec: &mut [u8], d: u64, last: u64, cd: u64) -> Result<u64, u8>
     }
     Ok((MAX_SETTLE_CREDITS * (last - d + 1)).min(u32::MAX as u64))
 }
+
+/// `membership_day::at_day_start` [BIN 0x103226690, STATE-FAMILIES-A 0118]: at the first block of a UTC day (native membership, import done = rule 7 and later) the daily snapshot of `0117`
+/// is written to `0118[day]` = {height, head, changes, wallets}; records of days older than the retention window are removed [INF: 7 days]. The real block 49159 (day 20789) wrote
+/// `0118 00005135` = height 0xc006 = 49158 (= the PARENT's height, [INF]) + the 0117 words (changes = wallets = 22,684). Day 20788 (46328, import still running) wrote none.
+pub fn membership_day(ov: &mut Ov, height: u64, slot: u64, parent_slot: Option<u64>) {
+    let Some(ps) = parent_slot else { return };
+    let (d, pd) = (crate::consensus::model::day_of_slot(slot) as u32, crate::consensus::model::day_of_slot(ps) as u32);
+    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || d <= 20_788 {
+        return;
+    }
+    let l = ov.get(&key(0x0117, &[])).and_then(|v| crate::exec::rec::Log::dec(&v)).unwrap_or_default();
+    ov.put(key(0x0118, &[&d.to_be_bytes()]), val(0x0118, &[&(height.saturating_sub(1)).to_be_bytes(), &l.head, &l.changes.to_be_bytes(), &l.wallets.to_be_bytes()]));
+    for (k, _) in ov.scan(&[0x01, 0x18]) {
+        if k.len() == 6 && u32::from_be_bytes(k[2..6].try_into().unwrap()) + 7 <= d {
+            ov.del(k);
+        }
+    }
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+/// `queue::run` [BIN, STATE-FAMILIES-DECODED 1.3] for the day gate only: a bucket is drained after its whole UTC day has ended. A head bucket with no item left (`headSeq >= count`) is
+/// zeroed (its `1104` row removed) and the head moves to the first bucket whose day is still open (or the next non-empty one). Executing an item (`items::run_item_at`) is not modelled: it stops with
+/// `Unsupported`. Real block 49159 (day 20789): `1104 01 <20788>` removed and `1101 01` = (20789, 0, 18).
+pub fn queue_drain(ov: &mut Ov, now_ms: u64) -> Result<(), crate::tx_exec::Unsupported> {
+    let hk = key(0x1101, &[&[1]]);
+    let count = |ov: &Ov, b: u64| ov.get(&key(0x1104, &[&[1], &b.to_be_bytes()])).filter(|v| v.len() >= 12).map(|v| u64at(&v, 4)).unwrap_or(0);
+    let zero = |ov: &mut Ov, b: u64| {
+        let k = key(0x1104, &[&[1], &b.to_be_bytes()]);
+        if ov.get(&k).is_some() {
+            ov.del(k);
+        }
+    };
+    loop {
+        let (hb, hs, pend) = match ov.get(&hk).filter(|v| v.len() >= 28) {
+            Some(v) => (u64at(&v, 4), u64at(&v, 12), u64at(&v, 20)),
+            None => (0, 0, 0),
+        };
+        if pend == 0 || (hb + 1) * DAY_MS > now_ms {
+            return Ok(());
+        }
+        if hs < count(ov, hb) {
+            return Err(crate::tx_exec::Unsupported(format!("queue::run: item {hs} of bucket {hb} (day {hb}) is due and executing a queue item is not modelled (items::run_item_at)")));
+        }
+        zero(ov, hb);
+        let mut c = hb + 2;
+        let mut resumed = false;
+        while c * DAY_MS <= now_ms {
+            if count(ov, c - 1) == 0 {
+                zero(ov, c - 1);
+                c += 1;
+            } else {
+                resumed = true;
+                break;
+            }
+        }
+        ov.put(hk.clone(), val(0x1101, &[&(c - 1).to_be_bytes(), &0u64.to_be_bytes(), &pend.to_be_bytes()]));
+        if !resumed {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod day_roll_queue_tests {
+    use super::*;
+    use crate::state_predict::View;
+    use std::collections::BTreeMap;
+    struct M(BTreeMap<Vec<u8>, Vec<u8>>);
+    impl View for M {
+        fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+            self.0.get(k).cloned()
+        }
+        fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+            self.0.iter().filter(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
+    }
+    /// The three ops the Mac found missing at the day-20789 roll block 49159 (real values).
+    #[test]
+    fn day_roll_of_49159_writes_0118_1101_and_removes_the_old_bucket() {
+        let head: Vec<u8> = hex::decode("f01cde65a195d2cb58ad8a1685fc59139f9889b034e3112f418023252f0e62fd").unwrap();
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0117, &[]), val(0x0117, &[&head, &22_684u64.to_be_bytes(), &22_684u32.to_be_bytes()]));
+        m.insert(key(0x1101, &[&[1]]), val(0x1101, &[&20_788u64.to_be_bytes(), &0u64.to_be_bytes(), &18u64.to_be_bytes()]));
+        m.insert(key(0x1104, &[&[1], &20_788u64.to_be_bytes()]), val(0x1104, &[&0u64.to_be_bytes()]));
+        let m = M(m);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let slot = 53_280;
+        membership_day(&mut ov, 49_159, slot, Some(slot - 1));
+        queue_drain(&mut ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).unwrap();
+        assert_eq!(hex::encode(ov.get(&key(0x0118, &[&20_789u32.to_be_bytes()])).unwrap()), "01180001000000000000c006f01cde65a195d2cb58ad8a1685fc59139f9889b034e3112f418023252f0e62fd000000000000589c0000589c");
+        assert_eq!(hex::encode(ov.get(&key(0x1101, &[&[1]])).unwrap()), "11010001000000000000513500000000000000000000000000000012");
+        assert!(ov.get(&key(0x1104, &[&[1], &20_788u64.to_be_bytes()])).is_none());
+        // one slot earlier (the last block of day 20788): neither the snapshot nor the drain
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        membership_day(&mut ov, 49_158, slot - 1, Some(slot - 2));
+        queue_drain(&mut ov, crate::state::GENESIS_MS + (slot - 1) * crate::state::SLOT_MS).unwrap();
+        assert!(ov.m.is_empty());
+    }
+}
