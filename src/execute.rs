@@ -587,13 +587,16 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
             word: [0; 32],
         };
+        let e8 = rule8_schedule_entry();
         let mut with = sched.clone();
         if !with.iter().any(|x| x.version == 6) {
             with.push(r6.clone());
         }
         let mut plain = sched.clone();
         plain.push(e7.clone());
+        plain.push(e8.clone());
         with.push(e7);
+        with.push(e8);
         variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
         variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
@@ -1064,6 +1067,11 @@ pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot:
         ("without 0x061d (= only 0x0660..0x0668)", without(&[0x061d])),
     ];
     let mut out = vec![];
+    if rule == 8 && !sched.iter().any(|e| e.version == 8) {
+        let mut v = sched.to_vec();
+        v.push(rule8_schedule_entry());
+        out.push(("real entry of the 0.30.0 binary".to_string(), v));
+    }
     for (n, params) in sets {
         for (bn, b) in [("b = slot time", ms), ("b = 0", 0)] {
             let mut v = sched.to_vec();
@@ -1082,7 +1090,7 @@ mod rule_next_tests {
     fn rule8_candidates_activate_at_the_first_rule8_slot_and_change_the_schedule_root() {
         let e7 = SchedEntry { version: 7, params: vec![(0x061d, vec![0, 0, 0x1d, 0xb0]), (0x0660, vec![9; 32]), (0x0661, vec![0, 64])], a: 50_400, b: GENESIS_MS + 50_400 * SLOT_MS, word: [0; 32] };
         let c = rule_next_candidates(&[e7.clone()], 8, 53_280);
-        assert_eq!(c.len(), 8);
+        assert_eq!(c.len(), 9);
         let r7 = crate::state::schedule_root(&[e7], 53_280);
         let mut roots = std::collections::BTreeSet::new();
         for (n, v) in &c {
@@ -1093,6 +1101,32 @@ mod rule_next_tests {
             assert_eq!(crate::state::schedule_root(v, 53_279), r7, "{n}");
             roots.insert(crate::state::schedule_root(v, 53_280));
         }
-        assert_eq!(roots.len(), 8);
+        assert_eq!(roots.len(), 9);
+    }
+}
+
+/// The real rule-8 entry, read by the Mac from the RuleSchedule file embedded in the installed 0.30.0 binary (spec branch notes/rule8-schedule-0.30.0, RULE8-SCHEDULE-0.30.0.md; entries 1..7
+/// identical to 0.29.0): version 8, three params (0x065d u64 1000, 0x065e u64 2,592,000,000 = 30 days in ms, 0x065f u16 30; the ten params of v7 are not inherited), a = 53280, b = 1796169600000, word 0.
+pub const RULE8_ENTRY_HEX: &str = "0000000800000003065d0000000800000000000003e8065e00000008000000009a7ec800065f00000002001e000000000000d020000001a2340d0c000000000000000000000000000000000000000000000000000000000000000000";
+pub fn rule8_schedule_entry() -> crate::state::SchedEntry {
+    let d = hex::decode(RULE8_ENTRY_HEX).unwrap();
+    let mut file = vec![0x41, 0x11, 0, 1, 0, 0, 0, 1];
+    file.extend(d);
+    parse_schedule(&file).unwrap().remove(0)
+}
+
+#[cfg(test)]
+mod rule8_entry_tests {
+    use super::*;
+    #[test]
+    fn the_real_rule8_entry_parses_and_activates_at_slot_53280() {
+        let e = rule8_schedule_entry();
+        assert_eq!((e.version, e.a, e.b, e.word), (8, 53_280, 1_796_169_600_000, [0; 32]));
+        assert_eq!(e.b, GENESIS_MS + 53_280 * SLOT_MS);
+        assert_eq!(e.params.iter().map(|p| (p.0, hex::encode(&p.1))).collect::<Vec<_>>(), vec![(0x065d, "00000000000003e8".to_string()), (0x065e, "000000009a7ec800".into()), (0x065f, "001e".into())]);
+        let e7 = crate::state::SchedEntry { version: 7, params: vec![], a: 50_400, b: 0, word: [0; 32] };
+        let before = crate::state::schedule_root(&[e7.clone()], 53_279);
+        assert_eq!(crate::state::schedule_root(&[e7.clone(), e.clone()], 53_279), before);
+        assert_ne!(crate::state::schedule_root(&[e7, e], 53_280), before);
     }
 }
