@@ -43,6 +43,7 @@ pub fn resolve_group_version(get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, g: &B32, ve
     if ver != 0 { return ver; }
     get(&key(0x0401, &[g])).filter(|v| v.len() >= GROUP_VERSION_OFF + 4).map(|v| u32::from_be_bytes(v[GROUP_VERSION_OFF..GROUP_VERSION_OFF + 4].try_into().unwrap())).unwrap_or(0)
 }
+pub fn hx_pub(b: &[u8]) -> String { hx(b) }
 fn hx(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn leak(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }
 
