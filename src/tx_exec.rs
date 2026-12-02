@@ -513,15 +513,16 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
             want.push(ekey(0x0109, &[&e.principal]));
-            want.push(ekey(0x0703, &[&e.principal, &[matter]]));
-            want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
+            let km = crate::exec::money::totals_axis(tk, matter);
+            want.push(ekey(0x0703, &[&e.principal, &[km]]));
+            want.push(ekey(0x0701, &[&e.principal, &[km], &[tk], &target, &cat]));
             for c in [cat, [0xffu8; 32]] {
                 want.push(ekey(0x0704, &[&[tk], &target, &[crate::exec::money::totals_axis(tk, matter)], &c]));
             }
             // removal / swap-remove keys: the rater's 0706 slots and the rating moved into a freed slot, the last 0707 rater and its 0703
-            for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[matter]])) {
+            for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[km]])) {
                 if v.len() == 69 {
-                    want.push(ekey(0x0701, &[&e.principal, &[matter], &v[4..5], &v[5..37], &v[37..69]]));
+                    want.push(ekey(0x0701, &[&e.principal, &[km], &v[4..5], &v[5..37], &v[37..69]]));
                 }
                 want.push(k);
             }
@@ -1105,7 +1106,8 @@ mod tests {
         m.insert(key(0x0101, &[&pid]), p.enc());
         m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
         m.insert(key(0x0705, &[&cat]), W::rec(0x0705).bytes(b"quality").u64(1).done());
-        m.insert(key(0x0703, &[&pid, &[1]]), RaterBudget { spent: 10, count: 3, rater_index: 5 }.enc());
+        // real row (46635 / 48305 puts): the wave rating budget lives under axis 3, after the tx spent 0x5208 = 21,000 with count 2 and rater index 0x68
+        m.insert(key(0x0703, &[&pid, &[3]]), RaterBudget { spent: 20_000, count: 1, rater_index: 0x68 }.enc());
         // the REAL wave (Mac snapshot 46635, 231-byte 0501 value): controller 2f76b3b7.., read and post groups zero (public), admin group e48a72ff.. version 0 (0401 version 1,
         // 0402 = allow-list mode with 3 principals, the rater not among them), policy version 1, cid of 36 bytes, origin 2
         let h32 = |x: &str| -> [u8; 32] { hex::decode(x).unwrap().try_into().unwrap() };
@@ -1140,10 +1142,16 @@ mod tests {
         assert_eq!((rep.used_bytes, rep.used_ru), (353, 213_850));
         assert_eq!(hex::encode(rep.results_root), "c8e8ed7bdade5291c2e86451a22e67df6d80e59e208d537e25725ac28a102ffb");
         let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
-        assert!(ov.m.contains_key(&key(0x0701, &[&pid, &[1], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])));
-        assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 3") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
+        assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 1") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
         let t = |c: &[u8]| crate::exec::rec::Total::dec(ov.m[&key(0x0704, &[&[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &[3], c])].as_ref().unwrap()).unwrap();
         assert_eq!((t(&[0xff; 32]).sum, t(&[0xff; 32]).raters), (0x1bc99f + 1000, 0x33));
+        // the whole rating family sits under axis 3 with the real values
+        let pid2 = pid;
+        let (wv, cv) = (hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap());
+        assert_eq!(hex::encode(ov.m[&key(0x0701, &[&pid2, &[3], &[2], &wv, &cv])].clone().unwrap()), "0701000100000000000003e8000000000000bcb10000000001");
+        assert_eq!(hex::encode(ov.m[&key(0x0702, &[&[2], &wv, &[3], &cv, &pid2])].clone().unwrap()), "07020001");
+        assert_eq!(hex::encode(ov.m[&key(0x0703, &[&pid2, &[3]])].clone().unwrap()), "0703000100000000000052080000000200000068");
+        assert_eq!(hex::encode(ov.m[&key(0x0706, &[&pid2, &[3], &1u32.to_be_bytes()])].clone().unwrap()), format!("0706000102{}{}", hex::encode(&wv), hex::encode(&cv)));
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
         // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)

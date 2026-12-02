@@ -61,6 +61,7 @@ fn ru_of(i: &serde_json::Value) -> u64 {
         let z = meme_node::exec::r7::GRef { id: Z32, ver: 0 };
         let w = meme_node::exec::r7::Wave { version: 1, controller: Some(T1), wave_type: 1, status: 1, read: z.clone(), post: z.clone(), admin: z, policy_version: 1, policy_hash: Z32, cid: vec![], decision_count: 0, origin: 1 };
         s.insert(key(0x0501, &[&T2]), w.enc());
+        s.insert(key(0x0501, &[&T1]), w.enc());
     }
     if policy_len > 0 { s.insert(key(0x0109, &[&ME]), vec![0; policy_len]); }
     let cat = if matter == 1 { if cat_new { c1 } else { C0 } } else { Z32 };
@@ -73,8 +74,8 @@ fn ru_of(i: &serde_json::Value) -> u64 {
     } else {
         match rater {
             "listed" | "first" | "first_no_budget" => {
-                s = run(&s, ctx(400, 90_000), &body(matter, &T1, &seed_cat, "", 4, 0)).1;
-                if rater != "listed" { s = run(&s, ctx(401, 90_000), &body(matter, &T1, &seed_cat, "", 0, 400)).1; }
+                s = run(&s, ctx(400, 90_000), &body_k(tk, matter, &T1, &seed_cat, "", 4, 0)).1;
+                if rater != "listed" { s = run(&s, ctx(401, 90_000), &body_k(tk, matter, &T1, &seed_cat, "", 0, 400)).1; }
                 if rater == "first_no_budget" { drop_prefix(&mut s, 0x0703); }
                 if scan_new { drop_prefix(&mut s, 0x0708); }
             }
