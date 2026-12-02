@@ -565,6 +565,8 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     grants(b, ov, cx, slot, applied, &mut f16);
+    membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
+    queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
