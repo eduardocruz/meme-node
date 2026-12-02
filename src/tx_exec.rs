@@ -567,11 +567,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // envelope: 0202 + 1 (+ the session key's lane counter)
     let mut env_grow = 0u64;
     put_grow(ov, nk, val(0x0202, &[&(e.nonce + 1).to_be_bytes()]), &mut env_grow);
-    if !session && (bare || op == 0x120) {
-        // `tx::prove` (V17.4): the 90-byte 0904 marker of a signing wallet that has none. For a bare wallet it is the verified rule. A principal-bound wallet is taken to write it
-        // only for 0x120: block 48011 (principal-bound DELEGATION_SET, nonce 0) has header RU 165,650 = the bare 47968's, i.e. +4,500 over the 583 + 146 bytes, which is one 90-byte
-        // record; FEE-MARKET 5.4 reads `envelope_writes` as skipping `prove` for a principal-bound tx and the 7 archived rule-6 grants and the 1178 rule-7 blocks matched without it,
-        // so the marker is not widened to the other principal-bound ops (docs/EXECUTOR.md, blocks 47814..49286: the Mac checks `0904 || c9eae131..` in the commit of 48011).
+    if !session {
+        // `tx::prove` (V17.4): the 90-byte 0904 marker of a signing wallet that has none, written once per signer address whether or not the tx is principal-bound
+        // (real commits of 48011 and 48273: a principal-bound wallet's first tx writes `0904 || addr`, +4,500 RU; 47396 and 48251 had one already). The earlier reading
+        // that `envelope_writes` skips `prove` for a principal-bound tx (FEE-MARKET 5.4) is wrong for an address with no marker.
         let mk = key(0x0904, &[&signer20]);
         if ov.get(&mk).is_none() {
             put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);

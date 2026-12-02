@@ -754,9 +754,9 @@ the executor simply no longer refuses it: kind-2 credit; an existing row means n
 the 90-byte `0904` marker when the signer has none, fee class 1 (0x101) / 2 (others) = signer's kind 2 (V52.2), `want` lists in the same style as the other ops (0x101: `0101`/`0102`/`0114`/handle row/kind-1 and kind-5
 counters/`0117`/`0104`; 0x120/0x121: the three delegation rows and the holder's binding). Reproduced exactly (header RU and results root): 47968 DELEGATION_SET (bare, nonce 0, no marker) 165,650 =
 90,000 + 34,700 + 50 x (227 + 178 + 178 + 146 + 90); 47987 (nonce 1) 153,850; 47978 IDENTITY_CREATE `pantea_pipar` 234,350 (marker absent: +90); 48416 IDENTITY_CREATE `canondee` 229,450 (V55.5: 1,417 + 146 bytes);
-48011 principal-bound DELEGATION_SET (scope 1, holder = principal) 165,650. The last one has +4,500 over the model (one 90-byte record): the model writes the `0904` marker of the signer wallet for a principal-bound **0x120** only (`tx_exec::bound_tx`, `bare || op == 0x120`); FEE-MARKET 5.4 says
-`envelope_writes` skips `tx::prove` for a principal-bound tx, and the archived grants and the 1178 matched rule-7 blocks need that skip, so it is not widened. **Open:** is the 90 bytes the marker of the signer (then every first
-principal-bound tx of an unmarked wallet writes it, and a signer that had none would have broken an earlier block) or a record of scope-1 delegations. Mac check: `0904 || c9eae131..` in the commit of block 48011.
+48011 principal-bound DELEGATION_SET (scope 1, holder = principal) 165,650. The 48011 delta (+4,500, one 90-byte record) is the `0904` marker of the signer, and 48273 (principal-bound 0x102, nonce 0, first tx of the wallet, RU 139,100 = 90,000 + 37,300 + 50 x (146 + 90)) confirms it from the real commit:
+**`tx::prove` writes `0904 || signerAddress` (value `09040001`) once per wallet-signed tx whose signer has none, bound to a principal or not** (47396 and 48251 had one, RU 134,600; FEE-MARKET 5.4's "skipped for a principal-bound tx" is
+wrong for an address without a marker). `bound_tx` now writes it for every `!session` tx (the earlier `bare || 0x120` restriction is gone); the grant / profile unit-test pre-states now hold the marker the real signers had.
 The two txs of block 48416 / 48318 listed twice are fork siblings (same tx in two blocks of one height).
 
 **First failure leaf on chain: block 49286 (0x121 DELEGATION_REVOKE, rule 8).** The revoke names `allTokens` 0 while the row 47968 set has `allTokens` 1, so the handler fails 0x2120 DELEGATION_ABSENT.
