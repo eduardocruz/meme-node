@@ -160,7 +160,8 @@ fn check_rating(h: &Hdr, b: &Body, r: &Rules) -> Chk {
     let t = b.b32("target");
     if t == Z32 || (tk == 1 && t == h.principal) { return e(FIELD, 3, 0); }
     let (cat, name) = (b.b32("category"), b.s("categoryName"));
-    if m == 1 && tk == 1 {
+    // real 48305 (targetKind 2, matter 1, category + name `quality`) is accepted: a wave target follows the matter-1 category rules (V55.4's "wave targets: category zero" is wrong)
+    if m == 1 {
         if cat == Z32 || cat == [0xff; 32] { return e(FIELD, 4, 0); }
         if !name.is_empty() {
             if !is_category_name(&name) { return e(TEXT, 5, 0); }
