@@ -168,7 +168,7 @@ pub fn missing_tdh_day(body: &Body, tables: &TdhTables) -> Option<u32> {
 pub fn tx_header_check(h: u64, hdr: &Header, r: Option<&TxReport>) -> Option<Divergence> {
     let r = r?;
     let used = |id: u8| hdr.resources.iter().find(|x| x.0 == id).map(|x| x.1);
-    let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: "the header's resources/results root disagree with the executed transactions (tx_exec)".into() });
+    let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: format!("the header's resources/results root disagree with the executed transactions (tx_exec){}", if r.notes.is_empty() { String::new() } else { format!("; model notes: {}", r.notes.join(" || ")) }) });
     if used(1) != Some(r.used_bytes) {
         return bad("bytes used", r.used_bytes.to_string(), format!("{:?}", used(1)));
     }

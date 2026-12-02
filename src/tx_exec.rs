@@ -509,6 +509,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 if let Some(w) = ov.get(&ekey(0x0501, &[&target])).and_then(|v| crate::exec::r7::Wave::dec(&v)) {
                     let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
                     crate::exec::r7::want_member(&get, &scan, &mut want, &w.read, &e.principal);
+                    crate::exec::r7::want_member(&get, &scan, &mut want, &w.admin, &e.principal);
                 }
             }
             want.push(ekey(0x0109, &[&e.principal]));
@@ -1074,7 +1075,7 @@ mod tests {
     }
 
     /// Block 48305 (rule 7, the first RATING_SET of targetKind 2, a wave target): 353 bytes, matter 1, category `quality` (existing), value 1000, nonce 0, header RU 213,850,
-    /// results root of the header. RU = 90,000 + 11,100 + 2 x 3,700 + 50 x new bytes; docs/EXECUTOR.md.
+    /// results root of the header. RU = 90,000 + 11,100 + 2 x 3,700 (admin group 0401 + 0402) + 50 x new bytes; docs/EXECUTOR.md.
     pub const TX_48305: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000070e21edb87522367b60f55a83767b0db5135a53b62ae7bbb2deb00abb142fdaa901000000000000000000000000a454daff2609603b169e6290fe69667705ed11fb00000000000000000000000000000001a2327de260000001a232b5bb400003000000000000000000004f79c2a17bc000000000000008f17400000000000000000000000000000000070100010102a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c000000077175616c69747900000000000003e80000000000000000000000010001000000419ef84a7fa00395280d6b49c96b68203300b57bcf553b30ad504125220ac4a0a90d54d158f0f836eeb14309dbd7efbc1427d8b6ea8e9aababad1d353b34ccfea21c00000000";
 
     /// Pre-state of 48305: the principal `0e21..` bound to the signer wallet, an existing rater budget (not the rater's first rating), category `quality`, the wave `a946..`
@@ -1090,7 +1091,6 @@ mod tests {
         let signer = hex::decode("a454daff2609603b169e6290fe69667705ed11fb").unwrap();
         let mut sw = [0u8; 32];
         sw[12..].copy_from_slice(&signer);
-        let g = [0x77u8; 32];
         let mut m = BTreeMap::new();
         m.insert(key(0x0a05, &[&[1]]), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
         m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
@@ -1106,11 +1106,17 @@ mod tests {
         m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
         m.insert(key(0x0705, &[&cat]), W::rec(0x0705).bytes(b"quality").u64(1).done());
         m.insert(key(0x0703, &[&pid, &[1]]), RaterBudget { spent: 10, count: 3, rater_index: 5 }.enc());
+        // the REAL wave (Mac snapshot 46635, 231-byte 0501 value): controller 2f76b3b7.., read and post groups zero (public), admin group e48a72ff.. version 0 (0401 version 1,
+        // 0402 = allow-list mode with 3 principals, the rater not among them), policy version 1, cid of 36 bytes, origin 2
+        let h32 = |x: &str| -> [u8; 32] { hex::decode(x).unwrap().try_into().unwrap() };
+        let (ctl, g) = (h32("2f76b3b7a9849612bf5a165b9492d336ab746e5747fe68268bc80de4e793e57e"), h32("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821"));
         let z = GRef { id: [0; 32], ver: 0 };
-        let w = Wave { version: 1, controller: Some([0x33; 32]), wave_type: 1, status: 1, read: GRef { id: g, ver: 0 }, post: z.clone(), admin: z, policy_version: 1, policy_hash: [0; 32], cid: vec![], decision_count: 0, origin: 1 };
+        let w = Wave { version: 1, controller: Some(ctl), wave_type: 1, status: 1, read: z.clone(), post: z.clone(), admin: GRef { id: g, ver: 0 }, policy_version: 1, policy_hash: h32("82efbde4ad889c95f577cc7bf9605502b13c844b0984b6e0a36c28e42e5ac0ac"),
+            cid: hex::decode("0155122000127c2a78f60473474e8961fd1957f4d74d8a52ae21dffe42e35f91ccea79a6").unwrap(), decision_count: 0, origin: 2 };
+        assert_eq!(w.enc().len(), 231);
         m.insert(key(0x0501, &[&wave]), w.enc());
-        m.insert(key(0x0401, &[&g]), Group { version: 1, controller: [0x33; 32], visibility: 1, active_from: 1, origin: 1 }.enc());
-        m.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 0, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        m.insert(key(0x0401, &[&g]), Group { version: 1, controller: ctl, visibility: 1, active_from: 0x19e0dc922d0, origin: 2 }.enc());
+        m.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 1, clauses: vec![], incl: vec![(1, ctl), (1, [0x8a; 32]), (1, [0x9b; 32])], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
         for (i, c) in [[0xffu8; 32].to_vec(), cat.clone()].into_iter().enumerate().take(totals_old) {
             m.insert(key(0x0704, &[&[2], &wave, &[1], &c]), Total { sum: 4, raters: 1 }.enc());
             let _ = i;
@@ -1137,12 +1143,12 @@ mod tests {
         assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 3") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
-        // a rater outside the read group fails 0x260a after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
+        // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
         let mut m2 = pre_state_48305(2, true);
-        let g = [0x77u8; 32];
-        m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        let g: [u8; 32] = hex::decode("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821").unwrap().try_into().unwrap();
+        m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
         let e = run_48305(&m2).0.unwrap_err();
-        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x260a"));
+        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x2701"));
     }
 
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
