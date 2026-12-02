@@ -66,7 +66,7 @@ used (decrease branch with divisor 8, `T = min(max, target x elapsed)`; an incre
 The executor checks the tally against the header: resource 1 and 2 `used` and the results root (f10); a difference stops the run as
 `tx results: ..`. Everything else is a clean stop with a named reason, never a panic and never a guess: `unsupported: op 0x101
 IDENTITY_CREATE` (any other op), `unsupported: BALANCE_TRANSFER of a principal-bound tx`, other envelope/key/fee modes, a recipient of kind 1
-(a recipient bound to a principal now executes, see the 47814 section at the end), and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
+(a recipient bound to a principal is credited at its kind-2 row, see the 47814 section at the end), and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
 
 **0x301 CAPABILITY_GRANT** (STATE-TRANSITION V48, `tx_exec::grant_tx`): a key grant (granteeKind 1) of a principal-bound tx (keyType 1, one 65-byte secp256k1
 signature of a wallet bound to the principal, fee mode 3). Same order as above, with no `0904` marker; the handler is `exec::grant::grant` run by
@@ -745,16 +745,10 @@ Supersedes these earlier statements: the 0x608 first-ballot Gap and `voter` fiel
 
 Everything here is checked against the real txs and headers of `bodies-39200-49298.txt.gz` / `headers-39200-49298.txt` (data/chain-exports 1e938fc); unit tests in `tx_exec::tests` (no snapshot needed).
 
-**0x901 to a recipient address bound to a principal (47814).** `unsupported: recipient address bound to a principal` is gone. When `0102 || recipient20` exists (`Binding::dec`), the
-credit goes to `0901 || 01 || principal || asset` (kind 1 of the bound principal, `credit_bound`); the principal's `0101` must exist with status 1, else the (unseen) failure 0x100f
-is refused as `unsupported`. **No `0901 02` row of the bound address, no `0003/0004/0005` kind-3 number, no `0905/0906` parked credit, no +5,000 work**: block 47814 has header RU
-145,300 = 90,000 + 55,300 exactly, i.e. zero new bytes, so the kind-1 row of the principal existed (a missing row would be put as new, 151 bytes, +7,550 RU; unit test). Order is the
-bare one: nonce, marker, credit, debit of the sender's kind 2, fee from the sender's kind 2. The test runs the real 47814 tx (txId, amount 69.69, RU 145,300, fee, results root `5c0d8781...`
-all equal the header; write set = 7 keys: `0202`, sender `0901 02`, principal `0901 01`, FEE_POOL `0901 0b`, `0a07`, `0a05` x 2).
-**Spec basis and what is not pinned:** spec says only "`bound_to`: recipient bound to an identity, credit that identity" (OPS-HANDLERS-4xx 4) and RU +5,000 for the *parked* branch; whether the
-bare-wallet path (`from_address`, which lists no `0102` read in the 0.27.1 skeleton) reads through bindings via `Rules::reads_through_bindings` of 0.29.0 is read from the call list only.
-Open: (a) is the bound address numbered (`0005 03`) when it has no number yet (RU 145,300 says no new bytes: either already numbered or not numbered); (b) is the *sender's* debit also read through its
-own binding (kind 1 of its principal) when the sender wallet is bound.
+**0x901 to a recipient address bound to a principal (47814).** Corrected by the Mac diff of 6496b48: the first reading (credit to the principal's `0901 01`) was wrong. The real commit credits the bound
+address's own kind-2 row (`0901 02 a5dce742.. asset` = 273,674,770,680,521,919,155,749 after) and writes no kind-1 row. This is the original bare path (`from_address` reads no `0102`, 0.27.1 skeleton), so
+the executor simply no longer refuses it: kind-2 credit; an existing row means no number and no new bytes (RU 145,300 = 90,000 + 55,300), a bound address with no kind-2 row would be a new recipient (new row + number,
++22,650, RU 167,950). Unit test: the real 47814 tx, results root `5c0d8781...`, 7-key write set, no kind-1 write. The bound principal plays no role in a bare transfer's credit.
 
 **Bare wallet ops 0x101, 0x120, 0x121 and principal-bound 0x120** go through `bound_tx` (`BARE_OPS`): principal 0 (`actor_tag` 0), no binding or `0101` check, nonce `0202 || 0 || keyId || lane`,
 the 90-byte `0904` marker when the signer has none, fee class 1 (0x101) / 2 (others) = signer's kind 2 (V52.2), `want` lists in the same style as the other ops (0x101: `0101`/`0102`/`0114`/handle row/kind-1 and kind-5
@@ -775,6 +769,7 @@ pays the fee, and its computation is sigWork + opWork (+ envelope bytes) = 129,7
 rejoins (V11.1); nothing is refused. The one silent input is the account weight at join of a *new* account (`cx.tdh.weight_of(applied, ..)`, falls back to 0 when the applied day's TDH table is not loaded):
 a mismatch in `0c12` bytes 74..82 / `0c15` of those blocks (49196..49199, 49298) means that table was missing, not that the grant model is wrong.
 
-**Compare on the Mac:** 47814 (state root f8 `6f78b813...`; RU 145,300, results root `5c0d8781...`). Per-key suspects if the root differs: `0901 01 <principal of a5dce742..>` (credit, amount 69.69e18), `0901 02 <a5dce742..>` (must NOT exist), `0005 03 <a5dce742..>` / `0003 03` (must not change),
-sender `0901 02 <a96d4549..>` (amount + fee). The later bare-wallet transfer blocks with RU 145,300 (nonce > 0; 48107, 48174, 48212, 48413, 48514, 48530, 48548, 48578, 49070) add no record, so they credit an existing kind-2 balance or a bound principal's kind-1 balance (which of the two: the Mac's per-key diff); blocks with 167,950 (47964, 47975, 48109, 48255, 48318, 48466, 48479, 48565, 48842, 48846,
+**Compare on the Mac:** 47814 (state root f8 `6f78b813...`; RU 145,300, results root `5c0d8781...`). 47814 now matches the Mac diff (kind-2 credit of `a5dce742..`, no kind-1 write). Per-key suspects for the later blocks: the recipient's `0901 02` row (credit), a `0901 01` write (must not appear), `0005 03` / `0003 03` (change only for RU 167,950),
+sender `0901 02 <a96d4549..>` (amount + fee).
+ The later bare-wallet transfer blocks with RU 145,300 (nonce > 0; 48107, 48174, 48212, 48413, 48514, 48530, 48548, 48578, 49070) add no record, so they credit an existing kind-2 row (bound or not; never a kind-1 row); blocks with 167,950 (47964, 47975, 48109, 48255, 48318, 48466, 48479, 48565, 48842, 48846,
 49031, 49290) are new unbound recipients (kind 2 + number); 47934 (157,100) and 49205 (152,600) are nonce-0 / marker cases of an existing recipient.
