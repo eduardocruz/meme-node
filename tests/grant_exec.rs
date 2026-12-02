@@ -67,6 +67,7 @@ fn pre_state(c: &Case, nonce: u64, counters_old: bool, queue_old: bool, anchor: 
     m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
     m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+    m.insert(key(0x0904, &[&c.signer]), val(0x0904, &[]));
     for a in [c.signer, anchor] {
         m.insert(key(0x0901, &[&[2], &word(&a), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
     }

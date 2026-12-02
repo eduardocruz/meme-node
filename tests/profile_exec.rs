@@ -53,6 +53,7 @@ fn pre(c: &Case, profile: Option<Profile>) -> M {
     m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[2], &word(&c.signer), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
+    m.insert(key(0x0904, &[&c.signer]), val(0x0904, &[]));
     let mut p = Principal::new(1, 1000, c.signer, "");
     p.wallets = 1;
     m.insert(key(0x0101, &[&c.principal]), p.enc());
