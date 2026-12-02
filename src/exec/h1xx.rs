@@ -163,7 +163,7 @@ pub fn remove(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 
-fn deleg_keys(scope: u8, holder: &B32, coll: &Addr, del: &Addr, uc: u16, all: u8, tok: &B32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+pub fn deleg_keys(scope: u8, holder: &B32, coll: &Addr, del: &Addr, uc: u16, all: u8, tok: &B32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (u, a) = (uc.to_be_bytes(), [all]);
     let s = [scope];
     (
