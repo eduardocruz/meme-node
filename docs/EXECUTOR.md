@@ -66,7 +66,7 @@ used (decrease branch with divisor 8, `T = min(max, target x elapsed)`; an incre
 The executor checks the tally against the header: resource 1 and 2 `used` and the results root (f10); a difference stops the run as
 `tx results: ..`. Everything else is a clean stop with a named reason, never a panic and never a guess: `unsupported: op 0x101
 IDENTITY_CREATE` (any other op), `unsupported: BALANCE_TRANSFER of a principal-bound tx`, other envelope/key/fee modes, a recipient of kind 1
-or one bound to a principal, and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
+(a recipient bound to a principal now executes, see the 47814 section at the end), and every failure path (nonce 0x301, 0x1007, 0x2901, 0x1009, ...: no failure leaf was ever seen on chain).
 
 **0x301 CAPABILITY_GRANT** (STATE-TRANSITION V48, `tx_exec::grant_tx`): a key grant (granteeKind 1) of a principal-bound tx (keyType 1, one 65-byte secp256k1
 signature of a wallet bound to the principal, fee mode 3). Same order as above, with no `0904` marker; the handler is `exec::grant::grant` run by
@@ -740,3 +740,41 @@ Supersedes these earlier statements: the 0x608 first-ballot Gap and `voter` fiel
 - **Absent `0104` = version 0, empty doc [INF].** The first replace on chain at rule 7 (47396: principal e3b9e55e.., wallet b4d00daa.., nonce 0) carries `expectedVersion` 0, while a natively created principal with an empty `profileDocCid` has no `0104` row. The header RU 142,300 = 90,000 + 37,300 + 50 x (146 + 154) fixes the write as a fresh 154-byte row (64 + 34 key + 56 value: version u32, docCid u32 len + 36, updatedHeight u64), and the results root (one leaf: code 0, fee 2,763,200,000,000,000) confirms success. The older blocks 45091 / 45113 replaced an imported version-1 profile (no growth: 134,600). `updatedHeight` = the block height and version after = 1 are confirmed by spec V77 and the Mac match at 47396.
 - Refusals (0x1001 stale, 0x100c no change, 0x1005 out of scope) stay `unsupported:` like every failed handler (no failure leaf seen on chain).
 - Test: `tests/profile_exec.rs` runs the real 47396 tx through `execute_txs_with` (txId 78aa2ddb.., RU, fee, results leaf and root 5a0f893c.. equal the header; write set `0104 0202 0901 x2`).
+
+## Transfers to a bound recipient, bare IDENTITY_CREATE / DELEGATION ops, and the first failure leaf (blocks 47814..49286)
+
+Everything here is checked against the real txs and headers of `bodies-39200-49298.txt.gz` / `headers-39200-49298.txt` (data/chain-exports 1e938fc); unit tests in `tx_exec::tests` (no snapshot needed).
+
+**0x901 to a recipient address bound to a principal (47814).** `unsupported: recipient address bound to a principal` is gone. When `0102 || recipient20` exists (`Binding::dec`), the
+credit goes to `0901 || 01 || principal || asset` (kind 1 of the bound principal, `credit_bound`); the principal's `0101` must exist with status 1, else the (unseen) failure 0x100f
+is refused as `unsupported`. **No `0901 02` row of the bound address, no `0003/0004/0005` kind-3 number, no `0905/0906` parked credit, no +5,000 work**: block 47814 has header RU
+145,300 = 90,000 + 55,300 exactly, i.e. zero new bytes, so the kind-1 row of the principal existed (a missing row would be put as new, 151 bytes, +7,550 RU; unit test). Order is the
+bare one: nonce, marker, credit, debit of the sender's kind 2, fee from the sender's kind 2. The test runs the real 47814 tx (txId, amount 69.69, RU 145,300, fee, results root `5c0d8781...`
+all equal the header; write set = 7 keys: `0202`, sender `0901 02`, principal `0901 01`, FEE_POOL `0901 0b`, `0a07`, `0a05` x 2).
+**Spec basis and what is not pinned:** spec says only "`bound_to`: recipient bound to an identity, credit that identity" (OPS-HANDLERS-4xx 4) and RU +5,000 for the *parked* branch; whether the
+bare-wallet path (`from_address`, which lists no `0102` read in the 0.27.1 skeleton) reads through bindings via `Rules::reads_through_bindings` of 0.29.0 is read from the call list only.
+Open: (a) is the bound address numbered (`0005 03`) when it has no number yet (RU 145,300 says no new bytes: either already numbered or not numbered); (b) is the *sender's* debit also read through its
+own binding (kind 1 of its principal) when the sender wallet is bound.
+
+**Bare wallet ops 0x101, 0x120, 0x121 and principal-bound 0x120** go through `bound_tx` (`BARE_OPS`): principal 0 (`actor_tag` 0), no binding or `0101` check, nonce `0202 || 0 || keyId || lane`,
+the 90-byte `0904` marker when the signer has none, fee class 1 (0x101) / 2 (others) = signer's kind 2 (V52.2), `want` lists in the same style as the other ops (0x101: `0101`/`0102`/`0114`/handle row/kind-1 and kind-5
+counters/`0117`/`0104`; 0x120/0x121: the three delegation rows and the holder's binding). Reproduced exactly (header RU and results root): 47968 DELEGATION_SET (bare, nonce 0, no marker) 165,650 =
+90,000 + 34,700 + 50 x (227 + 178 + 178 + 146 + 90); 47987 (nonce 1) 153,850; 47978 IDENTITY_CREATE `pantea_pipar` 234,350 (marker absent: +90); 48416 IDENTITY_CREATE `canondee` 229,450 (V55.5: 1,417 + 146 bytes);
+48011 principal-bound DELEGATION_SET (scope 1, holder = principal) 165,650. The last one has +4,500 over the model (one 90-byte record): the model writes the `0904` marker of the signer wallet for a principal-bound **0x120** only (`tx_exec::bound_tx`, `bare || op == 0x120`); FEE-MARKET 5.4 says
+`envelope_writes` skips `tx::prove` for a principal-bound tx, and the archived grants and the 1178 matched rule-7 blocks need that skip, so it is not widened. **Open:** is the 90 bytes the marker of the signer (then every first
+principal-bound tx of an unmarked wallet writes it, and a signer that had none would have broken an earlier block) or a record of scope-1 delegations. Mac check: `0904 || c9eae131..` in the commit of block 48011.
+The two txs of block 48416 / 48318 listed twice are fork siblings (same tx in two blocks of one height).
+
+**First failure leaf on chain: block 49286 (0x121 DELEGATION_REVOKE, rule 8).** The revoke names `allTokens` 0 while the row 47968 set has `allTokens` 1, so the handler fails 0x2120 DELEGATION_ABSENT.
+The header results root `bf22bb9e...` equals the leaf `(txId, 0x2120, 0, fee, 129,700)` (the success leaf `2c2d3f19...` and 0x2120 with detail 0x10000 / 0x2121 do not): **a failed tx keeps its nonce bump,
+pays the fee, and its computation is sigWork + opWork (+ envelope bytes) = 129,700 with no handler growth; the handler overlay is dropped** (V52.7 / FEE-MARKET 5.2 were [INF] until now). `bound_tx` takes this path
+(`leaf`) only when the handler metered nothing but the base work and wrote nothing (`out.work == base_op_work + 12 x len(0109)`, `out.growth == 0`); any other failure stays `unsupported` (whether a failed handler's
+`Meter::add` work or growth is kept in the charge is not known). Block 49286 is rule 8: `bound_tx` accepts rule 8 and models it as rule 7 (the spec has no rule-8 entry; a note is printed).
+
+**Section-4 items of 47643..49298 (11): 47680 (grant, rejoin, grant), 48578, 49196, 49197 (x2), 49199 (x3), 49298, all grants (0002...) except the 166-byte rejoin.** `predict_sys::grants` executes grants and
+rejoins (V11.1); nothing is refused. The one silent input is the account weight at join of a *new* account (`cx.tdh.weight_of(applied, ..)`, falls back to 0 when the applied day's TDH table is not loaded):
+a mismatch in `0c12` bytes 74..82 / `0c15` of those blocks (49196..49199, 49298) means that table was missing, not that the grant model is wrong.
+
+**Compare on the Mac:** 47814 (state root f8 `6f78b813...`; RU 145,300, results root `5c0d8781...`). Per-key suspects if the root differs: `0901 01 <principal of a5dce742..>` (credit, amount 69.69e18), `0901 02 <a5dce742..>` (must NOT exist), `0005 03 <a5dce742..>` / `0003 03` (must not change),
+sender `0901 02 <a96d4549..>` (amount + fee). The later bare-wallet transfer blocks with RU 145,300 (nonce > 0; 48107, 48174, 48212, 48413, 48514, 48530, 48548, 48578, 49070) add no record, so they credit an existing kind-2 balance or a bound principal's kind-1 balance (which of the two: the Mac's per-key diff); blocks with 167,950 (47964, 47975, 48109, 48255, 48318, 48466, 48479, 48565, 48842, 48846,
+49031, 49290) are new unbound recipients (kind 2 + number); 47934 (157,100) and 49205 (152,600) are nonce-0 / marker cases of an existing recipient.
