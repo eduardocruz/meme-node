@@ -150,11 +150,13 @@ pub fn award_claim(ex: &mut Exec, b: &Body) -> R {
     credit(ex, 1, &pid, amount)
 }
 
+/// The third key byte of `0704`: the rating matter for a principal target, **3 for a wave target** (real rows of 48305, snapshots 46635 / 47659: `0704 02 <wave> 03 <cat>`; the other wave-rating keys are not seen).
+pub fn totals_axis(tk: u8, matter: u8) -> u8 { if tk == 2 { 3 } else { matter } }
 fn add_totals(ex: &mut Exec, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i128, draters: i64) -> R {
     let mut keys = vec![*cat];
     if matter == 1 { keys.push([0xff; 32]); }
     for c in keys {
-        let kk = key(0x0704, &[&[tk], target, &[matter], &c]);
+        let kk = key(0x0704, &[&[tk], target, &[totals_axis(tk, matter)], &c]);
         let mut t = ex.get(&kk).and_then(|v| Total::dec(v)).unwrap_or_default();
         t.sum = t.sum.checked_add(delta).ok_or(Res::Fail(0x1008, 0))?;
         t.raters = if draters >= 0 { t.raters.checked_add(draters as u64) } else { t.raters.checked_sub(draters.unsigned_abs()) }.ok_or(Res::Fail(0x1008, 0))?;
@@ -191,7 +193,7 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         // owner test of V56.1 step 4 is a manager test, `is_member(admin)`, a member being refused 0x2701]
         if w.admin.id != Z32 && super::submission::is_member(ex, &w.admin.id, w.admin.ver, &pid, &|_| String::new())? { return fail(0x2701, 0x30000); }
         if !super::submission::is_member(ex, &w.read.id, w.read.ver, &pid, &|_| String::new())? { return fail(0x260a, 0x30000); }
-        let (c0, c1) = (key(0x0704, &[&[2], &target, &[matter], &cat]), key(0x0704, &[&[2], &target, &[matter], &[0xff; 32]]));
+        let (c0, c1) = (key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &cat]), key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &[0xff; 32]]));
         ex.note(leak_note(format!("0x701 wave diag: read group {} ver {}; {} metered group reads (admin + read); 0703 count {}; 0704 category row {}, all-categories row {}; 0109 of the rater {}", super::submission::hx_pub(&w.read.id), w.read.ver, (ex.work - w0) / 3_700,
             ex.get(&key(0x0703, &[&pid, &[matter]])).and_then(|v| RaterBudget::dec(v)).map(|b| b.count.to_string()).unwrap_or("absent".into()),
             if ex.has(&c0) { "present" } else { "ABSENT (charged new)" }, if ex.has(&c1) { "present" } else { "ABSENT (charged new)" }, if ex.has(&key(0x0109, &[&pid])) { "present" } else { "absent" })));

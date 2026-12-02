@@ -516,7 +516,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             want.push(ekey(0x0703, &[&e.principal, &[matter]]));
             want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
             for c in [cat, [0xffu8; 32]] {
-                want.push(ekey(0x0704, &[&[tk], &target, &[matter], &c]));
+                want.push(ekey(0x0704, &[&[tk], &target, &[crate::exec::money::totals_axis(tk, matter)], &c]));
             }
             // removal / swap-remove keys: the rater's 0706 slots and the rating moved into a freed slot, the last 0707 rater and its 0703
             for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[matter]])) {
@@ -1118,7 +1118,8 @@ mod tests {
         m.insert(key(0x0401, &[&g]), Group { version: 1, controller: ctl, visibility: 1, active_from: 0x19e0dc922d0, origin: 2 }.enc());
         m.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 1, clauses: vec![], incl: vec![(1, ctl), (1, [0x8a; 32]), (1, [0x9b; 32])], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
         for (i, c) in [[0xffu8; 32].to_vec(), cat.clone()].into_iter().enumerate().take(totals_old) {
-            m.insert(key(0x0704, &[&[2], &wave, &[1], &c]), Total { sum: 4, raters: 1 }.enc());
+            // real rows (46635): category `quality` sum 0x18b829 / 0x21 raters, all-categories sum 0x1bc99f / 0x32 raters
+            m.insert(key(0x0704, &[&[2], &wave, &[3], &c]), if i == 0 { Total { sum: 0x1bc99f, raters: 0x32 } } else { Total { sum: 0x18b829, raters: 0x21 } }.enc());
             let _ = i;
         }
         M(m)
@@ -1141,6 +1142,8 @@ mod tests {
         let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
         assert!(ov.m.contains_key(&key(0x0701, &[&pid, &[1], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])));
         assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 3") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
+        let t = |c: &[u8]| crate::exec::rec::Total::dec(ov.m[&key(0x0704, &[&[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &[3], c])].as_ref().unwrap()).unwrap();
+        assert_eq!((t(&[0xff; 32]).sum, t(&[0xff; 32]).raters), (0x1bc99f + 1000, 0x33));
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
         // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
