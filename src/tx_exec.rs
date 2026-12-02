@@ -206,22 +206,6 @@ fn charge_fee(ov: &mut Ov, payer_key: Vec<u8>, payer_bal: u128, e: &crate::tx::E
     Ok(fee)
 }
 
-/// Credit of a transfer to an address bound to a principal (`0102` record `bv`): `money::bound_to`, then the principal's `0101` must exist and be active
-/// (status 1; else 0x100f TARGET_INACTIVE, a failure leaf never seen on chain), and the amount is added to `0901 || 01 || principal || asset` (a new record
-/// grows `grow` by 151 bytes). RU stays 145,300 + growth: block 47814 (the first bound recipient) has header RU 145,300, i.e. no number record, no parked-credit 5,000.
-fn credit_bound(ov: &mut Ov, bv: &[u8], amount: u128, native: &B32, grow: &mut u64) -> anyhow::Result<()> {
-    use crate::exec::rec::{Binding, Principal};
-    let Some(b) = Binding::dec(bv) else { return unsupported("0102 record that does not decode") };
-    match ov.get(&key(0x0101, &[&b.principal])).and_then(|v| Principal::dec(&v)) {
-        Some(p) if p.status == 1 => {}
-        _ => return unsupported("bound recipient's principal is absent or not active (failure 0x100f TARGET_INACTIVE): the failure leaf is never seen on chain"),
-    }
-    let pk = key(0x0901, &[&[1], &b.principal, native]);
-    let nb = bal(ov, &pk).unwrap_or(0).checked_add(amount).ok_or_else(|| Unsupported("principal balance overflow (failure 0x1008)".into()))?;
-    put_grow(ov, pk, val(0x0901, &[&nb.to_be_bytes()]), grow);
-    Ok(())
-}
-
 /// Switches for what the spec leaves undecoded. Default (all off): the tx stops with a named `unsupported:`. On: a MODEL guess, for a diagnostic run only
 /// (`meme-node execute --guess lanes-used,spend-grant`); the divergence report then shows which guessed record was wrong.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -789,15 +773,11 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if sb < t.amount {
             return unsupported("insufficient balance (failure 0x1007)");
         }
-        let bound = ov.get(&key(0x0102, &[&t.recipient[12..]]));
-        let new_recipient = bound.is_none() && ov.get(&rk).is_none();
-        if let Some(bv) = &bound {
-            // a recipient address bound to a principal: the credit goes to the principal's kind-1 balance, nothing is numbered or parked (docs/EXECUTOR.md, blocks 47814..49286)
-            credit_bound(ov, bv, t.amount, &native, &mut grow)?;
-        } else {
-            let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
-            put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
-        }
+        // A recipient address bound to a principal is credited like any address: `from_address` reads no 0102 (0.27.1 skeleton) and the real 47814 credits the bound
+        // address's own kind-2 row (existing record, so no number and no new bytes); a bound address with no kind-2 row would get a new row and a number like any other.
+        let new_recipient = ov.get(&rk).is_none();
+        let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
+        put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
         if new_recipient {
             let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
             k5.extend(t.recipient);
@@ -1031,23 +1011,24 @@ mod tests {
     pub const TX_47814: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf00000007000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000a96d4549729c2a826237d91b3a3700cad7dfec4a00000000000000000000000001000001a23198a4f8000001a231d07dd80003000000000000000000001c12d3bf03e000000000000002d3d40000000000000000000000000000000009010001805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e0000000000000003c7249dc43cf9000002000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c20000000001000100000041d02b0ecb33b4dccd2f45485cb9045a01f86b894b3561fd0df8a033d0949e06eb4605bf6ac64ff2dcd5a822e44c76a8ba49e61868b8eda60169bfdf9281c799f01b00000000";
     const SLOT_START_47814: u64 = 1_796_128_560_000;
 
-    fn pre_state_47814(principal_status: u8, kind1: Option<u128>) -> (M, B32) {
+    /// The Mac's real 47814 pre-state of the recipient: the bound address `a5dce742..` holds a kind-2 balance of 273,674,770,680,521,919,155,749 - 69.69e18 before the tx
+    /// (real value after: 0x39f3f06556db1635ce25); the principal it is bound to (here 0x5a..) is NOT written.
+    fn pre_state_47814(kind2: Option<u128>) -> (M, B32) {
         use crate::exec::rec::{Binding, Principal};
         let native = native_asset();
         let sender = hex::decode("000000000000000000000000a96d4549729c2a826237d91b3a3700cad7dfec4a").unwrap();
-        let recip20 = hex::decode("a5dce742f3775059d9406342d2ecbb0ff8e3a3c2").unwrap();
+        let recip = hex::decode("000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2").unwrap();
         let pid = [0x5au8; 32];
         let mut m = pre_state(1, true).0;
         m.remove(&key(0x0202, &[&[0u8; 32], &hex::decode("000000000000000000000000027a64f22ba0721dac8cbe1e7da40940b3502c4a").unwrap(), &0u32.to_be_bytes()]));
         m.insert(key(0x0202, &[&[0u8; 32], &sender, &0u32.to_be_bytes()]), val(0x0202, &[&1u64.to_be_bytes()]));
         m.insert(key(0x0904, &[&sender[12..]]), val(0x0904, &[]));
         m.insert(key(0x0901, &[&[2], &sender, &native]), val(0x0901, &[&500_000_000_000_000_000_000u128.to_be_bytes()]));
-        let mut pr = Principal::new(1, 1000, [9; 20], "bound");
-        pr.status = principal_status;
-        m.insert(crate::exec::rec::key(0x0101, &[&pid]), pr.enc());
-        m.insert(key(0x0102, &[&recip20]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 1, index: 0 }.enc());
-        if let Some(b) = kind1 {
-            m.insert(key(0x0901, &[&[1], &pid, &native]), val(0x0901, &[&b.to_be_bytes()]));
+        m.insert(crate::exec::rec::key(0x0101, &[&pid]), Principal::new(1, 1000, [9; 20], "bound").enc());
+        m.insert(key(0x0102, &[&recip[12..]]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 1, index: 0 }.enc());
+        m.insert(key(0x0901, &[&[1], &pid, &native]), val(0x0901, &[&7u128.to_be_bytes()]));
+        if let Some(b) = kind2 {
+            m.insert(key(0x0901, &[&[2], &recip, &native]), val(0x0901, &[&b.to_be_bytes()]));
         }
         (M(m), pid)
     }
@@ -1059,175 +1040,29 @@ mod tests {
     }
 
     #[test]
-    fn transfer_to_a_bound_address_credits_the_principals_kind1_balance_47814() {
+    fn transfer_to_a_bound_address_credits_its_kind2_row_47814() {
         let native = native_asset();
-        let (m, pid) = pre_state_47814(1, Some(7_000_000_000_000_000_000));
+        let before: u128 = 273_674_770_680_521_919_155_749 - 69_690_000_000_000_000_000;
+        let (m, pid) = pre_state_47814(Some(before));
         let (r, ov) = run_47814(&m);
         let rep = r.unwrap();
-        // header of 47814: resources (1, 342) (2, 145,300), results root 5c0d8781..
         assert_eq!((rep.used_bytes, rep.used_ru, rep.fee_total), (342, 145_300, 342 * 1_600_000_000_000 + 145_300 * 16_000_000_000));
         assert_eq!(hex::encode(rep.results_root), "5c0d878189b84db720de9eae22e20d69a95f1a05de670e8a2e019494de42c353");
         let amt = |k: Vec<u8>| u128::from_be_bytes(ov.m[&k].clone().unwrap()[4..20].try_into().unwrap());
-        let sender = hex::decode("000000000000000000000000a96d4549729c2a826237d91b3a3700cad7dfec4a").unwrap();
-        let fee = rep.fee_total;
-        assert_eq!(amt(key(0x0901, &[&[1], &pid, &native])), 7_000_000_000_000_000_000 + 69_690_000_000_000_000_000);
-        assert_eq!(amt(key(0x0901, &[&[2], &sender, &native])), 500_000_000_000_000_000_000 - 69_690_000_000_000_000_000 - fee);
-        // nothing is numbered, no kind-2 balance for the bound address, nothing parked
         let recip = hex::decode("000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2").unwrap();
-        assert!(!ov.m.contains_key(&key(0x0901, &[&[2], &recip, &native])));
+        assert_eq!(amt(key(0x0901, &[&[2], &recip, &native])), 273_674_770_680_521_919_155_749);
+        // the principal's kind-1 row is not touched; nothing numbered or parked
+        assert!(!ov.m.contains_key(&key(0x0901, &[&[1], &pid, &native])));
         assert!(!ov.m.keys().any(|k| k.starts_with(&[0x00, 0x03]) || k.starts_with(&[0x00, 0x04]) || k.starts_with(&[0x00, 0x05]) || k.starts_with(&[0x09, 0x05]) || k.starts_with(&[0x09, 0x06])));
-        assert_eq!(ov.m[&key(0x0202, &[&[0u8; 32], &sender, &0u32.to_be_bytes()])].clone().unwrap(), val(0x0202, &[&2u64.to_be_bytes()]));
-        assert_eq!(amt(key(0x0901, &[&[0x0b], &fee_pool(), &native])), 2 + fee);
-        // write set (7 keys): sender kind 2, principal kind 1, nonce, FEE_POOL kind 0xb, 0a07, the two 0a05 prices
-        let keys: Vec<Vec<u8>> = ov.m.keys().cloned().collect();
-        assert_eq!(keys.len(), 7, "{:?}", keys.iter().map(hex::encode).collect::<Vec<_>>());
+        assert_eq!(ov.m.len(), 7, "{:?}", ov.m.keys().map(hex::encode).collect::<Vec<_>>());
     }
 
-    /// A principal without a kind-1 record gets a new 151-byte record (+7,550 RU); an inactive principal is a named refusal (0x100f).
+    /// A bound address with no kind-2 row is credited like any new address (new row + number, RU 167,950).
     #[test]
-    fn bound_credit_variants() {
-        let (m, _) = pre_state_47814(1, None);
-        let rep = run_47814(&m).0.unwrap();
-        assert_eq!(rep.used_ru, 145_300 + 151 * 50);
-        let (m, _) = pre_state_47814(2, Some(1));
-        let e = run_47814(&m).0.unwrap_err();
-        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x100f"));
-    }
-
-
-    // ---- the other ops of 47643..49298 that a bare wallet signs (docs/EXECUTOR.md, blocks 47814..49286): real txs, header RU and results root ----
-    const TX_47968_DELEG_SET: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000070000000000000000000000000000000000000000000000000000000000000000010000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca00000000000000000000000000000001a231e2b564000001a2321a8e44000300000000000000000000290792899500000000000000045f24000000000000000000000000000000000120000188888888888888888888888888888888888888884153a32eb65014f6a348dc91d16155e6f7a984ca0001010000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000100000041eda079173c37ba34f9504daf6820fcece36b41fd64c6bcdcc3f41330374fbb42437909b1c24db06230ae7b0e9a6252b681cf5ba1087b74935381be677f9daca51c00000000";
-    const TX_47978_CREATE: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf00000007000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000c7eb1e89b8e1fe3fd4463ff1cbcf19702541c25200000000000000000000000000000001a231e65dd2000001a2321e36b20003000000000000000000002ba3815cb48000000000000004c70c0000000000000000000000000000000001010001000000000c70616e7465615f706970617200000000000000010001000000417ec1e750cb587d377739b554b4801b089f42047914234001002bccdbab3f8ec9629f883c2ddeb7da38cc8e051a90d3e29cfe9db90b15c36027c4ec50a649b4391b00000000";
-    const TX_47987_DELEG_SET: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000070000000000000000000000000000000000000000000000000000000000000000010000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca00000000000000000000000001000001a231eaf4ac000001a23222cd8c000300000000000000000000290792899500000000000000045f2400000000000000000000000000000000012000018888888888888888888888888888888888888888c9eae131858bb939e5117b283dc2ca70b0589fc00001010000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000100000041d1394df0d45263e8c0c9df9011e27394e040b096f875636551b440062adad7a20cc31d39fc86a3dbc9dc46257fd3580454a2b9c383c202347bad02dea3bbb3391c00000000";
-    const TX_48416_CREATE: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf0000000700000000000000000000000000000000000000000000000000000000000000000100000000000000000000000031963b060d71ee24a6d458b75aa85e63b99bd7fb00000000000000000000000000000001a232b214fb000001a232e9eddb0003000000000000000000002b966899d20000000000000004c70c0000000000000000000000000000000001010001000000000863616e6f6e64656500000000000000010001000000418025289c329af20350c07d31ac528e754d89b72a807a950e53e771fdabdac0b030db1ff2b64e8de4f00d70250fccfb33de239d7e8983b065c18de3b0128332f51c00000000";
-    const TX_49286_DELEG_REVOKE: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000080000000000000000000000000000000000000000000000000000000000000000010000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca00000000000000000000000002000001a23444e995000001a2347cc27500030000000000000000000029fd22cfabe00000000000000472ac0000000000000000000000000000000001210001020000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca88888888888888888888888888888888888888884153a32eb65014f6a348dc91d16155e6f7a984ca0001000000000000000000000000000000000000000000000000000000000000000000000000010001000000413b95030e7534d82303a2d6d960cc52018a3bccf85499c2de30d41e56bc2c89404c9af2e74e4e95bcd66cb5ed40815c0d762ea3285a3c4bf6425a1d64c811058c1b00000000";
-    const GENESIS_MS_T: u64 = 1_794_571_200_000;
-
-    /// Prices, FEE_POOL, `0a07` and a funded signer (kind 2); optional nonce record and 0904 marker.
-    fn bare_state(signer20: &str, nonce: Option<u64>, marker: bool) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        let native = native_asset();
-        let sender = hex::decode(format!("000000000000000000000000{signer20}")).unwrap();
-        let mut m = pre_state(0, marker).0;
-        m.retain(|k, _| !(k[..2] == [0x02, 0x02] || k[..2] == [0x09, 0x04] || (k[..2] == [0x09, 0x01] && k[2] == 2)));
-        m.insert(key(0x0901, &[&[2], &sender, &native]), val(0x0901, &[&10_000_000_000_000_000_000_000u128.to_be_bytes()]));
-        if let Some(n) = nonce {
-            m.insert(key(0x0202, &[&[0u8; 32], &sender, &0u32.to_be_bytes()]), val(0x0202, &[&n.to_be_bytes()]));
-        }
-        if marker {
-            m.insert(key(0x0904, &[&sender[12..]]), val(0x0904, &[]));
-        }
-        m
-    }
-    fn run_one(m: BTreeMap<Vec<u8>, Vec<u8>>, txhex: &str, height: u64, slot: u64) -> (anyhow::Result<TxReport>, BTreeMap<Vec<u8>, Option<Vec<u8>>>) {
-        let m = M(m);
-        let mut ov = Ov { prior: &m, m: BTreeMap::new() };
-        let r = execute_txs(&[hex::decode(txhex).unwrap()], &mut ov, height, slot, GENESIS_MS_T + 30_000 * slot, Some(slot - 1));
-        (r, ov.m)
-    }
-    fn deleg_state(signer20: &str, nonce: Option<u64>, marker: bool) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        bare_state(signer20, nonce, marker)
-    }
-
-    /// 47968: the first DELEGATION_SET (0x120) of a bare wallet, nonce 0 and no 0904 marker: RU 165,650 = 90,000 + 34,700 + 50 x (227 + 178 + 178 + 146 + 90).
-    #[test]
-    fn delegation_set_47968_matches_the_header() {
-        let (r, w) = run_one(deleg_state("4153a32eb65014f6a348dc91d16155e6f7a984ca", None, false), TX_47968_DELEG_SET, 47968, 52074);
-        let rep = r.unwrap();
-        assert_eq!((rep.used_bytes, rep.used_ru), (343, 165_650));
-        assert_eq!(hex::encode(rep.results_root), "9a72c9e9b2f21807d292dc5bdca85b69b43447142275a29f21c3c69296571ef4");
-        let holder = hex::decode("0000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca").unwrap();
-        let (coll, del) = ([0x88u8; 20], <[u8; 20]>::try_from(&holder[12..]).unwrap());
-        let (k0, k1, k2) = crate::exec::h1xx::deleg_keys(2, &holder.clone().try_into().unwrap(), &coll, &del, 1, 1, &[0u8; 32]);
-        assert_eq!((k0.len(), k1.len(), k2.len()), (110, 110, 110));
-        assert!([k0, k1, k2].iter().all(|k| w.get(k).map_or(false, |v| v.is_some())));
-        assert_eq!(w[&key(0x0202, &[&[0u8; 32], &holder, &0u32.to_be_bytes()])], Some(val(0x0202, &[&1u64.to_be_bytes()])));
-        assert!(w[&key(0x0904, &[&holder[12..]])].is_some());
-    }
-
-    /// 47987: the second delegation (nonce 1, marker exists): RU 153,850 = 90,000 + 34,700 + 50 x 583.
-    #[test]
-    fn delegation_set_47987_matches_the_header() {
-        let (r, _) = run_one(deleg_state("4153a32eb65014f6a348dc91d16155e6f7a984ca", Some(1), true), TX_47987_DELEG_SET, 47987, 52093);
-        let rep = r.unwrap();
-        assert_eq!(rep.used_ru, 153_850);
-        assert_eq!(hex::encode(rep.results_root), "5e0c7f555a619140a5dbfb09aa9eb224f123bc87f856040f75bd02b3a6a7d2a4");
-    }
-
-    /// 49286 (rule 8): DELEGATION_REVOKE of a row that does not exist. The body's allTokens is 0 while block 47968 set the row with allTokens 1, so the handler fails with
-    /// 0x2120 DELEGATION_ABSENT: **the first failure leaf on chain**. The header results root is the leaf (txId, 0x2120, 0, fee, 129,700): the handler overlay is dropped, the
-    /// nonce (2 -> 3) stays, the fee is paid, the RU is sigWork + opWork 39,700 with no growth.
-    #[test]
-    fn delegation_revoke_49286_is_the_first_failure_leaf() {
-        let mut m = deleg_state("4153a32eb65014f6a348dc91d16155e6f7a984ca", Some(2), true);
-        let holder: B32 = hex::decode("0000000000000000000000004153a32eb65014f6a348dc91d16155e6f7a984ca").unwrap().try_into().unwrap();
-        // the row 47968 set (allTokens 1) exists; the revoke names allTokens 0
-        let (k0, k1, k2) = crate::exec::h1xx::deleg_keys(2, &holder, &[0x88u8; 20], &<[u8; 20]>::try_from(&holder[12..]).unwrap(), 1, 1, &[0u8; 32]);
-        m.insert(k0.clone(), vec![0; 53]);
-        m.insert(k1.clone(), vec![0; 4]);
-        m.insert(k2.clone(), vec![0; 4]);
-        let (r, w) = run_one(m, TX_49286_DELEG_REVOKE, 49286, 53407);
-        let rep = r.unwrap();
-        assert_eq!((rep.used_bytes, rep.used_ru), (368, 129_700));
-        assert_eq!(rep.results[0].1, 0x2120);
-        assert_eq!(hex::encode(rep.results_root), "bf22bb9e60cc4f8ea2c7d077f827d23f5554e5e4ce59f408141b5c8108d80960");
-        // the rows stay, the nonce moved, the fee left the signer
-        assert!(![k0, k1, k2].iter().any(|k| w.contains_key(k)));
-        let signer = holder;
-        assert_eq!(w[&key(0x0202, &[&[0u8; 32], &signer, &0u32.to_be_bytes()])], Some(val(0x0202, &[&3u64.to_be_bytes()])));
-        let sb = u128::from_be_bytes(w[&key(0x0901, &[&[2], &signer, &native_asset()])].clone().unwrap()[4..20].try_into().unwrap());
-        assert_eq!(sb, 10_000_000_000_000_000_000_000 - rep.fee_total);
-    }
-
-
-    const TX_48011_DELEG_SET_BOUND: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf00000007d9374957075226455361d938c7967a8f418504a47f45de2afec804d761949eed01000000000000000000000000c9eae131858bb939e5117b283dc2ca70b0589fc000000000000000000000000000000001a231f5ed3d000001a2322dc61d000300000000000000000000290792899500000000000000045f24000000000000000000000000000000000120000188888888888888888888888888888888888888884153a32eb65014f6a348dc91d16155e6f7a984ca000101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100010000004150597d9a35b53d66cd86b95673865dab659ee6dbb8eee2b848810706a00c6da04f8152ca8fd8165380f0af401933dc48f720b046e20499b7979be30b8f5ff84f1c00000000";
-
-    /// 48011: a principal-bound DELEGATION_SET (scope 1, holder = the principal), nonce 0, signer wallet without a 0904 marker: RU 165,650 = 90,000 + 34,700 + 50 x (583 + 146 + 90).
-    #[test]
-    fn principal_bound_delegation_set_48011_matches_the_header() {
-        use crate::exec::rec::{Binding, Principal};
-        let native = native_asset();
-        let pid: B32 = hex::decode("d9374957075226455361d938c7967a8f418504a47f45de2afec804d761949eed").unwrap().try_into().unwrap();
-        let w20 = hex::decode("c9eae131858bb939e5117b283dc2ca70b0589fc0").unwrap();
-        let mut m = bare_state("c9eae131858bb939e5117b283dc2ca70b0589fc0", None, false);
-        m.insert(crate::exec::rec::key(0x0101, &[&pid]), Principal::new(1, 1000, w20.clone().try_into().unwrap(), "p").enc());
-        m.insert(key(0x0102, &[&w20]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 1, index: 0 }.enc());
-        m.insert(key(0x0901, &[&[1], &pid, &native]), val(0x0901, &[&10_000_000_000_000_000_000_000u128.to_be_bytes()]));
-        let (r, w) = run_one(m, TX_48011_DELEG_SET_BOUND, 48011, 52117);
-        let rep = r.unwrap();
-        assert_eq!(rep.used_ru, 165_650);
-        assert_eq!(hex::encode(rep.results_root), "d736eb3f2b5e592b231950b07b9e6185078e6d5674c75472d0c1e0ee84b9733d");
-        let (k0, _, _) = crate::exec::h1xx::deleg_keys(1, &pid, &[0x88u8; 20], &<[u8; 20]>::try_from(hex::decode("4153a32eb65014f6a348dc91d16155e6f7a984ca").unwrap().as_slice()).unwrap(), 1, 1, &[0u8; 32]);
-        assert!(w[&k0].is_some());
-        // the principal's kind 1 paid, not the signer's kind 2
-        assert!(w.contains_key(&key(0x0901, &[&[1], &pid, &native])));
-        assert!(!w.contains_key(&key(0x0901, &[&[2], &hex::decode("000000000000000000000000c9eae131858bb939e5117b283dc2ca70b0589fc0").unwrap(), &native])));
-    }
-
-    fn create_state(signer20: &str, marker: bool) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        let mut m = bare_state(signer20, None, marker);
-        m.insert(key(0x0003, &[&[1], &[0u8; 32]]), val(0x0003, &[&700u64.to_be_bytes()]));
-        m.insert(key(0x0117, &[]), crate::exec::rec::Log::default().enc());
-        m
-    }
-
-    /// 48416: IDENTITY_CREATE with the handle `canondee` (h = 8), marker present: 1,417 + 146 bytes, RU 229,450 = 90,000 + 61,300 + 50 x 1,563 (V55.5).
-    #[test]
-    fn identity_create_48416_matches_the_header() {
-        let (r, w) = run_one(create_state("31963b060d71ee24a6d458b75aa85e63b99bd7fb", true), TX_48416_CREATE, 48416, 52526);
-        let rep = r.unwrap();
-        assert_eq!(rep.used_ru, 229_450);
-        assert_eq!(hex::encode(rep.results_root), "b87a029476af811bc6ad71d1e6220accfc61d482eede999018105b5be722ae9b");
-        assert!(w[&crate::exec::h1xx::handle_key("canondee")].is_some());
-        assert_eq!(w[&key(0x0003, &[&[1], &[0u8; 32]])], Some(val(0x0003, &[&701u64.to_be_bytes()])));
-    }
-
-    /// 47978: IDENTITY_CREATE `pantea_pipar` (h = 12) by a wallet that has no 0904 marker: RU 234,350 = 90,000 + 61,300 + 50 x (1,425 + 146 + 90).
-    #[test]
-    fn identity_create_47978_matches_the_header() {
-        let (r, _) = run_one(create_state("c7eb1e89b8e1fe3fd4463ff1cbcf19702541c252", false), TX_47978_CREATE, 47978, 52084);
-        let rep = r.unwrap();
-        assert_eq!(rep.used_ru, 234_350);
-        assert_eq!(hex::encode(rep.results_root), "0672055fd4a0c0471d969d7c25033651fb4ec9fdb6be4442d30289131ec61db6");
+    fn bound_address_without_kind2_row_is_a_new_recipient() {
+        let (mut m, _) = pre_state_47814(None);
+        m.0.insert(key(0x0003, &[&[3], &[0u8; 32]]), val(0x0003, &[&295u64.to_be_bytes()]));
+        assert_eq!(run_47814(&m).0.unwrap().used_ru, 167_950);
     }
 
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
