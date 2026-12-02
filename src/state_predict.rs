@@ -813,14 +813,20 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
         for x in [tot, w1, w2, 0] {
             v05.extend(x.to_be_bytes());
         }
-        ov.insert(k05, Some(v05));
+        // an unchanged tally row is not a write: the real 49194 (day-20789 apply) has one 0d05 / 0d06 pair, while the group of the zero-valued row written by the roll block 49159 stays as it is
+        let same = |ov: &BTreeMap<Vec<u8>, Option<Vec<u8>>>, k: &Vec<u8>, v: &Vec<u8>| match ov.get(k) { Some(o) => o.as_ref() == Some(v), None => prior.get(k).as_ref() == Some(v) };
+        if !same(&ov, &k05, &v05) {
+            ov.insert(k05, Some(v05));
+        }
         let mut k06 = vec![0x0d, 0x06];
         k06.extend(a.to_be_bytes());
         k06.extend(bb.to_be_bytes());
         k06.extend(agree);
         let mut v06 = vec![0x0d, 0x06, 0, 1];
         v06.extend(tot.to_be_bytes());
-        ov.insert(k06, Some(v06));
+        if !same(&ov, &k06, &v06) {
+            ov.insert(k06, Some(v06));
+        }
     }
     // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key])
     if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8) {
