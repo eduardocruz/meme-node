@@ -727,6 +727,40 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             next_day_slot: nd,
             rule,
         };
+        // A header whose rule is newer than every activated schedule entry (rule 8 from block 49159, slot 53280): the entry is in no binary we hold (0.29.0 knows versions 1..7), so
+        // candidates for it are tried against the header's state root (the tree roots are right, only the rule word and the schedule root move). [INF] until one matches.
+        let words = if hdr.rule > rule && commitment(&words) != hdr.state_root {
+            let mut chosen = None;
+            // the rule word alone (no new schedule entry), then the candidate entries
+            let alone = Words { rule: hdr.rule, ..words };
+            if commitment(&alone) == hdr.state_root {
+                chosen = Some(("rule word only, schedule unchanged".to_string(), sched.clone(), alone));
+            }
+            for (vn, v) in rule_next_candidates(&sched, hdr.rule, hdr.slot) {
+                let r2 = v.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
+                let w2 = Words { sched: schedule_root(&v, hdr.slot), rule: r2, ..words };
+                if chosen.is_none() && commitment(&w2) == hdr.state_root {
+                    chosen = Some((vn, v, w2));
+                    break;
+                }
+            }
+            match chosen {
+                Some((vn, v, w2)) => {
+                    eprintln!("[execute] rule-{} schedule entry candidate `{vn}` reproduces the header state root of block {h} (INF: the entry is in no binary)", hdr.rule);
+                    sched = v;
+                    w2
+                }
+                None => {
+                    eprintln!(
+                        "[execute] no rule-{} schedule entry candidate matched block {h}; words: rule {} height {} slot_start_ms {} epoch {} tree1 {} tree2 {} b80 {} tdh {} roster_d {} roster_d1 {} next_day_slot {} txh {} sched {} header_state_root {}",
+                        hdr.rule, words.rule, words.height, words.slot_start_ms, words.epoch, hex::encode(words.tree1), hex::encode(words.tree2), hex::encode(words.b80), hex::encode(words.tdh), hex::encode(words.roster_d), hex::encode(words.roster_d1), words.next_day_slot, hex::encode(words.txh), hex::encode(words.sched), hex::encode(hdr.state_root)
+                    );
+                    words
+                }
+            }
+        } else {
+            words
+        };
         let words = if h == first && !variants.is_empty() && commitment(&words) != hdr.state_root {
             let mut chosen = None;
             for (vn, v) in variants.iter() {
@@ -1013,4 +1047,52 @@ fn third_tree_experiment(disk: &DiskState, w: &Words, variants: &[(String, Vec<c
     }
     eprintln!("[execute] third-tree experiment: {tried} combinations, match: {found}");
     Ok(())
+}
+
+/// Candidates for the schedule entry of a rule newer than the loaded schedule (rule 8: activation slot 53280 = the first slot of day 20789, the header's first `rule` 8 block 49159
+/// and the last rule-7 block 49158 at slot 53279 leave no other activation slot). The parameter set is unknown: the binary 0.29.0 has Definitions for versions 1..7 only.
+pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot: u64) -> Vec<(String, Vec<crate::state::SchedEntry>)> {
+    let Some(last) = sched.iter().max_by_key(|e| e.version).cloned() else { return vec![] };
+    let a = slot;
+    let ms = GENESIS_MS + a * SLOT_MS;
+    let have = |ids: &[u16]| -> Vec<(u16, Vec<u8>)> { last.params.iter().filter(|p| ids.contains(&p.0)).cloned().collect() };
+    let without = |ids: &[u16]| -> Vec<(u16, Vec<u8>)> { last.params.iter().filter(|p| !ids.contains(&p.0)).cloned().collect() };
+    let sets: Vec<(&str, Vec<(u16, Vec<u8>)>)> = vec![
+        ("params of the previous entry", last.params.clone()),
+        ("no params", vec![]),
+        ("only 0x061d", have(&[0x061d])),
+        ("without 0x061d (= only 0x0660..0x0668)", without(&[0x061d])),
+    ];
+    let mut out = vec![];
+    for (n, params) in sets {
+        for (bn, b) in [("b = slot time", ms), ("b = 0", 0)] {
+            let mut v = sched.to_vec();
+            v.push(crate::state::SchedEntry { version: rule, params: params.clone(), a, b, word: [0; 32] });
+            out.push((format!("v{rule} a={a} {n}, {bn}"), v));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod rule_next_tests {
+    use super::*;
+    use crate::state::SchedEntry;
+    #[test]
+    fn rule8_candidates_activate_at_the_first_rule8_slot_and_change_the_schedule_root() {
+        let e7 = SchedEntry { version: 7, params: vec![(0x061d, vec![0, 0, 0x1d, 0xb0]), (0x0660, vec![9; 32]), (0x0661, vec![0, 64])], a: 50_400, b: GENESIS_MS + 50_400 * SLOT_MS, word: [0; 32] };
+        let c = rule_next_candidates(&[e7.clone()], 8, 53_280);
+        assert_eq!(c.len(), 8);
+        let r7 = crate::state::schedule_root(&[e7], 53_280);
+        let mut roots = std::collections::BTreeSet::new();
+        for (n, v) in &c {
+            let e = v.last().unwrap();
+            assert_eq!((e.version, e.a), (8, 53_280), "{n}");
+            assert_ne!(crate::state::schedule_root(v, 53_280), r7);
+            // not yet active one slot earlier: the rule-7 root, as block 49158 needs
+            assert_eq!(crate::state::schedule_root(v, 53_279), r7, "{n}");
+            roots.insert(crate::state::schedule_root(v, 53_280));
+        }
+        assert_eq!(roots.len(), 8);
+    }
 }
