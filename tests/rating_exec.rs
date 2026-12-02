@@ -83,7 +83,7 @@ fn ru_of(i: &serde_json::Value) -> u64 {
         // totals of the rated target: `totals_new` of its keys are fresh
         let keys: Vec<B32> = if matter == 1 { vec![[0xff; 32], cat] } else { vec![cat] };
         let n_keys = if matter == 1 { 2 } else { 1 };
-        for c in keys.iter().take(n_keys - totals_new) { s.insert(key(0x0704, &[&[tk as u8], &T2, &[matter as u8], c]), Total::default().enc()); }
+        for c in keys.iter().take(n_keys - totals_new) { s.insert(key(0x0704, &[&[tk as u8], &T2, &[if wave { 3 } else { matter as u8 }], c]), Total::default().enc()); }
     }
     let final_val = if prior != 0 { 6 } else { 5 };
     let (o, _) = run(&s, ctx(1000, [0, 90_000, 20_000][kt as usize]), &body_k(tk, matter, &T2, &cat, name, final_val, prior as u128));
