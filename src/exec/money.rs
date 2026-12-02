@@ -186,7 +186,12 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         // 3,700 per group read inside is_member (V58.4 correction): the real 48305 fits two reads (0401 + 0402 of the read group) and no 3,700 x wallets
         let w = ex.get(&key(0x0501, &[&target])).and_then(|v| super::r7::Wave::dec(v)).ok_or(Res::Fail(0x1002, 0x30000))?;
         if w.controller == Some(pid) { return fail(0x2701, 0x30000); }
+        let w0 = ex.work;
         if !super::submission::is_member(ex, &w.read.id, w.read.ver, &pid, &|_| String::new())? { return fail(0x260a, 0x30000); }
+        let (c0, c1) = (key(0x0704, &[&[2], &target, &[matter], &cat]), key(0x0704, &[&[2], &target, &[matter], &[0xff; 32]]));
+        ex.note(leak_note(format!("0x701 wave diag: read group {} ver {} = {} metered group reads; 0703 count {}; 0704 category row {}, all-categories row {}; 0109 of the rater {}", super::submission::hx_pub(&w.read.id), w.read.ver, (ex.work - w0) / 3_700,
+            ex.get(&key(0x0703, &[&pid, &[matter]])).and_then(|v| RaterBudget::dec(v)).map(|b| b.count.to_string()).unwrap_or("absent".into()),
+            if ex.has(&c0) { "present" } else { "ABSENT (charged new)" }, if ex.has(&c1) { "present" } else { "ABSENT (charged new)" }, if ex.has(&key(0x0109, &[&pid])) { "present" } else { "absent" })));
     } else {
         let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
         if holder == pid { return fail(0x2701, 0x30000); }
@@ -305,3 +310,5 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 fn numbers_n(ex: &Exec, kind: u8, id: &B32) -> Option<u64> { number_of(ex, kind, &Z32, id) }
+
+fn leak_note(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }

@@ -511,6 +511,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                     crate::exec::r7::want_member(&get, &scan, &mut want, &w.read, &e.principal);
                 }
             }
+            want.push(ekey(0x0109, &[&e.principal]));
             want.push(ekey(0x0703, &[&e.principal, &[matter]]));
             want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
             for c in [cat, [0xffu8; 32]] {
@@ -1133,6 +1134,7 @@ mod tests {
         assert_eq!(hex::encode(rep.results_root), "c8e8ed7bdade5291c2e86451a22e67df6d80e59e208d537e25725ac28a102ffb");
         let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
         assert!(ov.m.contains_key(&key(0x0701, &[&pid, &[1], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])));
+        assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 3") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
         // a rater outside the read group fails 0x260a after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
