@@ -813,20 +813,16 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
         for x in [tot, w1, w2, 0] {
             v05.extend(x.to_be_bytes());
         }
-        // an unchanged tally row is not a write: the real 49194 (day-20789 apply) has one 0d05 / 0d06 pair, while the group of the zero-valued row written by the roll block 49159 stays as it is
-        let same = |ov: &BTreeMap<Vec<u8>, Option<Vec<u8>>>, k: &Vec<u8>, v: &Vec<u8>| match ov.get(k) { Some(o) => o.as_ref() == Some(v), None => prior.get(k).as_ref() == Some(v) };
-        if !same(&ov, &k05, &v05) {
-            ov.insert(k05, Some(v05));
-        }
+        // a candidate without attested weight writes no row (real 49194: the zero rows of c = 410b3ab2.. / agree f75c0159.. do not exist before or after; the real tally rows all have
+        // a nonzero total), and an unchanged row is not a write either
+        put_tally(&mut ov, prior, k05, v05, tot);
         let mut k06 = vec![0x0d, 0x06];
         k06.extend(a.to_be_bytes());
         k06.extend(bb.to_be_bytes());
         k06.extend(agree);
         let mut v06 = vec![0x0d, 0x06, 0, 1];
         v06.extend(tot.to_be_bytes());
-        if !same(&ov, &k06, &v06) {
-            ov.insert(k06, Some(v06));
-        }
+        put_tally(&mut ov, prior, k06, v06, tot);
     }
     // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key])
     if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8) {
@@ -1097,4 +1093,42 @@ fn ffg_step(v: &mut [u8], p: &[u8], e: u64, prior: &dyn View, out: &[(Vec<u8>, O
     }
     let y = u(p, 141) + 1;
     v[141..149].copy_from_slice(&y.to_be_bytes());
+}
+
+/// One tally row (`0d05` / `0d06`) of a candidate: skipped when the candidate's total is zero and the row does not exist yet, or when the row already holds the value.
+fn put_tally(ov: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>, prior: &dyn View, k: Vec<u8>, v: Vec<u8>, total: u64) {
+    let cur = match ov.get(&k) {
+        Some(o) => o.clone(),
+        None => prior.get(&k),
+    };
+    if cur.as_ref() == Some(&v) || (total == 0 && cur.is_none()) {
+        return;
+    }
+    ov.insert(k, Some(v));
+}
+
+#[cfg(test)]
+mod tally_tests {
+    use super::*;
+    struct E;
+    impl View for E {
+        fn get(&self, _: &[u8]) -> Option<Vec<u8>> { None }
+        fn scan(&self, _: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> { vec![] }
+    }
+    #[test]
+    fn a_candidate_with_total_zero_writes_no_tally_row() {
+        let mut ov = BTreeMap::new();
+        let k = vec![0x0d, 0x05, 0, 0, 0x51, 0x35, 0, 0, 0x51, 0x35, 0x41];
+        let mut v = vec![0x0d, 0x05, 0, 1];
+        v.extend([0u8; 32]);
+        put_tally(&mut ov, &E, k.clone(), v.clone(), 0);
+        assert!(ov.is_empty());
+        // a nonzero total is written, and a row that exists is updated even to zero
+        let mut v2 = v.clone();
+        v2[10] = 5;
+        put_tally(&mut ov, &E, k.clone(), v2.clone(), 7);
+        assert_eq!(ov[&k], Some(v2.clone()));
+        put_tally(&mut ov, &E, k.clone(), v, 0);
+        assert_ne!(ov[&k], Some(v2));
+    }
 }
