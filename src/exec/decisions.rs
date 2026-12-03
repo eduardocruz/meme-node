@@ -236,8 +236,8 @@ pub const ENTRY_OFF_DECISION: usize = 4;
 pub const ENTRY_OFF_AUTHOR: usize = 36;
 pub const ENTRY_OFF_VERSION: usize = 68;
 pub const ENTRY_ACTIVE: u8 = 1;
-/// "status inactive" of V66.1: the value is not given; 0 (a bool byte) [INF: ENTRY_INACTIVE].
-pub const ENTRY_INACTIVE: u8 = 0;
+/// The entry's active byte after `entry::leave(reason 3)` (EXECUTOR-0604-0605-0606 1.3: 1 active, 3 withdrawn = the leave reason; V66.1's "inactive" had no value).
+pub const ENTRY_INACTIVE: u8 = 3;
 pub fn entry_off_index(v: &[u8]) -> Option<usize> {
     let len = u32::from_be_bytes(v.get(105..109)?.try_into().ok()?) as usize;
     let o = 178 + len;
@@ -250,17 +250,25 @@ fn u32_at(v: &[u8], o: usize) -> u32 { u32::from_be_bytes(v[o..o + 4].try_into()
 /// into that index, rewrite the moved entry's 0603 with its new index, remove the last 0610 row, then read and write 0605 `author_entries` (count - 1) and take 1 off the decision's
 /// entry counter (0601, the dword `x.604` increments) [INF: that this counter is the one `leave` changes, V66.1 says "entry counters"]. The entry's own 0603 is rewritten by the caller.
 pub fn entry_leave(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> R {
+    let (dk, dv) = entry_leave_writes(ex, entry_id, ev, true)?;
+    ex.put(dk, dv);
+    Ok(())
+}
+/// `entry_leave` without the final put of the decision: the swap-remove puts and deletes, then endedHeight and the 0605 count; returns the decision key and its rewritten value (entryCount - 1, endedHeight := height)
+/// for the caller to put after the entry's own 0603 (spec 3.2: "then put 0603 (active := 3, version + 1) and put 0601"). `entry::leave` needs the entry active and entryCount > 0 (else an internal error).
+pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8], delete_last_row: bool) -> Result<(Vec<u8>, Vec<u8>), Res> {
     let off = entry_off_index(ev).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
+    if ev[off - 69] != ENTRY_ACTIVE { return Err(Res::Internal("entry::leave of an entry that is not active")); }
     let dec: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
     let author: B32 = ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32].try_into().unwrap();
     let idx = u32_at(ev, off);
     let dk = key(0x0601, &[&dec]);
     let mut dv = ex.get(&dk).cloned().ok_or(Res::State("0601 of an entry's decision"))?;
-    if dv.len() < 4 + super::submission::DEC_FIXED + super::submission::DEC_CONFIG_BASE || (dv.len() - 4 - super::submission::DEC_FIXED - super::submission::DEC_CONFIG_BASE) % 8 != 0 { return Err(Res::State("0601 value size is not 351 + 8 g")); }
-    let g = (dv.len() - 4 - super::submission::DEC_FIXED - super::submission::DEC_CONFIG_BASE) / 8;
-    let co = super::submission::DEC_OFF_COUNT_BASE + 8 * g;
-    let count = u32_at(&dv, co);
-    if count == 0 || idx >= count { return Err(Res::State("entry index outside the decision's entry list")); }
+    let d = super::vote::DecView::parse(&dv)?;
+    let co = d.off_count();
+    let count = d.entry_count;
+    if count == 0 { return Err(Res::Internal("entry::leave: entryCount is 0")); }
+    if idx >= count { return Err(Res::State("entry index outside the decision's entry list")); }
     let last = count - 1;
     let row = |i: u32| key(0x0610, &[&dec, &i.to_be_bytes()]);
     if ex.get(&row(idx)).and_then(|v| Rd::val(v)?.b32()) != Some(*entry_id) { return Err(Res::State("0610 row of the entry's index does not name the entry")); }
@@ -272,14 +280,19 @@ pub fn entry_leave(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> R {
         let mo = entry_off_index(&mv).ok_or(Res::State("0603 of the moved entry"))?;
         mv[mo..mo + 4].copy_from_slice(&idx.to_be_bytes());
         ex.put(mk, mv);
+        ex.del(&row(last));
+    } else if delete_last_row {
+        ex.del(&row(last));
     }
-    ex.del(&row(last));
+    // (spec 3.2: the delete of 0610[last] belongs to the swap-remove branch only; a withdrawn last entry leaves its 0610 row, which the next submission overwrites; the moderation removal keeps the earlier delete)
+    let h = ex.ctx.height;
     let ak = key(0x0605, &[&dec, &author]);
     let n = ex.get(&ak).and_then(|v| Rd::val(v)?.u8()).ok_or(Res::State("0605 author_entries of the entry's author"))?;
     ex.put(ak, W::rec(0x0605).u8(n.checked_sub(1).ok_or(Res::Internal("author entry count underflow"))?).done());
     dv[co..co + 4].copy_from_slice(&last.to_be_bytes());
-    ex.put(dk, dv);
-    Ok(())
+    let eo = d.off_ended();
+    dv[eo..eo + 8].copy_from_slice(&h.to_be_bytes());
+    Ok((dk, dv))
 }
 
 /// 0x605 `submission::withdraw` (V66.1; status offsets V70.6): (1) 0603 (0x1002 d 0x10000); (2) author == tx principal (0x1004 d 0x10000); (3) version (0x1001 d 0x20000); (4) active byte (0x2609 d 0x10000);
@@ -294,12 +307,13 @@ pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     if ev[ao] != ENTRY_ACTIVE { return fail(0x2609, 0x10000); }
     let dec_id: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
     let dv = ex.get(&key(0x0601, &[&dec_id])).cloned().ok_or(Res::State("0601 of the entry's decision"))?;
-    if in_result_window(&dv, ex.ctx.now_ms) { return fail(0x2601, 0x10000); }
-    entry_leave(ex, &eid, &ev)?;
+    if super::vote::DecView::parse(&dv)?.pending(ex.ctx.now_ms) { return fail(0x2601, 0x10000); }
+    let (dk, dnew) = entry_leave_writes(ex, &eid, &ev, false)?;
     ev[ao] = ENTRY_INACTIVE;
     let v = u32_at(&ev, ENTRY_OFF_VERSION).checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
     ev[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&v.to_be_bytes());
     ex.put(ek, ev);
+    ex.put(dk, dnew);
     Ok(())
 }
 /// Keys 0x605 reads: the entry, its decision, the author's 0605, the entry's 0610 row and the last one, and the entry moved into its slot.
@@ -387,6 +401,7 @@ mod tests {
         let mut dv = vec![0u8; 4 + DEC_FIXED + DEC_CONFIG_BASE + 16];
         dv[..4].copy_from_slice(&[6, 1, 0, 1]);
         dv[DEC_OFF_COUNT_BASE + 16..DEC_OFF_COUNT_BASE + 20].copy_from_slice(&n.to_be_bytes());
+        dv[DEC_CONFIG_AT + CFG_GAPS + 3] = 2;
         st.insert(key(0x0601, &[&DEC]), dv);
         let (mut by_p, mut by_o) = (0u8, 0u8);
         for i in 0..n {
@@ -431,6 +446,8 @@ mod tests {
         let mut st = wstore(3);
         let mut dv = st[&key(0x0601, &[&DEC])].clone();
         let g = dec_g(&dv).unwrap();
+        dv[DEC_CONFIG_AT] = 1; // kind 1 with a first result
+        dv[DEC_CONFIG_AT + 93 + 7] = 1;
         // archived with phase 2: the result is still to be settled
         dv[DEC_OFF_STATUS] = 4;
         dv[304 + 8 * g] = 2;
@@ -451,7 +468,8 @@ mod tests {
         let (o, ns) = run(&st, 0x605, &wbody(2, 1));
         assert_eq!(o.status, Status::Ok);
         let ns = ns.unwrap();
-        assert!(!ns.contains_key(&key(0x0610, &[&DEC, &2u32.to_be_bytes()])));
+        // spec 3.2: the withdrawn last entry's 0610 row stays
+        assert!(ns.contains_key(&key(0x0610, &[&DEC, &2u32.to_be_bytes()])));
         assert_eq!(ns[&key(0x0610, &[&DEC, &0u32.to_be_bytes()])], W::rec(0x0610).raw(&eid(0)).done());
         // someone else's entry, a stale version, an inactive entry, an unknown entry
         assert_eq!(run(&st, 0x605, &wbody(1, 1)).0.status, Status::Fail(0x1004, 0x10000));

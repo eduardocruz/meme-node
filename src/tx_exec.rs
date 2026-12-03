@@ -459,6 +459,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 let g = (dv.len() - 355) / 8;
                 let co = DEC_OFF_COUNT_BASE + 8 * g;
                 want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
+                // the decision's wave (`wave_open`, check 2)
+                want.push(ekey(0x0501, &[&dv[4..36]]));
                 // both GroupRefs (submit, vote): 0401 / 0402 at the resolved version (ref version 0 = current) and every 0404 row of the group (diagnostics)
                 for off in [DEC_OFF_SUBMIT_GROUP, DEC_OFF_SUBMIT_GROUP + 36] {
                     let grp: [u8; 32] = dv[off..off + 32].try_into().unwrap();
@@ -495,7 +497,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
+        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x606 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
             // rule-7 handlers of `exec::{polls, decisions, waves, groups}`: each `want_*` lists every key its handler reads (a missed key reads as absent)
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             want.extend(crate::exec::r7::wants(op, &get, &scan, &e.principal, &b, slot_ms));
@@ -719,7 +721,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
