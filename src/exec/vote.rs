@@ -122,6 +122,11 @@ pub fn room_flag(new: i64, old: i64) -> u8 {
     if grows || flips { 0 } else { 1 }
 }
 
+/// `vote::reducing` (0x1033c66d0, V95 [BIN]): the singleton 0611 job row exists and its first b32 is the voter and its second the decision; nothing else of the job is read and no read is metered.
+pub fn reducing(ex: &Exec, voter: &B32, dec: &B32) -> bool {
+    ex.get(&key(0x0611, &[])).and_then(|v| { let mut r = Rd::val(v)?; Some(r.b32()? == *voter && r.b32()? == *dec) }).unwrap_or(false)
+}
+
 /// 0x606 `decisions::vote::set` (spec 4.1 order, 4.2 writes). The voter is the tx principal.
 pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let (dec_id, eid) = (b.b32("decisionId"), b.b32("entryId"));
@@ -129,8 +134,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let voter = ex.ctx.principal;
     let (now, height) = (ex.ctx.now_ms, ex.ctx.height);
     // 1. a vote reduction under way
-    if ex.ctx.hooks.vote_reducing { return fail(0x261c, 0); }
-    ex.note("0x606: `vote::reducing` (0x261c) is an input (hooks.vote_reducing), not derived from state");
+    if reducing(ex, &voter, &dec_id) { return fail(0x261c, 0); }
     // 2. the decision
     let dk = key(0x0601, &[&dec_id]);
     let dv = ex.get(&dk).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
@@ -185,21 +189,21 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             let spent = bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128;
             let (an, ao) = (i128::from(new.unsigned_abs()), i128::from(old.unsigned_abs()));
+            // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
+            ex.meter_add(credit_meter)?;
+            // the walk retry (0x1033c4993..0x1033c4aaa): the budget row exists and endedHeight >= its mark f2, for a 0x260d refusal and for a 0x2603 refusal under scope 1 with the credit alone sufficient
+            let retry = bud.as_ref().map(|x| d.ended_height >= x.f2).unwrap_or(false);
             if let Some(credit) = credit {
                 let ok = if d.scope == 2 { an <= credit } else { spent - ao + an <= credit };
                 if !ok {
-                    if bud.as_ref().map(|x| d.ended_height != 0 && d.ended_height >= x.f2).unwrap_or(false) { return Err(Res::Gap("0x606: Room::test refused 0x2603 with endedHeight >= budget f2: the walk retry (`votes::walk`, `charge_walk`, then a second Room::test; its extra gate on a deficit compare is not decoded) is not implemented (spec 8.2)")); }
-                    ex.meter_add(credit_meter)?;
+                    if retry && d.scope == 1 && an <= credit { return Err(Res::Gap("0x606: Room::test refused 0x2603 (scope 1, credit alone sufficient) with endedHeight >= budget f2: the walk retry (`votes::walk` = the 0x60a walk, `charge_walk` = examined x w0 + released x w1, a second Room::test, and on a release a budget_store with an Ok result) is decoded but not wired (spec 8.2, docs/EXECUTOR.md Update 4)")); }
                     return fail(0x2603, 0x40000);
                 }
             }
-            // the reference tool and its vector charge no credit read on a 0x260d refusal (spec 4.1 step 16 lists the read before the limit; the vector decides)
             if old == 0 && u64::from(bud.as_ref().map(|x| x.f1).unwrap_or(0)) >= ex.ctx.rules.max_votes_per_voter {
-                // the same retry gate applies to a 0x260d refusal (0.29.0 `vote::set` 0x1033c4993..0x1033c4aaa: [budget exists] and endedHeight >= f2 -> `votes::walk`, `charge_walk`, `Room::test` again)
-                if bud.as_ref().map(|x| d.ended_height != 0 && d.ended_height >= x.f2).unwrap_or(false) { return Err(Res::Gap("0x606: Room::test refused 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk`) is not implemented (spec 8.2)")); }
+                if retry { return Err(Res::Gap("0x606: Room::test refused 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk` = the 0x60a walk, `charge_walk`, a second Room::test) is decoded but not wired (spec 8.2, docs/EXECUTOR.md Update 4)")); }
                 return fail(0x260d, 0);
             }
-            ex.meter_add(credit_meter)?;
         }
     }
     // 17. nothing changes
@@ -295,7 +299,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
 /// wallets, Meta, the 0612 record and the 060f / 060e / 0607 / 0609 rows a removal or a first vote moves.
 pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> {
     let (dec, eid) = (b.b32("decisionId"), b.b32("entryId"));
-    let mut want = vec![key(0x0601, &[&dec]), key(0x0603, &[&eid]), vote_key(who, &dec, &eid), budget_key(&dec, who), scan_key(), key(0x0001, &[]), key(0x0101, &[who])];
+    let mut want = vec![key(0x0611, &[]), key(0x0601, &[&dec]), key(0x0603, &[&eid]), vote_key(who, &dec, &eid), budget_key(&dec, who), scan_key(), key(0x0001, &[]), key(0x0101, &[who])];
     want.extend(scan(&key(0x0103, &[who])).into_iter().map(|(k, _)| k));
     if let Some(dv) = get(&key(0x0601, &[&dec])).and_then(|v| DecView::parse(&v).ok()) {
         let (vg, vv) = dv.vote_group;

@@ -213,7 +213,7 @@ pub fn vote_release_cap(ex: &mut Exec, b: &Body, cap: u64) -> R {
     let (dec, voter) = (b.b32("decisionId"), b.b32("voter"));
     let bk = budget_key(&dec, &voter);
     let mut bud = ex.get(&bk).cloned().ok_or(Res::Fail(0x1002, 0x20000)).and_then(|v| VoterBudget::dec(&v).ok_or(Res::State("0609 value")))?;
-    ex.note("0x60a: `vote::reducing` (0x261c, a 0611 job of the voter) is not evaluated");
+    if super::vote::reducing(ex, &voter, &dec) { return fail(0x261c, 0); }
     let status = ex.get(&key(0x0601, &[&dec])).map(|v| v[DEC_OFF_STATUS]).ok_or(Res::State("0601 of the budget's decision"))?;
     let (count, mut len) = (u64::from(bud.f1), bud.f1);
     let (steps, mut released) = (walk_steps(count, cap), 0u64);
@@ -269,13 +269,13 @@ fn u32_at(v: &[u8], o: usize) -> u32 { u32::from_be_bytes(v[o..o + 4].try_into()
 /// into that index, rewrite the moved entry's 0603 with its new index, remove the last 0610 row, then read and write 0605 `author_entries` (count - 1) and take 1 off the decision's
 /// entry counter (0601, the dword `x.604` increments) [INF: that this counter is the one `leave` changes, V66.1 says "entry counters"]. The entry's own 0603 is rewritten by the caller.
 pub fn entry_leave(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> R {
-    let (dk, dv) = entry_leave_writes(ex, entry_id, ev, true)?;
+    let (dk, dv) = entry_leave_writes(ex, entry_id, ev)?;
     ex.put(dk, dv);
     Ok(())
 }
 /// `entry_leave` without the final put of the decision: the swap-remove puts and deletes, then endedHeight and the 0605 count; returns the decision key and its rewritten value (entryCount - 1, endedHeight := height)
 /// for the caller to put after the entry's own 0603 (spec 3.2: "then put 0603 (active := 3, version + 1) and put 0601"). `entry::leave` needs the entry active and entryCount > 0 (else an internal error).
-pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8], delete_last_row: bool) -> Result<(Vec<u8>, Vec<u8>), Res> {
+pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Res> {
     let off = entry_off_index(ev).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
     if ev[off - 69] != ENTRY_ACTIVE { return Err(Res::Internal("entry::leave of an entry that is not active")); }
     let dec: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
@@ -299,11 +299,9 @@ pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8], delete_last_
         let mo = entry_off_index(&mv).ok_or(Res::State("0603 of the moved entry"))?;
         mv[mo..mo + 4].copy_from_slice(&idx.to_be_bytes());
         ex.put(mk, mv);
-        ex.del(&row(last));
-    } else if delete_last_row {
-        ex.del(&row(last));
     }
-    // (spec 3.2: the delete of 0610[last] belongs to the swap-remove branch only; a withdrawn last entry leaves its 0610 row, which the next submission overwrites; the moderation removal keeps the earlier delete)
+    // V95 [BIN `entry::leave` 0x1033c8b79]: `records::remove` of 0610[last] on BOTH branches (index == last: the withdrawn entry's own row, the only 0610 write)
+    ex.del(&row(last));
     let h = ex.ctx.height;
     let ak = key(0x0605, &[&dec, &author]);
     let n = ex.get(&ak).and_then(|v| Rd::val(v)?.u8()).ok_or(Res::State("0605 author_entries of the entry's author"))?;
@@ -327,7 +325,7 @@ pub fn withdraw(ex: &mut Exec, b: &Body) -> R {
     let dec_id: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
     let dv = ex.get(&key(0x0601, &[&dec_id])).cloned().ok_or(Res::State("0601 of the entry's decision"))?;
     if super::vote::DecView::parse(&dv)?.pending(ex.ctx.now_ms) { return fail(0x2601, 0x10000); }
-    let (dk, dnew) = entry_leave_writes(ex, &eid, &ev, false)?;
+    let (dk, dnew) = entry_leave_writes(ex, &eid, &ev)?;
     ev[ao] = ENTRY_INACTIVE;
     let v = u32_at(&ev, ENTRY_OFF_VERSION).checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
     ev[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&v.to_be_bytes());
@@ -373,7 +371,7 @@ pub fn want_settlement(get: Get, b: &Body) -> Vec<Vec<u8>> {
 /// moved voter's 0609 keys.
 pub fn want_release(get: Get, b: &Body) -> Vec<Vec<u8>> {
     let (d, v) = (b.b32("decisionId"), b.b32("voter"));
-    let mut want = vec![budget_key(&d, &v), key(0x0601, &[&d])];
+    let mut want = vec![budget_key(&d, &v), key(0x0611, &[]), key(0x0601, &[&d])];
     let Some(bud) = get(&budget_key(&d, &v)).and_then(|x| VoterBudget::dec(&x)) else { return want };
     let n = bud.f1;
     let steps = walk_steps(u64::from(n), MAX_VOTES_PER_VOTER) as u32;
@@ -487,8 +485,8 @@ mod tests {
         let (o, ns) = run(&st, 0x605, &wbody(2, 1));
         assert_eq!(o.status, Status::Ok);
         let ns = ns.unwrap();
-        // spec 3.2: the withdrawn last entry's 0610 row stays
-        assert!(ns.contains_key(&key(0x0610, &[&DEC, &2u32.to_be_bytes()])));
+        // V95 spec 3.2: 0610[last] is deleted on every withdraw (here it is the withdrawn entry's own row, the only 0610 write)
+        assert!(!ns.contains_key(&key(0x0610, &[&DEC, &2u32.to_be_bytes()])));
         assert_eq!(ns[&key(0x0610, &[&DEC, &0u32.to_be_bytes()])], W::rec(0x0610).raw(&eid(0)).done());
         // someone else's entry, a stale version, an inactive entry, an unknown entry
         assert_eq!(run(&st, 0x605, &wbody(1, 1)).0.status, Status::Fail(0x1004, 0x10000));

@@ -10,7 +10,7 @@
   "data": "a committed canonical block: header RU / fee / code, pre-state flags from b9_replay (derived or observed), no raw state",
   "bin": "the 0.29.0 handler read statically; synthetic pre-state"
  },
- "count": 114,
+ "count": 126,
  "vectors": [
   {
    "name": "V93 [data] block 46522 VOTE_SET: header RU 237900, fee, code reproduced",
@@ -1166,6 +1166,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1188,6 +1189,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1210,6 +1212,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1232,6 +1235,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1254,6 +1258,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1302,6 +1307,7 @@
     "reads": 0,
     "new_bytes": 0,
     "families": [
+     "0610",
      "0605",
      "0603",
      "0601"
@@ -1351,6 +1357,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -1493,6 +1500,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -1625,6 +1633,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -1759,6 +1768,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -1912,6 +1922,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -1944,7 +1955,7 @@
      },
      "stale": false,
      "credit": 1152921504606846976,
-     "n_wallets": 0
+     "n_wallets": 3
     },
     "econ": {
      "size": 345,
@@ -2046,6 +2057,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2183,6 +2195,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2313,6 +2326,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2451,6 +2465,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -2473,6 +2488,14 @@
     "new_bytes": 0,
     "ru": 148200,
     "writes": [
+     {
+      "fam": "0610",
+      "key": "0610000000000000000000000000000000000000000000000000000000000000000000000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
      {
       "fam": "0605",
       "key": "060500000000000000000000000000000000000000000000000000000000000000009d30efce43e76b1431f01241dd07c2d3697ac3e7a54a48dd85e2985a596a382f",
@@ -2548,6 +2571,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2686,6 +2710,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -2708,6 +2733,14 @@
     "new_bytes": 0,
     "ru": 148200,
     "writes": [
+     {
+      "fam": "0610",
+      "key": "0610000000000000000000000000000000000000000000000000000000000000000000000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
      {
       "fam": "0605",
       "key": "0605000000000000000000000000000000000000000000000000000000000000000012bcc354abea52428dfd9c57484e8f70dea025b640a5053f9fbb61d5ec8db296",
@@ -2785,6 +2818,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2808,6 +2842,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
      "reducing": true
     }
    },
@@ -2863,6 +2899,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2886,7 +2923,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -2941,6 +2979,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -2964,7 +3003,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3019,6 +3059,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3042,7 +3083,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3097,6 +3139,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3120,7 +3163,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3175,6 +3219,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3198,7 +3243,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3253,6 +3299,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3276,7 +3323,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3331,6 +3379,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3354,7 +3403,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3409,6 +3459,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3432,7 +3483,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3487,6 +3539,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3510,7 +3563,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3565,6 +3619,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3583,7 +3638,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3638,6 +3694,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3661,7 +3718,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3716,6 +3774,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3739,7 +3798,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3794,6 +3854,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3817,7 +3878,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3872,6 +3934,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3895,7 +3958,8 @@
      "stale": true,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -3950,6 +4014,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -3973,7 +4038,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4028,6 +4094,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4051,7 +4118,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4106,6 +4174,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4129,7 +4198,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4184,6 +4254,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4207,7 +4278,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4262,6 +4334,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4285,7 +4358,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4295,142 +4369,6 @@
     "new_bytes": 0,
     "ru": 193800,
     "writes": []
-   }
-  },
-  {
-   "name": "V93 [BIN] v credit_source 2 meters no wallet read (V92.3 / V94.5)",
-   "kind": "exec0604.tx",
-   "evidence": "bin",
-   "doc": "EXECUTOR-0604-0605-0606",
-   "input": {
-    "op": "0x606",
-    "tx": {
-     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
-     "nonce": 1,
-     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
-     "expectedConfigVersion": 1,
-     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
-     "amount": 10,
-     "priorVoteVersion": 0,
-     "budgetScope": 2
-    },
-    "ctx": {
-     "height": 100,
-     "time_ms": 1000,
-     "marker_new": false,
-     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
-     "number": 5
-    },
-    "pre": {
-     "decision": {
-      "exists": true,
-      "wave_open": true,
-      "status": 2,
-      "config_version": 1,
-      "budget_scope": 2,
-      "kind": 1,
-      "first_result": 0,
-      "disposition": 0,
-      "due": 1000000000000000,
-      "start": 0,
-      "end": 0,
-      "min_vote": -9007199254740992,
-      "max_vote": 9007199254740991,
-      "per_entry_cap": 0,
-      "max_votes_per_voter": 1000,
-      "credit_source": 2,
-      "voters": 0,
-      "max_entries_per_author": 100,
-      "max_active": 1000000,
-      "entry_count": 0
-     },
-     "entry": {
-      "exists": true,
-      "in_decision": true,
-      "active": 1,
-      "total": 0,
-      "integral": 0,
-      "last_time": 0,
-      "hist_start": 0,
-      "hist_count": 0
-     },
-     "vote": null,
-     "budget": null,
-     "member": {
-      "ok": true,
-      "reads": 0
-     },
-     "stale": false,
-     "credit": 100,
-     "n_wallets": 3,
-     "reducing": false
-    }
-   },
-   "expected": {
-    "code": 0,
-    "detail": 0,
-    "reads": 0,
-    "new_bytes": 660,
-    "ru": 226800,
-    "writes": [
-     {
-      "fam": "0603",
-      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
-      "op": "put",
-      "value": null,
-      "fields": {
-       "total": 10,
-       "integral": 0,
-       "lastTime": 1000,
-       "w88": 1000,
-       "w90": 100,
-       "wc4": 0
-      },
-      "new": 0
-     },
-     {
-      "fam": "060f",
-      "key": "060f00000000",
-      "op": "put",
-      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
-      "fields": {},
-      "new": 138
-     },
-     {
-      "fam": "0612",
-      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
-      "op": "put",
-      "value": null,
-      "fields": {
-       "voters": 1
-      },
-      "new": 0
-     },
-     {
-      "fam": "0607",
-      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
-      "op": "put",
-      "value": "06070001000000000000000a000000000000006400000000",
-      "fields": {},
-      "new": 186
-     },
-     {
-      "fam": "060e",
-      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
-      "op": "put",
-      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
-      "fields": {},
-      "new": 170
-     },
-     {
-      "fam": "0609",
-      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
-      "op": "put",
-      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
-      "fields": {},
-      "new": 166
-     }
-    ]
    }
   },
   {
@@ -4476,6 +4414,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4499,7 +4438,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4554,6 +4494,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4577,7 +4518,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4590,7 +4532,7 @@
    }
   },
   {
-   "name": "V93 [BIN] v votes limit",
+   "name": "V93 [BIN] v votes limit 0x260d pays the credit reads (source 1, N = 3)",
    "kind": "exec0604.tx",
    "evidence": "bin",
    "doc": "EXECUTOR-0604-0605-0606",
@@ -4632,6 +4574,7 @@
       "max_votes_per_voter": 1,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4650,7 +4593,7 @@
      "budget": {
       "f0": 1,
       "f1": 1,
-      "f2": 0,
+      "f2": 5,
       "f3": 0,
       "f4": 1
      },
@@ -4661,7 +4604,180 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v votes limit pays member reads + credit reads (2 + 3)",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 2
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 5,
+    "new_bytes": 0,
+    "ru": 212300,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v votes limit with credit_source 2: no credit read, 0 reads",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 2,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4671,6 +4787,1123 @@
     "new_bytes": 0,
     "ru": 193800,
     "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v votes limit 0 with no budget row: refused after the credit read",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 0,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v room 0x2603 is tested BEFORE the votes limit (both would fail)",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 101,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9731,
+    "detail": 262144,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v votes limit refusal does not consume an ordinal",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v reducing: a 0611 job for this voter and decision",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": {
+      "voter": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+      "decision": "hex:0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9756,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 193800,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v reducing: job of another voter does not refuse",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": {
+      "voter": "hex:0404040404040404040404040404040404040404040404040404040404040404",
+      "decision": "hex:0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "V93 [BIN] v reducing: job of another decision does not refuse",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": {
+      "voter": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+      "decision": "hex:0505050505050505050505050505050505050505050505050505050505050505"
+     },
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "V93 [BIN] v reducing: voter and decision swapped does not match",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": {
+      "voter": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+      "decision": "hex:0303030303030303030303030303030303030303030303030303030303030303"
+     },
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "V93 [BIN] v reducing refusal pays no read (checked before everything)",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 3
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": {
+      "voter": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+      "decision": "hex:0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9756,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 193800,
+    "writes": []
+   }
+  },
+  {
+   "name": "V93 [BIN] v ordinal: a successful change returns ordinal + 1",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "V93 [BIN] v ordinal: a growing vote writes wc4 = the ordinal before the increment",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "06120101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607010101010101010101010101010101010101010101010101010101010101010103030303030303030303030303030303030303030303030303030303030303030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0101010101010101010101010101010101010101010101010101010101010101030303030303030303030303030303030303030303030303030303030303030300000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060901010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
    }
   },
   {
@@ -4716,6 +5949,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4739,7 +5973,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4760,7 +5995,7 @@
        "lastTime": 1000,
        "w88": 1000,
        "w90": 100,
-       "wc4": 0
+       "wc4": 7
       },
       "new": 0
      },
@@ -4852,6 +6087,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4881,7 +6117,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -4902,7 +6139,7 @@
        "lastTime": 1000,
        "w88": 1000,
        "w90": 100,
-       "wc4": 0
+       "wc4": 7
       },
       "new": 0
      },
@@ -4976,6 +6213,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -4999,7 +6237,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -5029,7 +6268,7 @@
        "hist_count": 1,
        "w88": 1000,
        "w90": 100,
-       "wc4": 0
+       "wc4": 7
       },
       "new": 0
      },
@@ -5121,6 +6360,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -5154,7 +6394,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -5238,6 +6479,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -5271,7 +6513,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -5382,6 +6625,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 1,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 0
@@ -5415,7 +6659,8 @@
      "stale": false,
      "credit": 100,
      "n_wallets": 3,
-     "reducing": false
+     "job": null,
+     "ordinal": 7
     }
    },
    "expected": {
@@ -5468,6 +6713,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5531,6 +6777,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5594,6 +6841,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5657,6 +6905,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5720,6 +6969,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5783,6 +7033,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5846,6 +7097,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5909,6 +7161,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -5972,6 +7225,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 1,
       "max_active": 1000000,
       "entry_count": 2
@@ -6035,6 +7289,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 2,
       "entry_count": 2
@@ -6098,6 +7353,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -6221,6 +7477,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 2
@@ -6350,6 +7607,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6414,6 +7672,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6478,6 +7737,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6542,6 +7802,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6606,6 +7867,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6670,6 +7932,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6688,7 +7951,7 @@
    }
   },
   {
-   "name": "V93 [BIN] w ok no bytes",
+   "name": "V93 [BIN] w ok no bytes: the last-index entry still deletes 0610[last]",
    "kind": "exec0604.tx",
    "evidence": "bin",
    "doc": "EXECUTOR-0604-0605-0606",
@@ -6734,6 +7997,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 1
@@ -6749,6 +8013,14 @@
     "new_bytes": 0,
     "ru": 148200,
     "writes": [
+     {
+      "fam": "0610",
+      "key": "0610010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
      {
       "fam": "0605",
       "key": "060501010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
@@ -6829,6 +8101,7 @@
       "max_votes_per_voter": 1000,
       "credit_source": 2,
       "voters": 0,
+      "ended_height": 0,
       "max_entries_per_author": 100,
       "max_active": 1000000,
       "entry_count": 3
@@ -6862,6 +8135,110 @@
       },
       "new": 0
      },
+     {
+      "fam": "0610",
+      "key": "0610010101010101010101010101010101010101010101010101010101010101010100000002",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0605",
+      "key": "060501010101010101010101010101010101010101010101010101010101010101010303030303030303030303030303030303030303030303030303030303030303",
+      "op": "put",
+      "value": "0605000100",
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "active": 3,
+       "version": 2
+      },
+      "new": 0
+     },
+     {
+      "fam": "0601",
+      "key": "06010101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "entryCount": 2,
+       "endedHeight": 100
+      },
+      "new": 0
+     }
+    ]
+   }
+  },
+  {
+   "name": "V93 [BIN] w index == last: only the delete of 0610[last], no swap",
+   "kind": "exec0604.tx",
+   "evidence": "bin",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "input": {
+    "op": "0x605",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedVersion": 1
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "entry": {
+      "exists": true,
+      "author": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+      "version": 1,
+      "active": 1,
+      "index": 2,
+      "decision": "hex:0101010101010101010101010101010101010101010101010101010101010101"
+     },
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 2,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 3
+     },
+     "author_count": 1,
+     "last_entry_id": "hex:0707070707070707070707070707070707070707070707070707070707070707"
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 148200,
+    "writes": [
      {
       "fam": "0610",
       "key": "0610010101010101010101010101010101010101010101010101010101010101010100000002",
