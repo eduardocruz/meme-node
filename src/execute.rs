@@ -79,6 +79,8 @@ pub struct ExecReport {
     pub first_divergence: Option<Divergence>,
     /// Days that have a TDH weights table (spec/data `tdh-account-weights[-all]-<day>.json`).
     pub tdh_days: Vec<u32>,
+    /// Derived workarounds in force (`residual_applied`, unverified leaves): repeated in summary.json's reason.
+    pub workarounds: Vec<String>,
     /// Every `TdhDailyApply` item (kind 1) of an executed block that has a derived item for its day (`tdh-daily-item-derived-<day>.json`): the
     /// executor takes the item from the block body, the derived one is only compared (informational, never a verdict).
     pub derived_item_checks: Vec<DerivedItemCheck>,
@@ -124,7 +126,10 @@ impl ExecReport {
             None if complete => (None, "match", String::new()),
             None => (Some(self.first + self.executed), "unsupported", "the run ended without a recorded stop".to_string()),
         };
-        let reason: String = reason.chars().take(600).collect();
+        let mut reason: String = if self.workarounds.is_empty() { reason.chars().take(600).collect() } else { reason.chars().take(380).collect() };
+        if !self.workarounds.is_empty() {
+            reason.push_str(&format!(" [{}]", self.workarounds.join("; ")));
+        }
         Summary { schema: 1, from: self.first, to, first_stop_block: block, first_stop_kind: kind.into(), reason, last_matched_block: last_matched, blocks_matched: self.matched, rule, generated_at: crate::civil::iso(now_secs) }
     }
 }
@@ -152,6 +157,15 @@ fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// Both derived workarounds (the residual and the unverified leaves) are named in summary.json's reason.
+    #[test]
+    fn the_summary_reason_reports_the_derived_workarounds() {
+        let mut r = ExecReport { first: 1, executed: 1, matched: 0, ..Default::default() };
+        r.workarounds = vec!["residual_applied: derived_not_checked_against_chain (x)".into(), "leaves_unverified: derived_not_checked_against_chain (y)".into()];
+        r.first_divergence = Some(Divergence { height: 5, kind: "state_root".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
+        let s = r.summary(5, None, Some(9), 0);
+        assert!(s.reason.contains("residual_applied") && s.reason.contains("leaves_unverified"), "{}", s.reason);
+    }
     #[test]
     fn the_summary_names_the_first_stop_and_its_kind() {
         let div = |kind: &str| Divergence { height: 49203, kind: kind.into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "d".into() };
@@ -665,22 +679,25 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     check_roster_fixture(&disk, &rosters, &dw)?;
     // TDH account weights per day: public Ethereum data (spec/data/tdh-account-weights[-all]-<day>.json), not a commit. The table is chosen by the day
     // of the applied daily item (day 20785 until the block that applies the day-20786 item; the -all- table of 20786 also prices accounts that join later).
-    let tdh = TdhTables::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    let mut tdh = TdhTables::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
     if !tdh.has_day(20785) {
         bail!("tdh-account-weights-20785.json not found");
     }
     rep.tdh_days = tdh.days();
     // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, V96 spec data: format 1 hex leaves for 20785 and 20787..20790
     let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
-    if let Ok(rd) = std::fs::read_dir(&o.data) {
-        for e in rd.filter_map(|e| e.ok()) {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("tdh-residual-") && n.ends_with(".json") {
-                eprintln!("[execute] note: {n} (V96.1: the chain's weight of ONE account differs from the Ethereum-derived one) is NOT applied by the executor's weight loader (spec roster_replay.py applies it): a root mismatch at the day roll of that day may be this account's weight");
+    if let Ok(t) = std::fs::read_to_string(o.data.join("tdh-residual-20789.json")) {
+        match tdh.apply_residual(&t) {
+            Ok(Some(n)) => {
+                eprintln!("[execute] note: {n}");
+                rep.workarounds.push(n);
             }
+            Ok(None) => eprintln!("[execute] note: tdh-residual-20789.json present but not applied (MEME_NO_RESIDUAL=1, or the table / account does not match exactly)"),
+            Err(e) => eprintln!("[execute] note: tdh-residual-20789.json unreadable: {e}"),
         }
     }
     for d in leaves.days().into_iter().filter(|d| leaves.is_unverified(*d)) {
+        rep.workarounds.push(format!("leaves_unverified: derived_not_checked_against_chain (wallet leaves of day {d} do not hash to the chain's wallet_root)"));
         eprintln!("[execute] note: wallet leaves of day {d} are derived from public Ethereum data and do NOT hash to the chain's wallet_root (derived_not_checked_against_chain): a root mismatch caused by the rating or vote scan of that day may be this table's, not the executor's");
     }
     let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();

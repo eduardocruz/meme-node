@@ -119,7 +119,7 @@ if want 2; then
     if [ -s "$DATA/$f" ]; then echo "   present: $f"; else echo "   absent:  $f"; fi
   done
   if [ -s "$F2" ] && grep -q '"matches_chain_wallet_root": *false' "$F2" 2>/dev/null; then
-    echo "   note: the 20789 wallet leaves do NOT hash to the chain's wallet_root (matches_chain_wallet_root false): a root mismatch at the rating or vote scan may be the table's. tdh-residual-20789.json (one account, -1957) is not applied by the executor."
+    echo "   note: the 20789 wallet leaves do NOT hash to the chain's wallet_root (matches_chain_wallet_root false): a root mismatch at the rating or vote scan may be the table's. tdh-residual-20789.json (one account, -1957) is applied by the executor as a derived workaround (residual_applied: derived_not_checked_against_chain; MEME_NO_RESIDUAL=1 turns it off)."
   fi
   if [ -s "$F1" ] && [ -s "$F2" ]; then
     skip 2 "both day-20789 files already exist ($F1, $F2): no Tor fetch needed for 20789"
