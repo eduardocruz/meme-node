@@ -7,7 +7,7 @@
 #   scripts/forward_replay.sh --data <spec/data> --snapshot <46635 snapshot file> [--to 49230] [--out DIR] [--guess LIST] [--bin PATH] [-- extra execute args]
 #
 # Needs: the chain export through at least --to in --data, and (for the day-20789 roll at 49177..49203)
-# spec/data/tdh-account-weights-all-20789.json (or tdh-account-weights-20789.json). Without it the run stops at the apply block with
+# spec/data/tdh-account-weights-all-20789.json (or tdh-account-weights-20789.json) and tdh-wallet-leaves-20789.json (both committed in the spec repo since V96). Without it the run stops at the apply block with
 # `no data: TDH weights of day 20789`, by design.
 set -u
 DATA=""; SNAP=""; TO=49230; OUT=""; GUESS=""; BIN=""; ALLOW_MISSING=0
@@ -36,13 +36,13 @@ done
 if [ "$MISSING" = 1 ]; then
   cat >&2 <<EOT
 
-The replay past the day-20789 roll (blocks 49177..49203) needs both files above in spec/data. Produce them in the spec repo (each step needs Eduardo's typed approval; this script does not run them):
+The replay past the day-20789 roll (blocks 49177..49203) needs both files above in spec/data. Since V96 (spec PR 180) BOTH ARE COMMITTED in the spec repo: update your spec clone (git pull --ff-only) and point --data at its spec/data; no Tor or Ethereum fetch is needed for day 20789.
+Note: the committed 20787..20790 wallet leaves do NOT hash to the chain's wallet_root (matches_chain_wallet_root false), so a root mismatch at the rating or vote scan may be the table's.
+Only if the files cannot be had that way, produce them in the spec repo (each step needs Eduardo's typed approval; this script does not run them):
   1. python3 -I tools/eth_days_fetch.py plan                      # which days are final and not yet committed (read-only RPC)
   2. python3 -I tools/eth_days_fetch.py fetch 20789 20789         # headers, logs, proofs for day 20789 into data/ (public Ethereum RPC)
   3. python3 -I tools/tdh_derive_days.py <OUT_DIR> --days 20789 20789 --write-data
-       -> writes data/tdh-account-weights-all-20789.json (and the identity and derived-cycle files)
-  tdh-wallet-leaves-20789.json: NO tool in the spec repo writes this file yet ({day, leaves: [{wallet, cid, identity_final, wallet_final, n_wallets}]}, docs/EXECUTOR.md "wallet-leaves");
-  ask the spec thread to add it to tools/tdh_derive_days.py --write-data.
+       -> writes data/tdh-account-weights-all-20789.json, data/tdh-wallet-leaves-20789.json (format 1, V96) and the identity files
 Without them the run stops at the apply block with 'no data: TDH weights of day 20789' or at the first rating-scan step with the named 'wallet-leaves' Gap.
 Pass --allow-missing to run anyway (it then stops at that named Gap, which is itself the check up to the roll).
 EOT

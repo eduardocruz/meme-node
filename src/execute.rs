@@ -670,8 +670,19 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         bail!("tdh-account-weights-20785.json not found");
     }
     rep.tdh_days = tdh.days();
-    // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, none is committed yet
+    // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, V96 spec data: format 1 hex leaves for 20785 and 20787..20790
     let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    if let Ok(rd) = std::fs::read_dir(&o.data) {
+        for e in rd.filter_map(|e| e.ok()) {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("tdh-residual-") && n.ends_with(".json") {
+                eprintln!("[execute] note: {n} (V96.1: the chain's weight of ONE account differs from the Ethereum-derived one) is NOT applied by the executor's weight loader (spec roster_replay.py applies it): a root mismatch at the day roll of that day may be this account's weight");
+            }
+        }
+    }
+    for d in leaves.days().into_iter().filter(|d| leaves.is_unverified(*d)) {
+        eprintln!("[execute] note: wallet leaves of day {d} are derived from public Ethereum data and do NOT hash to the chain's wallet_root (derived_not_checked_against_chain): a root mismatch caused by the rating or vote scan of that day may be this table's, not the executor's");
+    }
     let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };

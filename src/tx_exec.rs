@@ -220,6 +220,8 @@ pub struct Guess {
     /// day roll (`day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET` flipped): `items::run_queue` refuses its first item on a zero budget, so a daily apply that finds nothing left
     /// after `attest::clean` slips by one block (V74.5 open).
     pub roll_apply_slips: bool,
+    /// the block's EntryOrdinal when the transactions start: the vote scan's job steps run in the system step before the txs and each `entry::change` there takes one (V95 8.4, V96 2); set by `state_predict` from `RollOut::entry_changes`
+    pub ordinal_start: u32,
 }
 impl Guess {
     pub fn parse(s: &str) -> Option<Guess> {
@@ -230,7 +232,7 @@ impl Guess {
                 "spend-grant" => g.spend_grant = true,
                 "roll-no-jobs" => g.roll_no_jobs = true,
                 "roll-apply-slips" => g.roll_apply_slips = true,
-                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false },
+                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false, ordinal_start: 0 },
                 _ => return None,
             }
         }
@@ -722,7 +724,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let native = native_asset();
     let (Some(p1), Some(p2)) = (price(ov, 1), price(ov, 2)) else { return unsupported("no 0a05 fee market record in the pre-state") };
     let mut rep = TxReport::default();
-    let mut ordinal = 0u32;
+    let mut ordinal = guess.ordinal_start;
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
         if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
