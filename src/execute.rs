@@ -646,6 +646,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut trace = String::new();
     // (height, block root, header state root) of the last block that matched; `dirty`: a block was applied whose root did not match
     let mut last_ok: Option<(u64, B32, B32)> = None;
+    let mut prev_words_slot: Option<Vec<(&'static str, String)>> = None;
     let mut dirty = false;
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
@@ -801,6 +802,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
         }
         rep.executed += 1;
+        let prev_words = prev_words_slot.replace(word_list(&words));
         rep.final_app_leaves = n1;
         rep.final_reg_leaves = n2;
         if commitment(&words) == hdr.state_root {
@@ -810,6 +812,17 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 eprintln!("[execute] {h} ok, {} writes, state_root {}", ops.len(), hex::encode(hdr.state_root));
             }
         } else {
+            // words diff: our commitment inputs at the mismatch, and which of them moved since the previous executed block (the header holds
+            // only the root, so the real words are not known)
+            {
+                let now = word_list(&words);
+                let moved: Vec<&str> = match &prev_words {
+                    Some(p) => now.iter().zip(p.iter()).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect(),
+                    None => Vec::new(),
+                };
+                eprintln!("[execute] ROOT MISMATCH at block {h}: words: {} header_state_root {} computed {}", now.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), hex::encode(hdr.state_root), hex::encode(commitment(&words)));
+                eprintln!("[execute] words changed since the previous executed block: {}", if prev_words.is_some() { moved.join(",") } else { "(no previous block)".into() });
+            }
             // diagnose: the first write that differs from the real commit; none means the state is right and a root word is wrong
             let d = real.get(&h).and_then(|r| diff_writes(h, &ops, r)).unwrap_or_else(|| Divergence {
                 height: h,
@@ -890,6 +903,25 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     Ok(rep)
 }
 
+
+/// The named inputs of the state commitment, as printable strings (the `words:` line of a root mismatch).
+fn word_list(w: &Words) -> Vec<(&'static str, String)> {
+    vec![
+        ("rule", w.rule.to_string()),
+        ("height", w.height.to_string()),
+        ("slot_start_ms", w.slot_start_ms.to_string()),
+        ("epoch", w.epoch.to_string()),
+        ("tree1", hex::encode(w.tree1)),
+        ("tree2", hex::encode(w.tree2)),
+        ("b80", hex::encode(w.b80)),
+        ("tdh", hex::encode(w.tdh)),
+        ("roster_d", hex::encode(w.roster_d)),
+        ("roster_d1", hex::encode(w.roster_d1)),
+        ("next_day_slot", w.next_day_slot.to_string()),
+        ("txh", hex::encode(w.txh)),
+        ("sched", hex::encode(w.sched)),
+    ]
+}
 
 /// File name of the resume record inside an executor state directory.
 pub const RESUME_FILE: &str = "exec-resume.json";

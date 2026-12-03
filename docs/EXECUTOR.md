@@ -846,7 +846,7 @@ Section-8 gaps and what each path does:
 | 8.3 prune meter credit | `entry::change` would delete 0604 history rows | `Res::Gap` |
 | 8.4 ordinal counter (`wc4`) | a vote that grows an entry total needs `hooks.entry_ordinal` | `Res::Gap` when None (so the forward executor stops at the first growing vote; the field is not guessed) |
 | 8.5 key field order 0607/0609/060e/060f | voter-first as before | unchanged, vectors compared order-free |
-| 8.6 vote-group `member` reads, non-zero GroupRef | flag-0 vote with a non-zero vote GroupRef | `Res::Gap` (all chain decisions have a zero vote GroupRef) |
+| 8.6 vote-group `member` reads, non-zero GroupRef | non-zero vote GroupRef | settled (see "Update 3"): `Reader::is_member`, wanted and read like the submit group |
 | 8.7 `vote::approve` (kind 2), entry total formula | kind-2 decision after a write; total = signed sum | `Res::Gap` for kind 2; the sum is noted |
 | 8.9 removal byte accounting, 0612 layout | deletes add 0 growth, no refund modelled; 0612 is the existing singleton layout | modelled, unverified |
 | 8.8 0.30.0 / 0.31.0 handler differences | none known | not checked |
@@ -859,3 +859,23 @@ Section-8 gaps and what each path does:
 * **8.6 / 8.7 / 8.2 / 8.3** are unchanged: spec V94.7 lists them still open, so they keep their named `Res::Gap`.
 * **0x260d vs spec 4.1 step 16.** The executor charges the credit read (N x 3,700) only after the votes-limit test, so a 0x260d refusal reads nothing. This follows the vector (`v votes limit`, reads 0) and CONFLICTS with the text of spec 4.1 step 16, which lists the read before the limit. One of the two is wrong; the binary decides.
 * **V94 (spec PR #177).** Vectors refreshed (114; credit source 1 carries the N reads). Credit: N reads only for source 1 (V92.3, V94.5; source 3 with `Rules::ptdh`, which is off). Price selector: selector 2 prices (`Rules.work_selector` 2) already apply to rules 6..9, so rules 8 and 9 use them (rule 9 is [BIN] of 0.29.0 only). systemChunkItems is Rules +0x3f8, id 0x0802, default 1,024 (`CLEAN_MAX_ITEMS`, [INF]). The 0611 job predicate and reduction arithmetic, the voter-step and job-step prices are pure helpers in `exec::decisions` (`scan_job_mode`, `reduce_vote`, `voter_step_price`, `job_step_price`) with a unit test; the scan step itself is not part of the tx executor and no block exhibits a voter-step or job-step price.
+
+### Update 3: 0611 checks, gaps 8.6 / 8.7 / 8.2 by static analysis, forward replay script
+
+Static analysis only. 0.27.1 has no waves/decisions code at all, so the 0.29.0 x86_64 slice was read (read-only `llvm-objdump`, never run).
+
+* **8.6 settled.** `VoteInputs::member` and `SubmitInputs::member` are the same tail jump to `Reader::is_member` (r9d = 0), and `vote::set` reads the vote GroupRef at decision offset 0x160 (@79, b32 + u32). So a non-zero vote GroupRef is checked exactly like the submit GroupRef (membership reads, same meter), and `vote_set` now does that (`want_vote_set` prefetches the member keys). All 114 vectors pass with it. The `Res::Gap` for a non-zero vote GroupRef is gone.
+* **8.2 refined, still a Gap.** `Room::test` returns `Ok(Option<code>)` (codes include 0x260d and 0x2603). The retry gate decoded from the binary: when the code is 0x2603 / 0x260d and `endedHeight >= budget.f2` and a budget exists, `votes::walk` runs, `charge_walk` meters it, and `Room::test` is called a second time. The executor stops with a named Gap exactly there (`endedHeight != 0` guard kept for synthetic vectors). Missing: `votes::walk`'s read set and `charge_walk`'s formula, not decoded.
+* **8.7 `vote::approve` (kind 2) kept a Gap.** The call structure was read but not the 060a result record layout, the meter formula, or the threshold/ballot semantics; there is no kind-2 data on chain or in the vectors to check a guess against. Missing: those three, from the spec thread or a kind-2 vector.
+* **8.3 untouched** (prune meter credit).
+* **0611 (V94).** The helpers (`scan_job_mode`, `reduce_vote`, `voter_step_price`, `job_step_price`) are unit-tested (`decisions::tests::v94_job_predicate_reduction_and_prices`). They are NOT wired into `day_roll`'s "vote-job" / "vote-job-step" Gaps: the predicate needs the voter's credit (`ScanCredit::credit`, which the executor does not compute yet) and the 0609 decision pre-state, and the 64-byte placement of the decision / voter inside the 0611 record is not known (the committed puts only show the 29-byte head: mode u8 | next u32 | num u64 | den u64 | start u64). `tests/v94_0611_data.rs` (env-gated `#[ignore]`, `MEME_SPEC_DATA=<spec/data>`) checks that head against the 16 committed puts of `state-full/derived-0611-numerics-46328-tip.run11.tsv`: six jobs of 2+4+3+2+3+2 puts, all mode 2, num < den, `next` counting down to 0 one per put, `start` = the first put height of the job, a delete after each job (and one bare delete at 46453 with no put in the export), plus the V94.2 reduction arithmetic and prices on the real (num, den). It passes here against the spec clone. What is not checked: `scan_job_mode` on real decisions (pre-state missing).
+
+#### Forward replay script
+`scripts/forward_replay.sh` wraps the replay past block 49195 from the kept 46,635 snapshot, with `--no-borrowed` (no input from the real commits). Not run in this sandbox (no 46635 snapshot, bodies end at 39199). On the Mac, once the day-20789 TDH table is fetched into `spec/data/tdh-account-weights-all-20789.json`:
+
+```
+cargo build --release
+scripts/forward_replay.sh --data <spec/data + export> --snapshot <46635 snapshot> --to 49230 --out ~/forward-replay-1
+```
+
+which runs exactly `meme-node execute --data <spec/data> --snapshot <snap> --state-dir <out>/state --from 46635 --to 49230 --no-borrowed --report <out>/report.json -v` and prints: the exit code, the last matched block, the run summary, the first stop (`FIRST DIVERGENCE ...` for a root or write mismatch, or the `Error:` line with `unsupported:` / `no data:` / the named Gap), the `[day-roll]` lines, and on a state-root mismatch the `words:` line (all commitment inputs of that block, new `ROOT MISMATCH` line in `execute.rs`) plus the words that moved since the previous block. The header holds only the root, so the real words are not printed; compare the moved word with the Mac's own. Extra `execute` arguments go after `--` (for example `--guess roll-no-jobs`, `--fee-cover waves`); the full log is `<out>/replay.log`. Use a fresh `--out` each time.
