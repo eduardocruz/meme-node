@@ -113,9 +113,18 @@ else SNAP="$(find_snapshot || true)"; fi
 # ---- 2 tor fetch -------------------------------------------------------------------------------------------------------------------
 if want 2; then
   F1="$DATA/tdh-account-weights-all-20789.json"; F2="$DATA/tdh-wallet-leaves-20789.json"
+  # V96: both day-20789 files are COMMITTED in the spec repo (spec/data, PR 180), so for 20789 the Tor fetch is normally unnecessary: update the spec clone (git pull) instead.
+  # Read-only report of what the data folder holds (the executor needs the first two; the others are for the spec's own tools / notes):
+  for f in tdh-account-weights-all-20789.json tdh-wallet-leaves-20789.json tdh-account-weights-20789.json tdh-identity-weights-20789.json tdh-residual-20789.json; do
+    if [ -s "$DATA/$f" ]; then echo "   present: $f"; else echo "   absent:  $f"; fi
+  done
+  if [ -s "$F2" ] && grep -q '"matches_chain_wallet_root": *false' "$F2" 2>/dev/null; then
+    echo "   note: the 20789 wallet leaves do NOT hash to the chain's wallet_root (matches_chain_wallet_root false): a root mismatch at the rating or vote scan may be the table's. tdh-residual-20789.json (one account, -1957) is not applied by the executor."
+  fi
   if [ -s "$F1" ] && [ -s "$F2" ]; then
-    skip 2 "both day-20789 files already exist ($F1, $F2)"
+    skip 2 "both day-20789 files already exist ($F1, $F2): no Tor fetch needed for 20789"
   else
+    echo "-- the two files above are committed in the spec repo's data/ since V96: try 'git -C $SPEC pull --ff-only' first; the Tor fetch below is only the fallback."
     GO=0
     if [ "$APPLY" = 1 ] && [ "$FETCH_TOR" = 1 ] && [ "${TOR_FETCH_APPROVED_BY_EDUARDO:-}" = yes ]; then GO=1; fi
     echo "-- step 2 needs Eduardo's typed approval: --apply --fetch-tor AND TOR_FETCH_APPROVED_BY_EDUARDO=yes. Own Tor only: socks5h://$TOR_SOCKS (the Meme Watcher's, not the official validator's)."

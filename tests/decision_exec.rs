@@ -421,4 +421,75 @@ fn the_v97_prune_walk_and_bypass_vectors() {
 
 /// Silence the unused-import lint for items the translator names only in `debug_assert`.
 #[allow(dead_code)]
+
+/// Spec V96 8.7 [BIN `vote::approve` 0x1033c5620]: a kind-2 decision approves the entry whose total reaches the threshold inside the VOTE_SET that raised it: 18,500 work, the entry leaves (active byte 2,
+/// version + 1), one 060a row {occurrence = old nextOccurrence, decided, final, native, one winner row with u8 = 1} at max(nextResultTime + 1, now), nextOccurrence + 1, status 3 at max_winners.
+#[test]
+fn vote_approve_of_a_kind_2_decision() {
+    use meme_node::exec::result::{result_key, ResultRecord};
+    use meme_node::exec::series::{View, CFG_KIND, CFG_MAX_WINNERS, CFG_THRESHOLD, SLOT_OCCURRENCE, SLOT_STATUS};
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let v = doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains("[BIN] v history row 146")).unwrap().clone();
+    let (eid, dec_id) = (b32(&v["input"]["tx"]["entryId"]), b32(&v["input"]["tx"]["decisionId"]));
+    let run = |threshold: i64, max_winners: u32, occ: u32, next_time: u64| {
+        let mut case = build(&v);
+        let dk = key(0x0601, &[&dec_id]);
+        let mut dv = case.st[&dk].clone();
+        let s = View::of(&dv).unwrap().s;
+        dv[DEC_CONFIG_AT + CFG_KIND] = 2;
+        put64(&mut dv, DEC_CONFIG_AT + CFG_THRESHOLD + s, threshold as u64);
+        put32(&mut dv, DEC_CONFIG_AT + CFG_MAX_WINNERS + s, max_winners);
+        put32(&mut dv, SLOT_OCCURRENCE + s, occ);
+        put64(&mut dv, SLOT_DUE + s, next_time);
+        // the entry is the decision's only listed entry (0610 row 0, index 0, one entry of its author)
+        let co = DecView::parse(&dv).unwrap().off_count();
+        put32(&mut dv, co, 1);
+        case.st.insert(dk, dv);
+        let ek = key(0x0603, &[&eid]);
+        let mut ev = case.st[&ek].clone();
+        let (io, author): (usize, [u8; 32]) = (meme_node::exec::decisions::entry_off_index(&ev).unwrap(), ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32].try_into().unwrap());
+        put32(&mut ev, io, 0);
+        case.st.insert(ek, ev);
+        case.st.insert(key(0x0610, &[&dec_id, &0u32.to_be_bytes()]), W::rec(0x0610).raw(&eid).done());
+        case.st.insert(key(0x0605, &[&dec_id, &author]), W::rec(0x0605).u8(1).done());
+        let r = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+        (case, r)
+    };
+    // below the threshold: nothing happens and no work is charged
+    let (_c0, (o0, n0)) = run(i64::MAX, 3, 0, 0);
+    assert_eq!(o0.status, Status::Ok, "{:?}", o0.notes);
+    assert!(n0.unwrap().keys().all(|k| k[..2] != [0x06, 0x0a]));
+    // total reached: approved
+    let (c1, (o1, n1)) = run(i64::MIN, 3, 0, 0);
+    assert_eq!(o1.status, Status::Ok, "{:?}", o1.notes);
+    assert_eq!(o1.work - o0.work, 18_500, "the Meter::add of w2");
+    let ns = n1.unwrap();
+    let now = c1.ctx.now_ms;
+    let rec = ResultRecord::dec(&ns[&result_key(&dec_id, now.max(1))]).expect("060a at max(nextResultTime + 1, now)");
+    assert_eq!((rec.occurrence, rec.status, rec.stage, rec.origin, rec.pause_id, rec.next, rec.winners.len()), (0, 2, 3, 1, 0, 0, 1));
+    assert_eq!((rec.winners[0].entry, rec.winners[0].w8), (eid, 1));
+    assert_eq!(rec.settled_height, c1.ctx.height);
+    let ev = EntryView::parse(&ns[&key(0x0603, &[&eid])]).unwrap();
+    assert_eq!(ev.active, 2);
+    assert_eq!(rec.winners[0].score, ev.total);
+    let dv = &ns[&key(0x0601, &[&dec_id])];
+    let (vw, d) = (View::of(dv).unwrap(), DecView::parse(dv).unwrap());
+    assert_eq!((d.next_occurrence, d.due, dv[SLOT_STATUS]), (1, now.max(1), 2), "{}", vw.s);
+    assert_eq!(d.entry_count + 1, DecView::parse(&c1.st[&key(0x0601, &[&dec_id])]).unwrap().entry_count, "entry::leave took one off the counter");
+    // the last winner ends the decision; a reached cap does nothing; the key time is nextResultTime + 1 when that is later than now
+    let (_, (_, n2)) = run(i64::MIN, 1, 0, 0);
+    assert_eq!(n2.unwrap()[&key(0x0601, &[&dec_id])][SLOT_STATUS], 3);
+    let (_, (o3, n3)) = run(i64::MIN, 1, 1, 0);
+    assert_eq!(o3.status, Status::Ok);
+    assert!(n3.unwrap().keys().all(|k| k[..2] != [0x06, 0x0a]));
+    let (_, (o4, n4)) = run(i64::MIN, 0, 7, now + 1000);
+    assert_eq!(o4.status, Status::Ok);
+    let n4 = n4.unwrap();
+    assert!(n4.contains_key(&result_key(&dec_id, now + 1001)));
+    assert_eq!(ResultRecord::dec(&n4[&result_key(&dec_id, now + 1001)]).unwrap().occurrence, 7);
+    assert_ne!(n4[&key(0x0601, &[&dec_id])][SLOT_STATUS], 3, "max_winners 0 is unlimited");
+    let (_, (o5, _)) = run(i64::MIN, 3, 0, u64::MAX);
+    assert!(matches!(o5.status, Status::Internal(_)), "nextResultTime u64::MAX is an internal error: {:?}", o5.status);
+}
+
 fn _use() { let _ = (ENTRY_OFF_AUTHOR, SLOT_ENDED_HEIGHT); }

@@ -5,7 +5,7 @@
 //! the per-block ordinal counter (8.4), the walk retry (8.2), `prune` deletes (8.3), a non-zero vote GroupRef (8.6), `vote::approve` of a kind-2 decision (8.7).
 use super::decisions::*;
 use super::rec::*;
-use super::series::{View, CFG_FIRST_RESULT, CFG_GAPS, CFG_KIND, CFG_MAX_ENTRIES_AUTHOR, CFG_TIME_LOCK, DEC_BASE_LEN, DEC_CONFIG_AT, SLOT_DUE, SLOT_ENDED_HEIGHT, SLOT_ENTRY_COUNT, SLOT_PHASE};
+use super::series::{View, CFG_MAX_WINNERS, CFG_THRESHOLD, SLOT_OCCURRENCE, SLOT_STATUS, CFG_FIRST_RESULT, CFG_GAPS, CFG_KIND, CFG_MAX_ENTRIES_AUTHOR, CFG_TIME_LOCK, DEC_BASE_LEN, DEC_CONFIG_AT, SLOT_DUE, SLOT_ENDED_HEIGHT, SLOT_ENTRY_COUNT, SLOT_PHASE};
 use super::r7::{Get, Scan};
 use super::submission::{DEC_OFF_SUBMIT_GROUP, DEC_OFF_VERSION};
 use super::{fail, Body, Exec, Res, R};
@@ -23,6 +23,10 @@ pub struct DecView {
     pub vote_group: (B32, u32),
     pub kind: u8,
     pub credit_source: u8,
+    /// config `credit_param` wire bytes c+2..c+34 [INF: the b32 the credit reads as its rating category; V96 8.4 names it "config +0x18 (b32)" in the binary's struct, and the wire has no other b32 there]
+    pub credit_param: B32,
+    /// config `creditor`: the optional b32 after the one-byte presence flag at c+34 (the `cs` = 32 bytes)
+    pub creditor: Option<B32>,
     /// config `credit_scope` (1: the budget spent counts, 2: each vote alone) [INF: this is the "budget scope" the VoteSet body names]
     pub scope: u8,
     pub min_vote: i64,
@@ -39,6 +43,10 @@ pub struct DecView {
     pub disposition: u8,
     pub entry_count: u32,
     pub ended_height: u64,
+    /// config `threshold` (wire c+157+s, i64) and `max_winners` (c+173+s, u32; 0 = unlimited) and the decision's `nextOccurrence` (slot 292+s, u32): what `vote::approve` reads [BIN V96 8.7]
+    pub threshold: i64,
+    pub max_winners: u32,
+    pub next_occurrence: u32,
 }
 fn be64(v: &[u8], o: usize) -> Result<u64, Res> { Ok(u64::from_be_bytes(v.get(o..o + 8).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
 fn be32(v: &[u8], o: usize) -> Result<u32, Res> { Ok(u32::from_be_bytes(v.get(o..o + 4).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
@@ -59,6 +67,8 @@ impl DecView {
             vote_group: (b32at(dv, DEC_OFF_SUBMIT_GROUP + 36)?, be32(dv, DEC_OFF_SUBMIT_GROUP + 68)?),
             kind: u8at(dv, c + CFG_KIND)?,
             credit_source: u8at(dv, c + 1)?,
+            credit_param: b32at(dv, c + 2)?,
+            creditor: if cs == 32 { Some(b32at(dv, c + 35)?) } else { None },
             scope: u8at(dv, before(35))?,
             min_vote: be64(dv, before(37))? as i64,
             max_vote: be64(dv, before(45))? as i64,
@@ -74,6 +84,9 @@ impl DecView {
             disposition: u8at(dv, SLOT_PHASE + s)?,
             entry_count: be32(dv, SLOT_ENTRY_COUNT + s)?,
             ended_height: be64(dv, SLOT_ENDED_HEIGHT + s)?,
+            threshold: be64(dv, c + CFG_THRESHOLD + s)? as i64,
+            max_winners: be32(dv, c + CFG_MAX_WINNERS + s)?,
+            next_occurrence: be32(dv, SLOT_OCCURRENCE + s)?,
         })
     }
     pub fn off_count(&self) -> usize { SLOT_ENTRY_COUNT + self.s }
@@ -248,49 +261,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     // ---- writes (4.2) ----
     let mut ev = ex.get(&ek).cloned().ok_or(Res::State("0603"))?;
     // 1. entry::change
-    let hist = d.history();
-    // 8.3 `entry::prune` 0x1033c9150 [BIN 0.29.0]: at most TWO passes (the compiled code is a peeled loop with no back edge). A pass needs count - start > 1, reads the 0604 row start + 1 (`typed::get_present`,
-    // no `Meter::add`: unmetered) and, when its time (the first u64) < due - timeLock (signed 128-bit), removes row start (`records::remove` = `Metered::delete`: `meter::record` with new size 0,
-    // so growth 0 and no work credit) and moves start up by one. The new start is stored in the entry (0603 +61 of the value) and is what the rest of `entry::change` sees.
-    let mut hist_start = entry.hist_start;
-    if hist {
-        for _ in 0..2 {
-            if entry.hist_count.saturating_sub(hist_start) <= 1 { break; }
-            let nk = hist_key(&eid, hist_start.checked_add(1).ok_or(Res::Internal("history start overflow"))?);
-            let next = ex.get(&nk).ok_or(Res::State("0604 history row start + 1"))?;
-            let t = Rd::val(next).and_then(|mut r| r.u64()).ok_or(Res::State("0604 value"))?;
-            if i128::from(t) >= i128::from(d.due) - i128::from(d.time_lock) { break; }
-            ex.del(&hist_key(&eid, hist_start));
-            hist_start += 1;
-        }
-    }
-    if now < entry.last_time { return Err(Res::Internal("entry::change: time going backwards")); }
-    let integral = entry.total.checked_mul(i128::from(now - entry.last_time)).and_then(|x| entry.integral.checked_add(x)).ok_or(Res::Internal("entry integral overflow"))?;
-    ex.note("0x606: the entry total is the signed sum of the votes (spec 8.7 [INF])");
-    let new_total = entry.total.checked_sub(i128::from(old)).and_then(|x| x.checked_add(i128::from(new))).ok_or(Res::Internal("entry total overflow"))?;
-    let (mut hist_count, mut overwritten) = (entry.hist_count, false);
-    if hist {
-        overwritten = now == entry.last_time && entry.hist_count > hist_start;
-        let idx = if overwritten { entry.hist_count - 1 } else { entry.hist_count };
-        ex.put(hist_key(&eid, idx), hist_value(now, new_total, integral));
-        if !overwritten { hist_count = hist_count.checked_add(1).ok_or(Res::Internal("history count overflow"))?; }
-    }
-    let _ = overwritten;
-    let oa = entry.oa;
-    put_u64(&mut ev, oa + 33, now);
-    put_i128(&mut ev, oa + 1, new_total);
-    put_i128(&mut ev, oa + 17, integral);
-    put_u32(&mut ev, oa + 61, hist_start);
-    put_u32(&mut ev, oa + 65, hist_count);
-    let ordinal = ex.ctx.hooks.entry_ordinal;
-    if new_total > entry.total && !d.pending(now) {
-        let Some(ord) = ordinal else { return Err(Res::Gap("0x606: the per-block ordinal counter (wc4 of the entry) is not known (spec 8.4)")) };
-        put_u64(&mut ev, oa + 41, now);
-        put_u64(&mut ev, oa + 49, height);
-        put_u32(&mut ev, oa + 57, ord);
-    }
-    if let Some(o) = ordinal { ex.ctx.hooks.entry_ordinal = Some(o.wrapping_add(1)); }
-    ex.put(ek, ev);
+    entry_change(ex, &eid, &ek, ev, &entry, &d, old, new, now, height)?;
     // 2. budget_create
     let existed = bud.is_some();
     let mut bd = match bud {
@@ -337,7 +308,100 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
         if existed { ex.del(&bk); }
     }
     // 6. a kind-2 decision runs `vote::approve`
-    if d.kind == 2 { return Err(Res::Gap("0x606: vote::approve of a kind-2 decision is not decoded (spec 8.7)")); }
+    if d.kind == 2 { return approve(ex, &eid, &dec_id); }
+    Ok(())
+}
+
+/// `vote::approve` 0x1033c5620 (kind 2; V96 8.7 [BIN]): entry total < threshold or the winners cap reached: nothing. Else `Meter::add(w2 = 18,500)`, `nextResultTime == u64::MAX` is an internal error,
+/// `resultTime = max(nextResultTime + 1, now)`; then `entry::leave(reason 2)` (active byte 2, version + 1), put 0603, put 060a at (decision, resultTime) {occurrence = the OLD nextOccurrence, status 2 decided,
+/// stage 3, origin 1, pauseId 0, one winner row (u8 = 1, score = the entry total, Entry w88 / w90 / wc4)}, nextOccurrence + 1, nextResultTime := resultTime, status 3 iff the new nextOccurrence == max_winners
+/// (never for 0), put 0601. **Gaps kept named, both words 0:** the 060a `pauseId`-adjacent count word and the `next` word (V96 5: which zero word is which is [INF]; no kind-2 decision exists on chain),
+/// so `next` is written 0 and `pause_id` 0; the entryCount / endedHeight that `entry::leave` changes are merged into the one final 0601 put [INF: the spec lists both under leave and the last put as the decision's].
+pub const APPROVE_NEXT_WORD_IS_ZERO: &str = "vote::approve 060a: the u32 words `pauseId`/`next` are both 0 (V96 5: which is count and which is next is [INF], no kind-2 decision on chain)";
+fn approve(ex: &mut Exec, eid: &B32, dec_id: &B32) -> R {
+    let ek = key(0x0603, &[eid]);
+    let dk = key(0x0601, &[dec_id]);
+    let ev = ex.get(&ek).cloned().ok_or(Res::State("0603 of the voted entry"))?;
+    let dv = ex.get(&dk).cloned().ok_or(Res::State("0601 of the voted decision"))?;
+    let (d, entry) = (DecView::parse(&dv)?, EntryView::parse(&ev)?);
+    if entry.total < i128::from(d.threshold) { return Ok(()); }
+    if d.max_winners != 0 && d.next_occurrence >= d.max_winners { return Ok(()); }
+    ex.meter_add(work_words(TABLE2_N, TABLE2_M)[2])?;
+    if d.due == u64::MAX { return Err(Res::Internal("vote::approve: nextResultTime is u64::MAX")); }
+    let (now, height) = (ex.ctx.now_ms, ex.ctx.height);
+    let result_time = (d.due + 1).max(now);
+    // 1. entry::leave, reason 2 (the active byte 2)
+    let (_, mut dnew) = entry_leave_writes(ex, eid, &ev)?;
+    // 2. the approved entry
+    let mut ev2 = ev.clone();
+    ev2[entry.oa] = 2;
+    let ver = be32(&ev2, ENTRY_OFF_VERSION)?.checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
+    ev2[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&ver.to_be_bytes());
+    ex.put(ek, ev2);
+    // 3. the 060a row (hash = the config outcome_template_hash)
+    let vw = View::of(&dv).ok_or(Res::State("0601 size"))?;
+    let w = super::result::Winner { entry: *eid, w8: 1, score: entry.total, w64a: be64(&ev, entry.oa + 41)?, w64b: be64(&ev, entry.oa + 49)?, w32: be32(&ev, entry.oa + 57)? };
+    let rec = super::result::ResultRecord { occurrence: d.next_occurrence, status: super::result::RESULT_DECIDED, pause_id: 0, winners: vec![w], outcome_hash: vw.outcome_hash(&dv), settled_height: height, stage: super::result::STAGE_FINAL, next: 0, origin: super::result::ORIGIN_NATIVE };
+    ex.put(super::result::result_key(dec_id, result_time), rec.enc());
+    // 4. the decision
+    let new_occ = d.next_occurrence.checked_add(1).ok_or(Res::Internal("nextOccurrence overflow"))?;
+    dnew[SLOT_OCCURRENCE + d.s..SLOT_OCCURRENCE + d.s + 4].copy_from_slice(&new_occ.to_be_bytes());
+    dnew[SLOT_DUE + d.s..SLOT_DUE + d.s + 8].copy_from_slice(&result_time.to_be_bytes());
+    if new_occ == d.max_winners { dnew[SLOT_STATUS] = 3; }
+    ex.put(dk, dnew);
+    ex.note(APPROVE_NEXT_WORD_IS_ZERO);
+    Ok(())
+}
+
+
+/// `entry::change(entry, now, newTotal)` 0x1033c94c0 [BIN]: prune, integral, total := total - old + new, the 0604 row, lastTime and (a growth outside a pending close) the (time, height, EntryOrdinal) stamp, then the put of the 0603.
+/// Shared by `vote_set` and the vote scan's job step (`day_roll`, which runs it on a scratch `Exec` over the overlay).
+#[allow(clippy::too_many_arguments)]
+pub fn entry_change(ex: &mut Exec, eid: &B32, ek: &[u8], mut ev: Vec<u8>, entry: &EntryView, d: &DecView, old: i64, new: i64, now: u64, height: u64) -> R {
+    let ek = ek.to_vec();
+    let hist = d.history();
+    // 8.3 `entry::prune` 0x1033c9150 [BIN 0.29.0]: at most TWO passes (the compiled code is a peeled loop with no back edge). A pass needs count - start > 1, reads the 0604 row start + 1 (`typed::get_present`,
+    // no `Meter::add`: unmetered) and, when its time (the first u64) < due - timeLock (signed 128-bit), removes row start (`records::remove` = `Metered::delete`: `meter::record` with new size 0,
+    // so growth 0 and no work credit) and moves start up by one. The new start is stored in the entry (0603 +61 of the value) and is what the rest of `entry::change` sees.
+    let mut hist_start = entry.hist_start;
+    if hist {
+        for _ in 0..2 {
+            if entry.hist_count.saturating_sub(hist_start) <= 1 { break; }
+            let nk = hist_key(&eid, hist_start.checked_add(1).ok_or(Res::Internal("history start overflow"))?);
+            let next = ex.get(&nk).ok_or(Res::State("0604 history row start + 1"))?;
+            let t = Rd::val(next).and_then(|mut r| r.u64()).ok_or(Res::State("0604 value"))?;
+            if i128::from(t) >= i128::from(d.due) - i128::from(d.time_lock) { break; }
+            ex.del(&hist_key(&eid, hist_start));
+            hist_start += 1;
+        }
+    }
+    if now < entry.last_time { return Err(Res::Internal("entry::change: time going backwards")); }
+    let integral = entry.total.checked_mul(i128::from(now - entry.last_time)).and_then(|x| entry.integral.checked_add(x)).ok_or(Res::Internal("entry integral overflow"))?;
+    ex.note("0x606: the entry total is the signed sum of the votes (spec 8.7 [INF])");
+    let new_total = entry.total.checked_sub(i128::from(old)).and_then(|x| x.checked_add(i128::from(new))).ok_or(Res::Internal("entry total overflow"))?;
+    let (mut hist_count, mut overwritten) = (entry.hist_count, false);
+    if hist {
+        overwritten = now == entry.last_time && entry.hist_count > hist_start;
+        let idx = if overwritten { entry.hist_count - 1 } else { entry.hist_count };
+        ex.put(hist_key(&eid, idx), hist_value(now, new_total, integral));
+        if !overwritten { hist_count = hist_count.checked_add(1).ok_or(Res::Internal("history count overflow"))?; }
+    }
+    let _ = overwritten;
+    let oa = entry.oa;
+    put_u64(&mut ev, oa + 33, now);
+    put_i128(&mut ev, oa + 1, new_total);
+    put_i128(&mut ev, oa + 17, integral);
+    put_u32(&mut ev, oa + 61, hist_start);
+    put_u32(&mut ev, oa + 65, hist_count);
+    let ordinal = ex.ctx.hooks.entry_ordinal;
+    if new_total > entry.total && !d.pending(now) {
+        let Some(ord) = ordinal else { return Err(Res::Gap("0x606: the per-block ordinal counter (wc4 of the entry) is not known (spec 8.4)")) };
+        put_u64(&mut ev, oa + 41, now);
+        put_u64(&mut ev, oa + 49, height);
+        put_u32(&mut ev, oa + 57, ord);
+    }
+    if let Some(o) = ordinal { ex.ctx.hooks.entry_ordinal = Some(o.wrapping_add(1)); }
+    ex.put(ek, ev);
     Ok(())
 }
 
@@ -366,6 +430,8 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
         want.push(vote_at_key(who, &dec, bd.f1));
         if bd.f3 != u32::MAX { want.push(voter_at_key(bd.f3)); }
     }
+    // a kind-2 decision runs `vote::approve`: the entry leaves (0610 rows, 0605, the moved entry) and a 060a row is put (a new key: not read)
+    if get(&key(0x0601, &[&dec])).and_then(|v| DecView::parse(&v).ok()).is_some_and(|d| d.kind == 2) { want.extend(want_leave(get, &eid)); }
     if let Some(sc) = get(&scan_key()).and_then(|x| scan_dec(&x)) {
         want.push(voter_at_key(sc.0));
         if sc.0 > 0 {

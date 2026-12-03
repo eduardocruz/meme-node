@@ -114,3 +114,23 @@ fn live_check_reads_a_fresh_stale_or_missing_status_and_never_touches_the_follow
     assert_eq!(listing(&home.join(".meme-watcher")), vec!["live-status.json".to_string()]);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// V96: the two day-20789 files are committed in the spec repo, so step 2 reports them and skips the Tor fetch; when they are absent it says to pull the spec clone first and still only prints the gated commands.
+#[test]
+fn step_2_skips_when_the_spec_repo_files_are_present_and_points_to_the_pull_when_not() {
+    let home = tmp("step2");
+    let data = tmp("step2-data");
+    let (rc, out, err) = run(&home, &["--steps", "2", "--data", data.to_str().unwrap()], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("absent:  tdh-wallet-leaves-20789.json") && out.contains("pull --ff-only") && out.contains("STEP 2: DRY"), "{out}");
+    std::fs::write(data.join("tdh-account-weights-all-20789.json"), "{}").unwrap();
+    std::fs::write(data.join("tdh-wallet-leaves-20789.json"), "{\"matches_chain_wallet_root\":false}").unwrap();
+    std::fs::write(data.join("tdh-residual-20789.json"), "{}").unwrap();
+    let (rc, out, err) = run(&home, &["--steps", "2", "--data", data.to_str().unwrap()], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("STEP 2: SKIP") && out.contains("no Tor fetch needed for 20789"), "{out}");
+    assert!(out.contains("present: tdh-residual-20789.json") && out.contains("do NOT hash to the chain's wallet_root"), "{out}");
+    assert!(listing(&home).is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&data);
+}

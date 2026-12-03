@@ -179,11 +179,11 @@ pub fn weights_need(day: u32) -> String {
          eth-claim-totalmax-{day}-{day}.json, eth-floor-proofs[-wide]-{day}-{day}.json.gz); the same file prices the roster scan and a Rejoin of the day"
     )
 }
-/// The rating scan's `cap::cap` needs the day's TDH wallet leaves (72 bytes: cid, identity_final, wallet_final, wallet, n_wallets), which no committed file holds.
+/// The rating scan's `cap::cap` needs the day's TDH wallet leaves (69 bytes: wallet, cid, identity_final, wallet_final, n_wallets); the spec repo holds days 20785 and 20787..20790 (V96).
 pub fn leaves_need(day: u32) -> String {
     format!(
         "cap::cap of the rating scan needs the TDH wallet leaves of applied day {day} (cid, identity_final, wallet_final, n_wallets per wallet; OPS-HANDLERS-4xx-9xx 12.1) as \
-         spec/data/tdh-wallet-leaves-{day}.json {{\"day\": {day}, \"leaves\": [{{\"wallet\", \"cid\", \"identity_final\", \"wallet_final\", \"n_wallets\"}}]}} (the leaves under wallet_root of cycle-{day}.json; \
+         spec/data/tdh-wallet-leaves-{day}.json (spec repo, format 1: hex leaves of 69 bytes; present for 20785 and 20787..20790; or the object form {{\"day\": {day}, \"leaves\": [{{\"wallet\", \"cid\", \"identity_final\", \"wallet_final\", \"n_wallets\"}}]}}) (the leaves under wallet_root of cycle-{day}.json; \
          tdh-account-weights-all-{day}.json holds only identity_final per wallet); `--guess roll-no-jobs` skips the decision (diagnostic, the first rater over its cap makes the root differ)"
     )
 }
@@ -286,10 +286,11 @@ pub struct Leaf {
     pub wallet_final: u64,
     pub n_wallets: u8,
 }
-/// TDH wallet leaves by applied day: `tdh-wallet-leaves-<day>.json` of the data folder (format in `leaves_need`; no committed file has it yet).
+/// TDH wallet leaves by applied day: `tdh-wallet-leaves-<day>.json` of the data folder (`parse_meta`: the spec repo's `format: 1` hex leaves of V96, or the older object form).
 #[derive(Clone, Debug, Default)]
 pub struct WalletLeaves {
     days: BTreeMap<u32, BTreeMap<[u8; 20], Leaf>>,
+    unverified: BTreeSet<u32>,
 }
 impl WalletLeaves {
     pub fn insert_day(&mut self, day: u32, leaves: BTreeMap<[u8; 20], Leaf>) {
@@ -298,20 +299,41 @@ impl WalletLeaves {
     pub fn has_day(&self, day: u32) -> bool {
         self.days.contains_key(&day)
     }
+    /// True when the day's file says its leaves do NOT hash to the chain's wallet_root (derived_not_checked_against_chain; a root that then differs may be this table's fault).
+    pub fn is_unverified(&self, day: u32) -> bool {
+        self.unverified.contains(&day)
+    }
     pub fn days(&self) -> Vec<u32> {
         self.days.keys().copied().collect()
     }
     pub fn parse(json: &str) -> anyhow::Result<(u32, BTreeMap<[u8; 20], Leaf>)> {
+        let (d, m, _) = WalletLeaves::parse_meta(json)?;
+        Ok((d, m))
+    }
+    /// Both file shapes: the spec repo's `format: 1` (`leaf_bytes: 69`, each leaf one hex string `wallet[20] | cid[32] | u64 BE identity_final | u64 BE wallet_final | u8 n_wallets`,
+    /// V96, `spec/data/tdh-wallet-leaves-<day>.json`) and the older object form. The third value is `Some(true)` only when the file says `matches_chain_wallet_root: true`
+    /// (days 20787..20790 say false: derived from public Ethereum data, NOT equal to the chain's wallet_root, so they are never treated as verified).
+    pub fn parse_meta(json: &str) -> anyhow::Result<(u32, BTreeMap<[u8; 20], Leaf>, Option<bool>)> {
         let v: serde_json::Value = serde_json::from_str(json)?;
         let day = v["day"].as_u64().ok_or_else(|| anyhow::anyhow!("leaves file: no day"))? as u32;
+        let verified = v["matches_chain_wallet_root"].as_bool();
         let mut m = BTreeMap::new();
         for l in v["leaves"].as_array().ok_or_else(|| anyhow::anyhow!("leaves file: no leaves"))? {
+            if let Some(h) = l.as_str() {
+                let b = hex::decode(h.trim_start_matches("0x"))?;
+                anyhow::ensure!(b.len() == 69, "leaves file: leaf of {} bytes, want 69", b.len());
+                let wallet: [u8; 20] = b[..20].try_into().unwrap();
+                let cid: B32 = b[20..52].try_into().unwrap();
+                let u = |a: usize| u64::from_be_bytes(b[a..a + 8].try_into().unwrap());
+                m.insert(wallet, Leaf { cid, identity_final: u(52), wallet_final: u(60), n_wallets: b[68] });
+                continue;
+            }
             let wallet: [u8; 20] = hex::decode(l["wallet"].as_str().unwrap_or("").trim_start_matches("0x"))?.try_into().map_err(|_| anyhow::anyhow!("leaves file: bad wallet"))?;
             let cid: B32 = hex::decode(l["cid"].as_str().unwrap_or("").trim_start_matches("0x"))?.try_into().map_err(|_| anyhow::anyhow!("leaves file: bad cid"))?;
             let n = |k: &str| l[k].as_u64().ok_or_else(|| anyhow::anyhow!("leaves file: bad {k}"));
             m.insert(wallet, Leaf { cid, identity_final: n("identity_final")?, wallet_final: n("wallet_final")?, n_wallets: n("n_wallets")? as u8 });
         }
-        Ok((day, m))
+        Ok((day, m, verified))
     }
     /// Every `tdh-wallet-leaves-<day>.json` of the directories (first directory with a file of that name wins).
     pub fn load(dirs: &[std::path::PathBuf]) -> anyhow::Result<WalletLeaves> {
@@ -327,7 +349,10 @@ impl WalletLeaves {
         }
         let mut t = WalletLeaves::default();
         for (n, p) in seen {
-            let (day, m) = WalletLeaves::parse(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+            let (day, m, ver) = WalletLeaves::parse_meta(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
+            if ver == Some(false) {
+                t.unverified.insert(day);
+            }
             t.insert_day(day, m);
         }
         Ok(t)
@@ -506,6 +531,8 @@ pub struct RollOut {
     pub scan_steps: u32,
     pub reduce_steps: u32,
     pub vote_steps: u32,
+    /// `entry::change` calls of the vote scan's job steps in this block: the block's EntryOrdinal when the transactions start (V95 8.4, V96 2)
+    pub entry_changes: u32,
     /// one line per event, printed by the executor with the height (the Mac check of docs/EXECUTOR.md)
     pub log: Vec<String>,
 }
@@ -649,12 +676,30 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
                 out.log.push(format!("vote scan 0612 starts for day {applied}: voters {}", v.voters));
             }
         }
-        // a running vote reduction job (0611, singleton like 0709) holds the scan, as 0709 holds the rating scan: 19 of the 36 full-reduction commits of day 20788 show no 0612 change (V54.3 b)
-        if v.matter != 0 && ov.get(&key(0x0611, &[])).is_some() {
-            return gap("vote-job-step", "a 0611 vote reduction job is running (`VoteJob`, 97 bytes): the price of its step is known (V94: 22,700 unchanged / 34,600 shrunk / 42,000 removed, `job_step_price`; `reduce_vote` is the arithmetic) but the step needs the voter's vote at `entry_at(next - 1)` (060e / 0607 / 0603 rows) and then votes::release + entry::change / votes::remove + 0609 lowering + the 0611 put or delete, which are not wired here (the writes are decoded in docs/EXECUTOR.md, Update 4)");
-        }
+        // a running vote reduction job (0611, singleton like 0709) holds the scan, as 0709 holds the rating scan: 19 of the 36 full-reduction commits of day 20788 show no 0612 change (V54.3 b);
+        // its steps are `vote_job_plan` below, taken in the loop in place of a voter step
+        let k0611 = key(0x0611, &[]);
         let mut taken = false;
         while v.matter != 0 {
+            if let Some(raw) = ov.get(&k0611) {
+                let Some(job) = VoteJob::dec(&raw) else { return gap("0611-layout", format!("0611 value of {} bytes, expected 97", raw.len())) };
+                let jp = vote_job_plan(ov, inp, &job, out.entry_changes)?;
+                if taken && used + jp.price > budget {
+                    break;
+                }
+                out.log.push(format!("vote job step: voter {} decision {} item {} price {}", hex::encode(&job.voter[..4]), hex::encode(&job.decision[..4]), job.next.wrapping_sub(1), jp.price));
+                for (k, val) in jp.writes {
+                    match val {
+                        Some(x) => ov.put(k, x),
+                        None => ov.del(k),
+                    }
+                }
+                out.entry_changes += jp.entry_changes;
+                used += jp.price;
+                taken = true;
+                out.vote_steps += 1;
+                continue;
+            }
             // [BIN] `scan::unit_price` reads the voter's 060f row, its decision and credit before the budget test; `--guess roll-no-jobs` keeps the old constant (no state read)
             let plan = if v.next == 0 || inp.no_jobs {
                 VoterPlan { price: meter::vote_scan_step_price(VOTE_SCAN_K), job: None, finished: None }
@@ -719,7 +764,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
 /// The voter step of the vote scan (`scan::step`, no job running) [BIN 0.29.0 x86_64, V94 + this decode]: reads the voter's `060f` row at `slot` (voter b32, decision b32), the decision `0601`,
 /// the budget `0609`; a decision that is not published (status 2) is a named Gap (status 3 / 4 runs `votes::leave_list` + a 0609 put, not wired); the credit is `ScanCredit::credit` =
 /// `credit::credit`: source 1 without ptdh is `ratings::cap::cap` (the voter's bound wallets over the applied day's wallet leaves, the same number the rating scan uses; reads = bound wallets + 1),
-/// sources 0, 2 and 3 (ptdh off) are 0 with 0 reads, source 4 reads a rating total (not wired: Gap), ptdh on is a Gap. `scan_job_mode` then decides: no job moves the cursor only; a job is
+/// sources 0, 2 and 3 (ptdh off) are 0 with 0 reads, source 4 reads one 0701 / 0704 row (V96 8.4, clamped at 0, 1 read), ptdh on is a Gap. `scan_job_mode` then decides: no job moves the cursor only; a job is
 /// `records::write 0611` of `VoteJob { voter, decision, mode, next = 0609 f1, num = credit saturated to u64, den = 0609 f0, start = height }`. Price 14,100 + 3,700 x reads.
 fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<VoterPlan, RollGap> {
     use crate::exec::decisions::{budget_key, scan_job_mode, voter_at_key, voter_step_price, VoterBudget};
@@ -744,7 +789,22 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
             let bound = bound_wallets(ov, &a);
             (lv.cap(applied, &bound).unwrap_or(0), bound.len() as u64 + 1)
         }
-        4 => return gap("vote-credit-4", "credit source 4 reads a rating total (keys::rating / rating_total, clamped at 0): not wired"),
+        // [BIN V96 8.4, `credit::credit` 0x10337e950, ptdh off] a creditor reads the 0701 Rating (creditor, matter 1, target kind 1, the voter, category = credit_param), no creditor the 0704
+        // RatingTotal (target kind 1, the voter, matter 1, category); the credit is the value sign-extended, negative -> 0, absent -> 0; the scan prices it as 1 read.
+        4 => {
+            let k = match d.creditor {
+                Some(c) => key(0x0701, &[&c, &[1], &[1], &a, &d.credit_param]),
+                None => key(0x0704, &[&[1], &a, &[1], &d.credit_param]),
+            };
+            let v = ov.get(&k);
+            let val: i128 = match (d.creditor.is_some(), v) {
+                (_, None) => 0,
+                (true, Some(r)) => Rating::dec(&r).map(|r| r.value as i128).ok_or(RollGap { name: "0701-layout", need: "the creditor's 0701 row does not decode".into() })?,
+                (false, Some(r)) => Total::dec(&r).map(|t| t.sum).ok_or(RollGap { name: "0704-layout", need: "the 0704 rating total does not decode".into() })?,
+            };
+            // the 0704 sum is i128; the rating value i64; [INF] the clamp is `max(0)` on the i128 (the spec says "sign-extended to i128, negative -> 0")
+            (val.max(0) as u128, 1)
+        }
         _ => (0, 0),
     };
     let job = scan_job_mode(d.ended_height, &bud, d.scope, rules.max_votes_per_voter, credit).map(|mode| VoteJob {
@@ -757,6 +817,78 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
         start: inp.height,
     });
     Ok(VoterPlan { price: voter_step_price(false, reads), job, finished: None })
+}
+/// The 0611 job step's name for the one write set the spec does not pin (V96 8.2 table, step 1 vs 2b: `votes::release` or `votes::remove` for an item that goes to zero, and whether the step-1 spent
+/// subtraction and the step-4 formula both apply to one item).
+pub const JOB_ITEM_RELEASE_VS_REMOVE: &str = "vote-job-remove";
+/// One planned job step: the price, the writes in the binary's order (`None` = delete) and the number of `entry::change` calls (each takes one EntryOrdinal).
+struct JobPlan {
+    price: u64,
+    writes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    entry_changes: u32,
+}
+/// One step of the running vote reduction job (`scan::step` with a 0611 row, V94.2 + V96 2, [BIN]). Item = the voter's vote at 060e index `next - 1`: mode 1 or an unchanged result only moves the cursor
+/// (put 0611, 22,700); a result that shrinks to a NONZERO amount puts 0607 (new amount, version and index kept), `entry::change` (the shared `exec::vote::entry_change`: prune, 0604 row, integral,
+/// total - old + new, the EntryOrdinal + 1) with the put of 0603, the 0609 with spent - (|old| - |new|) (`budget_store`: f1 != 0 puts it) and the cursor (34,600). **Named Gaps (spec silent):**
+/// `vote-job-remove` (an item that reaches 0 or whose entry is inactive: `votes::release` vs `votes::remove`, V96 2 steps 1 / 2b / 4 are not separated), `vote-job-finish` (the step at `next == 0`: the
+/// price and whether 0612 is re-put are not pinned; the writes are decoded in V94.2: mode 1 ends when B <= num else re-opens as mode 2, mode 2 ends and lowers f4 for scope 2), `vote-job-decision` (a
+/// job whose decision is not status 2 is removed, price unknown) and the 0612 re-put per item (none is made: 19 of 36 commits of day 20788 show no 0612 change, V54.3 b).
+fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<JobPlan, RollGap> {
+    use crate::exec::decisions::{budget_key, job_step_price, reduce_vote, vote_at_key, vote_dec, vote_key, vote_value, JobVote, VoterBudget, ENTRY_ACTIVE};
+    use crate::exec::vote::{entry_change, hist_key, DecView, EntryView};
+    let dk = key(0x0601, &[&job.decision]);
+    let Some(dv) = ov.get(&dk) else { return gap("0601-absent", "0601 of the running job's decision is absent") };
+    let d = DecView::parse(&dv).map_err(|e| RollGap { name: "0601-layout", need: format!("{e:?}") })?;
+    if d.status != 2 {
+        return gap("vote-job-decision", format!("the job's decision has status {}: V94.2 says the job is removed; the step's price and writes are not pinned", d.status));
+    }
+    let bk = budget_key(&job.decision, &job.voter);
+    let Some(mut bud) = ov.get(&bk).and_then(|v| VoterBudget::dec(&v)) else { return gap("0609-absent", "0609 of the running job's voter is absent or malformed") };
+    if job.next == 0 {
+        return gap("vote-job-finish", "the 0611 step at next == 0 (V94.2: mode 1 ends when B <= num else re-opens as mode 2 with next = f1, den = f0, start = height, f2 = height; mode 2 ends and, for scope 2, f4 = min(f4, num)): its Work price and a 0612 re-put are not pinned");
+    }
+    let idx = job.next - 1;
+    let at = vote_at_key(&job.voter, &job.decision, idx);
+    let Some(eid) = ov.get(&at).filter(|r| r.len() == 36).map(|r| -> B32 { r[4..36].try_into().unwrap() }) else { return gap("060e-absent", format!("060e[{idx}] of the job's voter is absent")) };
+    let vk = vote_key(&job.voter, &job.decision, &eid);
+    let Some((old, version, index)) = ov.get(&vk).and_then(|v| vote_dec(&v)) else { return gap("0607-absent", "0607 of the job's item is absent") };
+    let ek = key(0x0603, &[&eid]);
+    let Some(ev) = ov.get(&ek) else { return gap("0603-absent", "0603 of the job's item is absent") };
+    let entry = EntryView::parse(&ev).map_err(|e| RollGap { name: "0603-layout", need: format!("{e:?}") })?;
+    let cursor = |n: u32| (key(0x0611, &[]), Some(VoteJob { next: n, ..job.clone() }.enc()));
+    if entry.active != ENTRY_ACTIVE {
+        return gap(JOB_ITEM_RELEASE_VS_REMOVE, "an item of an inactive entry: V94.2 releases it (den -= |amount|, the vote removed), V96 2 does not separate `votes::release` (spent -= |amount|) from `votes::remove` for it");
+    }
+    let new = reduce_vote(old, d.scope, job.mode, job.num, job.den);
+    if new == old {
+        return Ok(JobPlan { price: job_step_price(JobVote::Unchanged), writes: vec![cursor(idx)], entry_changes: 0 });
+    }
+    if new == 0 {
+        return gap(JOB_ITEM_RELEASE_VS_REMOVE, format!("the item's vote {old} is reduced to 0: `votes::release` (spent -= |amount|) or `votes::remove` is not pinned (V96 2 steps 1 / 2b / 4)"));
+    }
+    // entry::change on a scratch executor over the keys it reads (the entry and its 0604 rows), at the block time with the running EntryOrdinal
+    let mut st = std::collections::BTreeMap::new();
+    st.insert(ek.clone(), ev.clone());
+    for i in [entry.hist_start.saturating_add(1), entry.hist_start.saturating_add(2), entry.hist_start, entry.hist_count] {
+        if let Some(r) = ov.get(&hist_key(&eid, i)) {
+            st.insert(hist_key(&eid, i), r);
+        }
+    }
+    let now = crate::state::GENESIS_MS + inp.slot * crate::state::SLOT_MS;
+    let mut ctx = crate::exec::Ctx::new(crate::exec::Rules::chain(7));
+    ctx.height = inp.height;
+    ctx.now_ms = now;
+    ctx.hooks.entry_ordinal = Some(ordinal);
+    let mut ex = crate::exec::Exec::new(st, ctx, 0);
+    let mut writes: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(vk.clone(), Some(vote_value(new, version, index)))];
+    entry_change(&mut ex, &eid, &ek, ev, &entry, &d, old, new, now, inp.height).map_err(|e| RollGap { name: "vote-job-entry-change", need: format!("{e:?}") })?;
+    for w in &ex.writes {
+        writes.push((w.key.clone(), if w.removed { None } else { ex.st.get(&w.key).cloned() }));
+    }
+    bud.f0 = bud.f0.checked_sub(old.unsigned_abs() - new.unsigned_abs()).ok_or(RollGap { name: "vote-job-spent", need: "0609 spent underflow (0x19)".into() })?;
+    writes.push((bk, Some(bud.enc())));
+    writes.push(cursor(idx));
+    Ok(JobPlan { price: job_step_price(JobVote::Shrunk), writes, entry_changes: 1 })
 }
 /// What one scan voter step does: its price, a 0611 job to put, or the finished-decision leave.
 struct VoterPlan {
@@ -1399,25 +1531,178 @@ mod tests {
         dv[150] = 1; // credit scope 1
         m.0.insert(key(0x0601, &[&dec]), dv);
         m.0.insert(crate::exec::decisions::budget_key(&dec, &voter), VoterBudget { f0: 250, f1: 3, f2: 5, f3: 0, f4: 0 }.enc());
+        for i in 0..3 {
+            put_item(&mut m, &voter, &dec, i, 0xe0 + i as u8, 10);
+        }
         m.0.insert(key(0x0103, &[&voter, &wallet(0, 0)]), vec![0x01, 0x03, 0, 1]);
         let leaves = leaves_for(20789, 100, 1, &[1]);
         let mut ov = Ov { prior: &m, m: Default::default() };
-        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: Some(&leaves), no_jobs: false, height: 777 }).unwrap();
+        // only the first step fits (the opened job then holds the scan: its steps are `vote_job_plan`, tested separately)
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: (SYSTEM_BUDGET - 20_000) as u32, tdh: None, leaves: Some(&leaves), no_jobs: false, height: 777 }).unwrap();
         assert_eq!(out.vote_steps, 1);
         // N = 1 bound wallet: reads N + 1 = 2, price 14,100 + 3,700 x 2
-        // plus the closing step (scanNext 0), priced like a constant step [INF]
-        assert_eq!(out.spent as u64, 21_500 + meter::vote_scan_step_price(VOTE_SCAN_K));
+        assert_eq!(out.spent as u64, 21_500);
         let j = VoteJob::dec(&ov.get(&key(0x0611, &[])).unwrap()).unwrap();
         // credit 100 < spent 250: a job, mode 1 + (endedHeight 0 < f2 5) = 2, next = live votes, num = credit, den = spent, start = the block height
         assert_eq!(j, VoteJob { voter, decision: dec, mode: 2, next: 3, num: 100, den: 250, start: 777 });
         assert_eq!(ov.get(&key(0x0611, &[])).unwrap().len(), 97);
-        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 1, scan_day: 0, matter: 0, next: 0, finished_day: 20789 });
+        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 1, scan_day: 20789, matter: 1, next: 0, finished_day: 20788 });
         // a credit that covers the budget opens no job
         let mut m2 = Mem(m.0.clone());
         m2.0.insert(crate::exec::decisions::budget_key(&dec, &voter), VoterBudget { f0: 90, f1: 3, f2: 5, f3: 0, f4: 0 }.enc());
         let mut ov = Ov { prior: &m2, m: Default::default() };
         run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: Some(&leaves), no_jobs: false, height: 777 }).unwrap();
         assert!(ov.get(&key(0x0611, &[])).is_none());
+    }
+
+
+    /// V96 `tdh-wallet-leaves-<day>.json` format 1: each leaf one hex string of 69 bytes (wallet 20, cid 32, u64 BE identity_final, u64 BE wallet_final, u8 n_wallets); a file that says
+    /// `matches_chain_wallet_root: false` (20787..20790) is loaded but flagged unverified.
+    #[test]
+    fn the_v96_hex_leaf_format_parses_and_flags_unverified_days() {
+        let leaf = |w: u8, c: u8, i: u64, f: u64, n: u8| format!("{}{}{:016x}{:016x}{:02x}", hex::encode([w; 20]), hex::encode([c; 32]), i, f, n);
+        let doc = |ok: bool| format!("{{\"format\":1,\"day\":20789,\"leaf_bytes\":69,\"matches_chain_wallet_root\":{ok},\"leaves\":[\"{}\",\"{}\"]}}", leaf(1, 7, 900, 300, 2), leaf(2, 7, 900, 600, 2));
+        let (day, m, ver) = WalletLeaves::parse_meta(&doc(false)).unwrap();
+        assert_eq!((day, m.len(), ver), (20789, 2, Some(false)));
+        assert_eq!(m[&[1u8; 20]], Leaf { cid: [7; 32], identity_final: 900, wallet_final: 300, n_wallets: 2 });
+        assert_eq!(WalletLeaves::parse_meta(&doc(true)).unwrap().2, Some(true));
+        assert!(WalletLeaves::parse_meta(&doc(true).replace(&leaf(2, 7, 900, 600, 2), "00ff")).is_err(), "a leaf of the wrong size is refused");
+        let dir = std::env::temp_dir().join(format!("leaves-fmt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tdh-wallet-leaves-20789.json"), doc(false)).unwrap();
+        let l = WalletLeaves::load(&[dir.clone()]).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(l.has_day(20789) && l.is_unverified(20789));
+        // the cap of the bound wallets 1 and 2 of one identity: A = 900, B = 900, M = 900
+        assert_eq!(l.cap(20789, &[[1; 20], [2; 20]]), Some(900));
+    }
+    /// Env-gated (MEME_SPEC_DATA = the spec repo's `spec/data`): the committed leaves of days 20785 and 20787..20790 parse, with the counts the files state.
+    #[test]
+    fn the_committed_v96_leaf_files_parse() {
+        let Ok(dir) = std::env::var("MEME_SPEC_DATA") else { eprintln!("MEME_SPEC_DATA not set: skipped"); return };
+        for day in [20785u32, 20787, 20788, 20789, 20790] {
+            let Ok(t) = std::fs::read_to_string(format!("{dir}/tdh-wallet-leaves-{day}.json")) else { eprintln!("no leaves file for {day}"); continue };
+            let (d, m, ver) = WalletLeaves::parse_meta(&t).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(d, day);
+            assert_eq!(m.len() as u64, v["wallet_count"].as_u64().unwrap(), "day {day}");
+            assert_eq!(ver, v["matches_chain_wallet_root"].as_bool(), "day {day}");
+            eprintln!("day {day}: {} leaves, verified against the chain root: {ver:?}", m.len());
+        }
+    }
+    /// A live vote of `amount` at 060e `idx` of (voter, decision) on a fresh entry (so the scan's peek at the next job item finds its rows).
+    fn put_item(m: &mut Mem, voter: &B32, dec: &B32, idx: u32, tag: u8, amount: i64) {
+        use crate::exec::decisions::{vote_at_key, vote_key, vote_value};
+        let eid = id(tag);
+        m.0.insert(vote_at_key(voter, dec, idx), W::rec(0x060e).raw(&eid).done());
+        m.0.insert(vote_key(voter, dec, &eid), vote_value(amount, 9, idx));
+        let mut ev = crate::exec::submission::entry_value(dec, &id(0x99), &[0x33; 32], &[0x44; 36], idx, 7);
+        let oa = crate::exec::vote::EntryView::parse(&ev).unwrap().oa;
+        ev[oa] = 1;
+        ev[oa + 1..oa + 17].copy_from_slice(&(amount as i128).to_be_bytes());
+        m.0.insert(key(0x0603, &[&eid]), ev);
+    }
+    fn vote_job_state(old: i64, mode: u8, num: u64, den: u64, next: u32, active: u8) -> (Mem, B32, B32, B32) {
+        use crate::exec::decisions::{budget_key, vote_at_key, vote_key, vote_value, voter_at_key, VoterBudget};
+        let (voter, dec, eid) = (id(0xa1), id(0xd1), id(0xe1));
+        let mut m = state(&[], &[], 20789, 20789);
+        m.0.insert(key(0x0612, &[]), VoteScan { voters: 1, scan_day: 20789, matter: 1, next: 1, finished_day: 20788 }.enc());
+        m.0.insert(voter_at_key(0), W::rec(0x060f).raw(&voter).raw(&dec).done());
+        let mut dv = vec![0u8; 355];
+        dv[..4].copy_from_slice(&[6, 1, 0, 1]);
+        dv[40] = 2;
+        dv[150] = 1; // credit scope 1
+        m.0.insert(key(0x0601, &[&dec]), dv);
+        m.0.insert(budget_key(&dec, &voter), VoterBudget { f0: old.unsigned_abs() + 20, f1: 2, f2: 5, f3: 0, f4: 0 }.enc());
+        m.0.insert(vote_at_key(&voter, &dec, 1), W::rec(0x060e).raw(&eid).done());
+        m.0.insert(vote_key(&voter, &dec, &eid), vote_value(old, 9, 1));
+        let mut ev = crate::exec::submission::entry_value(&dec, &id(0x99), &[0x33; 32], &[0x44; 36], 0, 7);
+        let oa = crate::exec::vote::EntryView::parse(&ev).unwrap().oa;
+        ev[oa] = active;
+        ev[oa + 1..oa + 17].copy_from_slice(&(old as i128).to_be_bytes());
+        m.0.insert(key(0x0603, &[&eid]), ev);
+        put_item(&mut m, &voter, &dec, 0, 0xe0, 10);
+        m.0.insert(key(0x0611, &[]), VoteJob { voter, decision: dec, mode, next, num, den, start: 700 }.enc());
+        (m, voter, dec, eid)
+    }
+    /// V94.2 / V96 2: a job item that shrinks to a nonzero amount puts 0607, `entry::change` (0603, EntryOrdinal + 1), 0609 (spent - (|old| - |new|)) and the cursor, 34,600; an unchanged one (mode 1) only
+    /// the cursor, 22,700; the items the spec does not separate (release vs remove, the finish step) are named Gaps.
+    #[test]
+    fn a_vote_job_step_shrinks_a_vote_or_moves_the_cursor() {
+        use crate::exec::decisions::{budget_key, vote_dec, vote_key, VoterBudget};
+        let rin = || RollIn { slot: 53_301, applied: 20789, used: SYSTEM_BUDGET - 20_000, tdh: None, leaves: None, no_jobs: false, height: 777 };
+        // scope 1: den 120 > num 60: 100 x 60 / 120 = 50
+        let (m, voter, dec, eid) = vote_job_state(100, 2, 60, 120, 2, 1);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert_eq!(out.entry_changes, 1);
+        assert_eq!(vote_dec(&ov.get(&vote_key(&voter, &dec, &eid)).unwrap()).unwrap(), (50, 9, 1));
+        let ev = crate::exec::vote::EntryView::parse(&ov.get(&key(0x0603, &[&eid])).unwrap()).unwrap();
+        assert_eq!(ev.total, 50);
+        assert_eq!(VoterBudget::dec(&ov.get(&budget_key(&dec, &voter)).unwrap()).unwrap().f0, 120 - 50);
+        assert_eq!(VoteJob::dec(&ov.get(&key(0x0611, &[])).unwrap()).unwrap().next, 1);
+        assert!(out.log.iter().any(|l| l.contains("vote job step") && l.contains("price 34600")), "{:?}", out.log);
+        // mode 1 moves the cursor only
+        let (m, _, _, _) = vote_job_state(100, 1, 60, 120, 2, 1);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert_eq!(out.entry_changes, 0);
+        assert!(out.log.iter().any(|l| l.contains("price 22700")));
+        assert_eq!(ov.m.keys().cloned().collect::<Vec<_>>(), vec![key(0x0611, &[])], "the cursor only");
+        // named Gaps: an item that reaches 0 (release vs remove), an inactive entry, the finish step
+        for (old, num, den, next, active, name) in [(1, 1, 3, 2, 1, "vote-job-remove"), (100, 60, 120, 2, 3, "vote-job-remove"), (100, 60, 120, 0, 1, "vote-job-finish")] {
+            let (m, _, _, _) = vote_job_state(old, 2, num, den, next, active);
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            assert_eq!(run(&mut ov, &rin()).unwrap_err().name, name);
+        }
+    }
+    /// V96 8.4 (source 4, ptdh off): a creditor reads the 0701 rating, none the 0704 total; clamped at 0; one read (14,100 + 3,700).
+    #[test]
+    fn the_scan_credit_of_source_4_reads_a_rating_or_a_total() {
+        use crate::exec::decisions::{budget_key, voter_at_key, VoterBudget};
+        let (voter, dec, cat, creditor) = (id(0xa1), id(0xd1), id(0xc7), id(0xcc));
+        let go = |creditor: Option<B32>, row: Option<Vec<u8>>, rk: Vec<u8>| {
+            let mut m = state(&[], &[], 20789, 20789);
+            m.0.insert(key(0x0612, &[]), VoteScan { voters: 1, scan_day: 20789, matter: 1, next: 1, finished_day: 20788 }.enc());
+            m.0.insert(voter_at_key(0), W::rec(0x060f).raw(&voter).raw(&dec).done());
+            let mut dv = vec![0u8; 355 + if creditor.is_some() { 32 } else { 0 }];
+            dv[..4].copy_from_slice(&[6, 1, 0, 1]);
+            dv[40] = 2;
+            dv[116] = 4; // credit source 4
+            dv[117..149].copy_from_slice(&cat);
+            if let Some(c) = creditor {
+                dv[149] = 1;
+                dv[150..182].copy_from_slice(&c);
+                dv[182] = 1; // scope 1
+            } else {
+                dv[150] = 1;
+            }
+            m.0.insert(key(0x0601, &[&dec]), dv);
+            m.0.insert(budget_key(&dec, &voter), VoterBudget { f0: 90, f1: 3, f2: 5, f3: 0, f4: 0 }.enc());
+            for i in 0..3 {
+                put_item(&mut m, &voter, &dec, i, 0xe0 + i as u8, 100);
+            }
+            if let Some(r) = row {
+                m.0.insert(rk, r);
+            }
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: (SYSTEM_BUDGET - 20_000) as u32, tdh: None, leaves: None, no_jobs: false, height: 5 })?;
+            Ok::<_, RollGap>((out, ov.get(&key(0x0611, &[])).and_then(|v| VoteJob::dec(&v))))
+        };
+        let rk = key(0x0701, &[&creditor, &[1], &[1], &voter, &cat]);
+        let tk = key(0x0704, &[&[1], &voter, &[1], &cat]);
+        let rating = |v: i64| Rating { value: v, updated: 1, via_grant: None, index: 0 }.enc();
+        // credit 40 < spent 90: a job with num = 40, price 14,100 + 3,700
+        let (o, j) = go(Some(creditor), Some(rating(40)), rk.clone()).unwrap();
+        assert_eq!(j.unwrap().num, 40);
+        assert_eq!(o.spent as u64, 14_100 + 3_700);
+        // negative or absent: credit 0, a job whose first item would go to 0: the named Gap of the unpinned release / remove (the job was opened with num 0)
+        assert_eq!(go(Some(creditor), Some(rating(-5)), rk.clone()).unwrap_err().name, "vote-job-remove");
+        assert_eq!(go(Some(creditor), None, rk).unwrap_err().name, "vote-job-remove");
+        // no creditor: the 0704 total (99 >= spent 90: no job; 50: a job)
+        let (_, j) = go(None, Some(Total { sum: 99, raters: 1 }.enc()), tk.clone()).unwrap();
+        assert!(j.is_none());
+        assert_eq!(go(None, Some(Total { sum: 50, raters: 1 }.enc()), tk).unwrap().1.unwrap().num, 50);
     }
 
     #[test]
