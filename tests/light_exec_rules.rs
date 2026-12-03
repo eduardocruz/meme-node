@@ -149,13 +149,13 @@ fn keys() -> (blst::min_pk::SecretKey, Vec<u8>) {
     (sk, pk)
 }
 
-/// Rule 7 (first rule-7 slot 50400, height 46328 is the first block; here the second slot of the day) and rule 8 (slot 53280 itself, height 49159, the first
+/// Rules 7, 8 and 9 (first rule-7 slot 50400, height 46328 is the first block; here the second slot of the day) and rule 8 (slot 53280 itself, height 49159, the first
 /// rule-8 block): the executor reproduces the header root through the rule-6/7/8 schedule, so the block is fully verified: `exec_root` passes, no
 /// "not recomputed" note, no `needs_update`.
 #[test]
 fn rule_7_and_rule_8_blocks_are_fully_verified_when_the_state_root_is_recomputed() {
     let kp = keys();
-    for (tag, height, slot, rule) in [("r7", 46_400u64, 50_401u64, 7u32), ("r8", 49_159, 53_281, 8), ("r8first", 49_159, 53_280, 8)] {
+    for (tag, height, slot, rule) in [("r7", 46_400u64, 50_401u64, 7u32), ("r8", 49_159, 53_281, 8), ("r8first", 49_159, 53_280, 8), ("r9", 51_000, 56_161, 9), ("r9first", 51_000, 56_160, 9)] {
         let (work, sd) = (tmp(&format!("{tag}-work")), tmp(&format!("{tag}-seed")));
         seed(&sd, height - 1, slot);
         let want = expected_root(&sd, &work, height, slot, rule);
@@ -198,7 +198,7 @@ fn rule_8_without_a_snapshot_stays_partial_with_the_reason() {
     assert_eq!((v.fully_recomputed, v.compat.partially_verified_blocks, v.compat.needs_update), (0, 1, true));
 }
 
-/// A block before the snapshot height, and a block the executor reports as unsupported (rule 9), are partial with a precise reason and never a pass; the
+/// A block before the snapshot height, and a block the executor reports as unsupported (rule 10), are partial with a precise reason and never a pass; the
 /// executor stays unusable for the later blocks, and says so.
 #[test]
 fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
@@ -217,10 +217,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
     seed(&sd2, 49_158, 53_281);
     let ex2 = ExecCheck::open(&work2.join("exec"), Some(&sd2), vec![]).unwrap();
     let mut v2 = verifier(&kp, (49_158, 53_279), Some(ex2));
-    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 9, [3; 32]);
+    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 10, [3; 32]);
     let rep9 = v2.on_block(&m9);
     assert!(rep9.accepted, "{rep9:?}");
-    assert!(rep9.partial.iter().any(|p| p.contains("header rule 9")), "{:?}", rep9.partial);
+    assert!(rep9.partial.iter().any(|p| p.contains("header rule 10")), "{:?}", rep9.partial);
     assert_eq!(v2.counters["exec_root"].pass, 0);
     assert_eq!(v2.fully_recomputed, 0);
     for d in [work, sd, work2, sd2] {
@@ -278,8 +278,11 @@ fn kept_snapshots_are_picked_pruned_and_seed_the_executor() {
 #[test]
 fn the_shared_schedule_has_the_real_rule_8_entry() {
     let s = known_schedule(parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap());
-    assert_eq!(s.iter().map(|e| e.version).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(s.iter().map(|e| e.version).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!((s[7].a, s[7].b), (53_280, 1_796_169_600_000));
+    assert_eq!(s[8].a, 56_160);
     assert_eq!(schedule_root(&s, 53_279), schedule_root(&s[..7], 53_279));
     assert_ne!(schedule_root(&s, 53_280), schedule_root(&s[..7], 53_280));
+    assert_eq!(schedule_root(&s, 56_159), schedule_root(&s[..8], 56_159));
+    assert_ne!(schedule_root(&s, 56_160), schedule_root(&s[..8], 56_160));
 }
