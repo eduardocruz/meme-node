@@ -115,16 +115,18 @@ struct Mods {
     archive: Option<Vec<u8>>,
     /// Download URL host override (for the host allow-list test).
     evil_url: bool,
+    /// Sign the manifest for this platform instead of the real one.
+    manifest_target: Option<&'static str>,
 }
 
 /// Build, sign (with `signer`) and publish a release `version` on the fake server; returns its API JSON.
 fn publish(srv: &Server, signer: &SigningKey, version: &str, bin: &[u8], m: Mods) -> Value {
     let dir = tmp();
-    let art = dir.join(sign::artifact_name(version, TARGET));
+    let art = dir.join(sign::artifact_name(version, m.manifest_target.unwrap_or(TARGET)));
     let tgz = m.archive.clone().unwrap_or_else(|| targz(bin));
     std::fs::write(&art, &tgz).unwrap();
-    let s = sign::sign_artifact(signer, &art, version, TARGET, m.min_version.unwrap_or("0.1.0"), "2026-11-29", None).unwrap();
-    let name = s.manifest.artifact.clone();
+    let s = sign::sign_artifact(signer, &art, version, m.manifest_target.unwrap_or(TARGET), m.min_version.unwrap_or("0.1.0"), "2026-11-29", None).unwrap();
+    let name = sign::artifact_name(version, TARGET); // the asset names this platform looks for, whatever the manifest inside says
     let mut manifest = std::fs::read(&s.manifest_path).unwrap();
     if m.tamper_manifest {
         let i = manifest.iter().position(|b| *b == b'0').unwrap();
@@ -171,6 +173,7 @@ fn env(current: &str, trusted: &SigningKey) -> Env {
         force: false,
         prerelease: false,
         to: None,
+        health_check: false,
     };
     Env { srv, o, exe }
 }
@@ -251,7 +254,7 @@ fn bad_signature_and_tampered_manifest_refused() {
     let m = err(update::apply(&e.o));
     assert!(m.contains("bad signature"), "{m}");
     untouched(&e);
-    assert_eq!(update::read_status(&e.o.data_dir)["state"], "error");
+    assert_eq!(update::read_status(&e.o.data_dir)["state"], "update-failed");
 }
 
 #[test]
@@ -531,4 +534,76 @@ fn run_serves_status_on_loopback() {
     assert!(v["update_available"].is_null());
     assert_eq!(v["dashboard_url"], format!("http://127.0.0.1:{port}/"));
     assert!(ok && serde_json::from_str::<Value>(&cli).unwrap()["version"] == env!("CARGO_PKG_VERSION"));
+}
+
+// ---------------------------------------------------------------------------------------------- health check, platform, plain language
+
+#[cfg(unix)]
+fn script(version_line: &str, exit: i32) -> Vec<u8> {
+    format!("#!/bin/sh\necho \"{version_line}\"\nexit {exit}\n").into_bytes()
+}
+
+/// The new binary starts and reports the new version: the update stays, and the status says so in plain words.
+#[cfg(unix)]
+#[test]
+fn health_check_passes_when_the_new_binary_reports_its_version() {
+    let k = key(1);
+    let mut e = env("0.1.0", &k);
+    e.o.health_check = true;
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", &script("meme-watcher 0.2.0 (abc1234, 2026-12-03)", 0), Mods::default())]);
+    let a = update::apply(&e.o).unwrap().unwrap();
+    assert_eq!(a.to, "0.2.0");
+    assert!(std::fs::read(&e.exe).unwrap().starts_with(b"#!/bin/sh"));
+    let st = update::read_status(&e.o.data_dir);
+    assert_eq!(st["state"], "installed");
+    assert_eq!(st["plain"], "Updated to version 0.2.0. Restart Meme Watcher to use it.");
+}
+
+/// A new binary that reports another version, exits with an error, or cannot start at all is rolled back automatically: the old binary is byte for byte
+/// where it was, nothing is left beside it, and the status says "Update failed, kept the old version".
+#[cfg(unix)]
+#[test]
+fn failed_health_check_puts_the_old_version_back() {
+    let k = key(1);
+    let cases: [(&str, Vec<u8>); 3] = [("wrong version", script("meme-watcher 0.9.9 (x, y)", 0)), ("exits with an error", script("meme-watcher 0.2.0 (x, y)", 3)), ("cannot start", b"not a program".to_vec())];
+    for (tag, bin) in cases {
+        let mut e = env("0.1.0", &k);
+        e.o.health_check = true;
+        e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", &bin, Mods::default())]);
+        let m = err(update::apply(&e.o));
+        assert!(m.contains("did not start properly") && m.contains("old version was put back"), "{tag}: {m}");
+        untouched(&e);
+        assert!(!e.o.data_dir.join("update/state.json").exists(), "{tag}: no update is recorded");
+        let st = update::read_status(&e.o.data_dir);
+        assert_eq!(st["state"], "update-failed", "{tag}");
+        assert!(st["plain"].as_str().unwrap().starts_with("Update failed, kept the old version"), "{tag}: {st}");
+    }
+}
+
+/// A release signed for another platform (valid signature, wrong `target`) is refused before anything is downloaded or written.
+#[test]
+fn manifest_for_another_platform_is_refused() {
+    let k = key(1);
+    let e = env("0.1.0", &k);
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", b"NEW", Mods { manifest_target: Some("macos-aarch64"), ..Default::default() })]);
+    let m = err(update::apply(&e.o));
+    assert!(m.contains("manifest is for target") && m.contains("macos-aarch64"), "{m}");
+    untouched(&e);
+}
+
+/// What the menu and the dashboard say: plain sentences for every state, and none of the technical words.
+#[test]
+fn status_sentences_are_plain_language() {
+    let t = |s: &str, l: Option<&str>, m: Option<&str>| update::plain_text(s, "0.2.0", l, m);
+    assert_eq!(t("up-to-date", None, None), "You have the newest version (0.2.0).");
+    assert_eq!(t("available", Some("0.3.0"), None), "A newer version is available: 0.3.0.");
+    assert_eq!(t("updating", None, None), "Updating...");
+    assert_eq!(t("rolled-back", None, None), "Went back to the previous version. Restart Meme Watcher to use it.");
+    assert_eq!(t("update-failed", None, Some("no network")), "Update failed, kept the old version (no network).");
+    assert!(t("check-failed", None, None).contains("Nothing was changed"));
+    assert_eq!(t("", None, None), "Updates have not been checked yet.");
+    for s in ["up-to-date", "available", "updating", "installed", "rolled-back", "update-failed", "check-failed"] {
+        let x = t(s, Some("0.3.0"), None).to_lowercase();
+        assert!(!["sha", "signature", "manifest", "ed25519", "tar.gz"].iter().any(|w| x.contains(w)), "{x}");
+    }
 }
