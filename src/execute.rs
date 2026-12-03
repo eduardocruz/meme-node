@@ -588,6 +588,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             word: [0; 32],
         };
         let e8 = rule8_schedule_entry();
+        let e9 = rule9_schedule_entry();
         let mut with = sched.clone();
         if !with.iter().any(|x| x.version == 6) {
             with.push(r6.clone());
@@ -595,8 +596,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let mut plain = sched.clone();
         plain.push(e7.clone());
         plain.push(e8.clone());
+        plain.push(e9.clone());
         with.push(e7);
         with.push(e8);
+        with.push(e9);
         variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
         variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
@@ -1072,6 +1075,14 @@ pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot:
         v.push(rule8_schedule_entry());
         out.push(("real entry of the 0.30.0 binary".to_string(), v));
     }
+    if rule == 9 && !sched.iter().any(|e| e.version == 9) {
+        let mut v = sched.to_vec();
+        if !v.iter().any(|e| e.version == 8) {
+            v.push(rule8_schedule_entry());
+        }
+        v.push(rule9_schedule_entry());
+        out.push(("real entry of the 0.31.0 binary".to_string(), v));
+    }
     for (n, params) in sets {
         for (bn, b) in [("b = slot time", ms), ("b = 0", 0)] {
             let mut v = sched.to_vec();
@@ -1136,4 +1147,31 @@ pub fn rule8_param_u64(id: u16) -> Option<u64> {
     let e = rule8_schedule_entry();
     let v = &e.params.iter().find(|p| p.0 == id)?.1;
     (v.len() <= 8).then(|| v.iter().fold(0u64, |a, b| (a << 8) | *b as u64))
+}
+
+/// The real rule-9 entry, read from the RuleSchedule file embedded in the official 0.31.0 binary (spec branch notes/rule9-schedule-0.31.0, RULE9-SCHEDULE-0.31.0.md; entries 1..8 unchanged):
+/// version 9, five params (0x0611 recoveryDelayMs u64 2,592,000,000; 0x0614 maxSharedMembers u8 16; 0x0615 policyDelayMs u64 172,800,000; 0x0650 policyFeePerDay u128 1e19; 0x0690 everydayReserve u128 1e18, new),
+/// a = 56160 (first slot of day 20790), b = 1796256000000, word 0.
+pub const RULE9_ENTRY_HEX: &str = "0000000900000005061100000008000000009a7ec80006140000000110061500000008000000000a4cb80006500000001000000000000000008ac7230489e8000006900000001000000000000000000de0b6b3a7640000000000000000db60000001a2393368000000000000000000000000000000000000000000000000000000000000000000";
+pub fn rule9_schedule_entry() -> crate::state::SchedEntry {
+    let d = hex::decode(RULE9_ENTRY_HEX).unwrap();
+    let mut file = vec![0x41, 0x11, 0, 1, 0, 0, 0, 1];
+    file.extend(d);
+    parse_schedule(&file).unwrap().remove(0)
+}
+
+#[cfg(test)]
+mod rule9_entry_tests {
+    use super::*;
+    #[test]
+    fn the_real_rule9_entry_parses_and_activates_at_slot_56160() {
+        let e = rule9_schedule_entry();
+        assert_eq!((e.version, e.a, e.b, e.word), (9, 56_160, 1_796_256_000_000, [0; 32]));
+        assert_eq!(e.b, GENESIS_MS + 56_160 * SLOT_MS);
+        assert_eq!(e.params.iter().map(|p| (p.0, hex::encode(&p.1))).collect::<Vec<_>>(), vec![(0x0611, "000000009a7ec800".to_string()), (0x0614, "10".into()), (0x0615, "000000000a4cb800".into()), (0x0650, "00000000000000008ac7230489e80000".into()), (0x0690, "00000000000000000de0b6b3a7640000".into())]);
+        let (e7, e8) = (rule8_schedule_entry(), rule8_schedule_entry());
+        let before = crate::state::schedule_root(&[e7.clone(), e8.clone()], 56_159);
+        assert_eq!(crate::state::schedule_root(&[e7.clone(), e8.clone(), e.clone()], 56_159), before);
+        assert_ne!(crate::state::schedule_root(&[e7, e8, e], 56_160), before);
+    }
 }
