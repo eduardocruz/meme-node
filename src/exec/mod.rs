@@ -95,8 +95,6 @@ pub struct Hooks {
     pub cap_unchecked: bool,
     /// 0x701 by a grantee: MODEL guess of `rating::spend_grant` (budget of kind = matter, spent += growth of |value|, viaGrant = the grant). Off = Gap.
     pub guess_spend_grant: bool,
-    /// 0x606 `vote::reducing` (0x261c, a vote reduction job of the voter is under way): the predicate is not decoded, so it is an input; false = not evaluated (noted).
-    pub vote_reducing: bool,
     /// 0x606 `entry::change`: the per-block ordinal counter (`wc4` of the entry) at the start of this tx; None = unknown, and a vote that grows an entry total stops with a `Gap` (spec EXECUTOR-0604-0605-0606 8.4).
     pub entry_ordinal: Option<u32>,
 }

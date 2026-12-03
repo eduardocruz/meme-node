@@ -188,7 +188,13 @@ fn build(v: &Value) -> Case {
             st.insert(key(0x0612, &[]), scan_value((voters_pre as u32, 0, 0, voters_pre as u32, 0)));
             for w in 0..u(&pre["n_wallets"]) { let mut a = [0u8; 20]; a[0] = w as u8 + 1; st.insert(key(0x0103, &[&principal, &a]), vec![1, 3, 0, 1]); }
             ctx.hooks.rating_cap = Some(pre["credit"].as_u64().map(u128::from).unwrap_or(u128::MAX));
-            ctx.hooks.vote_reducing = pre.get("reducing").and_then(|x| x.as_bool()).unwrap_or(false);
+            // V95: `vote::reducing` = the singleton 0611 row names this voter (first b32) and this decision (second); the old `reducing: true` vector means a job of this voter and decision
+            let job = match pre.get("job").filter(|x| !x.is_null()) {
+                Some(j) => Some((b32(&j["voter"]), b32(&j["decision"]))),
+                None if pre.get("reducing").and_then(|x| x.as_bool()).unwrap_or(false) => Some((principal, dec_id)),
+                None => None,
+            };
+            if let Some((v, dd)) = job { st.insert(key(0x0611, &[]), W::rec(0x0611).raw(&v).raw(&dd).u8(2).u32(1).u64(1).u64(2).u64(0).done()); }
             ctx.hooks.entry_ordinal = Some(pre.get("ordinal").and_then(|x| x.as_u64()).unwrap_or(0) as u32);
             Val::Struct(vec![("decisionId".into(), Val::BytesN(dec_id.to_vec())), ("expectedConfigVersion".into(), Val::Uint(u(&tx["expectedConfigVersion"]) as u128)), ("entryId".into(), Val::BytesN(eid.to_vec())), ("amount".into(), Val::Int(i(&tx["amount"]) as i128)), ("priorVoteVersion".into(), Val::Uint(u(&tx["priorVoteVersion"]) as u128)), ("budgetScope".into(), Val::Uint(u(&tx["budgetScope"]) as u128))])
         }
@@ -293,10 +299,10 @@ fn run_tx(v: &Value) -> Option<&'static str> {
 }
 
 #[test]
-fn the_114_vectors() {
+fn the_126_vectors() {
     let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
     let vs = doc["vectors"].as_array().unwrap();
-    assert_eq!(vs.len(), 114);
+    assert_eq!(vs.len(), 126);
     let (mut tx, mut blocks, mut cmd, mut gaps) = (0, 0, 0, vec![]);
     for v in vs {
         match v["kind"].as_str().unwrap() {
@@ -315,7 +321,7 @@ fn the_114_vectors() {
         }
     }
     eprintln!("tx vectors {tx} (gap-asserted: {gaps:?}), block vectors {blocks}, replay.cmd {cmd}");
-    assert_eq!((tx, blocks, cmd), (61, 52, 1));
+    assert_eq!((tx, blocks, cmd), (73, 52, 1));
     assert!(gaps.is_empty());
 }
 
