@@ -39,14 +39,14 @@ fn put64(v: &mut [u8], o: usize, x: u64) { v[o..o + 8].copy_from_slice(&x.to_be_
 fn put32(v: &mut [u8], o: usize, x: u32) { v[o..o + 4].copy_from_slice(&x.to_be_bytes()); }
 
 /// A 0601 value (g = 0, no creditor) from the vector's decision dict.
-fn decision_value(d: &Value, vote_group: bool, submit_group: bool) -> Vec<u8> {
+fn decision_value(d: &Value, vote_group: bool, submit_group: bool, vote_reads: u64) -> Vec<u8> {
     let mut v = vec![0u8; DEC_BASE_LEN];
     v[..4].copy_from_slice(&[6, 1, 0, 1]);
     v[4..36].copy_from_slice(&WAVE);
     put32(&mut v, DEC_OFF_VERSION, u(&d["config_version"]) as u32);
     v[40] = u(&d["status"]) as u8;
     if submit_group { v[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32].copy_from_slice(&GROUP); }
-    if vote_group { v[DEC_OFF_SUBMIT_GROUP + 36..DEC_OFF_SUBMIT_GROUP + 68].copy_from_slice(&GROUP); put32(&mut v, DEC_OFF_SUBMIT_GROUP + 68, 1); }
+    if vote_group { v[DEC_OFF_SUBMIT_GROUP + 36..DEC_OFF_SUBMIT_GROUP + 68].copy_from_slice(&GROUP); put32(&mut v, DEC_OFF_SUBMIT_GROUP + 68, if vote_reads == 3 { 0 } else { 1 }); }
     let c = DEC_CONFIG_AT;
     v[c] = u(&d["kind"]) as u8;
     // V94.5: the vectors carry the real credit source (N reads only for source 1); no translation
@@ -106,7 +106,7 @@ fn build(v: &Value) -> Case {
     let dec_id = if op == 0x605 { b32(&pre["entry"]["decision"]) } else { b32(&tx["decisionId"]) };
     let mut voters_pre = 0;
     if op == 0x605 || d["exists"].as_bool().unwrap() {
-        let dv = decision_value(d, op == 0x606 && m_reads != 0, op == 0x604 && m_reads != 0);
+        let dv = decision_value(d, op == 0x606 && m_reads != 0, op == 0x604 && m_reads != 0, m_reads);
         st.insert(key(0x0601, &[&dec_id]), dv);
         st.insert(key(0x0501, &[&WAVE]), wave_value(d["wave_open"].as_bool().unwrap()));
     }
@@ -116,7 +116,8 @@ fn build(v: &Value) -> Case {
     let day = now / 86_400_000;
     st.insert(key(0x0001, &[]), W::rec(0x0001).u32(if stale { 0 } else { day as u32 }).done());
     // submit group (0x604): ref version 0 -> 0401 + 0402 + one metric-3 clause = 3 reads; the member passes with a 0704 total in range
-    if op == 0x604 && m_reads == 3 {
+    if (op == 0x604 && m_reads == 3) || (op == 0x606 && m_reads != 0) {
+        // 3 reads: ref version 0 (0401 + 0402 + one clause); 2 reads: ref version 1 (0402 + one clause)
         st.insert(key(0x0401, &[&GROUP]), Group { version: 1, controller: [1; 32], visibility: 1, active_from: 0, origin: 1 }.enc());
         let def = GroupDef { mode: 2, clauses: vec![Clause { metric: 3, category: Z32, rater: Z32, min: 1, max: i64::MAX }], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 };
         st.insert(key(0x0402, &[&GROUP, &1u32.to_be_bytes()]), def.enc(&GROUP));
@@ -264,8 +265,6 @@ fn run_tx(v: &Value) -> Option<&'static str> {
     let exp = &v["expected"];
     let (o, ns) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
     let base = base_op_work(case.op, 8).unwrap();
-    // the two vectors whose eligibility result is a non-zero vote GroupRef's read count (spec 8.6): a named Gap
-    if matches!(o.status, Status::Gap(m) if m.contains("8.6")) { assert!(name.contains("not eligible"), "{name}"); return Some("gap 8.6"); }
     let (code, detail) = match &o.status { Status::Ok => (0, 0), Status::Fail(c, d) => (*c as u64, *d as u64), s => panic!("{name}: {s:?} {:?}", o.notes) };
     assert_eq!((code, detail), (u(&exp["code"]), u(&exp["detail"])), "{name}: code / detail");
     let reads = (o.work - base) / 3_700;
@@ -317,7 +316,7 @@ fn the_114_vectors() {
     }
     eprintln!("tx vectors {tx} (gap-asserted: {gaps:?}), block vectors {blocks}, replay.cmd {cmd}");
     assert_eq!((tx, blocks, cmd), (61, 52, 1));
-    assert_eq!(gaps.len(), 2);
+    assert!(gaps.is_empty());
 }
 
 /// Silence the unused-import lint for items the translator names only in `debug_assert`.

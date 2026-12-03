@@ -156,9 +156,11 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     // 11. room flag, 12. eligibility and credit freshness (flag 0 only)
     let flag = room_flag(new, old);
     if flag == 0 {
-        if d.vote_group.0 != Z32 {
-            return Err(Res::Gap("0x606: the member read count of a non-zero vote GroupRef is not decided (spec EXECUTOR-0604-0605-0606 8.6)"));
-        }
+        // 8.6 settled statically (0.29.0): `VoteInputs::member` 0x103256170 is one `jmp Reader::is_member` (r9d = 0), the same code as `SubmitInputs::member`, and `vote::set` passes the Decision's
+        // GroupRef at +0x160 (value offset 79) with the voter: the read model of the submit group (V63) applies unchanged; a zero GroupRef is a member with no read.
+        let (vg, vv) = d.vote_group;
+        let voter_p = voter;
+        if !super::submission::is_member(ex, &vg, vv, &voter_p, &|_e: &Exec| String::new())? { return fail(0x260a, 0x10000); }
         if matches!(d.credit_source, 1 | 3) {
             let day = ex.ctx.day();
             let stale = ex.meta_cycle().map(|c| u64::from(c) + 2 < day).unwrap_or(false);
@@ -186,13 +188,17 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             if let Some(credit) = credit {
                 let ok = if d.scope == 2 { an <= credit } else { spent - ao + an <= credit };
                 if !ok {
-                    if bud.as_ref().map(|x| d.ended_height != 0 && d.ended_height >= x.f2).unwrap_or(false) { return Err(Res::Gap("0x606: Room::test failed and the walk retry (`votes::walk`, endedHeight >= budget f2) is not decoded (spec 8.2)")); }
+                    if bud.as_ref().map(|x| d.ended_height != 0 && d.ended_height >= x.f2).unwrap_or(false) { return Err(Res::Gap("0x606: Room::test refused 0x2603 with endedHeight >= budget f2: the walk retry (`votes::walk`, `charge_walk`, then a second Room::test; its extra gate on a deficit compare is not decoded) is not implemented (spec 8.2)")); }
                     ex.meter_add(credit_meter)?;
                     return fail(0x2603, 0x40000);
                 }
             }
             // the reference tool and its vector charge no credit read on a 0x260d refusal (spec 4.1 step 16 lists the read before the limit; the vector decides)
-            if old == 0 && u64::from(bud.as_ref().map(|x| x.f1).unwrap_or(0)) >= ex.ctx.rules.max_votes_per_voter { return fail(0x260d, 0); }
+            if old == 0 && u64::from(bud.as_ref().map(|x| x.f1).unwrap_or(0)) >= ex.ctx.rules.max_votes_per_voter {
+                // the same retry gate applies to a 0x260d refusal (0.29.0 `vote::set` 0x1033c4993..0x1033c4aaa: [budget exists] and endedHeight >= f2 -> `votes::walk`, `charge_walk`, `Room::test` again)
+                if bud.as_ref().map(|x| d.ended_height != 0 && d.ended_height >= x.f2).unwrap_or(false) { return Err(Res::Gap("0x606: Room::test refused 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk`) is not implemented (spec 8.2)")); }
+                return fail(0x260d, 0);
+            }
             ex.meter_add(credit_meter)?;
         }
     }
@@ -291,6 +297,10 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
     let (dec, eid) = (b.b32("decisionId"), b.b32("entryId"));
     let mut want = vec![key(0x0601, &[&dec]), key(0x0603, &[&eid]), vote_key(who, &dec, &eid), budget_key(&dec, who), scan_key(), key(0x0001, &[]), key(0x0101, &[who])];
     want.extend(scan(&key(0x0103, &[who])).into_iter().map(|(k, _)| k));
+    if let Some(dv) = get(&key(0x0601, &[&dec])).and_then(|v| DecView::parse(&v).ok()) {
+        let (vg, vv) = dv.vote_group;
+        super::r7::want_member(get, scan, &mut want, &super::r7::GRef { id: vg, ver: vv }, who);
+    }
     if let Some(e) = get(&key(0x0603, &[&eid])).and_then(|v| EntryView::parse(&v).ok()) {
         if e.hist_count > 0 { want.push(hist_key(&eid, e.hist_count - 1)); }
         want.push(hist_key(&eid, e.hist_count));
