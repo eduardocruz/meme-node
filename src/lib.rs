@@ -63,5 +63,6 @@ pub mod tdh_derive;
 pub mod votes;
 pub mod votes_check;
 pub mod workqueue;
+pub mod live_status;
 pub mod watcher_tray;
 pub mod watcher_config;

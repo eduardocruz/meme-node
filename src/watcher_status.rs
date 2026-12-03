@@ -49,6 +49,7 @@ fn plain_kind(op: u16) -> String {
 /// Called by the follower for each block the verifier accepted: remembers what happened in it (counts per kind of transaction).
 pub fn note_block(m: &crate::follower::blocks::BlockMessage) {
     LAST_BLOCK_AT.store(now(), Ordering::SeqCst);
+    crate::live_status::note_new_block();
     grid_set(m.header.slot, m.header.height, if m.header.rule > crate::fork_schedule::MODELLED_RULE { b'a' } else { b'g' });
     let body = crate::body::parse_body(&m.body).ok();
     let ntx: u64 = body.as_ref().map(|b| b.sections.iter().filter(|(sid, _)| *sid == crate::body::SECTION_TXS).map(|(_, i)| i.len() as u64).sum()).unwrap_or(0);
@@ -110,6 +111,36 @@ pub enum Follower {
 }
 
 static STATE: AtomicU8 = AtomicU8::new(0);
+/// Open peer connections (a count; the follower dials one peer at a time today).
+static PEERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn peer_connected() {
+    PEERS.fetch_add(1, Ordering::SeqCst);
+}
+pub fn peer_disconnected() {
+    let _ = PEERS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(1)));
+}
+
+/// The counters the live status file is built from (docs: `live_status`).
+pub fn live_inputs() -> crate::live_status::Inputs {
+    let st = match STATE.load(Ordering::SeqCst) {
+        1 => Follower::Starting,
+        2 => Follower::Running,
+        3 => Follower::Failed,
+        _ => Follower::Off,
+    };
+    let l = LIGHT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let nh = NET_HEIGHT.load(Ordering::SeqCst);
+    let verified = l.as_ref().and_then(|l| l.verified);
+    crate::live_status::Inputs {
+        follower: Some(st),
+        peers: PEERS.load(Ordering::SeqCst),
+        latest_seen: if nh > 0 { Some(nh.max(verified.unwrap_or(0))) } else { verified },
+        verified,
+        tip_slot: l.as_ref().and_then(|l| l.tip_slot),
+        peer_head_slot: l.as_ref().and_then(|l| l.peer_head_slot),
+    }
+}
 static NOTE: Mutex<Option<String>> = Mutex::new(None);
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static LIGHT: Mutex<Option<Light>> = Mutex::new(None);
@@ -282,6 +313,10 @@ pub fn scan_blocks(dir: &Path) -> Option<(u64, u64)> {
         });
     }
     best
+}
+
+pub fn now_secs() -> u64 {
+    now()
 }
 
 fn now() -> u64 {
