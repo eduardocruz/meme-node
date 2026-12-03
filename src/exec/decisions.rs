@@ -203,6 +203,24 @@ pub fn leave_list(ex: &mut Exec, slot: u32) -> R {
     Ok(())
 }
 
+/// One vote release (the body of `votes::release` [BIN]): `0609.f0 -= |amount|`, delete the 0607, when the slot is not the last one put 060e[slot] := the last id and the moved 0607 with index := slot,
+/// delete 060e[last], `f1 := last`. `len` is the list length before the release.
+pub fn release_at(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget, idx: u32, eid: &B32, len: u32) -> Result<(), Res> {
+    let (amount, _version, _) = ex.get(&vote_key(voter, dec, eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
+    bud.f0 = bud.f0.checked_sub(amount.unsigned_abs()).ok_or(Res::Internal("f0 underflow"))?;
+    ex.del(&vote_key(voter, dec, eid));
+    let last = len - 1;
+    if idx != last {
+        let moved: B32 = ex.get(&vote_at_key(voter, dec, last)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e last row"))?;
+        ex.put(vote_at_key(voter, dec, idx), W::rec(0x060e).raw(&moved).done());
+        let (ma, mver, _) = ex.get(&vote_key(voter, dec, &moved)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of the moved vote"))?;
+        ex.put(vote_key(voter, dec, &moved), vote_value(ma, mver, idx));
+    }
+    ex.del(&vote_at_key(voter, dec, last));
+    bud.f1 = last;
+    Ok(())
+}
+
 /// `votes::walk` (0x103372530 [BIN]): visits `min(f1, cap)` of the voter's votes from the last index down; a vote is released iff the decision status is 3 or 4 or the entry's active byte is not 1
 /// (0607 deleted, |amount| off 0609 f0, 060e swap-removed, f1 down by one). Returns (examined, released). With `now` (the vote::set path) the whole list covered (`f1 <= cap`) sets 0609 f2 := now.
 /// The meter charge (`charge_walk`) and the `budget_store` are the caller's.
@@ -215,18 +233,7 @@ pub fn walk_release(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget
         let ev = ex.get(&key(0x0603, &[&eid])).ok_or(Res::State("0603 of a voted entry"))?;
         let active = entry_off_active(ev).map(|o| ev[o]).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
         if !(status == 3 || status == 4 || active != ENTRY_ACTIVE) { continue; }
-        let (amount, version, _) = ex.get(&vote_key(voter, dec, &eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
-        bud.f0 = bud.f0.checked_sub(amount.unsigned_abs()).ok_or(Res::Internal("f0 underflow"))?;
-        let _ = version;
-        ex.del(&vote_key(voter, dec, &eid));
-        let last = len - 1;
-        if idx != last {
-            let moved: B32 = ex.get(&vote_at_key(voter, dec, last)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e last row"))?;
-            ex.put(vote_at_key(voter, dec, idx), W::rec(0x060e).raw(&moved).done());
-            let (ma, mver, _) = ex.get(&vote_key(voter, dec, &moved)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of the moved vote"))?;
-            ex.put(vote_key(voter, dec, &moved), vote_value(ma, mver, idx));
-        }
-        ex.del(&vote_at_key(voter, dec, last));
+        release_at(ex, voter, dec, bud, idx, &eid, len)?;
         len -= 1;
         released += 1;
     }
