@@ -19,12 +19,12 @@ Latest verified height: 12345
 Finalized height: 12300
 Head height: 12345
 Version: 0.2.0
-Update available: 0.3.0         (only when the self-updater found one; stays visible in every state)
-First unsupported: height N, ...  (only in the Needs update state; with no signed update yet: "No signed update found yet: use Check for updates")
+A newer version is available: 0.3.0         (only when the self-updater found one; stays visible in every state)
+First unsupported: height N, ...  (only in the Needs update state; with no signed update yet: "No newer version found yet: use Check for updates")
 -----
 Open dashboard                  opens http://127.0.0.1:6540/ in the default browser
 Check for updates               runs `meme-watcher update --check` (override: MEME_WATCHER_UPDATE_ARGS)
-Install update 0.3.0            only while an update is available: runs `meme-watcher update` (signature verified, override: MEME_WATCHER_INSTALL_ARGS), then restarts the core; restart the app afterwards to run the new tray binary
+Install the newer version (0.3.0)          only while an update is available: runs `meme-watcher update` (signature verified, override: MEME_WATCHER_INSTALL_ARGS), then restarts the core; restart the app afterwards to run the new tray binary
 [x] Start at login              writes/removes ~/Library/LaunchAgents/org.memenode.meme-watcher.plist
 -----
 Quit Meme Watcher               stops the core it started

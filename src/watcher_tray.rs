@@ -175,7 +175,7 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
             _ => {}
         }
         if s.update_available.is_none() {
-            m.push(Info("No signed update found yet: use Check for updates".into()));
+            m.push(Info("No newer version found yet: use Check for updates".into()));
         }
     }
     m.push(Info(format!("Latest verified height: {}", height(s.verified_height))));
@@ -192,13 +192,13 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     }
     m.push(Info(format!("Version: {}", s.version.as_deref().unwrap_or("unknown"))));
     if let Some(u) = &s.update_available {
-        m.push(Info(format!("Update available: {u}")));
+        m.push(Info(format!("A newer version is available: {u}")));
     }
     m.push(Separator);
     m.push(MenuItem::Action { action: Action::OpenDashboard, label: "Open dashboard".into() });
     m.push(MenuItem::Action { action: Action::CheckUpdates, label: "Check for updates".into() });
     if let Some(u) = &s.update_available {
-        m.push(MenuItem::Action { action: Action::InstallUpdate, label: format!("Install update {u}") });
+        m.push(MenuItem::Action { action: Action::InstallUpdate, label: format!("Install the newer version ({u})") });
     }
     m.push(Toggle { action: Action::ToggleStartAtLogin, label: "Start at login".into(), checked: start_at_login });
     m.push(Separator);
@@ -323,12 +323,12 @@ mod tests {
         let s = WatcherStatus::parse(r#"{"state":"synced","version":"0.2.0","verified_height":10,"finalized_height":8,"update_available":"0.3.0"}"#).unwrap();
         let m = build_menu(&s, true);
         let text: Vec<String> = m.iter().filter_map(|i| if let MenuItem::Info(t) = i { Some(t.clone()) } else { None }).collect();
-        assert_eq!(text, ["Meme Watcher: Synced", "Latest verified height: 10", "Finalized height: 8", "Head height: n/a", "Version: 0.2.0", "Update available: 0.3.0"]);
+        assert_eq!(text, ["Meme Watcher: Synced", "Latest verified height: 10", "Finalized height: 8", "Head height: n/a", "Version: 0.2.0", "A newer version is available: 0.3.0"]);
         assert!(m.contains(&MenuItem::Toggle { action: Action::ToggleStartAtLogin, label: "Start at login".into(), checked: true }));
         for a in [Action::OpenDashboard, Action::CheckUpdates, Action::InstallUpdate, Action::Quit] {
             assert!(m.iter().any(|i| matches!(i, MenuItem::Action { action, .. } if *action == a)));
         }
-        assert!(m.contains(&MenuItem::Action { action: Action::InstallUpdate, label: "Install update 0.3.0".into() }));
+        assert!(m.contains(&MenuItem::Action { action: Action::InstallUpdate, label: "Install the newer version (0.3.0)".into() }));
         let off = build_menu(&WatcherStatus::offline(), false);
         assert!(off.contains(&MenuItem::Info("Meme Watcher: Offline".into())));
         assert!(off.contains(&MenuItem::Info("Latest verified height: n/a".into())));
@@ -357,7 +357,7 @@ mod tests {
         let text: Vec<String> = m.iter().filter_map(|i| if let MenuItem::Info(t) = i { Some(t.clone()) } else { None }).collect();
         assert!(text[0].contains("Needs update"));
         assert!(text.iter().any(|t| t.contains("First unsupported: height 12")));
-        assert!(text.iter().any(|t| t.contains("Update available: 0.3.0")), "update_available stays visible");
+        assert!(text.iter().any(|t| t.contains("A newer version is available: 0.3.0")), "update_available stays visible");
         assert!(m.iter().any(|i| matches!(i, MenuItem::Action { action: Action::InstallUpdate, .. })));
         assert!(tooltip(&s).contains("needs update"));
         // with no update found yet the menu says where to look
