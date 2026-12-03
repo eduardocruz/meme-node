@@ -38,11 +38,11 @@ use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-/// Highest header rule the executor models: the schedule of `execute::known_schedule` has the real entries of rules 6, 7 and 8, and the forward executor
+/// Highest header rule the executor models: the schedule of `execute::known_schedule` has the real entries of rules 6 to 9, and the forward executor
 /// (`state_predict::predict_tx`, `day_roll`, `exec/*`) is the one `meme-node execute` runs (rule 6 offline to 43875, rules 7 and 8 reproduced on the Mac
-/// through 49194, docs/EXECUTOR.md). A block of a higher rule halts it. What the executor cannot do inside a rule it reports itself (`Unsupported`,
+/// through 49194; rule 9 is modelled like rule 8 by the executor, `tx_exec` rule versions 6..=9, docs/EXECUTOR.md). A block of a higher rule halts it. What the executor cannot do inside a rule it reports itself (`Unsupported`,
 /// missing TDH table or wallet leaves), and the block then stays partially verified with that reason.
-pub const EXEC_RULE: u32 = 8;
+pub const EXEC_RULE: u32 = 9;
 /// Snapshots kept for re-anchoring (`<home>/kept-snapshots/<height>/`), and how many blocks apart they are taken.
 pub const KEEP_MAX: usize = 6;
 pub const KEEP_EVERY: u64 = 2880;
