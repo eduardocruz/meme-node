@@ -295,7 +295,7 @@ fn rule_6_block_passes_the_rule_check_and_is_partial() {
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 0);
     assert!(rep.failures.iter().all(|f| f.check != "rule"), "{:?}", rep.failures);
-    assert!(rep.partial.iter().any(|p| p.contains("rule 6") && p.contains("not modelled")), "{:?}", rep.partial);
+    assert!(rep.partial.iter().any(|p| p.contains("rule 6") && p.contains("not recomputed")), "{:?}", rep.partial);
     assert_eq!(v.compat.acc_gap_since, Some(tip_h + 1));
     assert!(v.compat.needs_update);
 }
@@ -329,7 +329,7 @@ fn rule_8_block_passes_the_rule_check_and_is_partial() {
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 0);
     assert!(rep.failures.iter().all(|f| f.check != "rule"), "{:?}", rep.failures);
-    assert!(rep.partial.iter().any(|p| p.contains("rule 8") && p.contains("not modelled")), "{:?}", rep.partial);
+    assert!(rep.partial.iter().any(|p| p.contains("rule 8") && p.contains("not recomputed")), "{:?}", rep.partial);
     assert!(!rep.partial.iter().any(|p| p.contains("newer than this build")), "{:?}", rep.partial);
 }
 
@@ -377,7 +377,7 @@ fn rule_7_block_passes_the_rule_check_and_is_partial() {
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 0);
     assert!(rep.failures.iter().all(|f| f.check != "rule"), "{:?}", rep.failures);
-    assert!(rep.partial.iter().any(|p| p.contains("rule 7") && p.contains("not modelled")), "{:?}", rep.partial);
+    assert!(rep.partial.iter().any(|p| p.contains("rule 7") && p.contains("not recomputed")), "{:?}", rep.partial);
 }
 
 #[test]

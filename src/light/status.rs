@@ -44,6 +44,8 @@ pub struct Status {
     pub rosters: super::rosters::FeedStatus,
     /// This build met chain data newer than it understands (docs/LIGHT-MODE.md, newer chain rules). Blocks are then only partly verified, or verification is stopped.
     pub needs_update: bool,
+    /// Plain language: how many blocks are fully verified (state recomputed) and how many only partly, and why. Always present.
+    pub verification_summary: String,
     /// One line for people (menu, log) when `needs_update`.
     pub unsupported: Option<String>,
     pub compat: super::compat::Compat,
