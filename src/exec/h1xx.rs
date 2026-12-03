@@ -76,9 +76,14 @@ pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
     let pid = ex.ctx.principal;
     let mut p = ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?;
     let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
+    // rule 8 (V86.2 / V86.7): the claim meters 2 N + 3 reads of 3,700 (N = the claimant's bound wallets, clusters not deduplicated; the cap of 16 only bounds the admission, not the meter)
+    let r8 = ex.ctx.rules.version >= 8;
+    if r8 { ex.meter_add(3_700 * (2 * p.wallets as u64 + 3))?; }
     if p.handle != cur { return fail(0x1001, 0x20000); }
     handle_free(ex, &new, 0x10000)?;
     let now = ex.ctx.now_ms;
+    // rule 8: the claim time of the identity, `0132 | id` = `01320001 | u64` (new family, 110 bytes); the guards of the v8 params 0x065d / 0x065f (TDH >= handleMinTdh, season) are not decoded
+    if r8 { ex.put(key(0x0132, &[&pid]), W::rec(0x0132).u64(now).done()); }
     ex.put(handle_key(&new), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
     if !cur.is_empty() {
         let cooldown = ex.ctx.rules.handle_cooldown_ms;
