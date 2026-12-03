@@ -349,6 +349,20 @@ enum Mode {
         #[arg(long)]
         data: PathBuf,
     },
+    /// Make a bare state snapshot (6529STATE1, plain or gzip) seedable for the Meme Watcher's executor level: writes `<kept>/<height>/state.snap.gz` and
+    /// `exec-resume.json` (Beside accumulators, rosters and the root of the snapshot's block, rebuilt from the chain export). Reads only; never touches the
+    /// snapshot's source.
+    SeedKept {
+        /// The folder `execute --data` reads (canonical-chain.txt and bodies-all/).
+        #[arg(long)]
+        data: PathBuf,
+        /// The bare snapshot file (for example one of ~/.meme-watcher/kept-snapshots).
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// Where to write the seedable copy (default: the watcher's kept-snapshots folder, ~/.meme-watcher/kept-snapshots).
+        #[arg(long)]
+        kept: PathBuf,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -698,6 +712,11 @@ fn main() -> Result<ExitCode> {
             println!("bundle (checkable half): {} {}", if s.bundle_checkable_ok { "PASS" } else { "FAIL" }, s.bundle);
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::SeedKept { data, snapshot, kept } => {
+            let r = meme_node::execute::seed_kept_from_snapshot(&data, &snapshot, &kept)?;
+            println!("seedable snapshot at height {} ({} records), block root {}, written to {}", r.height, r.records, hex::encode(r.block_root), r.dir.display());
+            Ok(ExitCode::SUCCESS)
         }
         Mode::Execute { data, state_dir, sf, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover, guess } => {
             let r = meme_node::execute::run(&meme_node::execute::Opts { data, sf, state_dir, from, to, report, trace, verbose, no_borrowed, save_resume, snapshot, fee_cover, guess })?;
