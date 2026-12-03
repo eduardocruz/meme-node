@@ -10,7 +10,7 @@
 //! The key field order of 0607 / 0609 / 060e is an inference in the spec (section 8.5); the executor keeps voter-first (`exec::decisions`), the vectors write decision-first, so those keys are compared as the
 //! multiset of their 32-byte fields. 0612 is a singleton in the executor and a per-decision label in the vectors: compared by family. Two vectors depend on a gap and are asserted to stop with the named `Gap`.
 use meme_node::exec::check::Hdr;
-use meme_node::exec::decisions::{budget_key, scan_value, vote_at_key, vote_key, voter_at_key, VoterBudget, ENTRY_OFF_AUTHOR, ENTRY_OFF_VERSION};
+use meme_node::exec::decisions::{budget_key, scan_value, vote_at_key, vote_key, vote_value, voter_at_key, VoterBudget, ENTRY_OFF_AUTHOR, ENTRY_OFF_VERSION};
 use meme_node::exec::r7::{GRef, Group, Wave, WAVE_OPEN};
 use meme_node::exec::rec::{key, u64_val, Total, Z32, W};
 use meme_node::exec::run::apply;
@@ -323,6 +323,44 @@ fn the_126_vectors() {
     eprintln!("tx vectors {tx} (gap-asserted: {gaps:?}), block vectors {blocks}, replay.cmd {cmd}");
     assert_eq!((tx, blocks, cmd), (73, 52, 1));
     assert!(gaps.is_empty());
+}
+
+
+/// Walk retry (spec 8.2, `Hooks::walk_retry`, UNVERIFIED: no vector exists): a 0x260d refusal with endedHeight >= the budget mark f2 runs `votes::walk`, which releases the vote on the
+/// inactive entry, charges 1 x 7,900 + 1 x 12,600, sets f2 := height (whole list covered) and tests again: the vote is then cast.
+#[test]
+fn the_walk_retry_releases_an_inactive_entrys_vote_and_casts_the_new_vote() {
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let mut v = doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains("votes limit 0x260d pays the credit reads")).unwrap().clone();
+    let mut case = build(&v);
+    let principal = b32(&v["input"]["tx"]["principal"]);
+    let dec_id = b32(&v["input"]["tx"]["decisionId"]);
+    {
+        let dk = key(0x0601, &[&dec_id]);
+        let mut dv = case.st[&dk].clone();
+        let off = DecView::parse(&dv).unwrap().off_ended();
+        dv[off..off + 8].copy_from_slice(&9u64.to_be_bytes());
+        case.st.insert(dk, dv);
+    }
+    let old_eid = [0xa0u8; 32];
+    case.st.insert(key(0x0603, &[&old_eid]), entry_val(&dec_id, &[0x99; 32], &serde_json::json!({"active": 3}), 5));
+    case.st.insert(vote_at_key(&principal, &dec_id, 0), W::rec(0x060e).raw(&old_eid).done());
+    case.st.insert(vote_key(&principal, &dec_id, &old_eid), vote_value(1, 1, 0));
+    // default off: the named Gap
+    let (o, _) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+    assert!(matches!(o.status, Status::Gap(_)), "{:?}", o.status);
+    case.ctx.hooks.walk_retry = true;
+    let (o, ns) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+    assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+    // credit reads 3 x 3,700 + the walk 7,900 + 12,600 on top of the base work
+    assert_eq!(o.work - base_op_work(case.op, 8).unwrap(), 3 * 3_700 + 7_900 + 12_600);
+    let ns = ns.unwrap();
+    assert!(!ns.contains_key(&vote_key(&principal, &dec_id, &old_eid)), "the released vote's 0607 is gone");
+    let b = VoterBudget::dec(&ns[&budget_key(&dec_id, &principal)]).unwrap();
+    // spent 1 - 1 + 10, one live vote (the new one), mark f2 = the block height
+    assert_eq!((b.f0, b.f1, b.f2), (10, 1, 100));
+    let eid = b32(&v["input"]["tx"]["entryId"]);
+    assert!(ns.contains_key(&vote_key(&principal, &dec_id, &eid)));
 }
 
 /// Silence the unused-import lint for items the translator names only in `debug_assert`.

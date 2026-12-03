@@ -95,6 +95,9 @@ pub struct Hooks {
     pub cap_unchecked: bool,
     /// 0x701 by a grantee: MODEL guess of `rating::spend_grant` (budget of kind = matter, spent += growth of |value|, viaGrant = the grant). Off = Gap.
     pub guess_spend_grant: bool,
+    /// 0x606 walk retry (spec 8.2, default off = a named Gap): `Room::test` refused 0x260d / 0x2603 with endedHeight >= the budget mark f2, so run `votes::walk` (releases the votes of ended decisions and inactive entries,
+    /// 0609 f2 := height when the whole list was covered), `charge_walk` (examined x w0 + released x w1) and test again. [BIN structure and formula, UNVERIFIED: no vector or chain tx exercises it.]
+    pub walk_retry: bool,
     /// 0x606 `entry::change`: the per-block ordinal counter (`wc4` of the entry) at the start of this tx; None = unknown, and a vote that grows an entry total stops with a `Gap` (spec EXECUTOR-0604-0605-0606 8.4).
     pub entry_ordinal: Option<u32>,
 }

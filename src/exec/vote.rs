@@ -127,6 +127,14 @@ pub fn reducing(ex: &Exec, voter: &B32, dec: &B32) -> bool {
     ex.get(&key(0x0611, &[])).and_then(|v| { let mut r = Rd::val(v)?; Some(r.b32()? == *voter && r.b32()? == *dec) }).unwrap_or(false)
 }
 
+/// `budget_store`: f1 != 0 puts the row; f1 == 0 leaves the list (when f3 is a slot) and removes it.
+fn store_budget(ex: &mut Exec, bk: &[u8], b: &VoterBudget) -> R {
+    if b.f1 != 0 { ex.put(bk.to_vec(), b.enc()); return Ok(()); }
+    if b.f3 != u32::MAX { leave_list(ex, b.f3)?; }
+    ex.del(bk);
+    Ok(())
+}
+
 /// 0x606 `decisions::vote::set` (spec 4.1 order, 4.2 writes). The voter is the tx principal.
 pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let (dec_id, eid) = (b.b32("decisionId"), b.b32("entryId"));
@@ -141,8 +149,9 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let d = DecView::parse(&dv)?;
     // 3. the vote row and the entry (an entry of another decision counts as absent)
     let vk = vote_key(&voter, &dec_id, &eid);
-    let vote = match ex.get(&vk) { Some(v) => Some(vote_dec(v).ok_or(Res::State("0607 value"))?), None => None };
+    let mut vote = match ex.get(&vk) { Some(v) => Some(vote_dec(v).ok_or(Res::State("0607 value"))?), None => None };
     let old = vote.map(|v| v.0).unwrap_or(0);
+    let mut walk_released = 0u64;
     let ek = key(0x0603, &[&eid]);
     let entry = match ex.get(&ek) { Some(v) => { let e = EntryView::parse(v)?; (e.decision == dec_id).then_some(e) } None => None };
     let entry_active = entry.as_ref().map(|e| e.active == ENTRY_ACTIVE).unwrap_or(false);
@@ -175,7 +184,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     if b.u("priorVoteVersion") != u128::from(vote.map(|v| v.1).unwrap_or(0)) { return fail(0x1001, 0x50000); }
     // 14. the budget row
     let bk = budget_key(&dec_id, &voter);
-    let bud = match ex.get(&bk) { Some(v) => Some(VoterBudget::dec(v).ok_or(Res::State("0609 value"))?), None => None };
+    let mut bud = match ex.get(&bk) { Some(v) => Some(VoterBudget::dec(v).ok_or(Res::State("0609 value"))?), None => None };
     // 15. amount checks (not for a removal)
     if new != 0 {
         if new < 0 && d.min_vote >= 0 { return fail(0x2604, 0x40000); }
@@ -187,27 +196,43 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             let n = super::member::bound_wallets(ex, &voter).len() as u64;
             let credit_meter = if d.credit_source == 1 || (d.credit_source == 3 && ex.ctx.rules.ptdh) { vote_set_credit_meter(new, old, n) } else { 0 };
             let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
-            let spent = bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128;
             let (an, ao) = (i128::from(new.unsigned_abs()), i128::from(old.unsigned_abs()));
             // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
             ex.meter_add(credit_meter)?;
-            // the walk retry (0x1033c4993..0x1033c4aaa): the budget row exists and endedHeight >= its mark f2, for a 0x260d refusal and for a 0x2603 refusal under scope 1 with the credit alone sufficient
-            let retry = bud.as_ref().map(|x| d.ended_height >= x.f2).unwrap_or(false);
-            if let Some(credit) = credit {
-                let ok = if d.scope == 2 { an <= credit } else { spent - ao + an <= credit };
-                if !ok {
-                    if retry && d.scope == 1 && an <= credit { return Err(Res::Gap("0x606: Room::test refused 0x2603 (scope 1, credit alone sufficient) with endedHeight >= budget f2: the walk retry (`votes::walk` = the 0x60a walk, `charge_walk` = examined x w0 + released x w1, a second Room::test, and on a release a budget_store with an Ok result) is decoded but not wired (spec 8.2, docs/EXECUTOR.md Update 4)")); }
-                    return fail(0x2603, 0x40000);
+            loop {
+                let spent = bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128;
+                let mut refusal: Option<(u16, u32)> = None;
+                if let Some(credit) = credit {
+                    let ok = if d.scope == 2 { an <= credit } else { spent - ao + an <= credit };
+                    if !ok { refusal = Some((0x2603, 0x40000)); }
                 }
-            }
-            if old == 0 && u64::from(bud.as_ref().map(|x| x.f1).unwrap_or(0)) >= ex.ctx.rules.max_votes_per_voter {
-                if retry { return Err(Res::Gap("0x606: Room::test refused 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk` = the 0x60a walk, `charge_walk`, a second Room::test) is decoded but not wired (spec 8.2, docs/EXECUTOR.md Update 4)")); }
-                return fail(0x260d, 0);
+                if refusal.is_none() && old == 0 && u64::from(bud.as_ref().map(|x| x.f1).unwrap_or(0)) >= ex.ctx.rules.max_votes_per_voter { refusal = Some((0x260d, 0)); }
+                let Some((code, detail)) = refusal else { break };
+                // the walk retry (0x1033c4993..0x1033c4aaa): the budget row exists and endedHeight >= its mark f2, for a 0x260d refusal and for a 0x2603 refusal under scope 1 with the credit alone sufficient
+                let gate = bud.as_ref().map(|x| d.ended_height >= x.f2).unwrap_or(false) && (code == 0x260d || (d.scope == 1 && credit.map(|c| an <= c).unwrap_or(false)));
+                if !gate { return fail(code, detail); }
+                if !ex.ctx.hooks.walk_retry {
+                    return Err(Res::Gap("0x606: Room::test refused 0x2603 / 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk`, `charge_walk`, a second Room::test) is decoded but off (Hooks::walk_retry, unverified: no retry vector; spec 8.2, docs/EXECUTOR.md Update 4 and 7)"));
+                }
+                // `votes::walk` then `charge_walk` (examined x w0 + released x w1) then the test again; the walk sets f2 := height when it covered the whole list, which ends the loop on the next gate test
+                let b0 = bud.as_mut().unwrap();
+                let f2_before = b0.f2;
+                let (examined, released) = super::decisions::walk_release(ex, &voter, &dec_id, b0, d.status, ex.ctx.rules.max_votes_per_voter, Some(height))?;
+                walk_released += released;
+                if released == 0 && bud.as_ref().map(|x| x.f2) == Some(f2_before) { return Err(Res::Gap("0x606: the walk retry made no progress (the binary repeats it until the meter runs out: 0x1009); not modelled")); }
+                let w = super::decisions::work_words(super::decisions::TABLE2_N, super::decisions::TABLE2_M);
+                ex.meter_add(super::decisions::release_walk_charge(examined, released, &w))?;
+                // the walk may have moved this voter's own vote to another index
+                vote = match ex.get(&vk) { Some(v) => Some(vote_dec(v).ok_or(Res::State("0607 value"))?), None => None };
             }
         }
     }
     // 17. nothing changes
-    if new == old { return Ok(()); }
+    if new == old {
+        // [BIN 0x1033c4a67] a walk that released something is persisted by `budget_store` even when the vote itself does not change
+        if walk_released != 0 { if let Some(b0) = bud { store_budget(ex, &bk, &b0)?; } }
+        return Ok(());
+    }
     // ---- writes (4.2) ----
     let mut ev = ex.get(&ek).cloned().ok_or(Res::State("0603"))?;
     // 1. entry::change

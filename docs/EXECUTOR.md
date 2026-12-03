@@ -918,3 +918,23 @@ Static, 0.29.0 x86_64 (`scan::step` 0x1033361eb, `votes::leave_list` 0x103371730
 * **vote-status (closed, no Gap).** The binary has no separate branch: `status - 3 <= 1` is the finished test; every other status takes the credit path (a draft cannot hold votes). `vote_voter_plan` follows that.
 * **Still open:** `vote-job-step` writes, `vote::approve` (kind 2), the 8.2 walk retry, credit source 4 and ptdh in the scan.
 * **`scripts/forward_replay.sh`** now checks up front that `tdh-account-weights-all-20789.json` and `tdh-wallet-leaves-20789.json` exist in `--data` and, if not, prints the spec-repo commands (`tools/eth_days_fetch.py plan`, `fetch 20789 20789`, `tools/tdh_derive_days.py <OUT_DIR> --days 20789 20789 --write-data`) and exits 3 (`--allow-missing` runs anyway). It never fetches anything. No spec tool writes the leaves file yet; the message says so.
+
+### Update 7: 8.2 walk retry behind a flag, and `summary.json`
+
+**Walk retry (`Hooks::walk_retry`, default off, UNVERIFIED).** BIN structure and formula as in Update 4; no vector contains a retry, so nothing here is checked against chain data. `vote::set` (`src/exec/vote.rs`) runs `Room::test` as a loop. A refusal passes the gate when the 0609 row exists and `endedHeight >= f2`, for 0x260d, or for 0x2603 under scope 1 with `|new| <= credit`. With the flag off the gate stops the run with the named Gap (`walk retry ... decoded but off`). With it on: `decisions::walk_release` (the 0x60a walk: min(f1, 256) votes from the last index, release on status 3/4 or inactive entry, `f2 := height` when the whole list was covered), then `charge_walk` = examined x 7,900 + released x 12,600 (table 2), then the test again on the re-read vote. If the vote ends unchanged but something was released, 0609 is stored and the tx is Ok. A pass that releases nothing and does not move f2 would repeat in the binary until 0x1009; the model stops with a named Gap instead. Test `the_walk_retry_releases_an_inactive_entrys_vote_and_casts_the_new_vote` (`tests/decision_exec.rs`, hand-built state from the 0x260d vector). Open: whether the walk's own reads are metered at 3,700 as well, and the write order of a released vote inside the walk.
+
+**`summary.json`.** `meme-node execute --report DIR/report.json` also writes `DIR/summary.json` (same directory); `scripts/forward_replay.sh` prints it. It holds no paths, addresses or keys.
+
+| field | type | meaning |
+|---|---|---|
+| `schema` | int | 1 |
+| `from`, `to` | int | first block executed (snapshot + 1) and last block requested |
+| `first_stop_block` | int or null | height of the first stop; null when every requested block matched |
+| `first_stop_kind` | string | `match`, `gap` (a named Gap: the text starts `unsupported: gap in <op>` or `unsupported: day roll [<name>]`), `no_data` (block or TDH file missing), `unsupported` (outside the spec, or an invalid block), `root_mismatch` (state root or a write differs) |
+| `reason` | string | the stop text (at most 600 chars); empty on `match` |
+| `last_matched_block` | int or null | last block whose state root matched |
+| `blocks_matched` | int | blocks whose root matched |
+| `rule` | int or null | schedule rule version of the last executed block |
+| `generated_at` | string | UTC `YYYY-MM-DDTHH:MM:SSZ` |
+
+Test `execute::tests::the_summary_names_the_first_stop_and_its_kind`.
