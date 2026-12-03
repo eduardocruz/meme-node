@@ -582,7 +582,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // (46377: 339,900 left by the walk, the roll spends it and `0c16` moves one candidate). A block without a pending roll spends 0 and writes nothing.
     let roll = crate::day_roll::run(
         ov,
-        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs },
+        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
     )
     .map_err(|g| crate::tx_exec::Unsupported(g.to_string()))?;
     for l in &roll.log {
