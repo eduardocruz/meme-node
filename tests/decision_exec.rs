@@ -363,6 +363,36 @@ fn the_walk_retry_releases_an_inactive_entrys_vote_and_casts_the_new_vote() {
     assert!(ns.contains_key(&vote_key(&principal, &dec_id, &eid)));
 }
 
+/// Spec 8.3 [BIN `entry::prune` 0x1033c9150]: at most two passes; each removes row `start` when row `start + 1` is older than due - timeLock; the deletes add no growth and no work; the entry keeps
+/// the new `hist_start`. Same tx with rows too new to prune: identical work and growth, no deletes.
+#[test]
+fn entry_change_prunes_at_most_two_history_rows_without_work_or_growth() {
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let mut v = doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains("[BIN] v history row 146")).unwrap().clone();
+    v["input"]["pre"]["entry"]["hist_count"] = serde_json::json!(4);
+    let eid = b32(&v["input"]["tx"]["entryId"]);
+    let run = |ts: [u64; 4]| {
+        let mut case = build(&v);
+        for (i, t) in ts.iter().enumerate() {
+            case.st.insert(key(0x0604, &[&eid, &(i as u32).to_be_bytes()]), W::rec(0x0604).u64(*t).u128(0).u128(0).done());
+        }
+        apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body)
+    };
+    let (keep, kns) = run([u64::MAX; 4]);
+    assert_eq!(keep.status, Status::Ok, "{:?}", keep.notes);
+    assert!(keep.writes.iter().all(|w| !w.removed));
+    let (o, ns) = run([1, 2, 3, 4]);
+    assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+    assert_eq!((o.work, o.growth), (keep.work, keep.growth), "deletes credit neither the meter nor the growth");
+    let dels: Vec<_> = o.writes.iter().filter(|w| w.removed).map(|w| w.key.clone()).collect();
+    assert_eq!(dels, vec![key(0x0604, &[&eid, &0u32.to_be_bytes()]), key(0x0604, &[&eid, &1u32.to_be_bytes()])], "two passes, never a third");
+    let (ns, kns) = (ns.unwrap(), kns.unwrap());
+    let ev = EntryView::parse(&ns[&key(0x0603, &[&eid])]).unwrap();
+    assert_eq!((ev.hist_start, ev.hist_count), (2, 5));
+    assert_eq!(EntryView::parse(&kns[&key(0x0603, &[&eid])]).unwrap().hist_start, 0);
+    assert!(!ns.contains_key(&key(0x0604, &[&eid, &0u32.to_be_bytes()])) && ns.contains_key(&key(0x0604, &[&eid, &2u32.to_be_bytes()])));
+}
+
 /// Silence the unused-import lint for items the translator names only in `debug_assert`.
 #[allow(dead_code)]
 fn _use() { let _ = (ENTRY_OFF_AUTHOR, SLOT_ENDED_HEIGHT); }

@@ -843,7 +843,7 @@ Section-8 gaps and what each path does:
 |---|---|---|
 | 8.1 credit N / constant 3 | N = the voter's 0103 rows, metered per V92 | modelled; the credit VALUE comes from `hooks.rating_cap` (`cap_unchecked` skips the 0x2603 test with a note, else `Gap`) |
 | 8.2 walk retry (`votes::walk`) | Room::test fails 0x2603 and endedHeight != 0 and >= budget f2 | `Res::Gap` |
-| 8.3 prune meter credit | `entry::change` would delete 0604 history rows | `Res::Gap` |
+| 8.3 prune meter credit | `entry::change` deleting 0604 history rows | closed (Update 8): no credit, no growth; at most 2 rows per call |
 | 8.4 ordinal counter (`wc4`) | a vote that grows an entry total needs `hooks.entry_ordinal` | `Res::Gap` when None (so the forward executor stops at the first growing vote; the field is not guessed) |
 | 8.5 key field order 0607/0609/060e/060f | voter-first as before | unchanged, vectors compared order-free |
 | 8.6 vote-group `member` reads, non-zero GroupRef | non-zero vote GroupRef | settled (see "Update 3"): `Reader::is_member`, wanted and read like the submit group |
@@ -938,3 +938,13 @@ Static, 0.29.0 x86_64 (`scan::step` 0x1033361eb, `votes::leave_list` 0x103371730
 | `generated_at` | string | UTC `YYYY-MM-DDTHH:MM:SSZ` |
 
 Test `execute::tests::the_summary_names_the_first_stop_and_its_kind`.
+
+### Update 8: 8.3 closed (prune of 0604 history rows), dashboard replay panel
+
+Static, 0.29.0 x86_64: `entry::prune` 0x1033c9150 (called from `entry::change` 0x1033c953b when kind 1 and first_result != 0), `Metered::delete` 0x102a89350, `meter::record` 0x102a465f0, `Meter::wrote` 0x1032c1290, `work::record_size` 0x10347e960.
+* **Passes.** At most TWO per call. The code is a peeled loop with no back edge (the spec text "while" was too general): pass 1 needs `count - start > 1` (saturating), reads 0604 row `start + 1`, and when its time (first u64) < `due - timeLock` (signed 128-bit; a negative limit never prunes) removes row `start` and sets `start += 1`; pass 2 repeats once with the new start. The new `hist_start` is stored in the entry (0603 value +61) and the rest of `entry::change` (overwrite test, `put 0604[count]`) uses it.
+* **Meter credit: none.** `prune` takes no `Meter` and calls no `Meter::add`; its reads go through `typed::get_present` -> `Metered::get`, a plain forward (no work). The removes go through `Metered::delete`, which calls `meter::record` with new size 0: growth = max(0, new - old) = 0 and `Meter::wrote` only adds that to the new-bytes counter. So the deletes give no work and no growth credit and the reads cost nothing. A put of a key deleted earlier in the same tx counts in full (old size 0).
+* **Wired** in `vote.rs` (`entry::change` part of 0x606); the Gap is gone. Test `entry_change_prunes_at_most_two_history_rows_without_work_or_growth`. Not seen on chain data (no vector prunes): [BIN] only. Open detail: `due - timeLock` assumes `+0x108` of the decision view is due and `+0xa0` the time lock (consistent with the spec text, not separately proven).
+* **Side finding (not wired).** `Meter::wrote` stores the growth per key in a map (a later write of the same key replaces its earlier growth); a delete of a key created earlier in the same tx therefore cancels that key's growth. `Exec::del` does not do this yet; no handler in the covered ops deletes a key it created in the same tx.
+
+**Dashboard.** `src/dashboard.rs` `replay_json` reads `<watcher home>/dashboard-data/summary.json` (the `summary.json` of Update 7; for `meme-node dashboard`, `$HOME/.meme-watcher`) into `/api/report` as `replay`; `dashboard.html` shows a plain-language panel (first stop, last matched block, blocks matched) above the generated "what is missing" table, which is unchanged. With no file it says that no replay result has been saved. Test `dashboard::tests::the_replay_panel_data_reads_summary_json_and_degrades_when_it_is_absent`.

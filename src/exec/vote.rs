@@ -237,11 +237,19 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let mut ev = ex.get(&ek).cloned().ok_or(Res::State("0603"))?;
     // 1. entry::change
     let hist = d.history();
-    if hist && entry.hist_count.saturating_sub(entry.hist_start) > 1 {
-        let next = ex.get(&hist_key(&eid, entry.hist_start + 1)).ok_or(Res::State("0604 history row start + 1"))?;
-        let t = Rd::val(next).and_then(|mut r| r.u64()).ok_or(Res::State("0604 value"))?;
-        if d.due.checked_sub(d.time_lock).map(|lim| t < lim).unwrap_or(false) {
-            return Err(Res::Gap("0x606: entry::change would prune 0604 history rows; whether the deletes credit the meter is not decided (spec 8.3)"));
+    // 8.3 `entry::prune` 0x1033c9150 [BIN 0.29.0]: at most TWO passes (the compiled code is a peeled loop with no back edge). A pass needs count - start > 1, reads the 0604 row start + 1 (`typed::get_present`,
+    // no `Meter::add`: unmetered) and, when its time (the first u64) < due - timeLock (signed 128-bit), removes row start (`records::remove` = `Metered::delete`: `meter::record` with new size 0,
+    // so growth 0 and no work credit) and moves start up by one. The new start is stored in the entry (0603 +61 of the value) and is what the rest of `entry::change` sees.
+    let mut hist_start = entry.hist_start;
+    if hist {
+        for _ in 0..2 {
+            if entry.hist_count.saturating_sub(hist_start) <= 1 { break; }
+            let nk = hist_key(&eid, hist_start.checked_add(1).ok_or(Res::Internal("history start overflow"))?);
+            let next = ex.get(&nk).ok_or(Res::State("0604 history row start + 1"))?;
+            let t = Rd::val(next).and_then(|mut r| r.u64()).ok_or(Res::State("0604 value"))?;
+            if i128::from(t) >= i128::from(d.due) - i128::from(d.time_lock) { break; }
+            ex.del(&hist_key(&eid, hist_start));
+            hist_start += 1;
         }
     }
     if now < entry.last_time { return Err(Res::Internal("entry::change: time going backwards")); }
@@ -250,7 +258,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     let new_total = entry.total.checked_sub(i128::from(old)).and_then(|x| x.checked_add(i128::from(new))).ok_or(Res::Internal("entry total overflow"))?;
     let (mut hist_count, mut overwritten) = (entry.hist_count, false);
     if hist {
-        overwritten = now == entry.last_time && entry.hist_count > entry.hist_start;
+        overwritten = now == entry.last_time && entry.hist_count > hist_start;
         let idx = if overwritten { entry.hist_count - 1 } else { entry.hist_count };
         ex.put(hist_key(&eid, idx), hist_value(now, new_total, integral));
         if !overwritten { hist_count = hist_count.checked_add(1).ok_or(Res::Internal("history count overflow"))?; }
@@ -260,6 +268,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     put_u64(&mut ev, oa + 33, now);
     put_i128(&mut ev, oa + 1, new_total);
     put_i128(&mut ev, oa + 17, integral);
+    put_u32(&mut ev, oa + 61, hist_start);
     put_u32(&mut ev, oa + 65, hist_count);
     let ordinal = ex.ctx.hooks.entry_ordinal;
     if new_total > entry.total && !d.pending(now) {
@@ -334,6 +343,7 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
         if e.hist_count > 0 { want.push(hist_key(&eid, e.hist_count - 1)); }
         want.push(hist_key(&eid, e.hist_count));
         want.push(hist_key(&eid, e.hist_start + 1));
+        want.push(hist_key(&eid, e.hist_start + 2));
         want.push(hist_key(&eid, e.hist_start));
     }
     if let Some(bd) = get(&budget_key(&dec, who)).and_then(|v| VoterBudget::dec(&v)) {
