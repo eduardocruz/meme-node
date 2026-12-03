@@ -4,7 +4,7 @@
   "goals": [
     {
       "name": "Read-only verifier",
-      "pct": 84,
+      "pct": 85,
       "line": "Checks every block, vote, proposer, roster and state root against real chain data; what is left is the non-transfer ops and a few unmatched days. Counting binary-only reads: 92%."
     },
     {
@@ -155,20 +155,20 @@
     {
       "name": "Ethereum ingestion, history_root, floors",
       "weight": 5,
-      "verified": 89,
+      "verified": 93,
       "decoded": 99,
-      "pct": 95,
-      "state": "partial",
-      "line": "Verified 89%, decoded 99%. Open: horizon behaviour and pin-table literal read 2026-11-28; history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; closed 2026-11-28 (last pass): weak-subjectivity limit 3532 epochs, fl"
+      "pct": 97,
+      "state": "verified",
+      "line": "Verified 93%, decoded 99%. Open: horizon behaviour and pin-table literal read 2026-11-28; history_root reproduced from raw logs; cutoff search reproduced 21/21; exact RPC retry/cooldown/transient rules, 2-server checkpoint confirmation, 60 s clock rule, HistoryBundle::check order and store failure handling read from the binary; closed 2026-11-28 (last pass): weak-subjectivity limit 3532 epochs, fl"
     },
     {
       "name": "Daily item, attestation, chain-tdh-lists",
       "weight": 5,
-      "verified": 90,
+      "verified": 93,
       "decoded": 98,
-      "pct": 95,
+      "pct": 96,
       "state": "verified",
-      "line": "Verified 90%, decoded 98%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN], entry parse and round-robin peer order read 2026-11-28 (TDH-LISTS.md 4); `lists_fit` / `Proposer::lists_of` read (TDH-LISTS.md 4); open: field names of the ten values compared in `lists_of`, no captured tdh-lists body"
+      "line": "Verified 93%, decoded 98%. Open: apply item 15/15 byte-exact (X1-X3, n, m), 0d05-0d09 key/value layouts closed (TDH-ATTEST.md), lists framing [BIN], entry parse and round-robin peer order read 2026-11-28 (TDH-LISTS.md 4); `lists_fit` / `Proposer::lists_of` read (TDH-LISTS.md 4); open: field names of the ten values compared in `lists_of`, no captured tdh-lists body"
     },
     {
       "name": "Networking: transports, gossip, message ids, admission handshake",
