@@ -444,6 +444,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // the new handle's 0105 row, the old one's (it becomes a status-2 reservation) and the cooldown-end queue item of the old one
             let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
             want.push(crate::exec::h1xx::handle_key(&new));
+            want.push(ekey(0x0132, &[&e.principal]));
             if !cur.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&cur));
                 want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(e.rule_version).handle_cooldown_ms)));

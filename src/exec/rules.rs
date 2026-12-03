@@ -111,7 +111,8 @@ impl Rules {
             max_payout_recipients: 32,
             rejoin_wait_ms: 86_400_000,
             keep_wait_ms: 604_800_000,
-            handle_cooldown_ms: 2_592_000_000,
+            // rule 8: `handleClaimWaitMs` (v8 param 0x065e, the real entry of the 0.30.0 schedule); the same 30 days as the rule-7 cooldown
+            handle_cooldown_ms: if v >= 8 { crate::execute::rule8_param_u64(0x065e).unwrap_or(2_592_000_000) } else { 2_592_000_000 },
             policy_delay_ms: 172_800_000,
             recovery_delay_ms: 2_592_000_000,
             max_proposal_ms: 2_592_000_000,

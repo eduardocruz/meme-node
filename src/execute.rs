@@ -1130,3 +1130,10 @@ mod rule8_entry_tests {
         assert_ne!(crate::state::schedule_root(&[e7, e], 53_280), before);
     }
 }
+
+/// A big-endian integer param of the real rule-8 schedule entry (0x065d handleMinTdh 1000, 0x065e handleClaimWaitMs 2,592,000,000, 0x065f handleSeasonDays 30 [names INF]).
+pub fn rule8_param_u64(id: u16) -> Option<u64> {
+    let e = rule8_schedule_entry();
+    let v = &e.params.iter().find(|p| p.0 == id)?.1;
+    (v.len() <= 8).then(|| v.iter().fold(0u64, |a, b| (a << 8) | *b as u64))
+}
