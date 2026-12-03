@@ -157,6 +157,25 @@ pub fn vote_set_credit_meter(new: i64, old: i64, n_wallets: u64) -> u64 {
     let flips = new != 0 && old != 0 && (new < 0) != (old < 0);
     if grows || flips { n_wallets * 3_700 } else { 0 }
 }
+/// 0611 reduction job predicate and arithmetic (spec V94.1 / V94.2 [BIN]; pure helpers, the scan step that calls them is not part of the tx executor). `credit` is `ScanCredit::credit`.
+/// Returns the job mode when a job is created: no job iff (not r13) and credit >= B, with r13 = (endedHeight >= f2 and f1 > maxVotesPerVoter), B = f4 for credit scope 2 else f0; mode = 1 + (endedHeight < f2).
+pub fn scan_job_mode(ended_height: u64, bud: &VoterBudget, scope: u8, max_votes_per_voter: u64, credit: u128) -> Option<u8> {
+    let r13 = ended_height >= bud.f2 && u64::from(bud.f1) > max_votes_per_voter;
+    let b = u128::from(if scope == 2 { bud.f4 } else { bud.f0 });
+    if !r13 && credit >= b { None } else { Some(1 + u8::from(ended_height < bud.f2)) }
+}
+/// A live vote under a job (V94.2): mode 1 only moves the cursor; mode 2 scope 2 sets sign x min(|old|, num); scope 1 keeps it when den <= num, else trunc(old x num / den) toward zero.
+pub fn reduce_vote(old: i64, scope: u8, mode: u8, num: u64, den: u64) -> i64 {
+    if mode == 1 { return old; }
+    if scope == 2 { return old.signum() * old.unsigned_abs().min(num) as i64; }
+    if den <= num { old } else { (i128::from(old) * i128::from(num) / i128::from(den)) as i64 }
+}
+/// Work-table-2 prices of a scan voter step (V94.2): 21,500 for a finished decision, else 14,100 + 3,700 x `ScanCredit::reads` (source 1: N + 1; source 4: 1; others 0 with ptdh off).
+pub fn voter_step_price(finished: bool, credit_reads: u64) -> u64 { if finished { 21_500 } else { 14_100 + 3_700 * credit_reads } }
+/// A job step: 11,100 + 11,600 (vote unchanged) / 23,500 (shrunk) / 30,900 (removed) = 22,700 / 34,600 / 42,000.
+pub fn job_step_price(outcome: JobVote) -> u64 { 11_100 + match outcome { JobVote::Unchanged => 11_600, JobVote::Shrunk => 23_500, JobVote::Removed => 30_900 } }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JobVote { Unchanged, Shrunk, Removed }
 pub fn voter_at_key(slot: u32) -> Vec<u8> { key(0x060f, &[&slot.to_be_bytes()]) }
 pub fn scan_key() -> Vec<u8> { key(0x0612, &[]) }
 pub fn scan_value(r: (u32, u32, u8, u32, u32)) -> Vec<u8> { W::rec(0x0612).u32(r.0).u32(r.1).u8(r.2).u32(r.3).u32(r.4).done() }
@@ -583,6 +602,19 @@ mod tests {
         assert_eq!(release_ru(90_000, 1, 11_100), 90_000 + 59_900 + 11_100);
     }
 
+    #[test]
+    fn v94_job_predicate_reduction_and_prices() {
+        let bud = |f0, f1, f2, f4| VoterBudget { f0, f1, f2, f3: 0, f4 };
+        // credit < spent, scope 1, the decision ended before the budget height: a mode-2 job (the 6 committed jobs)
+        assert_eq!(scan_job_mode(10, &bud(100, 3, 50, 9), 1, 256, 60), Some(2));
+        assert_eq!(scan_job_mode(60, &bud(100, 3, 50, 9), 1, 256, 60), Some(1));
+        assert_eq!(scan_job_mode(10, &bud(100, 3, 50, 9), 1, 256, 100), None);
+        assert_eq!(scan_job_mode(10, &bud(100, 3, 50, 9), 2, 256, 9), None);
+        assert_eq!(scan_job_mode(60, &bud(100, 300, 50, 9), 2, 256, 1_000), Some(1)); // r13: too many votes
+        assert_eq!((reduce_vote(3, 1, 2, 2, 5), reduce_vote(-3, 1, 2, 2, 5), reduce_vote(3, 1, 2, 5, 5), reduce_vote(-9, 2, 2, 4, 0), reduce_vote(7, 1, 1, 1, 9)), (1, -1, 3, -4, 7));
+        assert_eq!((job_step_price(JobVote::Unchanged), job_step_price(JobVote::Shrunk), job_step_price(JobVote::Removed)), (22_700, 34_600, 42_000));
+        assert_eq!((voter_step_price(true, 5), voter_step_price(false, 4)), (21_500, 28_900));
+    }
     #[test]
     fn vote_set_reads_the_credit_only_when_the_vote_grows_or_flips() {
         // V91.3: 50276 (104,886 -> 100,000) shrinks: 0; 50451 (89,000 -> 89,815) and 50465 (69 -> 42,000) grow: N; a first vote grows from 0

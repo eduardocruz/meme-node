@@ -852,3 +852,10 @@ Section-8 gaps and what each path does:
 | 8.8 0.30.0 / 0.31.0 handler differences | none known | not checked |
 | `vote::reducing` (0x261c) | predicate not decoded | input `hooks.vote_reducing`, noted when unset |
 | 8.10 | 52-block pre-state is flags | RU model check only |
+
+### Update: gap 8.4 wired, V94 folded in, 0x260d read order
+
+* **8.4 ordinal counter.** `tx_exec::execute_txs_opts` keeps a per-block `ordinal` (starts at 0 each block [INF], +1 for every 0x606 that ran `entry::change`, i.e. an Ok 0x606 that wrote a 0603) and passes it as `hooks.entry_ordinal`, so a growing vote no longer stops with the 8.4 `Gap`. The start value stays an inference; a Mac diff of the first growing VOTE_SET (`wc4` of the 0603 value) decides it. The forward replay from the 46635 snapshot could not be run in this sandbox (the chain bodies here end at 39199 and no 46635 snapshot exists), so no new stop block is claimed.
+* **8.6 / 8.7 / 8.2 / 8.3** are unchanged: spec V94.7 lists them still open, so they keep their named `Res::Gap`.
+* **0x260d vs spec 4.1 step 16.** The executor charges the credit read (N x 3,700) only after the votes-limit test, so a 0x260d refusal reads nothing. This follows the vector (`v votes limit`, reads 0) and CONFLICTS with the text of spec 4.1 step 16, which lists the read before the limit. One of the two is wrong; the binary decides.
+* **V94 (spec PR #177).** Vectors refreshed (114; credit source 1 carries the N reads). Credit: N reads only for source 1 (V92.3, V94.5; source 3 with `Rules::ptdh`, which is off). Price selector: selector 2 prices (`Rules.work_selector` 2) already apply to rules 6..9, so rules 8 and 9 use them (rule 9 is [BIN] of 0.29.0 only). systemChunkItems is Rules +0x3f8, id 0x0802, default 1,024 (`CLEAN_MAX_ITEMS`, [INF]). The 0611 job predicate and reduction arithmetic, the voter-step and job-step prices are pure helpers in `exec::decisions` (`scan_job_mode`, `reduce_vote`, `voter_step_price`, `job_step_price`) with a unit test; the scan step itself is not part of the tx executor and no block exhibits a voter-step or job-step price.

@@ -1,4 +1,4 @@
-//! The 113 vectors of the spec's EXECUTOR-0604-0605-0606 (`conformance/vectors/executor_0604_0606.json`, spec PR #175; public chain-derived data, copied to `testdata/`):
+//! The 114 vectors of the spec's EXECUTOR-0604-0605-0606 (`conformance/vectors/executor_0604_0606.json`, spec PR #175; public chain-derived data, copied to `testdata/`):
 //! SUBMISSION_CREATE (0x604), SUBMISSION_WITHDRAW (0x605) and VOTE_SET (0x606) as handlers over a record store.
 //!
 //! * `exec0604.tx` (60): the vector's abstract pre-state (decision / entry / vote / budget flags) is translated into the real record layouts (0601, 0603, 0607, 0609, 060e, 060f, 0612, 0610, 0605, 0501, 0401 / 0402,
@@ -49,8 +49,8 @@ fn decision_value(d: &Value, vote_group: bool, submit_group: bool) -> Vec<u8> {
     if vote_group { v[DEC_OFF_SUBMIT_GROUP + 36..DEC_OFF_SUBMIT_GROUP + 68].copy_from_slice(&GROUP); put32(&mut v, DEC_OFF_SUBMIT_GROUP + 68, 1); }
     let c = DEC_CONFIG_AT;
     v[c] = u(&d["kind"]) as u8;
-    // V92: only credit source 1 meters the wallet reads; the vectors' synthetic source 2 expected N reads (the superseded constant), so it is run as source 1
-    v[c + 1] = if u(&d["credit_source"]) == 2 { 1 } else { u(&d["credit_source"]) as u8 };
+    // V94.5: the vectors carry the real credit source (N reads only for source 1); no translation
+    v[c + 1] = u(&d["credit_source"]) as u8;
     v[c + 35] = u(&d["budget_scope"]) as u8;
     put64(&mut v, c + 37, i(&d["min_vote"]) as u64);
     put64(&mut v, c + 45, i(&d["max_vote"]) as u64);
@@ -294,10 +294,10 @@ fn run_tx(v: &Value) -> Option<&'static str> {
 }
 
 #[test]
-fn the_113_vectors() {
+fn the_114_vectors() {
     let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
     let vs = doc["vectors"].as_array().unwrap();
-    assert_eq!(vs.len(), 113);
+    assert_eq!(vs.len(), 114);
     let (mut tx, mut blocks, mut cmd, mut gaps) = (0, 0, 0, vec![]);
     for v in vs {
         match v["kind"].as_str().unwrap() {
@@ -316,7 +316,7 @@ fn the_113_vectors() {
         }
     }
     eprintln!("tx vectors {tx} (gap-asserted: {gaps:?}), block vectors {blocks}, replay.cmd {cmd}");
-    assert_eq!((tx, blocks, cmd), (60, 52, 1));
+    assert_eq!((tx, blocks, cmd), (61, 52, 1));
     assert_eq!(gaps.len(), 2);
 }
 
