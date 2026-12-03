@@ -46,6 +46,9 @@ pub struct Options {
     pub prerelease: bool,
     /// Install exactly this version instead of the newest one.
     pub to: Option<String>,
+    /// After the swap, start the new binary (`--version`) and require it to report the new version; otherwise put the old one back.
+    /// Always true for the real binary; only tests that install placeholder bytes turn it off.
+    pub health_check: bool,
 }
 
 /// The watcher's home: `$MEME_WATCHER_HOME`, else systemd's `$STATE_DIRECTORY` (the units make it the only writable
@@ -106,6 +109,7 @@ impl Options {
             force: false,
             prerelease: false,
             to: None,
+            health_check: true,
         })
     }
     fn http(&self, secs: u64) -> Result<net::Http> {
@@ -300,11 +304,12 @@ fn unpack_members(artifact: &Path, wanted: &[(&'static str, PathBuf)]) -> Result
 
 /// `meme-watcher update`: check, download, verify, swap. Returns None when already up to date.
 pub fn apply(o: &Options) -> Result<Option<Applied>> {
+    write_status(o, "updating", None, None);
     let res = apply_inner(o);
     match &res {
         Ok(Some(a)) => write_status(o, "installed", Some(&a.to), Some(&format!("updated {} -> {}; restart to run it", a.from, a.to))),
         Ok(None) => write_status(o, "up-to-date", None, None),
-        Err(e) => write_status(o, "error", None, Some(&format!("{e:#}"))),
+        Err(e) => write_status(o, "update-failed", None, Some(&format!("{e:#}"))),
     }
     res
 }
@@ -350,6 +355,17 @@ fn apply_inner(o: &Options) -> Result<Option<Applied>> {
         }
         sync_dir(&o.exe);
         resign_bundle(&o.exe);
+        // Post-swap health check: the new core must start and report the new version, or everything swapped goes back.
+        if o.health_check {
+            if let Err(e) = health_check(&o.exe, &cand.version.to_string()) {
+                for d in &swapped {
+                    let _ = restore_prev(d);
+                }
+                sync_dir(&o.exe);
+                resign_bundle(&o.exe);
+                bail!("the new version did not start properly ({e:#}); the old version was put back");
+            }
+        }
         write_state(o, &o.current, &Value::Object(shas), &cand.version.to_string())?;
         Ok(Applied { from: o.current.clone(), to: cand.version.to_string(), prev: sibling(&o.exe, ".prev") })
     })();
@@ -458,9 +474,51 @@ fn atomic_write(p: &Path, bytes: &[u8]) -> Result<()> {
 pub fn write_status(o: &Options, state: &str, latest: Option<&str>, message: Option<&str>) {
     let v = json!({
         "state": state, "current": o.current, "latest": latest, "checked": crate::civil::iso(now()), "message": message,
+        "plain": plain_text(state, &o.current, latest, message),
         "update_available": state == "available",
     });
     let _ = atomic_write(&o.dir().join("status.json"), v.to_string().as_bytes());
+}
+
+/// The sentence the menu and the dashboard show for an update state, in plain language (no version-control, signature or hash jargon).
+pub fn plain_text(state: &str, current: &str, latest: Option<&str>, message: Option<&str>) -> String {
+    let why = message.filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default();
+    match state {
+        "up-to-date" => format!("You have the newest version ({current})."),
+        "available" => format!("A newer version is available: {}.", latest.unwrap_or("?")),
+        "updating" => "Updating...".into(),
+        "installed" => format!("Updated to version {}. Restart Meme Watcher to use it.", latest.unwrap_or("?")),
+        "rolled-back" => "Went back to the previous version. Restart Meme Watcher to use it.".into(),
+        "update-failed" => format!("Update failed, kept the old version{why}."),
+        "check-failed" => format!("Could not check for a newer version just now{why}. Nothing was changed."),
+        _ => "Updates have not been checked yet.".into(),
+    }
+}
+
+/// Start the freshly installed core binary (`--version`, at most 10 s) and require it to report `version`.
+fn health_check(exe: &Path, version: &str) -> Result<()> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("start {}", exe.display()))?;
+    let t0 = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = c.try_wait()? {
+            break s;
+        }
+        if t0.elapsed() > Duration::from_secs(10) {
+            let _ = c.kill();
+            let _ = c.wait();
+            bail!("it did not answer within 10 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    if let Some(mut so) = c.stdout.take() {
+        let _ = so.take(4096).read_to_string(&mut out);
+    }
+    ensure!(status.success(), "it exited with an error");
+    ensure!(out.contains(&format!("{BIN_NAME} {version}")), "it reports {:?} instead of version {version}", out.trim());
+    Ok(())
 }
 
 /// Read the status file for the dashboard (no network). `Null` when there is none.
@@ -479,7 +537,7 @@ pub fn check_and_record(o: &Options) -> Result<Check> {
             Ok(c)
         }
         Err(e) => {
-            write_status(o, "error", None, Some(&format!("{e:#}")));
+            write_status(o, "check-failed", None, Some(&format!("{e:#}")));
             Err(e)
         }
     }
