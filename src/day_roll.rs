@@ -656,11 +656,12 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         let mut taken = false;
         while v.matter != 0 {
             // [BIN] `scan::unit_price` reads the voter's 060f row, its decision and credit before the budget test; `--guess roll-no-jobs` keeps the old constant (no state read)
-            let (price, job) = if v.next == 0 || inp.no_jobs {
-                (meter::vote_scan_step_price(VOTE_SCAN_K), None)
+            let plan = if v.next == 0 || inp.no_jobs {
+                VoterPlan { price: meter::vote_scan_step_price(VOTE_SCAN_K), job: None, finished: None }
             } else {
                 vote_voter_plan(ov, inp, applied, v.next - 1)?
             };
+            let price = plan.price;
             if taken && used + price > budget {
                 break;
             }
@@ -673,7 +674,32 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
                 v.matter = 0;
                 break;
             }
-            if let Some(j) = job {
+            if let Some((voter, dec, mut bud)) = plan.finished {
+                // `votes::leave_list` on the cursor already moved past this voter (the step writes 0612 first), then the put of the voter's 0609 with f3 = u32::MAX
+                let slot = bud.f3;
+                if v.voters == 0 || slot >= v.voters { return gap("leave-list", format!("leave_list of 060f[{slot}] with {} voters (an internal error in the binary)", v.voters)); }
+                let last = v.voters - 1;
+                if slot != last {
+                    let Some(row) = ov.get(&crate::exec::decisions::voter_at_key(last)).filter(|r| r.len() == 68) else { return gap("060f-absent", format!("060f[{last}] (the last voter) is absent")) };
+                    let (mv, md): (B32, B32) = (row[4..36].try_into().unwrap(), row[36..68].try_into().unwrap());
+                    let mk = crate::exec::decisions::budget_key(&md, &mv);
+                    let Some(mut mb) = ov.get(&mk).and_then(|x| crate::exec::decisions::VoterBudget::dec(&x)) else { return gap("0609-absent", "0609 of the voter moved into the freed slot is absent") };
+                    mb.f3 = slot;
+                    ov.put(crate::exec::decisions::voter_at_key(slot), row);
+                    ov.put(mk, mb.enc());
+                }
+                ov.del(crate::exec::decisions::voter_at_key(last));
+                v.voters = last;
+                v.next = (v.next - 1).min(last);
+                bud.f3 = u32::MAX;
+                ov.put(crate::exec::decisions::budget_key(&dec, &voter), bud.enc());
+                out.log.push(format!("vote scan: voter {} left the list of finished decision {}", hex::encode(&voter[..4]), hex::encode(&dec[..4])));
+                used += price;
+                taken = true;
+                out.vote_steps += 1;
+                continue;
+            }
+            if let Some(j) = plan.job {
                 out.log.push(format!("vote job for voter {} in decision {}: mode {} next {} num {} den {}", hex::encode(&j.voter[..4]), hex::encode(&j.decision[..4]), j.mode, j.next, j.num, j.den));
                 ov.put(key(0x0611, &[]), j.enc());
             }
@@ -695,19 +721,19 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
 /// `credit::credit`: source 1 without ptdh is `ratings::cap::cap` (the voter's bound wallets over the applied day's wallet leaves, the same number the rating scan uses; reads = bound wallets + 1),
 /// sources 0, 2 and 3 (ptdh off) are 0 with 0 reads, source 4 reads a rating total (not wired: Gap), ptdh on is a Gap. `scan_job_mode` then decides: no job moves the cursor only; a job is
 /// `records::write 0611` of `VoteJob { voter, decision, mode, next = 0609 f1, num = credit saturated to u64, den = 0609 f0, start = height }`. Price 14,100 + 3,700 x reads.
-fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<(u64, Option<VoteJob>), RollGap> {
+fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<VoterPlan, RollGap> {
     use crate::exec::decisions::{budget_key, scan_job_mode, voter_at_key, voter_step_price, VoterBudget};
     let Some(row) = ov.get(&voter_at_key(slot)).filter(|r| r.len() == 68) else { return gap("060f-absent", format!("060f[{slot}] (the voter at the scan cursor) is absent or not 68 bytes")) };
     let (a, b): (B32, B32) = (row[4..36].try_into().unwrap(), row[36..68].try_into().unwrap());
     let Some(dv) = ov.get(&key(0x0601, &[&b])) else { return gap("0601-absent", format!("0601 of the decision at 060f[{slot}] is absent")) };
     let d = crate::exec::vote::DecView::parse(&dv).map_err(|e| RollGap { name: "0601-layout", need: format!("{e:?}") })?;
-    if matches!(d.status, 3 | 4) {
-        return gap("vote-finished", format!("060f[{slot}] is in a decision with status {}: the step runs votes::leave_list and puts 0609 (price 21,500, `voter_step_price(true, _)`); those writes are not wired", d.status));
-    }
-    if d.status != 2 {
-        return gap("vote-status", format!("060f[{slot}] is in a decision with status {} (the scan only decodes 2 = published, 3 / 4 = finished)", d.status));
-    }
     let Some(bud) = ov.get(&budget_key(&b, &a)).and_then(|v| VoterBudget::dec(&v)) else { return gap("0609-absent", format!("0609 of the voter at 060f[{slot}] is absent or malformed")) };
+    // [BIN `scan::step` 0x1033361eb] status 3 (ended) or 4 (archived): no credit, `votes::leave_list` (swap-remove of 060f[0609.f3], the moved voter's 0609.f3 := slot, 0612 voters - 1 and
+    // scanNext := min(scanNext, voters - 1)), 0609.f3 := u32::MAX (leave_list sets it in memory) and a put of the voter's 0609; price w5 = 21,500. Every other status takes the credit path
+    // (the binary has no separate branch: a draft decision cannot hold votes).
+    if matches!(d.status, 3 | 4) {
+        return Ok(VoterPlan { price: voter_step_price(true, 0), job: None, finished: Some((a, b, bud)) });
+    }
     let rules = crate::exec::rules::Rules::chain(7);
     if rules.ptdh {
         return gap("vote-ptdh", "Rules::ptdh is on: the scan credit goes through bound_wallets / cap_wallets with room_reads (not wired)");
@@ -730,7 +756,13 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<(u6
         den: bud.f0,
         start: inp.height,
     });
-    Ok((voter_step_price(false, reads), job))
+    Ok(VoterPlan { price: voter_step_price(false, reads), job, finished: None })
+}
+/// What one scan voter step does: its price, a 0611 job to put, or the finished-decision leave.
+struct VoterPlan {
+    price: u64,
+    job: Option<VoteJob>,
+    finished: Option<(B32, B32, crate::exec::decisions::VoterBudget)>,
 }
 
 #[cfg(test)]
@@ -1385,6 +1417,34 @@ mod tests {
         m2.0.insert(crate::exec::decisions::budget_key(&dec, &voter), VoterBudget { f0: 90, f1: 3, f2: 5, f3: 0, f4: 0 }.enc());
         let mut ov = Ov { prior: &m2, m: Default::default() };
         run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: Some(&leaves), no_jobs: false, height: 777 }).unwrap();
+        assert!(ov.get(&key(0x0611, &[])).is_none());
+    }
+
+    #[test]
+    fn the_vote_scan_step_of_a_finished_decision_runs_leave_list_and_keeps_the_voter_budget() {
+        use crate::exec::decisions::{budget_key, voter_at_key, VoterBudget};
+        let (x, y, dx, dy) = (id(0xa1), id(0xa2), id(0xd1), id(0xd2));
+        let mut m = state(&[], &[], 20789, 20789);
+        m.0.insert(key(0x0612, &[]), VoteScan { voters: 2, scan_day: 20789, matter: 1, next: 1, finished_day: 20788 }.enc());
+        m.0.insert(voter_at_key(0), W::rec(0x060f).raw(&x).raw(&dx).done());
+        m.0.insert(voter_at_key(1), W::rec(0x060f).raw(&y).raw(&dy).done());
+        let mut dv = vec![0u8; 355];
+        dv[..4].copy_from_slice(&[6, 1, 0, 1]);
+        dv[40] = 3; // ended
+        m.0.insert(key(0x0601, &[&dx]), dv);
+        m.0.insert(budget_key(&dx, &x), VoterBudget { f0: 10, f1: 2, f2: 0, f3: 0, f4: 0 }.enc());
+        m.0.insert(budget_key(&dy, &y), VoterBudget { f0: 5, f1: 1, f2: 0, f3: 1, f4: 0 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: None, no_jobs: false, height: 5 }).unwrap();
+        assert_eq!(out.vote_steps, 1);
+        // 21,500 (w5) for the step, then the closing step
+        assert_eq!(out.spent as u64, 21_500 + meter::vote_scan_step_price(VOTE_SCAN_K));
+        assert_eq!(ov.get(&voter_at_key(0)).unwrap(), W::rec(0x060f).raw(&y).raw(&dy).done());
+        assert!(ov.get(&voter_at_key(1)).is_none());
+        assert_eq!(VoterBudget::dec(&ov.get(&budget_key(&dy, &y)).unwrap()).unwrap().f3, 0);
+        // the leaver keeps its 0609 (its votes are released later by 0x60a) with f3 = u32::MAX
+        assert_eq!(VoterBudget::dec(&ov.get(&budget_key(&dx, &x)).unwrap()).unwrap(), VoterBudget { f0: 10, f1: 2, f2: 0, f3: u32::MAX, f4: 0 });
+        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 1, scan_day: 0, matter: 0, next: 0, finished_day: 20789 });
         assert!(ov.get(&key(0x0611, &[])).is_none());
     }
 
