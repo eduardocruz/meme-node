@@ -34,14 +34,17 @@ const DAY_MS: u64 = 86_400_000;
 /// Rule 7 (validator 0.29.0): the header `rule` first reads 7 at height 46328 (slot 50400, run-7 export); 50400 is the first slot of day 20788
 /// = 2026-12-01 00:00 UTC, a day boundary like every earlier rule. Its parameters and state transitions are not read at all, so it is only an
 /// observation for the header `rule` check; blocks under it are partly verified exactly like rule 6 (state root not recomputed).
-pub const OBSERVED_RULES: &[(u32, u64)] = &[(6, 47_520), (7, 50_400)];
+/// Rule 8 (validator 0.30.0): the header `rule` first reads 8 at height 49159 (slot 53280 = first slot of day 20789 = 2026-12-02 00:00 UTC; the last rule-7 block 49158 is at slot 53279).
+/// The activation slot is the `a` of the real schedule entry read from the 0.30.0 binary (`execute::RULE8_ENTRY_HEX`, checked equal in a test). Like rules 6 and 7 it is
+/// used for the header `rule` check only; the state transitions of rule 8 are not modelled by the watcher's state-root check.
+pub const OBSERVED_RULES: &[(u32, u64)] = &[(6, 47_520), (7, 50_400), (8, 53_280)];
 /// Highest rule the executor and the state-root recomputation model. Blocks under a higher rule are only partly verified
 /// (rule 6 starts the identity import; its commits are not modelled, STATE-TRANSITION V26.2).
 pub const MODELLED_RULE: u32 = 5;
 
 /// Activation slots of the file rules followed by the observed rules, in version order: `rule(slot)` = number of entries with `a <= slot`.
 /// An observed rule is appended only if it is the next version after the last one (a gap would make the count lie), so an unknown
-/// rule 8 never appears here and stays "newer than this build".
+/// rule 9 never appears here and stays "newer than this build".
 pub fn activation_slots_with_observed(file: &[u64]) -> Vec<u64> {
     let mut v = file.to_vec();
     for &(ver, slot) in OBSERVED_RULES {
@@ -630,14 +633,19 @@ mod tests {
     #[test]
     fn observed_rule_6_extends_the_file_rules_in_order_only() {
         let file = [0u64, 10080, 12960, 18720, 27360];
-        assert_eq!(activation_slots_with_observed(&file), vec![0, 10080, 12960, 18720, 27360, 47520, 50400]);
+        assert_eq!(activation_slots_with_observed(&file), vec![0, 10080, 12960, 18720, 27360, 47520, 50400, 53280]);
         // idempotent on a list that already has rule 6, and never invents a rule after a gap
-        assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520, 50400]).len(), 7);
+        assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520, 50400]).len(), 8);
         assert_eq!(activation_slots_with_observed(&[0, 10080]).len(), 2);
         let n = |slot: u64| activation_slots_with_observed(&file).iter().filter(|a| **a <= slot).count();
         assert_eq!((n(47519), n(47520), n(47521), n(50399), n(50400)), (5, 6, 6, 6, 7));
         assert_eq!((50_400 - 1440) % 2880, 0, "rule 7 starts on a UTC day boundary (first slot of day 20788)");
         assert_eq!((47_520 - 1440) % 2880, 0, "rule 6 starts on a UTC day boundary (genesis is at 12:00 UTC, 2880 slots a day), like rule 5 at 27360");
         assert!(MODELLED_RULE < 6);
+        // rule 8: slot 53280 = first slot of day 20789, equal to the `a` of the real entry of the 0.30.0 binary
+        assert_eq!((n(53279), n(53280)), (7, 8));
+        assert_eq!((53_280 - 1440) % 2880, 0);
+        assert_eq!(crate::execute::rule8_schedule_entry().a, 53_280);
+        assert_eq!(OBSERVED_RULES.last(), Some(&(8, crate::execute::rule8_schedule_entry().a)));
     }
 }

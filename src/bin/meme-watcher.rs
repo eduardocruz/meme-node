@@ -80,8 +80,8 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         poll_secs: u64,
         /// Opt in: check for a newer signed release every N hours (0 = off). Checks and logs only unless --auto-update.
-        #[arg(long, default_value_t = 0)]
-        auto_check_hours: u64,
+        #[arg(long)]
+        auto_check_hours: Option<u64>,
         /// With --auto-check-hours: install a newer verified release. The running process keeps the old version until restarted.
         #[arg(long)]
         auto_update: bool,
@@ -205,7 +205,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
     let dir = home.join("follower");
     set_follower_dir(dir.clone());
     let (Some(socks), Some(peers)) = (socks, peers) else {
-        set_follower(Follower::Off, Some("no follower configured: pass --socks and --peers (or MEME_WATCHER_SOCKS, MEME_WATCHER_PEERS or <home>/peers.txt)".into()));
+        set_follower(Follower::Off, Some("no follower configured: pass --socks and --peers (or MEME_WATCHER_SOCKS, MEME_WATCHER_PEERS or <home>/peers.txt; they are remembered in <home>/config.json once given)".into()));
         return;
     };
     #[cfg(not(feature = "live"))]
@@ -296,9 +296,6 @@ fn main() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Run { port, home, socks, peers, pubkeys, poll_secs, auto_check_hours, auto_update, exit_after_update, update_proxy } => {
-            if auto_update && auto_check_hours == 0 {
-                bail!("--auto-update needs --auto-check-hours N");
-            }
             let port = port.unwrap_or_else(env_port);
             let home = match home {
                 Some(h) => h,
@@ -306,14 +303,25 @@ fn main() -> Result<ExitCode> {
             };
             meme_node::follower::store::guard_path(&home)?;
             std::fs::create_dir_all(&home)?;
+            // follower settings: flags win and are remembered in <home>/config.json; without them the stored values are used (docs/WATCHER-MAC.md)
+            let mut cfg = meme_node::watcher_config::WatcherConfig::load(&home);
+            if cfg.remember(socks.map(|s| s.to_string()), peers.as_ref().map(|p| p.display().to_string()), auto_check_hours) {
+                if let Err(e) = cfg.save(&home) {
+                    eprintln!("[config] could not save {}: {e:#}", meme_node::watcher_config::WatcherConfig::path(&home).display());
+                }
+            }
+            let (socks, peers) = (socks.or_else(|| std::env::var("MEME_WATCHER_SOCKS").ok().and_then(|s| s.parse().ok())).or_else(|| cfg.socks.as_deref().and_then(|s| s.parse().ok())), peers.or_else(|| std::env::var("MEME_WATCHER_PEERS").ok().map(PathBuf::from)).or_else(|| cfg.peers.as_deref().map(PathBuf::from)));
+            let auto_check_hours = auto_check_hours.or(cfg.auto_check_hours).unwrap_or(0);
+            if auto_update && auto_check_hours == 0 {
+                bail!("--auto-update needs --auto-check-hours N");
+            }
             eprintln!("{} (core) home {}", meme_node::version::long(), home.display());
             if auto_check_hours > 0 {
                 let o = update::Options::for_current(Some(home.clone()), update_proxy, None, None)?;
                 eprintln!("[update] auto-check every {auto_check_hours}h ({})", if auto_update { "will install verified releases" } else { "check and log only" });
                 update::spawn_auto(o, auto_check_hours, auto_update, exit_after_update);
             }
-            let socks = socks.or_else(|| std::env::var("MEME_WATCHER_SOCKS").ok().and_then(|s| s.parse().ok()));
-            let peers = peers.or_else(|| std::env::var("MEME_WATCHER_PEERS").ok().map(PathBuf::from)).or_else(|| Some(home.join("peers.txt")).filter(|p| p.is_file()));
+            let peers = peers.or_else(|| Some(home.join("peers.txt")).filter(|p| p.is_file()));
             start_follower(&home, socks, peers, pubkeys, poll_secs);
             let consensus = meme_node::consensus::report::Inputs { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }.with_fixture_defaults();
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), pubkeys: "testdata/validator-pubkeys.txt".into(), consensus, port, product: "meme-watcher", home: Some(home) })?;

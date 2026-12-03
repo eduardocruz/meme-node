@@ -67,7 +67,7 @@ Stop it completely: menu, Quit Meme Watcher (also stops the core). Remove: Quit,
 
 ## Environment knobs
 
-`MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (core binary path, default the sibling in the bundle), `MEME_WATCHER_ARGS` (args after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`).
+`MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (core binary path, default the sibling in the bundle), `MEME_WATCHER_ARGS` (args after `run`; overrides `~/.meme-watcher/config.json`, where the core remembers `--socks`, `--peers` and `--auto-check-hours` once given and reads them on every start; default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`).
 
 ## What the Mac session must verify (cannot be tested on Linux)
 
