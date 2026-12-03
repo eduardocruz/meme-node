@@ -10,7 +10,7 @@
 # spec/data/tdh-account-weights-all-20789.json (or tdh-account-weights-20789.json). Without it the run stops at the apply block with
 # `no data: TDH weights of day 20789`, by design.
 set -u
-DATA=""; SNAP=""; TO=49230; OUT=""; GUESS=""; BIN=""
+DATA=""; SNAP=""; TO=49230; OUT=""; GUESS=""; BIN=""; ALLOW_MISSING=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --data) DATA="$2"; shift 2;;
@@ -19,6 +19,7 @@ while [ $# -gt 0 ]; do
     --out) OUT="$2"; shift 2;;
     --guess) GUESS="$2"; shift 2;;
     --bin) BIN="$2"; shift 2;;
+    --allow-missing) ALLOW_MISSING=1; shift;;
     --) shift; break;;
     -h|--help) sed -n 2,12p "$0"; exit 0;;
     *) echo "unknown argument $1" >&2; exit 2;;
@@ -27,6 +28,26 @@ done
 [ -n "$DATA" ] && [ -n "$SNAP" ] || { echo "usage: $0 --data <spec/data> --snapshot <46635 snapshot> [--to N] [--out DIR] [--guess LIST] [--bin PATH]" >&2; exit 2; }
 [ -d "$DATA" ] || { echo "no such data dir: $DATA" >&2; exit 2; }
 [ -f "$SNAP" ] || { echo "no such snapshot: $SNAP" >&2; exit 2; }
+# --- preflight: the day-20789 inputs. This script NEVER fetches anything: the Ethereum/Tor/TDH fetches below need Eduardo's typed approval. ---
+MISSING=0
+for f in tdh-account-weights-all-20789.json tdh-wallet-leaves-20789.json; do
+  if [ ! -s "$DATA/$f" ]; then echo "MISSING: $DATA/$f" >&2; MISSING=1; fi
+done
+if [ "$MISSING" = 1 ]; then
+  cat >&2 <<EOT
+
+The replay past the day-20789 roll (blocks 49177..49203) needs both files above in spec/data. Produce them in the spec repo (each step needs Eduardo's typed approval; this script does not run them):
+  1. python3 -I tools/eth_days_fetch.py plan                      # which days are final and not yet committed (read-only RPC)
+  2. python3 -I tools/eth_days_fetch.py fetch 20789 20789         # headers, logs, proofs for day 20789 into data/ (public Ethereum RPC)
+  3. python3 -I tools/tdh_derive_days.py <OUT_DIR> --days 20789 20789 --write-data
+       -> writes data/tdh-account-weights-all-20789.json (and the identity and derived-cycle files)
+  tdh-wallet-leaves-20789.json: NO tool in the spec repo writes this file yet ({day, leaves: [{wallet, cid, identity_final, wallet_final, n_wallets}]}, docs/EXECUTOR.md "wallet-leaves");
+  ask the spec thread to add it to tools/tdh_derive_days.py --write-data.
+Without them the run stops at the apply block with 'no data: TDH weights of day 20789' or at the first rating-scan step with the named 'wallet-leaves' Gap.
+Pass --allow-missing to run anyway (it then stops at that named Gap, which is itself the check up to the roll).
+EOT
+  [ "$ALLOW_MISSING" = 1 ] || exit 3
+fi
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 [ -n "$BIN" ] || BIN="$HERE/target/release/meme-node"
 [ -x "$BIN" ] || { echo "build first: (cd $HERE && cargo build --release); or pass --bin" >&2; exit 2; }
