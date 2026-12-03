@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Mac runbook: everything that waits on the Mac, in order, as numbered steps with one PASS / FAIL / DRY / SKIP line each.
 #
-#   scripts/mac_runbook.sh [--apply] [--fetch-tor] [--steps 1,2,3,4,5] [--repo DIR] [--spec DIR (the spec dir holding tools/ and data/)] [--data DIR] [--snapshot FILE]
+#   scripts/mac_runbook.sh [--apply] [--fetch-tor] [--steps 1,2,3,4,5,6] [--repo DIR] [--spec DIR (the spec dir holding tools/ and data/)] [--data DIR] [--snapshot FILE]
 #                          [--to N] [--canonical FILE] [--port N] [--out DIR] [--help]
 #
 # DRY-RUN BY DEFAULT: without --apply it prints every command it would run and runs nothing that changes state (read-only checks of step 1 still run).
@@ -14,6 +14,8 @@
 #                 reports: the files are then hand-written, flagged derived_not_checked_against_chain, and that is a decision for a person, not for this script.
 #   3 replay      scripts/forward_replay.sh past block 49195 (summary.json is copied to ~/.meme-watcher/dashboard-data/ by that script).
 #   4 dashboard   git pull --ff-only, cargo build --release, restart the dashboard (http://127.0.0.1:6529/) from the repo with --canonical. Only with --apply.
+#   6 live check  read-only: ~/.meme-watcher/live-status.json (written by the Meme Watcher follower) must say state following/behind and be under 2 minutes old,
+#                 and GET http://127.0.0.1:6540/ and http://127.0.0.1:6529/api/report must answer. Never starts, stops or restarts the follower. Runs in dry-run too.
 #   5 package     scripts/package_mac_app.sh: builds dist/Meme Watcher.app and the 0.2.0 archive. No Developer ID signing (the packager's default ad-hoc
 #                 signature only), no notarization, no release.sh, no tag, no publish.
 #
@@ -24,10 +26,10 @@
 # Writes: the temp state dir of the replay, ~/.meme-watcher/dashboard-data/summary.json, ~/.meme-watcher/dashboard.pid and dashboard.log, the repo's target/ and dist/.
 set -u
 
-APPLY=0; FETCH_TOR=0; STEPS="1,2,3,4,5"
+APPLY=0; FETCH_TOR=0; STEPS="1,2,3,4,5,6"
 REPO="${HOME:-}/Code/meme-node-main"; SPEC=""; DATA=""; SNAP=""; TO=49230; CANON=""; PORT=6529; OUT=""
 TOR_SOCKS="127.0.0.1:9251"
-usage() { sed -n '2,27p' "$0"; }
+usage() { sed -n '2,29p' "$0"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
@@ -189,6 +191,47 @@ if want 5; then
     say "cd $REPO && scripts/package_mac_app.sh"
     dry 5 "build the Mac archive (needs --apply); nothing is published or tagged"
   fi
+fi
+# ---- 6 live follower check (read-only: reads one file the follower wrote and does two public GETs on localhost) ---------------------------------------
+if want 6; then
+  LS="$WATCHER/live-status.json"; guard_path "$LS"
+  say python3 -I -c "<read $LS: state, plain, updated_at>"
+  R="$(python3 -I - "$LS" <<'PY'
+import json, sys, time, datetime
+try:
+    d = json.load(open(sys.argv[1]))
+except FileNotFoundError:
+    print("SKIP|The follower has not written live-status.json yet (is Meme Watcher running?)"); sys.exit()
+except Exception:
+    print("FAIL|live-status.json cannot be read"); sys.exit()
+plain = str(d.get("plain") or "").replace("\n", " ")[:300]
+u = d.get("updated_at")
+try:
+    if isinstance(u, (int, float)):
+        ts = u / 1000 if u > 1e11 else u
+    else:
+        ts = datetime.datetime.fromisoformat(str(u).replace("Z", "+00:00")).timestamp()
+except Exception:
+    print("FAIL|live-status.json has no readable updated_at. " + plain); sys.exit()
+age = time.time() - ts
+if age >= 120:
+    print("FAIL|The status is stale: last update %d min ago. %s" % (age // 60, plain)); sys.exit()
+if d.get("state") not in ("following", "behind"):
+    print("FAIL|The follower is not following (state %s). %s" % (d.get("state"), plain)); sys.exit()
+print("PASS|" + (plain or "following"))
+PY
+)"
+  KIND="${R%%|*}"; MSG="${R#*|}"
+  echo "   live-status: $KIND  $MSG"
+  PAGES=1
+  for U in "http://127.0.0.1:6540/" "http://127.0.0.1:$PORT/api/report"; do
+    say curl -fsS --max-time 5 -o /dev/null "$U"
+    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 5 -o /dev/null "$U" 2>/dev/null; then echo "   page $U: PASS  answers"; else echo "   page $U: FAIL  does not answer"; PAGES=0; fi
+  done
+  if [ "$KIND" = PASS ] && [ "$PAGES" = 1 ]; then pass 6 "$MSG"
+  elif [ "$KIND" = SKIP ]; then skip 6 "$MSG"
+  elif [ "$KIND" = PASS ]; then fail 6 "the follower looks fine ($MSG) but a page does not answer"
+  else fail 6 "$MSG"; fi
 fi
 echo "== done ($(mode))"
 exit 0
