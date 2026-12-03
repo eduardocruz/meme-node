@@ -64,6 +64,7 @@ fn decision_value(d: &Value, vote_group: bool, submit_group: bool, vote_reads: u
     put64(&mut v, SLOT_DUE, u(&d["due"]));
     v[SLOT_PHASE] = u(&d["disposition"]) as u8;
     put32(&mut v, SLOT_ENTRY_COUNT, u(&d["entry_count"]) as u32);
+    if let Some(h) = d.get("ended_height").and_then(|x| x.as_u64()) { put64(&mut v, SLOT_ENDED_HEIGHT, h); }
     v
 }
 fn wave_value(open: bool) -> Vec<u8> {
@@ -132,6 +133,7 @@ fn build(v: &Value) -> Case {
     ctx.now_ms = now;
     ctx.tx_id = b32(&c["tx_id"]);
     ctx.sig_work = 90_000;
+    ctx.hooks.walk_retry = inp.get("hooks").and_then(|h| h.get("walk_retry")).and_then(|x| x.as_bool()).unwrap_or(false);
     let hdr = Hdr { principal, key_id: Z32, auth_ref: None, not_before: 0 };
     let mut manifest_zero = false;
     let body = match op {
@@ -167,7 +169,11 @@ fn build(v: &Value) -> Case {
             if e["exists"].as_bool().unwrap() {
                 let edec = if e["in_decision"].as_bool().unwrap() { dec_id } else { [0xee; 32] };
                 st.insert(key(0x0603, &[&eid]), entry_val(&edec, &[0x99; 32], e, 0));
-                for h in e["hist_start"].as_u64().unwrap_or(0)..e["hist_count"].as_u64().unwrap_or(0) { st.insert(key(0x0604, &[&eid, &(h as u32).to_be_bytes()]), W::rec(0x0604).u64(u64::MAX).u128(0).u128(0).done()); }
+                for h in e["hist_start"].as_u64().unwrap_or(0)..e["hist_count"].as_u64().unwrap_or(0) {
+                    // optional `pre.history_times`: the time of row h (default: never old enough to prune)
+                    let t = pre.get("history_times").and_then(|a| a.get(h as usize)).and_then(|x| x.as_u64()).unwrap_or(u64::MAX);
+                    st.insert(key(0x0604, &[&eid, &(h as u32).to_be_bytes()]), W::rec(0x0604).u64(t).u128(0).u128(0).done());
+                }
             }
             let (vote, bud) = (&pre["vote"], &pre["budget"]);
             let nvoters = u(&d["voters"]);
@@ -181,6 +187,10 @@ fn build(v: &Value) -> Case {
                 for slot in 0..b.f1 {
                     let id: [u8; 32] = if slot == vi { eid } else if slot + 1 == b.f1 && last_id.is_some() { last_id.unwrap() } else { [slot as u8 + 0xa0; 32] };
                     st.insert(vote_at_key(&principal, &dec_id, slot), W::rec(0x060e).raw(&id).done());
+                    // optional `pre.listed_active`: {"<slot>": active byte} makes the listed vote's entry exist with that active byte (the walk reads it)
+                    if let Some(a) = pre.get("listed_active").and_then(|m| m.get(slot.to_string())).and_then(|x| x.as_u64()) {
+                        st.insert(key(0x0603, &[&id]), entry_val(&dec_id, &[0x98; 32], &serde_json::json!({"active": a}), slot));
+                    }
                     if slot != vi { st.insert(vote_key(&principal, &dec_id, &id), W::rec(0x0607).u64(1).u64(1).u32(slot).done()); }
                 }
             } else { voters_pre = nvoters; }
@@ -238,6 +248,7 @@ fn check_fields(fam: &str, fields: &Value, val: &[u8], voters_pre: u64, name: &s
                     "w90" => r64(oa + 49),
                     "wc4" => r32(oa + 57),
                     "hist_count" => ev.hist_count as i128,
+                    "hist_start" => ev.hist_start as i128,
                     "index" => r32(oa + 69),
                     "active" => ev.active as i128,
                     "version" => r32(ENTRY_OFF_VERSION),
@@ -273,8 +284,10 @@ fn run_tx(v: &Value) -> Option<&'static str> {
     let base = base_op_work(case.op, 8).unwrap();
     let (code, detail) = match &o.status { Status::Ok => (0, 0), Status::Fail(c, d) => (*c as u64, *d as u64), s => panic!("{name}: {s:?} {:?}", o.notes) };
     assert_eq!((code, detail), (u(&exp["code"]), u(&exp["detail"])), "{name}: code / detail");
-    let reads = (o.work - base) / 3_700;
-    assert_eq!((o.work - base) % 3_700, 0, "{name}: meter is not a multiple of the read price");
+    // optional `expected.extra_work`: work that is not a read (the walk's `charge_walk`)
+    let extra = exp.get("extra_work").and_then(|x| x.as_u64()).unwrap_or(0);
+    let reads = (o.work - base - extra) / 3_700;
+    assert_eq!((o.work - base - extra) % 3_700, 0, "{name}: meter is not a multiple of the read price");
     assert_eq!(reads, u(&exp["reads"]), "{name}: reads");
     assert_eq!(o.growth, u(&exp["new_bytes"]), "{name}: new bytes");
     let inp = &v["input"];
@@ -391,6 +404,74 @@ fn entry_change_prunes_at_most_two_history_rows_without_work_or_growth() {
     assert_eq!((ev.hist_start, ev.hist_count), (2, 5));
     assert_eq!(EntryView::parse(&kns[&key(0x0603, &[&eid])]).unwrap().hist_start, 0);
     assert!(!ns.contains_key(&key(0x0604, &[&eid, &0u32.to_be_bytes()])) && ns.contains_key(&key(0x0604, &[&eid, &2u32.to_be_bytes()])));
+}
+
+const PROPOSED: &str = "docs/conformance-proposed/executor_prune_walk.json";
+
+/// Run the proposed vectors (static model, unverified) through the same translator and checks as the spec vectors.
+#[test]
+fn the_proposed_prune_and_walk_vectors_replay() {
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(PROPOSED).unwrap()).unwrap();
+    let vs = doc["vectors"].as_array().unwrap();
+    assert_eq!(vs.len(), 6);
+    for v in vs {
+        assert_eq!(v["source"], "static-model, unverified");
+        assert!(run_tx(v).is_none());
+    }
+}
+
+/// Regenerates the proposed vectors: `GEN_PROPOSED=1 cargo test --release --test decision_exec -- --ignored gen_proposed`. The expected side is this executor's output, so the file is a model, not data.
+#[test]
+#[ignore]
+fn gen_proposed() {
+    if std::env::var("GEN_PROPOSED").is_err() { return; }
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let find = |n: &str| doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains(n)).unwrap().clone();
+    let hist = find("[BIN] v history row 146");
+    let limit = find("votes limit 0x260d pays the credit reads");
+    let mut out = vec![];
+    let mut mk = |name: &str, why: &str, mut base: Value, patch: &dyn Fn(&mut Value), reads: u64, extra: u64| {
+        patch(&mut base);
+        base["name"] = name.into();
+        base["source"] = "static-model, unverified".into();
+        base["evidence"] = "static-model".into();
+        base["why"] = why.into();
+        let case = build(&base);
+        let (o, ns) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+        let (code, detail) = match &o.status { Status::Ok => (0, 0), Status::Fail(c, d) => (*c as u64, *d as u64), s => panic!("{name}: {s:?}") };
+        let base_work = base_op_work(case.op, 8).unwrap();
+        assert_eq!(o.work - base_work - extra, reads * 3_700, "{name}");
+        let ns = ns.unwrap_or_default();
+        let env = if base["input"]["tx"]["nonce"] == 0 { 146 } else { 0 };
+        let mut writes = vec![];
+        for w in &o.writes {
+            let fam = tohex(&w.key[..2]);
+            let mut e = serde_json::json!({"fam": fam, "key": tohex(&w.key), "op": if w.removed { "del" } else { "put" }, "value": Value::Null, "fields": {}});
+            if !w.removed {
+                let val = &ns[&w.key];
+                if fam == "0603" {
+                    let ev = EntryView::parse(val).unwrap();
+                    e["fields"] = serde_json::json!({"total": ev.total as i64, "integral": ev.integral as i64, "lastTime": ev.last_time, "hist_start": ev.hist_start, "hist_count": ev.hist_count});
+                } else { e["value"] = tohex(val).into(); }
+            }
+            writes.push(e);
+        }
+        let mut exp = serde_json::json!({"code": code, "detail": detail, "reads": reads, "new_bytes": o.growth, "ru": 90_000 + o.work + 50 * (o.growth + env), "writes": writes});
+        if extra != 0 { exp["extra_work"] = extra.into(); }
+        base["expected"] = exp;
+        out.push(base);
+    };
+    let times = |a: &[u64]| serde_json::json!(a);
+    let hh = |v: &mut Value, n: u64, t: &[u64]| { v["input"]["pre"]["entry"]["hist_count"] = n.into(); v["input"]["pre"]["history_times"] = times(t); };
+    mk("PROP prune: two old rows, both pass", "hist_count 4, row times 1,2,3,4 all < due - timeLock (1e15): pass 1 deletes row 0, pass 2 deletes row 1, never a third; hist_start 2; the deletes add no work and no new bytes; then 0604[4] is put and hist_count 5 (BIN entry::prune 0x1033c9150)", hist.clone(), &|v| hh(v, 4, &[1, 2, 3, 4]), 3, 0);
+    mk("PROP prune: second pass stops at a row that is not old", "row times 1,2,1e15,1e15: pass 1 (row 1 t=2 < limit) deletes row 0; pass 2 reads row 2 (t = 1e15 = limit, not <) and stops; hist_start 1", hist.clone(), &|v| hh(v, 4, &[1, 2, 1_000_000_000_000_000, 1_000_000_000_000_000]), 3, 0);
+    mk("PROP prune: row start+1 exactly at the limit is kept", "row 1 time == due - timeLock: the test is strictly less, nothing is deleted, hist_start 0", hist.clone(), &|v| hh(v, 4, &[1, 1_000_000_000_000_000, 1_000_000_000_000_000, 1_000_000_000_000_000]), 3, 0);
+    let walk = |v: &mut Value, ended: u64| { v["input"]["pre"]["decision"]["ended_height"] = ended.into(); v["input"]["pre"]["listed_active"] = serde_json::json!({"0": 3}); v["input"]["hooks"] = serde_json::json!({"walk_retry": true}); };
+    mk("PROP walk retry: 0x260d with endedHeight > f2 releases the inactive entry's vote and casts", "maxVotesPerVoter 1, budget f1 1 f2 5, the listed vote's entry has active byte 3, endedHeight 9 >= 5: Room::test refuses 0x260d, votes::walk examines 1 and releases 1 (deletes its 0607 and 060e), sets f2 := height 100 (the whole list was covered), charge_walk = 1 x 7,900 + 1 x 12,600 = 20,500, second Room::test passes; the credit read (3 x 3,700) is paid once (BIN vote::set 0x1033c4993..0x1033c4aaa, votes::walk, charge_walk)", limit.clone(), &|v| walk(v, 9), 3, 20_500);
+    mk("PROP walk retry: endedHeight == f2 passes the gate", "same as above with endedHeight 5 == f2 5: the gate is >=", limit.clone(), &|v| walk(v, 5), 3, 20_500);
+    mk("PROP walk retry: endedHeight < f2 does not retry", "endedHeight 4 < f2 5: the first Room::test result stands, 0x260d detail 0, the credit reads are paid, no walk, no writes", limit.clone(), &|v| { walk(v, 4); }, 3, 0);
+    let file = serde_json::json!({"area": "executor prune and walk retry", "doc": "docs/conformance-proposed/README.md", "source": "static-model, unverified", "count": out.len(), "vectors": out});
+    std::fs::write(PROPOSED, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();
 }
 
 /// Silence the unused-import lint for items the translator names only in `debug_assert`.

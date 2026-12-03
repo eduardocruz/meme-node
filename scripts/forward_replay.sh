@@ -66,6 +66,16 @@ echo "== last matched block:"
 grep -E '^\[execute\] [0-9]+ ok' "$LOG" | tail -1 || true
 echo "== run summary:"
 grep -E '^snapshot [0-9]+ ' "$LOG" || echo "(no summary line: the run ended with an error, see below)"
+# publish only summary.json to the dashboard's input folder: temp file + rename, nothing else is copied
+if [ -s "$OUT/summary.json" ]; then
+  DD="${HOME:-}/.meme-watcher/dashboard-data"
+  if [ -n "${HOME:-}" ] && mkdir -p "$DD" 2>/dev/null && cp "$OUT/summary.json" "$DD/.summary.json.tmp.$$" 2>/dev/null && mv -f "$DD/.summary.json.tmp.$$" "$DD/summary.json" 2>/dev/null; then
+    echo "== summary.json copied to the dashboard folder (~/.meme-watcher/dashboard-data/summary.json)"
+  else
+    rm -f "$DD/.summary.json.tmp.$$" 2>/dev/null
+    echo "== note: dashboard folder ~/.meme-watcher/dashboard-data not writable, summary.json not copied"
+  fi
+fi
 echo "== summary.json ($OUT/summary.json, schema in docs/EXECUTOR.md):"
 [ -s "$OUT/summary.json" ] && cat "$OUT/summary.json" || echo "(not written: the run ended with an error before the report)"
 echo "== first stop (block and reason):"
