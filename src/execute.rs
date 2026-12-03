@@ -1060,10 +1060,10 @@ pub fn rule7_schedule_entry() -> crate::state::SchedEntry {
     }
 }
 
-/// The schedule every executor user needs: the entries of the 0.27.1 file (versions 1..5) followed by the real entries of rules 6 (`predict_import`), 7 and 8,
+/// The schedule every executor user needs: the entries of the 0.27.1 file (versions 1..5) followed by the real entries of rules 6 (`predict_import`), 7, 8 and 9,
 /// each appended only if it is the next version. This is the single place the watcher and `execute` take the rule schedule from.
 pub fn known_schedule(mut s: Vec<crate::state::SchedEntry>) -> Vec<crate::state::SchedEntry> {
-    for next in [crate::predict_import::rule6_schedule_entry as fn() -> crate::state::SchedEntry, rule7_schedule_entry, rule8_schedule_entry] {
+    for next in [crate::predict_import::rule6_schedule_entry as fn() -> crate::state::SchedEntry, rule7_schedule_entry, rule8_schedule_entry, rule9_schedule_entry] {
         let e = next();
         if s.last().is_some_and(|l| l.version + 1 == e.version) {
             s.push(e);
