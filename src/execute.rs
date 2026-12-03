@@ -89,6 +89,46 @@ pub struct ExecReport {
     pub seconds: f64,
 }
 
+/// `summary.json`, written next to `--report` (docs/EXECUTOR.md, "summary.json"): the few fields a dashboard needs. No paths, addresses or other private data.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Summary {
+    pub schema: u32,
+    /// First block the run was asked to execute and the last one requested.
+    pub from: u64,
+    pub to: u64,
+    /// `null` when every requested block matched.
+    pub first_stop_block: Option<u64>,
+    /// `match` (no stop), `gap` (a named Gap), `no_data` (an input file or block is missing), `unsupported` (outside what the spec defines) or `root_mismatch` (the state root differs).
+    pub first_stop_kind: String,
+    pub reason: String,
+    pub last_matched_block: Option<u64>,
+    pub blocks_matched: u64,
+    /// Rule (schedule) version of the last executed block.
+    pub rule: Option<u32>,
+    pub generated_at: String,
+}
+
+/// Map `Divergence::kind` to the summary's kind.
+pub fn stop_kind(kind: &str) -> &'static str {
+    if kind.starts_with("no data") { "no_data" }
+    else if kind == "state_root" || kind == "writes" { "root_mismatch" }
+    else if kind.starts_with("unsupported: gap in ") || kind.starts_with("unsupported: day roll [") { "gap" }
+    else { "unsupported" }
+}
+
+impl ExecReport {
+    pub fn summary(&self, to: u64, last_matched: Option<u64>, rule: Option<u32>, now_secs: u64) -> Summary {
+        let complete = self.first_divergence.is_none() && self.matched == (to + 1).saturating_sub(self.first);
+        let (block, kind, reason) = match &self.first_divergence {
+            Some(d) => (Some(d.height), stop_kind(&d.kind), format!("{}{}", d.kind, if d.detail.is_empty() { String::new() } else { format!(" ({})", d.detail) })),
+            None if complete => (None, "match", String::new()),
+            None => (Some(self.first + self.executed), "unsupported", "the run ended without a recorded stop".to_string()),
+        };
+        let reason: String = reason.chars().take(600).collect();
+        Summary { schema: 1, from: self.first, to, first_stop_block: block, first_stop_kind: kind.into(), reason, last_matched_block: last_matched, blocks_matched: self.matched, rule, generated_at: crate::civil::iso(now_secs) }
+    }
+}
+
 #[derive(Debug, Serialize, Clone, PartialEq)]
 pub struct DerivedItemCheck {
     pub height: u64,
@@ -112,6 +152,20 @@ fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_summary_names_the_first_stop_and_its_kind() {
+        let div = |kind: &str| Divergence { height: 49203, kind: kind.into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "d".into() };
+        let mut r = ExecReport { first: 46636, executed: 10, matched: 10, ..Default::default() };
+        let s = r.summary(46645, Some(46645), Some(9), 1_700_000_000);
+        assert_eq!((s.first_stop_kind.as_str(), s.first_stop_block, s.blocks_matched, s.rule), ("match", None, 10, Some(9)));
+        assert_eq!(s.generated_at, "2023-11-14T22:13:20Z");
+        for (k, want) in [("no data: TDH weights of day 20789", "no_data"), ("state_root", "root_mismatch"), ("writes", "root_mismatch"), ("unsupported: gap in vote: x", "gap"), ("unsupported: day roll [vote-job-step]: x", "gap"), ("unsupported: queue::run", "unsupported"), ("invalid block: x", "unsupported")] {
+            r.first_divergence = Some(div(k));
+            let s = r.summary(46700, Some(49202), Some(9), 0);
+            assert_eq!((s.first_stop_kind.as_str(), s.first_stop_block, s.last_matched_block), (want, Some(49203), Some(49202)), "{k}");
+        }
+    }
+
     use super::*;
 
     fn body_with(items: Vec<Vec<u8>>) -> Body {
@@ -648,6 +702,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut last_ok: Option<(u64, B32, B32)> = None;
     let mut prev_words_slot: Option<Vec<(&'static str, String)>> = None;
     let mut dirty = false;
+    let mut last_rule: Option<u32> = None;
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("the archive's block data ends before {h} (canonical-chain.txt and bodies-all/*.gz); ingest a fresh chain export (scripts/export_chain_mac.sh, docs/EXPORT-MAC.md) and re-run") });
@@ -802,6 +857,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
         }
         rep.executed += 1;
+        last_rule = Some(words.rule as u32);
         let prev_words = prev_words_slot.replace(word_list(&words));
         rep.final_app_leaves = n1;
         rep.final_reg_leaves = n2;
@@ -899,6 +955,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     }
     if let Some(p) = &o.report {
         std::fs::write(p, serde_json::to_string_pretty(&rep)? + "\n")?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let sm = rep.summary(o.to, last_ok.map(|l| l.0), last_rule, now);
+        std::fs::write(p.with_file_name("summary.json"), serde_json::to_string_pretty(&sm)? + "\n")?;
     }
     Ok(rep)
 }

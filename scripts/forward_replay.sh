@@ -66,6 +66,8 @@ echo "== last matched block:"
 grep -E '^\[execute\] [0-9]+ ok' "$LOG" | tail -1 || true
 echo "== run summary:"
 grep -E '^snapshot [0-9]+ ' "$LOG" || echo "(no summary line: the run ended with an error, see below)"
+echo "== summary.json ($OUT/summary.json, schema in docs/EXECUTOR.md):"
+[ -s "$OUT/summary.json" ] && cat "$OUT/summary.json" || echo "(not written: the run ended with an error before the report)"
 echo "== first stop (block and reason):"
 STOP="$(grep -m1 -E 'FIRST DIVERGENCE|^Error|unsupported:|no data:|GAP|Gap' "$LOG")"
 if [ -n "$STOP" ]; then echo "$STOP"; else echo "(none: every block through $TO matched)"; fi
