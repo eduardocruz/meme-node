@@ -185,6 +185,18 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
     // 14. the budget row
     let bk = budget_key(&dec_id, &voter);
     let mut bud = match ex.get(&bk) { Some(v) => Some(VoterBudget::dec(v).ok_or(Res::State("0609 value"))?), None => None };
+    // V97 [BIN]: the removal bypass (a vote exists, amount 0, decision status 3/4 or the entry inactive) is `votes::release` + `budget_store` + `charge_walk(0, 1)` = 12,600: no `entry::change`
+    // (no 0603 / 0604 write) and no ordinal increment
+    if bypass {
+        let (_, _, idx) = vote.ok_or(Res::State("0607"))?;
+        let mut b0 = bud.take().ok_or(Res::State("0609 of a voter with a vote"))?;
+        let len = b0.f1;
+        super::decisions::release_at(ex, &voter, &dec_id, &mut b0, idx, &eid, len)?;
+        let w = super::decisions::work_words(super::decisions::TABLE2_N, super::decisions::TABLE2_M);
+        ex.meter_add(super::decisions::release_walk_charge(0, 1, &w))?;
+        store_budget(ex, &bk, &b0)?;
+        return Ok(());
+    }
     // 15. amount checks (not for a removal)
     if new != 0 {
         if new < 0 && d.min_vote >= 0 { return fail(0x2604, 0x40000); }
@@ -212,7 +224,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
                 let gate = bud.as_ref().map(|x| d.ended_height >= x.f2).unwrap_or(false) && (code == 0x260d || (d.scope == 1 && credit.map(|c| an <= c).unwrap_or(false)));
                 if !gate { return fail(code, detail); }
                 if !ex.ctx.hooks.walk_retry {
-                    return Err(Res::Gap("0x606: Room::test refused 0x2603 / 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk`, `charge_walk`, a second Room::test) is decoded but off (Hooks::walk_retry, unverified: no retry vector; spec 8.2, docs/EXECUTOR.md Update 4 and 7)"));
+                    return Err(Res::Gap("0x606: Room::test refused 0x2603 / 0x260d with endedHeight >= budget f2: the walk retry (`votes::walk`, `charge_walk`, a second Room::test) is switched off (Hooks::walk_retry = false; on by default since V97, docs/EXECUTOR.md Update 9)"));
                 }
                 // `votes::walk` then `charge_walk` (examined x w0 + released x w1) then the test again; the walk sets f2 := height when it covered the whole list, which ends the loop on the next gate test
                 let b0 = bud.as_mut().unwrap();

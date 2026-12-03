@@ -95,15 +95,15 @@ pub struct Hooks {
     pub cap_unchecked: bool,
     /// 0x701 by a grantee: MODEL guess of `rating::spend_grant` (budget of kind = matter, spent += growth of |value|, viaGrant = the grant). Off = Gap.
     pub guess_spend_grant: bool,
-    /// 0x606 walk retry (spec 8.2, default off = a named Gap): `Room::test` refused 0x260d / 0x2603 with endedHeight >= the budget mark f2, so run `votes::walk` (releases the votes of ended decisions and inactive entries,
-    /// 0609 f2 := height when the whole list was covered), `charge_walk` (examined x w0 + released x w1) and test again. [BIN structure and formula, UNVERIFIED: no vector or chain tx exercises it.]
+    /// 0x606 walk retry (spec 8.2; ON by default since V97 confirmed the vectors; false = a named Gap): `Room::test` refused 0x260d / 0x2603 with endedHeight >= the budget mark f2, so run `votes::walk` (releases the votes of ended decisions and inactive entries,
+    /// 0609 f2 := height when the whole list was covered), `charge_walk` (examined x w0 + released x w1) and test again. [BIN, checked by the V97 vectors (29): no chain tx exercises it.]
     pub walk_retry: bool,
     /// 0x606 `entry::change`: the per-block ordinal counter (`wc4` of the entry) at the start of this tx; None = unknown, and a vote that grows an entry total stops with a `Gap` (spec EXECUTOR-0604-0605-0606 8.4).
     pub entry_ordinal: Option<u32>,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {
-        Ctx { height: 1000, now_ms: 1_700_000_000_000, tx_id: [7; 32], principal: Z32, actor_tag: 0, actor: [0; 20], key_id: Z32, auth_ref: None, rules, max_work: u64::MAX, sig_work: 90_000, grant_scopes: vec![], cosigners: vec![], hooks: Hooks::default() }
+        Ctx { height: 1000, now_ms: 1_700_000_000_000, tx_id: [7; 32], principal: Z32, actor_tag: 0, actor: [0; 20], key_id: Z32, auth_ref: None, rules, max_work: u64::MAX, sig_work: 90_000, grant_scopes: vec![], cosigners: vec![], hooks: Hooks { walk_retry: true, ..Hooks::default() } }
     }
     pub fn day(&self) -> u64 { self.now_ms / 86_400_000 }
 }
