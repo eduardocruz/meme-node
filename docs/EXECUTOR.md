@@ -828,3 +828,27 @@ The real v9 schedule entry was read from the official 0.31.0 binary (spec branch
 ## VOTE_SET credit reads (spec V91.3)
 
 `decisions::vote::set` reads the voter's credit (one metered 3,700 per bound wallet, V90.9) **only when |new| > |old| or the sign flips** (new != 0, old != 0, signs differ); a removal, an equal amount and a same-sign shrink read 0. This is 22 of 22 VOTE_SET blocks (50276 shrinks 104,886 -> 100,000: 0 reads, RU 201,100; 50451 and 50465 grow: N = 3). The rule is `exec::decisions::vote_set_credit_meter(new, old, n_wallets)` with a unit test of the V91 cases. **There is no VOTE_SET (0x606) handler in this executor** (`exec::run::dispatch` has none and `EXECUTABLE` does not list it), so there was no vote handler or vector to change; wiring the helper into a handler needs the whole write set of `vote::set` (0607 / 0609 / 060e / 060f / 0612) first. The "puzzle" of V91.3 (decision with budgetScope 1: constant 3 reads or N) stays open. No policy fee exists in 0.29.0 and rule 9 changes no executor value (V91.1), so the rule-9 entry needs no handler change.
+
+## SUBMISSION_CREATE / SUBMISSION_WITHDRAW / VOTE_SET (0x604, 0x605, 0x606; spec `EXECUTOR-0604-0605-0606.md`, PR #175 + V92)
+
+Handlers: `exec::submission::submission_create` (0x604), `exec::decisions::{withdraw, entry_leave_writes}` (0x605), `exec::vote::vote_set` (0x606); the shared 0601 reader is `exec::vote::DecView` (kind, credit source, credit scope, min/max vote, per-entry cap, participation and voting windows, first result, time lock, max entries per author, due, disposition, entry count, endedHeight, creditor shift handled). All three are in `run::EXECUTABLE` and `dispatch`; 0x606 base work 103,800 is in `base_op_work`; `Op::check` follows spec 1.1 (zero ids, version 0, |amount| > maxVoteAbs, scope not in {1,2}; the `contentCid` CID test of 0x604 stays a length test). Rules gained `max_active_entries` (1,024) and `max_votes_per_voter` (256) and `ptdh` (false).
+
+Check order, codes, reads, write sets and RU are the spec's (sections 2 to 4). Differences worth knowing: a withdrawn last entry (index == last) leaves its 0610 row (spec 3.2 deletes it only in the swap-remove branch); the withdrawn entry's active byte is 3 and the decision's endedHeight := height. A 0x606 whose Room::test credit read is charged only when the op reaches the end of `Room::test` or fails 0x2603 (a 0x260d refusal charges no read, as the reference tool and its vector do). V92 (applied): only credit source 1, or source 3 with ptdh on, meters 3,700 x N bound wallets; the "constant 3" of spec 8.1 is superseded. `workqueue::cost_at(rule, ..)` carries the rule-6+ queue prices (75,300 / 8,700 / 5,000, 0xf37 = 14,800); `queue::run` already takes the first due item on any budget and `max_items` 0 takes none.
+
+Test: `tests/decision_exec.rs` runs the 113 vectors of `testdata/executor_0604_0606.json` (60 tx vectors through `apply` over a store built from each vector's abstract pre-state, 52 block vectors as an RU model check, the python replay vector not run; 2 vectors stop at gap 8.6 and are asserted as such). 0607 / 0609 / 060e keys are compared as the multiset of their 32-byte fields (order is gap 8.5) and 0612 by family (it is a singleton in the executor).
+
+Section-8 gaps and what each path does:
+
+| gap | path | result |
+|---|---|---|
+| 8.1 credit N / constant 3 | N = the voter's 0103 rows, metered per V92 | modelled; the credit VALUE comes from `hooks.rating_cap` (`cap_unchecked` skips the 0x2603 test with a note, else `Gap`) |
+| 8.2 walk retry (`votes::walk`) | Room::test fails 0x2603 and endedHeight != 0 and >= budget f2 | `Res::Gap` |
+| 8.3 prune meter credit | `entry::change` would delete 0604 history rows | `Res::Gap` |
+| 8.4 ordinal counter (`wc4`) | a vote that grows an entry total needs `hooks.entry_ordinal` | `Res::Gap` when None (so the forward executor stops at the first growing vote; the field is not guessed) |
+| 8.5 key field order 0607/0609/060e/060f | voter-first as before | unchanged, vectors compared order-free |
+| 8.6 vote-group `member` reads, non-zero GroupRef | flag-0 vote with a non-zero vote GroupRef | `Res::Gap` (all chain decisions have a zero vote GroupRef) |
+| 8.7 `vote::approve` (kind 2), entry total formula | kind-2 decision after a write; total = signed sum | `Res::Gap` for kind 2; the sum is noted |
+| 8.9 removal byte accounting, 0612 layout | deletes add 0 growth, no refund modelled; 0612 is the existing singleton layout | modelled, unverified |
+| 8.8 0.30.0 / 0.31.0 handler differences | none known | not checked |
+| `vote::reducing` (0x261c) | predicate not decoded | input `hooks.vote_reducing`, noted when unset |
+| 8.10 | 52-block pre-state is flags | RU model check only |

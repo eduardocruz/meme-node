@@ -53,6 +53,7 @@ pub const CFG_ROLLING: usize = 105; // + 8 g
 pub const CFG_SCHEDULE_END: usize = 106;
 pub const CFG_TIME_LOCK: usize = 114;
 pub const CFG_WINNERS: usize = 122;
+pub const CFG_MAX_ENTRIES_AUTHOR: usize = 123;
 pub const CFG_OUTCOME_HASH: usize = 124;
 pub const CFG_THRESHOLD: usize = 157;
 pub const CFG_HOLD_MS: usize = 165;

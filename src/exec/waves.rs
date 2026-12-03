@@ -330,6 +330,7 @@ mod tests {
         dv[..4].copy_from_slice(&[6, 1, 0, 1]);
         dv[4..36].copy_from_slice(&WAVE);
         dv[DEC_OFF_COUNT_BASE + 16..DEC_OFF_COUNT_BASE + 20].copy_from_slice(&3u32.to_be_bytes());
+        dv[crate::exec::series::DEC_CONFIG_AT + crate::exec::series::CFG_GAPS + 3] = 2;
         st.insert(key(0x0601, &[&DEC]), dv);
         for i in 0..3u32 {
             st.insert(key(0x0603, &[&eid(i as u8)]), entry_value(&DEC, &[0xc0 + i as u8; 32], &[0x33; 32], &[0x44; 36], i, 1_794_000_000_000));
