@@ -64,3 +64,4 @@ pub mod votes;
 pub mod votes_check;
 pub mod workqueue;
 pub mod watcher_tray;
+pub mod watcher_config;
