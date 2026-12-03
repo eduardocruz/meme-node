@@ -567,26 +567,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
-        // The real entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
-        let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
-        let e7 = crate::state::SchedEntry {
-            version: 7,
-            params: vec![
-                (0x061d, be(7600, 4)),
-                (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
-                (0x0661, be(64, 2)),
-                (0x0662, be(255, 1)),
-                (0x0663, be(3_600_000, 8)),
-                (0x0664, be(0x5bc826a6000, 8)),
-                (0x0665, be(2_592_000_000, 8)),
-                (0x0666, be(16, 2)),
-                (0x0667, be(1024, 2)),
-                (0x0668, be(256, 2)),
-            ],
-            a: 50_400,
-            b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
-            word: [0; 32],
-        };
+        // The real entry, read from the DEFINITIONS table inside the official 0.29.0 binary (`rule7_schedule_entry`).
+        let e7 = rule7_schedule_entry();
         let e8 = rule8_schedule_entry();
         let mut with = sched.clone();
         if !with.iter().any(|x| x.version == 6) {
@@ -1050,6 +1032,41 @@ fn third_tree_experiment(disk: &DiskState, w: &Words, variants: &[(String, Vec<c
     }
     eprintln!("[execute] third-tree experiment: {tried} combinations, match: {found}");
     Ok(())
+}
+
+/// The real rule-7 entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
+pub fn rule7_schedule_entry() -> crate::state::SchedEntry {
+    let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
+    crate::state::SchedEntry {
+        version: 7,
+        params: vec![
+            (0x061d, be(7600, 4)),
+            (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
+            (0x0661, be(64, 2)),
+            (0x0662, be(255, 1)),
+            (0x0663, be(3_600_000, 8)),
+            (0x0664, be(0x5bc826a6000, 8)),
+            (0x0665, be(2_592_000_000, 8)),
+            (0x0666, be(16, 2)),
+            (0x0667, be(1024, 2)),
+            (0x0668, be(256, 2)),
+        ],
+        a: 50_400,
+        b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
+        word: [0; 32],
+    }
+}
+
+/// The schedule every executor user needs: the entries of the 0.27.1 file (versions 1..5) followed by the real entries of rules 6 (`predict_import`), 7 and 8,
+/// each appended only if it is the next version. This is the single place the watcher and `execute` take the rule schedule from.
+pub fn known_schedule(mut s: Vec<crate::state::SchedEntry>) -> Vec<crate::state::SchedEntry> {
+    for next in [crate::predict_import::rule6_schedule_entry as fn() -> crate::state::SchedEntry, rule7_schedule_entry, rule8_schedule_entry] {
+        let e = next();
+        if s.last().is_some_and(|l| l.version + 1 == e.version) {
+            s.push(e);
+        }
+    }
+    s
 }
 
 /// Candidates for the schedule entry of a rule newer than the loaded schedule (rule 8: activation slot 53280 = the first slot of day 20789, the header's first `rule` 8 block 49159
