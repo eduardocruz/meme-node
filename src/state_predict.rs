@@ -541,7 +541,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
 }
 
 /// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
-pub const RULE6_SLOT: u64 = 47520;
+pub const RULE6_SLOT: u64 = crate::fork_table::SLOT_R6;
 
 fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<()> {
     use crate::predict_sys::*;

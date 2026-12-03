@@ -958,3 +958,29 @@ Static, 0.29.0 x86_64: `entry::prune` 0x1033c9150 (called from `entry::change` 0
 * **Prune (8.3): verified by V97.** At most two passes, strict `<` against `due - time_lock` (time_lock default 0), no work or growth credit.
 * **Removal bypass** (vote exists, amount 0, decision status 3/4 or entry inactive): `release_at` + `budget_store` + 12,600 (= charge_walk(0, 1)), nothing else: no `entry::change`, no 0603 / 0604 write, no ordinal increment. f1 reaching 0 deletes 0609 and runs `leave_list` when f3 is a slot.
 * The proposed-vector generator and `docs/conformance-proposed/` are removed; the replay uses the checked file.
+
+### Update 10: one fork table (`src/fork_table.rs`, table version 1)
+
+The rule set and its activation points live in ONE table, `fork_table::ROWS` (`TABLE_VERSION = 1`; bump it on any change of a row). Day of a slot: `day = 20770 + (slot + 1440) / 2880` (`fork_table::day_of_slot`); every rule after rule 1 starts on a UTC day boundary.
+
+| rule | activation slot | day | first header height | entry | source |
+|---|---|---|---|---|---|
+| 1 | 0 | 20770 | 0 | file | 0.27.1 schedule file (`schedule-v1-v5.bin`, spec RULE-SCHEDULE.md) |
+| 2 | 10,080 | 20774 | 7,230 | file | same |
+| 3 | 12,960 | 20775 | 9,542 | file | same (slots 12960..12961 hold no block) |
+| 4 | 18,720 | 20777 | 15,131 | file | same |
+| 5 | 27,360 | 20780 | 23,661 | file | same (slot 27360 holds no block) |
+| 6 | 47,520 | 20787 | 43,511 | **reconstructed [INF]** (`predict_import::rule6_schedule_entry`, params of the binary table `rule_v6_params`; reproduces the header state_root of 43511..43543) | 0.28.0; its release file is not archived |
+| 7 | 50,400 | 20788 | 46,328 | binary, DEFINITIONS table, ten params, word 0 | 0.29.0 |
+| 8 | 53,280 | 20789 | 49,159 | binary release file, `RULE8_ENTRY_HEX` (the handle rule: 0x065d handleMinTdh 1000, 0x065e handleClaimWaitMs 30 days, 0x065f handleSeasonDays 30) | 0.30.0 (spec RULE8-SCHEDULE-0.30.0.md) |
+| 9 | 56,160 | 20790 | 52,030 | binary release file, `RULE9_ENTRY_HEX` | 0.31.0 (spec RULE9-SCHEDULE-0.31.0.md) |
+
+Not sourced: the real rule-6 entry bytes (the reconstruction is checked only through the state roots it reproduces); rule 10 does not exist yet (nothing is assumed).
+
+Everything that switched on a rule now reads the table: `execute::known_schedule` (file entries + table entries; the run's schedule and the rule 7 to 9 variants), `execute::rule8_schedule_entry` / `rule9_schedule_entry` / `RULE8_ENTRY_HEX` / `RULE9_ENTRY_HEX` (re-exports), `fork_schedule::OBSERVED_RULES` (= `fork_table::OBSERVED`, now rules 6 to 9), `day_roll::RULE7_FIRST_SLOT`, `state_predict::RULE6_SLOT`, `predict_import::FIRST_CALL` and the rule-6 entry's slot, `predict_sys::membership_day`'s day, `votes` test. Behaviour keyed on the rule VERSION (`Rules::chain(v)`, base-work tables) is unchanged.
+
+**PR #134 (watcher-rule8) merge impact.** It edits the same `OBSERVED_RULES` line and test in `src/fork_schedule.rs` (4 rules as a literal). On merge keep `pub const OBSERVED_RULES: &[(u32, u64)] = &crate::fork_table::OBSERVED;` and its added test lines (`execute::rule8_schedule_entry()` / `rule9_schedule_entry()` still exist and give the same `a`); `src/lib.rs` only adds `pub mod watcher_config` (no conflict with `pub mod fork_table`). The watcher can later call `fork_table::rule_at_slot`, `row` and `known_schedule` directly.
+
+Tests: `fork_table::tests` (day formula and day boundaries, entry bytes round trip, rules 1 to 5 equal the schedule file, `every_rule_switch_in_the_archived_headers_falls_on_the_right_side_of_the_table` over `testdata/rule_switches.tsv` = 49 public headers around every switch, and `the_full_header_archive_agrees_with_the_table_when_present` over all 121,709 archived headers when the spec data folder is next to the repo or in `SPEC_DATA`; it also checks that each rule's first header height equals the table's).
+
+Tests changed by the table: `tests/light_newer_rules.rs` (rule 8 is no longer "newer than this build": `max_rule` is 9 and the newer-rule test uses rule 10). PR #134 makes the same edits to that file, so expect a textual conflict there; take the #134 version.

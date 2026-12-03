@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// First slot of rule 7 (schedule entry of V44; `execute.rs` activates it at 50,400). The rating scan / reduction / vote scan are not run before it.
-pub const RULE7_FIRST_SLOT: u64 = 50_400;
+pub const RULE7_FIRST_SLOT: u64 = crate::fork_table::SLOT_R7;
 /// `day = DAY_BASE + (slot + DAY_SHIFT_SLOTS) / SLOTS_PER_DAY` (30 s slots, genesis at 12:00 UTC); equal to `consensus::model::day_of_slot` (test).
 pub const DAY_BASE: u64 = 20_770;
 pub const SLOTS_PER_DAY: u64 = 2_880;
