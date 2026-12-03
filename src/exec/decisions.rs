@@ -149,6 +149,14 @@ pub fn vote_key(voter: &B32, dec: &B32, entry: &B32) -> Vec<u8> { key(0x0607, &[
 pub fn vote_at_key(voter: &B32, dec: &B32, idx: u32) -> Vec<u8> { key(0x060e, &[voter, dec, &idx.to_be_bytes()]) }
 pub fn vote_value(amount: i64, version: u64, index: u32) -> Vec<u8> { W::rec(0x0607).u64(amount as u64).u64(version).u32(index).done() }
 pub fn vote_dec(v: &[u8]) -> Option<(i64, u64, u32)> { let mut r = Rd::val(v)?; Some((r.u64()? as i64, r.u64()?, r.u32()?)) }
+/// Metered wallet reads of `decisions::vote::set` (VOTE_SET 0x606, spec V91.3 [BIN + data, 22 of 22 blocks]): `VoteInputs::credit` is read, at 3,700 per bound wallet, only when
+/// |new| > |old| (every first vote with a non-zero amount) or the sign flips (new != 0, old != 0, signs differ); a removal and a same-sign shrink or equal amount read nothing.
+/// Returns the Meter amount: `n_wallets x 3,700` or 0. (No VOTE_SET handler exists in this executor yet: the helper is the rule for it.)
+pub fn vote_set_credit_meter(new: i64, old: i64, n_wallets: u64) -> u64 {
+    let grows = new.unsigned_abs() > old.unsigned_abs();
+    let flips = new != 0 && old != 0 && (new < 0) != (old < 0);
+    if grows || flips { n_wallets * 3_700 } else { 0 }
+}
 pub fn voter_at_key(slot: u32) -> Vec<u8> { key(0x060f, &[&slot.to_be_bytes()]) }
 pub fn scan_key() -> Vec<u8> { key(0x0612, &[]) }
 pub fn scan_value(r: (u32, u32, u8, u32, u32)) -> Vec<u8> { W::rec(0x0612).u32(r.0).u32(r.1).u8(r.2).u32(r.3).u32(r.4).done() }
@@ -555,5 +563,20 @@ mod tests {
         let st = Store::new();
         assert_eq!(run(&st, 0x60a, &rbody(voter)).0.status, Status::Fail(0x1002, 0x20000));
         assert_eq!(release_ru(90_000, 1, 11_100), 90_000 + 59_900 + 11_100);
+    }
+
+    #[test]
+    fn vote_set_reads_the_credit_only_when_the_vote_grows_or_flips() {
+        // V91.3: 50276 (104,886 -> 100,000) shrinks: 0; 50451 (89,000 -> 89,815) and 50465 (69 -> 42,000) grow: N; a first vote grows from 0
+        assert_eq!(vote_set_credit_meter(100_000, 104_886, 3), 0);
+        assert_eq!(vote_set_credit_meter(89_815, 89_000, 3), 3 * 3_700);
+        assert_eq!(vote_set_credit_meter(42_000, 69, 3), 3 * 3_700);
+        assert_eq!(vote_set_credit_meter(5, 0, 2), 2 * 3_700);
+        // removal, equal amount: no read; a flip with a smaller or equal magnitude reads
+        assert_eq!(vote_set_credit_meter(0, 7, 3), 0);
+        assert_eq!(vote_set_credit_meter(7, 7, 3), 0);
+        assert_eq!(vote_set_credit_meter(-3, 7, 3), 3 * 3_700);
+        assert_eq!(vote_set_credit_meter(3, -7, 1), 3_700);
+        assert_eq!(vote_set_credit_meter(0, 0, 3), 0);
     }
 }
