@@ -116,7 +116,7 @@ fn pre8(cur: &str, wallets: u8, old_row: bool) -> Store {
 /// header RU of a nonce-0 tx: the envelope `0202` (146) and, for a signer's first tx, the 90-byte `0904` marker are charged outside the handler
 fn header_ru8(o: &Outcome, marker: bool) -> u64 { SIG[1] + o.ru + 50 * (146 + if marker { 90 } else { 0 }) }
 
-/// 50384: 3 wallets, rename 12 -> 11 bytes, new row fresh, old row present: 535 bytes, 9 reads, header RU 193,850.
+/// 50384 (observed, Mac run 24): 3 wallets, rename 12 -> 11 bytes (0101 72 -> 71), new row fresh, old row present, marker present: 535 bytes, 9 reads, header RU 193,850.
 #[test]
 fn rule8_claim_50384() {
     let (o, st) = run8(&pre8("oldhandle123", 3, true), &body("newhandle12", "oldhandle123"));
@@ -131,17 +131,17 @@ fn rule8_claim_50384() {
     assert_eq!((old.status, old.principal, old.reserved_until), (2, Z32, NOW8 + 2_592_000_000));
 }
 
-/// 51632: 1 wallet, rename 10 -> 7 bytes, the new handle's row PRESENT (an expired reservation), the old row ABSENT: 532 bytes, 5 reads, 178,900.
+/// 51632 (Mac run 24, observed pre-state): 1 wallet, the new 10-byte handle ABSENT (fresh row), the old 7-byte handle PRESENT (status 1), the 1102 item of the old handle absent
+/// (its bucket exists), marker present, nonce 0, 0101 67 -> 70: 532 bytes (146 + 133 + 140 + 110 + 3), 5 reads, header RU 178,900.
 #[test]
 fn rule8_claim_51632() {
-    let mut s = pre8("oldhandle1", 1, false);
-    s.insert(handle_key("newhand"), Handle { principal: Z32, status: 2, since: 1, reserved_until: 1 }.enc());
-    let (o, _) = run8(&s, &body("newhand", "oldhandle1"));
+    let (o, st) = run8(&pre8("oldhand", 1, true), &body("newhandle1", "oldhand"));
     assert_eq!(header_ru8(&o, false), 178_900);
-    assert_eq!(o.growth, 133 + 143 + 110);
+    assert_eq!(o.growth, 133 + 140 + 110 + 3);
+    assert_eq!(st[&key(0x0101, &[&ME])].len() - pre8("oldhand", 1, true)[&key(0x0101, &[&ME])].len(), 3);
 }
 
-/// 51969: 1 wallet, a first claim of a 5-byte handle by a signer without the 0904 marker (90 more bytes): 479 bytes, 5 reads, 176,250.
+/// 51969 (observed): 1 wallet, a first claim of a 5-byte handle (0101 60 -> 65) by a signer without the 0904 marker (90 more bytes): 479 bytes, 5 reads, 176,250.
 #[test]
 fn rule8_claim_51969() {
     let (o, _) = run8(&pre8("", 1, false), &body("fiver", ""));
