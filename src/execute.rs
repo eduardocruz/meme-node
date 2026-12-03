@@ -590,22 +590,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut rep = ExecReport { snapshot_height: snap, first, last_requested: o.to, ..Default::default() };
     rep.snapshot_records = disk.range(&[], None)?.count();
     let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
-    let (mut rosters, mut dw) = load_rosters(&o.data, &sf)?;
-    // a later snapshot starts inside a day whose roster is not in the day-roster cache: take it from `roster-current-<day>.json` (public, served roster)
-    for day in 20_785u64..=20_790 {
-        if rosters.contains_key(&day) && dw.contains_key(&day) || disk.get(&[&[0x0c, 0x17][..], &(day as u32).to_be_bytes()].concat())?.is_none() {
-            continue;
-        }
-        if let Some(f) = first_existing(&[o.data.join(format!("roster-current-{day}.json")), crate_root().join(format!("testdata/consensus/roster-current-{day}.json"))]) {
-            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
-            let kid = |k: &serde_json::Value| unhex32(k["key_id"].as_str()?).ok();
-            let ids: Vec<B32> = rj["keys"].as_array().into_iter().flatten().filter_map(kid).collect();
-            let w: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, k["weight"].as_str()?.parse().ok()?))).collect();
-            let act: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
-            rosters.entry(day).or_insert(ids);
-            dw.entry(day).or_insert(DayW { w, act });
-        }
-    }
+    let (rosters, dw) = rosters_for(&o.data, &sf, &|day| disk.get(&[&[0x0c, 0x17][..], &(day as u32).to_be_bytes()].concat()).ok().flatten().is_some())?;
+    let (mut rosters, mut dw) = (rosters, dw);
     check_roster_fixture(&disk, &rosters, &dw)?;
     // TDH account weights per day: public Ethereum data (spec/data/tdh-account-weights[-all]-<day>.json), not a commit. The table is chosen by the day
     // of the applied daily item (day 20785 until the block that applies the day-20786 item; the -all- table of 20786 also prices accounts that join later).
@@ -869,6 +855,89 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     Ok(rep)
 }
 
+
+/// The day rosters and key weights an executor start needs: the cached rosters plus `roster-current-<day>.json` for the days 20785..=20790 whose `0c17`
+/// record the snapshot holds (`has_roster17(day)`).
+pub fn rosters_for(data: &Path, sf: &Path, has_roster17: &dyn Fn(u64) -> bool) -> Result<(BTreeMap<u64, Vec<B32>>, BTreeMap<u64, DayW>)> {
+    let (mut rosters, mut dw) = load_rosters(data, sf)?;
+    for day in 20_785u64..=20_790 {
+        if rosters.contains_key(&day) && dw.contains_key(&day) || !has_roster17(day) {
+            continue;
+        }
+        if let Some(f) = first_existing(&[data.join(format!("roster-current-{day}.json")), crate_root().join(format!("testdata/consensus/roster-current-{day}.json"))]) {
+            let rj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+            let kid = |k: &serde_json::Value| unhex32(k["key_id"].as_str()?).ok();
+            let ids: Vec<B32> = rj["keys"].as_array().into_iter().flatten().filter_map(kid).collect();
+            let w: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, k["weight"].as_str()?.parse().ok()?))).collect();
+            let act: BTreeMap<B32, u64> = rj["keys"].as_array().into_iter().flatten().filter_map(|k| Some((kid(k)?, if k["active"].as_bool()? { k["weight"].as_str()?.parse().ok()? } else { 0 }))).collect();
+            rosters.entry(day).or_insert(ids);
+            dw.entry(day).or_insert(DayW { w, act });
+        }
+    }
+    Ok((rosters, dw))
+}
+
+pub struct SeedReport {
+    pub height: u64,
+    pub records: u64,
+    pub block_root: B32,
+    pub dir: PathBuf,
+}
+
+/// Turn a bare state snapshot (`6529STATE1`, plain or gzip, at height S) into a kept snapshot the watcher can seed its executor from:
+/// `<kept>/<S>/state.snap.gz` and `exec-resume.json`. What the snapshot lacks is rebuilt from the public chain export in `data` (the same folder `meme-node
+/// execute --data` reads: `canonical-chain.txt`, `bodies-all/`): the Beside accumulators (every canonical block 1..=S folded), the header of block S (its
+/// root is what block S+1 must name as parent), the day rosters, and the parent slot (from the state). No chain state is invented: the state itself is the
+/// input, and the first block executed after it is compared with its header, so a snapshot that is not the state of block S fails there, visibly.
+pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Result<SeedReport> {
+    use std::io::Write;
+    let sf = crate_root().join("testdata/state-full");
+    let raw_in = std::fs::read(snapshot).with_context(|| format!("reading {}", snapshot.display()))?;
+    let gz = raw_in.starts_with(&[0x1f, 0x8b]);
+    let raw = if gz { read_gz(snapshot)? } else { raw_in.clone() };
+    let (snap, it) = snapshot_records(&raw)?;
+    let mut has17 = std::collections::BTreeSet::new();
+    let mut parent_slot: Option<u64> = None;
+    let mut records = 0u64;
+    for (k, _) in it {
+        records += 1;
+        if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 {
+            has17.insert(u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64);
+        }
+        if k.len() == 10 && k[0] == 0x0a && k[1] == 0x06 {
+            let sl = u64::from_be_bytes(k[2..10].try_into().unwrap());
+            parent_slot = Some(parent_slot.map_or(sl, |p| p.max(sl)));
+        }
+    }
+    drop(raw);
+    let (mut th, mut td, mut b32, chain) = load_chain(data, snap.saturating_sub(1), snap)?;
+    let c = chain.get(&snap).ok_or_else(|| anyhow!("the canonical block {snap} (the snapshot's own block) is not in {}: its header is needed", data.display()))?;
+    let hdr: Header = parse_header(&c.header)?;
+    fold_beside(&mut th, &mut td, &mut b32, snap, &parse_body(&c.body)?)?;
+    if th.count != snap {
+        bail!("TxHistory holds {} leaves after folding blocks 1..={snap}", th.count);
+    }
+    let (rosters, dw) = rosters_for(data, &sf, &|d| has17.contains(&d))?;
+    let dir = kept.join(snap.to_string());
+    if dir.is_file() {
+        bail!("{} is a file (a bare snapshot of that name): write the seedable copy to another folder with --kept and move it in, so nothing is overwritten", dir.display());
+    }
+    let tmp = kept.join(format!("{snap}.tmp"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    if gz {
+        std::fs::write(tmp.join("state.snap.gz"), &raw_in)?;
+    } else {
+        let mut w = flate2::write::GzEncoder::new(std::fs::File::create(tmp.join("state.snap.gz"))?, flate2::Compression::new(1));
+        w.write_all(&raw_in)?;
+        w.finish()?;
+    }
+    let root = block_root(&hdr);
+    Resume { height: snap, block_root: root, state_root: hdr.state_root, th, td, b32, rosters, dw, parent_slot }.save(&tmp)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&tmp, &dir)?;
+    Ok(SeedReport { height: snap, records, block_root: root, dir })
+}
 
 /// File name of the resume record inside an executor state directory.
 pub const RESUME_FILE: &str = "exec-resume.json";
