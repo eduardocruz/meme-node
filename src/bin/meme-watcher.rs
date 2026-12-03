@@ -323,6 +323,8 @@ fn main() -> Result<ExitCode> {
             }
             let peers = peers.or_else(|| Some(home.join("peers.txt")).filter(|p| p.is_file()));
             start_follower(&home, socks, peers, pubkeys, poll_secs);
+            // plain-language live status for the pages: <home>/live-status.json every 15 s and on each new block
+            meme_node::live_status::spawn_writer(home.clone());
             let consensus = meme_node::consensus::report::Inputs { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }.with_fixture_defaults();
             meme_node::dashboard::serve(meme_node::dashboard::Config { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), pubkeys: "testdata/validator-pubkeys.txt".into(), consensus, port, product: "meme-watcher", home: Some(home) })?;
             Ok(ExitCode::SUCCESS)

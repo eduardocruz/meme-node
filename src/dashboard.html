@@ -22,6 +22,7 @@ button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--li
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
+<div id="live" class="sub"></div>
 <div id="nu" class="sub fail" style="font-weight:600"></div>
 <div class="sub"><span id="intro">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine.</span> <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
@@ -38,6 +39,10 @@ async function loadVersion(){
       e.textContent=u.plain||({'up-to-date':'You have the newest version.','available':'A newer version is available: '+u.latest+'.','updating':'Updating...','installed':'Updated to version '+u.latest+'. Restart Meme Watcher to use it.','rolled-back':'Went back to the previous version. Restart Meme Watcher to use it.','update-failed':'Update failed, kept the old version.','check-failed':'Could not check for a newer version just now.','error':'Could not check for a newer version just now.'}[u.state]||'Updates have not been checked yet.'); e.title=u.message||''}
     else{e.className='sub';e.textContent='Updates have not been checked yet.'}
   }catch(_){}
+  try{const L=await (await fetch('/api/live')).json(),e=document.getElementById('live');
+    const ok=L.available&&!L.stale;e.className='sub'+(ok&&L.state!=='following'?' avail':'');
+    e.textContent=(L.plain||'No recent update')+(ok&&L.peers_connected!=null?' · '+L.peers_connected+(L.peers_connected===1?' peer':' peers'):'')+(ok&&L.lag_minutes?' · about '+L.lag_minutes+(L.lag_minutes===1?' minute':' minutes')+' behind':'');
+    e.title=L.updated_at?('Updated '+L.updated_at):''}catch(_){document.getElementById('live').textContent='No recent update'}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
     n.textContent=(st.needs_update&&!partialOnly(st))?'This version needs an update to keep checking the chain.'+(st.update_available?' Version '+st.update_available+' is available.':''):''}catch(_){}
 }
