@@ -980,7 +980,7 @@ pub fn walk_begin(rec: &mut [u8], d: u64, last: u64, cd: u64) -> Result<u64, u8>
 pub fn membership_day(ov: &mut Ov, height: u64, slot: u64, parent_slot: Option<u64>) {
     let Some(ps) = parent_slot else { return };
     let (d, pd) = (crate::consensus::model::day_of_slot(slot) as u32, crate::consensus::model::day_of_slot(ps) as u32);
-    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || d <= 20_788 {
+    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || u64::from(d) <= crate::fork_table::day_of_slot(crate::fork_table::SLOT_R7) {
         return;
     }
     let l = ov.get(&key(0x0117, &[])).and_then(|v| crate::exec::rec::Log::dec(&v)).unwrap_or_default();

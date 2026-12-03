@@ -539,6 +539,11 @@ fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
     None
 }
 
+/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 9), all from the one fork table (`fork_table`).
+pub fn known_schedule(file: &[crate::state::SchedEntry], up_to: u32) -> Vec<crate::state::SchedEntry> {
+    crate::fork_table::known_schedule(file, up_to)
+}
+
 fn day_of_ms(ms: u64) -> u32 {
     (ms / 86_400_000) as u32
 }
@@ -556,7 +561,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // hash in 0x061b, zero word, activation slot 47520 [INF]: the commitment of block 43511 and every block to 43543 equals the header's `state_root`
     // with it (`predict_import::rule6_schedule_entry`). It activates at slot 47520, so no earlier block sees it.
     if sched.last().is_some_and(|e| e.version == 5) {
-        sched.push(crate::predict_import::rule6_schedule_entry());
+        sched = known_schedule(&sched, 6);
     }
     // snapshot into the disk store
     if o.state_dir.join("META").exists() {
@@ -602,8 +607,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     }
                     let mut e = r6.clone();
                     e.version = 7;
-                    e.a = 50_400;
-                    e.b = crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS;
+                    e.a = crate::fork_table::SLOT_R7;
+                    e.b = crate::state::GENESIS_MS + crate::fork_table::SLOT_R7 * crate::state::SLOT_MS;
                     let hv = h.clone().unwrap_or_else(|| r6.params.iter().find(|p| p.0 == 0x061b).map(|p| p.1.clone()).unwrap_or_default());
                     e.params = match mode {
                         0 => r6.params.iter().map(|p| if p.0 == 0x061b { (p.0, hv.clone()) } else { p.clone() }).collect(),
@@ -621,39 +626,15 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
-        // The real entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
-        let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
-        let e7 = crate::state::SchedEntry {
-            version: 7,
-            params: vec![
-                (0x061d, be(7600, 4)),
-                (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
-                (0x0661, be(64, 2)),
-                (0x0662, be(255, 1)),
-                (0x0663, be(3_600_000, 8)),
-                (0x0664, be(0x5bc826a6000, 8)),
-                (0x0665, be(2_592_000_000, 8)),
-                (0x0666, be(16, 2)),
-                (0x0667, be(1024, 2)),
-                (0x0668, be(256, 2)),
-            ],
-            a: 50_400,
-            b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
-            word: [0; 32],
-        };
+        // The real entries of rules 7 to 9 come from the one fork table (`fork_table::entry`: 0.29.0 / 0.30.0 / 0.31.0 binaries).
+        let e7 = crate::fork_table::entry(7).unwrap();
         let e8 = rule8_schedule_entry();
         let e9 = rule9_schedule_entry();
-        let mut with = sched.clone();
-        if !with.iter().any(|x| x.version == 6) {
-            with.push(r6.clone());
-        }
+        let with = known_schedule(&sched, 9);
         let mut plain = sched.clone();
-        plain.push(e7.clone());
-        plain.push(e8.clone());
-        plain.push(e9.clone());
-        with.push(e7);
-        with.push(e8);
-        with.push(e9);
+        plain.push(e7);
+        plain.push(e8);
+        plain.push(e9);
         variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
         variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
@@ -1209,13 +1190,8 @@ mod rule_next_tests {
 
 /// The real rule-8 entry, read by the Mac from the RuleSchedule file embedded in the installed 0.30.0 binary (spec branch notes/rule8-schedule-0.30.0, RULE8-SCHEDULE-0.30.0.md; entries 1..7
 /// identical to 0.29.0): version 8, three params (0x065d u64 1000, 0x065e u64 2,592,000,000 = 30 days in ms, 0x065f u16 30; the ten params of v7 are not inherited), a = 53280, b = 1796169600000, word 0.
-pub const RULE8_ENTRY_HEX: &str = "0000000800000003065d0000000800000000000003e8065e00000008000000009a7ec800065f00000002001e000000000000d020000001a2340d0c000000000000000000000000000000000000000000000000000000000000000000";
-pub fn rule8_schedule_entry() -> crate::state::SchedEntry {
-    let d = hex::decode(RULE8_ENTRY_HEX).unwrap();
-    let mut file = vec![0x41, 0x11, 0, 1, 0, 0, 0, 1];
-    file.extend(d);
-    parse_schedule(&file).unwrap().remove(0)
-}
+pub use crate::fork_table::{RULE8_ENTRY_HEX, RULE9_ENTRY_HEX};
+pub fn rule8_schedule_entry() -> crate::state::SchedEntry { crate::fork_table::entry(8).unwrap() }
 
 #[cfg(test)]
 mod rule8_entry_tests {
@@ -1243,13 +1219,7 @@ pub fn rule8_param_u64(id: u16) -> Option<u64> {
 /// The real rule-9 entry, read from the RuleSchedule file embedded in the official 0.31.0 binary (spec branch notes/rule9-schedule-0.31.0, RULE9-SCHEDULE-0.31.0.md; entries 1..8 unchanged):
 /// version 9, five params (0x0611 recoveryDelayMs u64 2,592,000,000; 0x0614 maxSharedMembers u8 16; 0x0615 policyDelayMs u64 172,800,000; 0x0650 policyFeePerDay u128 1e19; 0x0690 everydayReserve u128 1e18, new),
 /// a = 56160 (first slot of day 20790), b = 1796256000000, word 0.
-pub const RULE9_ENTRY_HEX: &str = "0000000900000005061100000008000000009a7ec80006140000000110061500000008000000000a4cb80006500000001000000000000000008ac7230489e8000006900000001000000000000000000de0b6b3a7640000000000000000db60000001a2393368000000000000000000000000000000000000000000000000000000000000000000";
-pub fn rule9_schedule_entry() -> crate::state::SchedEntry {
-    let d = hex::decode(RULE9_ENTRY_HEX).unwrap();
-    let mut file = vec![0x41, 0x11, 0, 1, 0, 0, 0, 1];
-    file.extend(d);
-    parse_schedule(&file).unwrap().remove(0)
-}
+pub fn rule9_schedule_entry() -> crate::state::SchedEntry { crate::fork_table::entry(9).unwrap() }
 
 #[cfg(test)]
 mod rule9_entry_tests {
