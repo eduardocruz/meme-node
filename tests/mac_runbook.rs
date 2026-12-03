@@ -24,7 +24,7 @@ fn dry_run_prints_every_step_and_changes_nothing() {
     let (rc, out, err) = run(&home, &[], &[]);
     assert_eq!(rc, 0, "{out}{err}");
     assert!(out.contains("DRY-RUN"));
-    for n in 1..=5 { assert!(out.contains(&format!("STEP {n}: ")), "step {n}\n{out}"); }
+    for n in 1..=6 { assert!(out.contains(&format!("STEP {n}: ")), "step {n}\n{out}"); }
     // the commands of every changing step are printed, not run
     for c in ["eth_days_fetch.py plan", "eth_days_fetch.py fetch 20789 20789", "tdh_derive_days.py --days 20789 20789 --write-data", "forward_replay.sh", "git -C", "pull --ff-only", "cargo build --release", "dashboard --canonical", "--port 6529", "package_mac_app.sh", "127.0.0.1:9251"] {
         assert!(out.contains(c), "missing {c:?}\n{out}");
@@ -71,5 +71,46 @@ fn help_and_unknown_options() {
     assert_eq!(rc, 0);
     assert!(out.contains("DRY-RUN BY DEFAULT") && out.contains("HARD RULES"));
     assert_eq!(run(&home, &["--bogus"], &[]).0, 2);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn live(home: &std::path::Path, json: Option<String>) -> String {
+    let dir = home.join(".meme-watcher");
+    if let Some(j) = json { std::fs::create_dir_all(&dir).unwrap(); std::fs::write(dir.join("live-status.json"), j).unwrap(); }
+    let (rc, out, err) = run(home, &["--steps", "6"], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    out
+}
+fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
+
+#[test]
+fn live_check_reads_a_fresh_stale_or_missing_status_and_never_touches_the_follower() {
+    let home = tmp("live");
+    // missing: SKIP with a plain message
+    let out = live(&home, None);
+    assert!(out.contains("live-status: SKIP") && out.contains("not written live-status.json"), "{out}");
+    assert!(out.contains("STEP 6: SKIP"), "{out}");
+    // fresh and following (epoch seconds): the plain sentence is shown; the two pages do not answer here, so the step as a whole is not a PASS
+    let fresh = format!(r#"{{"state":"following","latest_block_seen":49300,"blocks_verified":49300,"lag_blocks":0,"lag_minutes":0,"peers_connected":3,"plain":"Following the chain, 0 blocks behind.","updated_at":{}}}"#, now() - 10);
+    let out = live(&home, Some(fresh));
+    assert!(out.contains("live-status: PASS  Following the chain, 0 blocks behind."), "{out}");
+    assert!(out.contains("page http://127.0.0.1:6540/: FAIL") && out.contains("/api/report: FAIL"), "{out}");
+    assert!(out.contains("STEP 6: FAIL") && out.contains("a page does not answer"), "{out}");
+    // behind is fine too, ISO time
+    let iso = "2999-01-01T00:00:00Z".to_string();
+    let behind = format!(r#"{{"state":"behind","plain":"Catching up.","updated_at":"{iso}"}}"#);
+    assert!(live(&home, Some(behind)).contains("live-status: PASS  Catching up."));
+    // stale: older than 2 minutes
+    let stale = format!(r#"{{"state":"following","plain":"Following.","updated_at":{}}}"#, now() - 600);
+    let out = live(&home, Some(stale));
+    assert!(out.contains("live-status: FAIL  The status is stale: last update 10 min ago."), "{out}");
+    // not following
+    let off = format!(r#"{{"state":"offline","plain":"No peers.","updated_at":{}}}"#, now());
+    assert!(live(&home, Some(off)).contains("live-status: FAIL  The follower is not following (state offline). No peers."));
+    // unreadable
+    assert!(live(&home, Some("not json".into())).contains("live-status: FAIL  live-status.json cannot be read"));
+    // read-only: the file is untouched and nothing else was created in HOME
+    assert_eq!(std::fs::read_to_string(home.join(".meme-watcher/live-status.json")).unwrap(), "not json");
+    assert_eq!(listing(&home.join(".meme-watcher")), vec!["live-status.json".to_string()]);
     let _ = std::fs::remove_dir_all(&home);
 }
