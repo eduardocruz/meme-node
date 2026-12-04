@@ -73,6 +73,7 @@ pub struct LightNode {
     refetch: Option<super::refetch::Refetch>,
     recent: VecDeque<(u64, PathBuf)>,
     chain_scan: Option<Instant>,
+    roster_logged: std::collections::BTreeSet<String>,
     since_ckpt: u64,
     cfg: NodeCfg,
     started: Instant,
@@ -181,7 +182,7 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), chain_scan: None, since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
         n.refresh_fin();
         // older points a branch switch can return to: the ring files of the previous run (never above the state the node resumed from)
         n.load_ring_files();
@@ -209,7 +210,9 @@ impl LightNode {
     /// block and a kept snapshot above it exists, re-anchor on it and bring it to the tip from the local blocks. No new block is needed. True when it re-anchored.
     pub fn exec_tick(&mut self) -> bool {
         let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
-        if !self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip)) {
+        self.offer_rosters();
+        let retry = self.v.exec.as_mut().is_some_and(|e| e.take_retry());
+        if !retry && !self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip)) {
             return false;
         }
         let before = self.v.exec.as_ref().map(|e| e.height());
@@ -364,7 +367,26 @@ impl LightNode {
         if !added.is_empty() {
             self.log.push(format!("light: the executor took the confirmed rosters of day(s) {added:?} from the roster feed"));
         }
-        self.offer_chain_rosters();
+        // the executor's own state: a day with a 0c17 record whose roster can be rebuilt (root equal to the record's)
+        let notes = ex.offer_from_state();
+        let wanted = ex.wanted_roster_day();
+        let feed_why = wanted.map(|d| feed.why_not(d as u64));
+        let mut lines: Vec<String> = notes.into_iter().map(|n| format!("light: roster: {n}")).collect();
+        if let (Some(d), Some(why)) = (wanted, feed_why) {
+            // still missing after the feed and the state: say why, once per distinct text
+            self.offer_chain_rosters();
+            let still = self.v.exec.as_ref().and_then(|e| e.wanted_roster_day());
+            if still == Some(d) {
+                lines.push(format!("light: roster of day {d} is NOT offered: the roster feed says: {why}; no 0c17 record in the executor's state rebuilds to it; {}", if self.cfg.validator_chain.is_some() { "the validator folder (MEME_WATCHER_VALIDATOR_CHAIN) holds no checked file for it" } else { "no validator folder is configured (MEME_WATCHER_VALIDATOR_CHAIN)" }));
+            }
+        } else {
+            self.offer_chain_rosters();
+        }
+        for l in lines {
+            if self.roster_logged.insert(l.clone()) {
+                self.log.push(l);
+            }
+        }
     }
 
     /// Fallback when the roster feed has not supplied a day (default path): the optional validator folder's `lists/roster`, read only. At open and then at most once a
