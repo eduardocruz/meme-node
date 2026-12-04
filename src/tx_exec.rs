@@ -214,6 +214,12 @@ pub struct Guess {
     pub lanes_used: bool,
     /// `rating::spend_grant` of a grantee: budget of kind = matter, spent += growth of |value|, viaGrant = the grant
     pub spend_grant: bool,
+    /// day roll (`day_roll`): no rating job and no vote job is ever opened, so the rating scan needs no `cap::cap` and the vote scan no credit data. Diagnostic only: the
+    /// first rater over its cap on the real chain makes the state root differ.
+    pub roll_no_jobs: bool,
+    /// day roll (`day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET` flipped): `items::run_queue` refuses its first item on a zero budget, so a daily apply that finds nothing left
+    /// after `attest::clean` slips by one block (V74.5 open).
+    pub roll_apply_slips: bool,
 }
 impl Guess {
     pub fn parse(s: &str) -> Option<Guess> {
@@ -222,7 +228,9 @@ impl Guess {
             match p {
                 "lanes-used" => g.lanes_used = true,
                 "spend-grant" => g.spend_grant = true,
-                "all" => g = Guess { lanes_used: true, spend_grant: true },
+                "roll-no-jobs" => g.roll_no_jobs = true,
+                "roll-apply-slips" => g.roll_apply_slips = true,
+                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false },
                 _ => return None,
             }
         }
