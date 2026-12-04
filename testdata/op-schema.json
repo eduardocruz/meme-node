@@ -965,6 +965,57 @@
    ]
   },
   {
+   "id": 275,
+   "name": "IDENTITY_MERGE",
+   "primary": "IdentityMerge",
+   "flag": 0,
+   "fields": [
+    [
+     "from",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "keepHandle",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "maxUnits",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 276,
+   "name": "IDENTITY_MERGE_STEP",
+   "primary": "IdentityMergeStep",
+   "flag": 0,
+   "fields": [
+    [
+     "into",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "maxUnits",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
    "id": 288,
    "name": "DELEGATION_SET",
    "primary": "DelegationSet",
@@ -2780,6 +2831,127 @@
      [
       "uint",
       64
+     ]
+    ]
+   ]
+  },
+  {
+   "base": 261,
+   "version": 2,
+   "primary": "PolicySet2",
+   "fields": [
+    [
+     "version",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "members",
+     [
+      "set",
+      16,
+      [
+       "struct",
+       "PolicyMember"
+      ]
+     ]
+    ],
+    [
+     "nodes",
+     [
+      "set",
+      96,
+      [
+       "struct",
+       "PolicyNode"
+      ]
+     ]
+    ],
+    [
+     "dailyLimit",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "recoveryDelayDays",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "soloStop",
+     [
+      "uint",
+      8
+     ]
+    ]
+   ]
+  },
+  {
+   "base": 262,
+   "version": 2,
+   "primary": "RecoveryStart2",
+   "fields": [
+    [
+     "version",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "members",
+     [
+      "set",
+      16,
+      [
+       "struct",
+       "PolicyMember"
+      ]
+     ]
+    ],
+    [
+     "nodes",
+     [
+      "set",
+      96,
+      [
+       "struct",
+       "PolicyNode"
+      ]
+     ]
+    ],
+    [
+     "dailyLimit",
+     [
+      "uint",
+      128
+     ]
+    ],
+    [
+     "recoveryDelayDays",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "soloStop",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "starters",
+     [
+      "uint",
+      16
      ]
     ]
    ]
