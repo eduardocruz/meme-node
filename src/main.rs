@@ -366,6 +366,10 @@ enum Mode {
         /// and total weight equal the snapshot's own 0c17 record.
         #[arg(long = "rosters-from")]
         rosters_from: Vec<PathBuf>,
+        /// The validator's chain folder (read only; only `lists/roster/` is opened): day rosters for the days the snapshot has a 0c17 record for and nothing
+        /// else supplied, taken from the roster files whose root, key count and total weight equal that record.
+        #[arg(long = "rosters-from-chain")]
+        rosters_from_chain: Option<PathBuf>,
     },
     /// Offline repair for a Meme Watcher stuck on a fork at its tip with no verifier checkpoint below it (log: "no in-memory checkpoint at or below height"):
     /// replays the canonical blocks 0..=`to` of the chain export through a throw-away light node and writes `<light>/ring/<to>.json`. Run it with the watcher
@@ -736,8 +740,8 @@ fn main() -> Result<ExitCode> {
             println!("verified {n} blocks from genesis; wrote {}/ring/{to}.json. Restart the watcher.", light.display());
             Ok(ExitCode::SUCCESS)
         }
-        Mode::SeedKept { data, snapshot, kept, rosters_from } => {
-            let r = meme_node::execute::seed_kept_with(&data, &snapshot, &kept, &rosters_from)?;
+        Mode::SeedKept { data, snapshot, kept, rosters_from, rosters_from_chain } => {
+            let r = meme_node::execute::seed_kept_with(&data, &snapshot, &kept, &rosters_from, rosters_from_chain.as_deref())?;
             for n in &r.roster_notes {
                 println!("{n}");
             }
