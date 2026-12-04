@@ -25,7 +25,10 @@ pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
     let native = ex.ctx.rules.version >= 6;
     // rule 8 (spec V82.4 [data + BIN negative]): IDENTITY_CREATE meters ONE more read of 3,700 than rule 7 (block 50449, empty handle, RU 226,200 = the rule-7 model 222,500 + 3,700; the same
     // +3,700 is in its rule-8 bound). The fit is to that one block and holds, out of sample, for the creates at 51428 and 52000 (V89.11); its place in the handler order is not pinned.
-    if ex.ctx.rules.version >= 8 { ex.meter_add(3_700)?; }
+    // The cause of that read (spec V79.6, OPS-HANDLERS-1xx 0x10f step 5 [BIN, 0.29.0 join]): the rule-8 bind records `boundCycle = 0001 Meta.tdhCycleCurrent` instead of 0.
+    // The join path (via 8) already reads Meta for it; the rule-8 create does the same read, so its 0102 row carries the cycle (a value, not a size: the 50449 root differed with 0).
+    // [INF] the `via` byte of a rule-8 create stays 1 (the 0.30.0 binary is not archived); if a root still differs at 50449 the next candidate is 8.
+    let bound_cycle = if ex.ctx.rules.version >= 8 { ex.meter_add(3_700)?; ex.meta_cycle().ok_or(Res::State("0001 meta (rule-8 IDENTITY_CREATE bound cycle)"))? } else { 0 };
     let (signer, now, height) = (ex.ctx.actor, ex.ctx.now_ms, ex.ctx.height);
     let handle = b.s("handle");
     let cid = b.bytes("profileDocCid");
@@ -40,7 +43,7 @@ pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
     if !handle.is_empty() { handle_free(ex, &handle, 0x20000)?; }
     numbers_assign(ex, 1, &Z32, &pid);
     ex.put_principal(&pid, &Principal::new(1, height, signer, &handle));
-    bind(ex, &signer, &pid, 1, Z32, 0)?;
+    bind(ex, &signer, &pid, 1, Z32, bound_cycle)?;
     if !native { ex.note("legacy create: Meter::add(bind work) amount not decoded"); }
     if !handle.is_empty() {
         let since = if native { now } else { height };
