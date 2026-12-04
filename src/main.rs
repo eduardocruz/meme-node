@@ -362,6 +362,10 @@ enum Mode {
         /// Where to write the seedable copy (default: the watcher's kept-snapshots folder, ~/.meme-watcher/kept-snapshots).
         #[arg(long)]
         kept: PathBuf,
+        /// `exec-resume.json` files of other executor runs (repeatable) that hold the day rosters the data folder lacks; a day is used only when its key count
+        /// and total weight equal the snapshot's own 0c17 record.
+        #[arg(long = "rosters-from")]
+        rosters_from: Vec<PathBuf>,
     },
     /// Offline repair for a Meme Watcher stuck on a fork at its tip with no verifier checkpoint below it (log: "no in-memory checkpoint at or below height"):
     /// replays the canonical blocks 0..=`to` of the chain export through a throw-away light node and writes `<light>/ring/<to>.json`. Run it with the watcher
@@ -732,8 +736,11 @@ fn main() -> Result<ExitCode> {
             println!("verified {n} blocks from genesis; wrote {}/ring/{to}.json. Restart the watcher.", light.display());
             Ok(ExitCode::SUCCESS)
         }
-        Mode::SeedKept { data, snapshot, kept } => {
-            let r = meme_node::execute::seed_kept_from_snapshot(&data, &snapshot, &kept)?;
+        Mode::SeedKept { data, snapshot, kept, rosters_from } => {
+            let r = meme_node::execute::seed_kept_with(&data, &snapshot, &kept, &rosters_from)?;
+            for n in &r.roster_notes {
+                println!("{n}");
+            }
             println!("seedable snapshot at height {} ({} records), block root {}, written to {}", r.height, r.records, hex::encode(r.block_root), r.dir.display());
             Ok(ExitCode::SUCCESS)
         }
