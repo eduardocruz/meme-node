@@ -157,6 +157,56 @@ fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    /// The validator's roster file (run39): `6529ROST`, u16 version, u32 count, 122-byte records, 32-byte footer; flags are (first, active).
+    #[test]
+    fn the_validator_roster_file_parses_and_a_day_is_rebuilt_from_the_state() {
+        let mut f = b"6529ROST".to_vec();
+        f.extend([0, 1]);
+        f.extend(2u32.to_be_bytes());
+        for (i, (w, fl)) in [(500u64, [0u8, 1]), (66, [1, 0])].iter().enumerate() {
+            let mut r = vec![0u8; 122];
+            r[..32].copy_from_slice(&[i as u8 + 1; 32]);
+            r[32..80].copy_from_slice(&[9; 48]);
+            r[92..112].copy_from_slice(&[0xa0 + i as u8; 20]);
+            r[112..120].copy_from_slice(&w.to_be_bytes());
+            r[120..122].copy_from_slice(fl);
+            f.extend(r);
+        }
+        f.extend([7u8; 32]);
+        let es = parse_rost(&f).unwrap();
+        assert_eq!((es.len(), es[0].weight, es[0].first, es[0].active, es[1].first, es[1].active), (2, 500, false, true, true, false));
+        assert_eq!(&es[1].account[12..], &[0xa1u8; 20]);
+        assert!(parse_rost(&f[..f.len() - 1]).is_none(), "the length is 14 + 122 N + 32");
+        // a state with one weighted candidate account and one live key: the rebuilt roster is taken only when its root equals the 0c17 record's
+        let (addr, id) = ([0xaau8; 20], [3u8; 32]);
+        let mut st = BTreeMap::new();
+        let mut c15 = vec![0u8; 66];
+        c15[16..36].copy_from_slice(&addr);
+        c15[36..44].copy_from_slice(&100u64.to_be_bytes());
+        st.insert([&[0x0c, 0x15][..], &0u32.to_be_bytes()].concat(), c15);
+        let mut c13 = vec![0u8; 92];
+        c13[16..36].copy_from_slice(&addr);
+        c13[84..86].copy_from_slice(&10_000u16.to_be_bytes());
+        c13[86] = 1;
+        st.insert([&[0x0c, 0x13][..], &id].concat(), c13);
+        let mut c12 = vec![0u8; 102];
+        c12[94..102].copy_from_slice(&1u64.to_be_bytes());
+        st.insert([&[0x0c, 0x12][..], &[0u8; 12], &addr].concat(), c12);
+        let view = MemView(st);
+        let mut a32 = [0u8; 32];
+        a32[12..].copy_from_slice(&addr);
+        let (_, root, (n, _, w, x, fw)) = crate::roster_derive::roster_record(20791, &[crate::roster_derive::Entry { key_id: id, account: a32, weight: 100, first: true, active: false }]);
+        let rec = ChainR17 { root, n: n as usize, w, x, f: fw };
+        let (mut rosters, mut dw) = (BTreeMap::from([(20790u64, vec![])]), BTreeMap::new());
+        let bad = BTreeMap::from([(20791u64, ChainR17 { root: [1; 32], n: 1, w: 100, x: 0, f: 100 })]);
+        let notes = rosters_from_state(&view, &bad, &mut rosters, &mut dw);
+        assert!(!rosters.contains_key(&20791) && notes[0].contains("NOT rebuilt"), "{notes:?}");
+        let notes = rosters_from_state(&view, &BTreeMap::from([(20791u64, rec)]), &mut rosters, &mut dw);
+        assert_eq!(rosters.get(&20791), Some(&vec![id]), "{notes:?}");
+        assert_eq!(dw[&20791].w[&id], 100);
+        assert!(notes[0].contains("exact"));
+    }
     /// The 54,114 hypothesis probes: fee moves of the 0901 rows, and adopting a later snapshot's values for the rows that differ.
     #[test]
     fn the_fee_and_adopt_variants_are_built_from_the_write_set() {
@@ -824,7 +874,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
             let view = DiskView(&disk);
             let (r17, r17full, key_acct, t_last) = roster_inputs(&view);
-            for n in borrow_rosters(&mut rosters, &mut dw, &r17, &r17full, &votes_x, &key_acct, &t_last, &froms, chain_dir.as_deref())? {
+            for n in borrow_rosters(Some(&view), &mut rosters, &mut dw, &r17, &r17full, &votes_x, &key_acct, &t_last, &froms, chain_dir.as_deref())? {
                 eprintln!("[execute] roster: {n}");
             }
         }
@@ -1150,6 +1200,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
         }
     }
+    // EXEC_DIFF_FINAL=<snapshot at the height the run ended on> (use with EXEC_CONTINUE): the final store against the real snapshot, by family, numbers only (no keys)
+    if let Ok(sp) = std::env::var("EXEC_DIFF_FINAL") {
+        for l in diff_store_vs_snapshot(&disk, Path::new(&sp))? {
+            println!("{l}");
+        }
+    }
     if o.save_resume && !dirty {
         if let Some((height, root, state_root)) = last_ok.filter(|l| l.0 == disk.seq()) {
             disk.checkpoint()?;
@@ -1197,18 +1253,18 @@ pub fn rosters_for(data: &Path, sf: &Path, has_roster17: &dyn Fn(u64) -> bool) -
 }
 
 /// The snapshot's own `0c17[day]` record: root, key count, total weight, active weight X, first-day weight F.
-struct ChainR17 {
-    root: B32,
-    n: usize,
-    w: u64,
-    x: u64,
-    f: u64,
+pub struct ChainR17 {
+    pub root: B32,
+    pub n: usize,
+    pub w: u64,
+    pub x: u64,
+    pub f: u64,
 }
 
 /// Days the data folder lacks: first from other runs' `exec-resume.json` files (key count and total weight must equal the snapshot's 0c17), then from the chain
 /// folder's `lists/roster` (`rosters_from_chain`). `r17` holds (N, W) of every 0c17 record, `r17full` the whole record (only filled when a chain folder is given).
 #[allow(clippy::too_many_arguments)]
-fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>, r17: &BTreeMap<u64, (usize, u64)>, r17full: &BTreeMap<u64, ChainR17>, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters_from: &[PathBuf], chain_dir: Option<&Path>) -> Result<Vec<String>> {
+fn borrow_rosters(view: Option<&dyn View>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>, r17: &BTreeMap<u64, (usize, u64)>, r17full: &BTreeMap<u64, ChainR17>, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters_from: &[PathBuf], chain_dir: Option<&Path>) -> Result<Vec<String>> {
     let mut roster_notes = vec![];
     for f in rosters_from {
         let r = Resume::load_file(f).with_context(|| format!("--rosters-from {}", f.display()))?;
@@ -1227,6 +1283,9 @@ fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, 
                 None => roster_notes.push(format!("day {d}: roster in {} not used: the snapshot has no 0c17 record for that day", f.display())),
             }
         }
+    }
+    if let Some(v) = view {
+        roster_notes.extend(rosters_from_state(v, r17full, rosters, dw));
     }
     if let Some(cd) = chain_dir {
         roster_notes.extend(rosters_from_chain(cd, r17full, key_acct, t_last, votes_x, rosters, dw)?);
@@ -1263,6 +1322,115 @@ pub fn roster_inputs(view: &impl View) -> (BTreeMap<u64, (usize, u64)>, BTreeMap
 pub fn rosters_from_chain_folder(disk: &DiskState, chain: &Path, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Result<Vec<String>> {
     let (_r17, r17full, key_acct, t_last) = roster_inputs(&DiskView(disk));
     rosters_from_chain(chain, &r17full, &key_acct, &t_last, votes_x, rosters, dw)
+}
+
+/// The validator's roster file (`chain/<id>/lists/roster/<day>-<hash>`, from the Mac's run39, read only): ASCII magic `6529ROST`, u16 BE version 1, u32 BE record count (14-byte
+/// header), then `N` records of 122 bytes and a 32-byte footer. Record: key id 0..32, public key 32..80 (so 32..64 + 64..80), the account word 80..112 (12 zero bytes + the 20-byte
+/// address), weight u64 BE 112..120, flags 120..122 = (first, active) [INF mapping: 0001 = active, 0100 = first; checked by recomputing the roster root, which must equal the
+/// 0c17 root]. The first 120 bytes of a record are the `.ce` record's. None when it is not that format.
+pub fn parse_rost(b: &[u8]) -> Option<Vec<crate::roster_derive::Entry>> {
+    if b.len() < 46 || &b[..8] != b"6529ROST" || b[8..10] != [0, 1] {
+        return None;
+    }
+    let n = u32::from_be_bytes(b[10..14].try_into().ok()?) as usize;
+    if b.len() != 14 + 122 * n + 32 {
+        return None;
+    }
+    Some((0..n).map(|i| {
+        let r = &b[14 + 122 * i..14 + 122 * (i + 1)];
+        crate::roster_derive::Entry { key_id: r[..32].try_into().unwrap(), account: r[80..112].try_into().unwrap(), weight: u64::from_be_bytes(r[112..120].try_into().unwrap()), first: r[120] != 0, active: r[121] != 0 }
+    }).collect())
+}
+
+/// The store against a snapshot, row by row, reported by family (4-hex tag): rows only ours, only the snapshot's, and changed (lengths, first differing byte; for a 0901 balance both
+/// u128 values and their difference). Keys are never printed, only the family tag and a rank inside it. Used with EXEC_CONTINUE after a divergence to see which rows our state
+/// gets wrong at the height the run ends on [INF: the first wrong block is the earliest cause, later blocks can carry its error on].
+pub fn diff_store_vs_snapshot(disk: &DiskState, snapshot: &Path) -> Result<Vec<String>> {
+    let b = std::fs::read(snapshot)?;
+    let raw = if b.starts_with(&[0x1f, 0x8b]) { read_gz(snapshot)? } else { b };
+    let (seq, it) = snapshot_records(&raw)?;
+    let theirs: BTreeMap<Vec<u8>, Vec<u8>> = it.collect();
+    let mut ours: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    for kv in disk.range(&[], None)? {
+        let (k, v) = kv?;
+        ours.insert(k, v);
+    }
+    let mut out = vec![format!("diff-final: store at seq {}, snapshot at seq {seq}: {} rows ours, {} rows theirs", disk.seq(), ours.len(), theirs.len())];
+    let fam = |k: &[u8]| hex::encode(&k[..k.len().min(2)]);
+    let mut per: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let mut lines = vec![];
+    for (k, v) in &ours {
+        match theirs.get(k) {
+            None => per.entry(fam(k)).or_default().0 += 1,
+            Some(t) if t != v => {
+                per.entry(fam(k)).or_default().2 += 1;
+                let at = v.iter().zip(t.iter()).position(|(a, b)| a != b).map(|i| i.to_string()).unwrap_or_else(|| "length".into());
+                let bal = if k.starts_with(&[0x09, 0x01]) && v.len() == 20 && t.len() == 20 { let (a, b) = (u128::from_be_bytes(v[4..20].try_into().unwrap()), u128::from_be_bytes(t[4..20].try_into().unwrap())); format!("; balance ours {a}, snapshot {b}, snapshot - ours = {}", b as i128 - a as i128) } else { String::new() };
+                lines.push(format!("changed {} ({} B ours, {} B theirs, first differing byte {at}{bal})", fam(k), v.len(), t.len()));
+            }
+            _ => {}
+        }
+    }
+    for k in theirs.keys().filter(|k| !ours.contains_key(*k)) {
+        per.entry(fam(k)).or_default().1 += 1;
+    }
+    for (f, (only_ours, only_theirs, changed)) in &per {
+        out.push(format!("diff-final family {f}: {only_ours} only ours, {only_theirs} only in the snapshot, {changed} changed"));
+    }
+    lines.truncate(400);
+    out.extend(lines);
+    Ok(out)
+}
+
+/// A plain in-memory `View` over the few families a roster rebuild reads (0c12, 0c13, 0c15).
+pub struct MemView(pub BTreeMap<Vec<u8>, Vec<u8>>);
+impl View for MemView {
+    fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+        self.0.get(k).cloned()
+    }
+    fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.0.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// Day rosters rebuilt from the state itself (no outside file): for every day with a `0c17` record and no roster held, `derive_roster_next` is run on the state (keys of
+/// 0c13 in state 1 whose account is a weighted 0c15 candidate, weights split by bps, first / active from the previous day's roster and 0c12 t_last at the 22:00 fix) and the
+/// roster ROOT recomputed from it must equal the record's root. A state taken after the fix may have moved a weight or a candidate since: then the roster is not taken and the
+/// note gives the derived N / W / X / F next to the record's, so the size of the drift is visible. Days ascending (a day's rebuild needs the day before).
+pub fn rosters_from_state(view: &dyn View, r17: &BTreeMap<u64, ChainR17>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Vec<String> {
+    let mut notes = vec![];
+    for (&day, rec) in r17 {
+        if rosters.contains_key(&day) && dw.contains_key(&day) {
+            continue;
+        }
+        let Some(prev) = rosters.get(&(day.wrapping_sub(1))).cloned() else {
+            notes.push(format!("day {day}: not rebuilt from the state: the roster of day {} is not held", day.wrapping_sub(1)));
+            continue;
+        };
+        let (ids, w) = crate::state_predict::derive_roster_next(view, &prev, day * 86_400_000 - 7_200_000);
+        let acct = |id: &B32| -> Option<[u8; 20]> {
+            let mut k = vec![0x0c, 0x13];
+            k.extend(id);
+            view.get(&k).and_then(|v| v.get(16..36).and_then(|a| a.try_into().ok()))
+        };
+        let prev_accts: std::collections::BTreeSet<[u8; 20]> = prev.iter().filter_map(&acct).collect();
+        let mut es: Vec<crate::roster_derive::Entry> = ids.iter().filter_map(|id| {
+            let a = acct(id)?;
+            let mut a32 = [0u8; 32];
+            a32[12..].copy_from_slice(&a);
+            Some(crate::roster_derive::Entry { key_id: *id, account: a32, weight: *w.w.get(id)?, first: !prev_accts.contains(&a), active: w.act.get(id).is_some_and(|x| *x > 0) })
+        }).collect();
+        es.sort_by_key(|e| e.key_id);
+        let (_, root, (n, _, wt, x, f)) = crate::roster_derive::roster_record(day as u32, &es);
+        if root == rec.root && es.len() == ids.len() {
+            notes.push(format!("day {day}: roster of {n} keys, weight {wt} rebuilt from the snapshot's own state (0c13 / 0c15 / 0c12); its root equals the snapshot's 0c17 root: exact"));
+            rosters.insert(day, ids);
+            dw.insert(day, w);
+        } else {
+            notes.push(format!("day {day}: NOT rebuilt from the state: derived N {n} W {wt} X {x} F {f}, record N {} W {} X {} F {} (the state moved since the 22:00 fix, or the rule differs)", rec.n, rec.w, rec.x, rec.f));
+        }
+    }
+    notes
 }
 
 fn w_first(id: &B32, prev_accts: &std::collections::BTreeSet<[u8; 20]>, key_acct: &BTreeMap<B32, [u8; 20]>) -> bool {
@@ -1324,22 +1492,39 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
     files.sort();
     notes.push(format!("chain folder {}: roster folder(s) {}, {} file(s)", chain.display(), dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "), files.len()));
     let mut found: BTreeMap<u64, Vec<(B32, u64)>> = BTreeMap::new();
+    let mut rost: BTreeMap<u64, Vec<crate::roster_derive::Entry>> = BTreeMap::new();
     let mut file_days: BTreeMap<u64, usize> = BTreeMap::new();
     for p in &files {
         let b = std::fs::read(p)?;
-        if b.len() < 44 || b[0..2] != [0x53, 0x07] {
-            notes.push(format!("file {}: {} bytes, starts {}: not a roster file (5307 ...), ignored", p.display(), b.len(), hex::encode(&b[..b.len().min(4)])));
+        let (day, root, ents): (u64, B32, Vec<(B32, u64)>) = if let Some(r) = parse_rost(&b) {
+            // the validator's own roster file ("6529ROST"): the day is in the file name `<day>-<64 hex>`, the root is recomputed from the records (exact flags)
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let Some(day) = name.split('-').next().and_then(|d| d.parse::<u64>().ok()) else {
+                notes.push(format!("file {}: 6529ROST with {} records but the name is not <day>-<hash>: ignored", p.display(), r.len()));
+                continue;
+            };
+            let mut es: Vec<crate::roster_derive::Entry> = r;
+            es.sort_by_key(|e| e.key_id);
+            let (_, root, (n, _, wsum, x, f)) = crate::roster_derive::roster_record(day as u32, &es);
+            let footer = &b[b.len() - 32..];
+            let name_hash = name.split('-').nth(1).unwrap_or("").to_string();
+            notes.push(format!("file {name}: 6529ROST, {n} records, weight {wsum}, first weight {f}, active weight {x}; recomputed root {}; footer {} the recomputed root, name hash {} it", hex::encode(root), if footer == root { "equals" } else { "differs from" }, if name_hash == hex::encode(root) { "equals" } else { "differs from" }));
+            rost.insert(day, es.clone());
+            (day, root, es.iter().map(|e| (e.key_id, e.weight)).collect())
+        } else if b.len() >= 44 && b[0..2] == [0x53, 0x07] {
+            let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
+            let n = u32::from_be_bytes(b[40..44].try_into()?) as usize;
+            if b.len() < 44 + 152 * n {
+                notes.push(format!("file {}: day {day}, {n} keys but only {} bytes (need {}): truncated or another record size, ignored", p.display(), b.len(), 44 + 152 * n));
+                continue;
+            }
+            let root: B32 = b[8..40].try_into()?;
+            (day, root, (0..n).map(|i| { let e = &b[44 + 152 * i..44 + 152 * (i + 1)]; (e[..32].try_into().unwrap(), u64::from_be_bytes(e[112..120].try_into().unwrap())) }).collect())
+        } else {
+            notes.push(format!("file {}: {} bytes, starts {}: not a roster file (6529ROST or 5307 ...), ignored", p.display(), b.len(), hex::encode(&b[..b.len().min(8)])));
             continue;
-        }
-        let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
-        let n = u32::from_be_bytes(b[40..44].try_into()?) as usize;
-        if b.len() < 44 + 152 * n {
-            notes.push(format!("file {}: day {day}, {n} keys but only {} bytes (need {}): truncated or another record size, ignored", p.display(), b.len(), 44 + 152 * n));
-            continue;
-        }
+        };
         *file_days.entry(day).or_default() += 1;
-        let root: B32 = b[8..40].try_into()?;
-        let ents: Vec<(B32, u64)> = (0..n).map(|i| { let e = &b[44 + 152 * i..44 + 152 * (i + 1)]; (e[..32].try_into().unwrap(), u64::from_be_bytes(e[112..120].try_into().unwrap())) }).collect();
         match r17.get(&day) {
             Some(rec) => {
                 if root != rec.root {
@@ -1390,6 +1575,25 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             continue;
         }
         let rec = r17.get(&day);
+        if let Some(es) = rost.get(&day) {
+            // exact flags from the file itself: first = flags[0], active = flags[1]; the root recomputed from them already passed the 0c17 / vote check above
+            let (mut w, mut act) = (BTreeMap::new(), BTreeMap::new());
+            for e in es {
+                w.insert(e.key_id, e.weight);
+                act.insert(e.key_id, if e.active { e.weight } else { 0 });
+            }
+            let how = match rec {
+                Some(_) => "root recomputed from the records equals the snapshot's 0c17 root, N and W equal".to_string(),
+                None if votes_x.get(&day).is_some() => "no 0c17 for the day: root recomputed from the records equals the vote field x of that day".to_string(),
+                None => "no 0c17 for the day and no vote of that day in the scanned blocks: UNVERIFIED, the first block's state root is the check".to_string(),
+            };
+            notes.push(format!("day {day}: roster of {} keys, weight {} from the chain folder's lists/roster ({how}); flags exact (from the file)", es.len(), es.iter().map(|e| e.weight).sum::<u64>()));
+            let mut ids: Vec<B32> = es.iter().map(|e| e.key_id).collect();
+            ids.sort();
+            rosters.insert(day, ids);
+            dw.insert(day, DayW { w, act });
+            continue;
+        }
         let prev_accts: std::collections::BTreeSet<[u8; 20]> = rosters.get(&(day - 1)).into_iter().flatten().filter_map(|id| key_acct.get(id).copied()).collect();
         let fix_ms = day * 86_400_000 - 7_200_000;
         let (mut w, mut act, mut fsum, mut xsum) = (BTreeMap::new(), BTreeMap::new(), 0u64, 0u64);
@@ -1469,8 +1673,12 @@ pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &
     let mut key_acct: BTreeMap<B32, [u8; 20]> = BTreeMap::new();
     let mut t_last: BTreeMap<[u8; 20], u64> = BTreeMap::new();
     let mut records = 0u64;
+    let mut state_rows: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for (k, v) in it {
         records += 1;
+        if k.len() >= 2 && k[0] == 0x0c && matches!(k[1], 0x12 | 0x13 | 0x15) {
+            state_rows.insert(k.clone(), v.clone());
+        }
         if chain_dir.is_some() {
             if k.len() == 34 && k[0] == 0x0c && k[1] == 0x13 && v.len() == 92 {
                 key_acct.insert(k[2..34].try_into().unwrap(), v[16..36].try_into().unwrap());
@@ -1513,7 +1721,7 @@ pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &
             Ok(true)
         });
     }
-    let roster_notes = borrow_rosters(&mut rosters, &mut dw, &r17, &r17n, &votes_x, &key_acct, &t_last, rosters_from, chain_dir)?;
+    let roster_notes = borrow_rosters(Some(&MemView(state_rows)), &mut rosters, &mut dw, &r17, &r17n, &votes_x, &key_acct, &t_last, rosters_from, chain_dir)?;
     // the parent slot of the first block after the snapshot is the slot of the snapshot's own block
     let parent_slot = Some(hdr.slot);
     let dir = kept.join(snap.to_string());
