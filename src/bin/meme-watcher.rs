@@ -227,7 +227,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
                 // Light mode (docs/LIGHT-MODE.md): every block is verified as it arrives, state on disk, checkpoint and resume.
                 // Opt-in executor level (docs/LIGHT-MODE.md): MEME_WATCHER_EXEC_DIR = a directory written by `meme-node execute --save-resume`. Off when unset.
                 let exec_dir = std::env::var("MEME_WATCHER_EXEC_DIR").ok().filter(|d| !d.is_empty()).map(PathBuf::from);
-                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, kept_dir: Some(kept_dir), ..Default::default() });
+                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, kept_dir: Some(kept_dir), validator_chain: std::env::var("MEME_WATCHER_VALIDATOR_CHAIN").ok().filter(|d| !d.is_empty()).map(PathBuf::from), ..Default::default() });
                 let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
                 set_follower(Follower::Running, None);
                 rt.block_on(run(cfg))?;
