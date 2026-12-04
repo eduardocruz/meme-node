@@ -366,6 +366,10 @@ enum Mode {
         /// and total weight equal the snapshot's own 0c17 record.
         #[arg(long = "rosters-from")]
         rosters_from: Vec<PathBuf>,
+        /// The validator's chain folder (read only; only `lists/roster/` is opened): day rosters for the days the snapshot has a 0c17 record for and nothing
+        /// else supplied, taken from the roster files whose root, key count and total weight equal that record.
+        #[arg(long = "rosters-from-chain")]
+        rosters_from_chain: Option<PathBuf>,
     },
     /// Offline repair for a Meme Watcher stuck on a fork at its tip with no verifier checkpoint below it (log: "no in-memory checkpoint at or below height"):
     /// replays the canonical blocks 0..=`to` of the chain export through a throw-away light node and writes `<light>/ring/<to>.json`. Run it with the watcher
@@ -380,6 +384,16 @@ enum Mode {
         /// Height to rebuild the verifier state at (a block of the export below the stuck tip, for example 55057).
         #[arg(long)]
         to: u64,
+    },
+    /// Diagnostic: compare the write set the executor dumped for one block (`EXEC_OPS_DUMP_H=<height>`, a JSON-lines file of [key_hex, value_hex|null]) with the rows of
+    /// a state snapshot taken after it. Per op: `same` (the snapshot row equals the written value), `DIFFERENT`, `absent` (no such row) or `deleted-ok`. A row a later block
+    /// rewrote shows as DIFFERENT with no meaning; rows only this block touches (a new account's 0109, nonces, markers) are decisive. Prints numbers and key tags only.
+    OpsVsSnapshot {
+        #[arg(long)]
+        ops: PathBuf,
+        /// A 6529STATE1 snapshot file, plain or gzip.
+        #[arg(long)]
+        snapshot: PathBuf,
     },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
@@ -731,13 +745,40 @@ fn main() -> Result<ExitCode> {
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Mode::OpsVsSnapshot { ops, snapshot } => {
+            let b = std::fs::read(&snapshot)?;
+            let raw = if b.starts_with(&[0x1f, 0x8b]) { meme_node::diskstate::read_gz(&snapshot)? } else { b };
+            let (_, it) = meme_node::diskstate::snapshot_records(&raw)?;
+            let mut rows: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = std::collections::BTreeMap::new();
+            let want: Vec<(Vec<u8>, Option<Vec<u8>>)> = std::fs::read_to_string(&ops)?.lines().filter(|l| !l.trim().is_empty()).map(|l| { let v: serde_json::Value = serde_json::from_str(l).unwrap(); (hex::decode(v[0].as_str().unwrap()).unwrap(), v[1].as_str().map(|x| hex::decode(x).unwrap())) }).collect();
+            let keys: std::collections::BTreeSet<&Vec<u8>> = want.iter().map(|w| &w.0).collect();
+            for (k, v) in it {
+                if keys.contains(&k) {
+                    rows.insert(k, v);
+                }
+            }
+            let (mut same, mut diff, mut absent) = (0, 0, 0);
+            for (k, v) in &want {
+                let tag = hex::encode(&k[..k.len().min(2)]);
+                let line = match (v, rows.get(k)) {
+                    (Some(w), Some(r)) if w == r => { same += 1; "same".to_string() }
+                    (Some(w), Some(r)) => { diff += 1; let at = w.iter().zip(r.iter()).position(|(a, b)| a != b).map(|i| i.to_string()).unwrap_or_else(|| "length".into()); format!("DIFFERENT (written {} bytes, snapshot {} bytes, first differing byte {at})", w.len(), r.len()) }
+                    (Some(w), None) => { absent += 1; format!("absent in the snapshot (written {} bytes)", w.len()) }
+                    (None, None) => { same += 1; "deleted-ok".to_string() }
+                    (None, Some(r)) => { diff += 1; format!("DELETED by the block but the snapshot has a row of {} bytes", r.len()) }
+                };
+                println!("{tag} key {} bytes: {line}", k.len());
+            }
+            println!("{} ops: {same} same, {diff} different, {absent} absent", want.len());
+            Ok(ExitCode::SUCCESS)
+        }
         Mode::LightRing { data, light, to } => {
             let n = meme_node::light::node::rebuild_ring_checkpoint(&data, &light, to)?;
             println!("verified {n} blocks from genesis; wrote {}/ring/{to}.json. Restart the watcher.", light.display());
             Ok(ExitCode::SUCCESS)
         }
-        Mode::SeedKept { data, snapshot, kept, rosters_from } => {
-            let r = meme_node::execute::seed_kept_with(&data, &snapshot, &kept, &rosters_from)?;
+        Mode::SeedKept { data, snapshot, kept, rosters_from, rosters_from_chain } => {
+            let r = meme_node::execute::seed_kept_with(&data, &snapshot, &kept, &rosters_from, rosters_from_chain.as_deref())?;
             for n in &r.roster_notes {
                 println!("{n}");
             }

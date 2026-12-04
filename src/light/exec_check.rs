@@ -578,6 +578,12 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: {why}"), "The checker doesn't handle something in this block yet".into(), false);
             }
         };
+        // diagnostic (default off): the write set of one block, for `meme-node ops-vs-snapshot` (EXEC_OPS_DUMP_H = height, EXEC_OPS_DUMP = file, default <work>/ops-<height>.jsonl)
+        if std::env::var("EXEC_OPS_DUMP_H").ok().and_then(|v| v.parse::<u64>().ok()) == Some(h.height) {
+            let path = std::env::var("EXEC_OPS_DUMP").map(PathBuf::from).unwrap_or_else(|_| self.dir.join(format!("ops-{}.jsonl", h.height)));
+            let text: String = ops.iter().map(|(k, v)| format!("{}\n", serde_json::json!([hex::encode(k), v.as_ref().map(hex::encode)]))).collect();
+            let _ = std::fs::write(&path, text);
+        }
         if let Some(d) = tx_header_check(h.height, h, txr.as_ref()) {
             let why = format!("{}: executed {:?}, header {:?}", d.kind, d.predicted, d.real);
             return self.fail(h, "tx_results_mismatch", why, "The transactions of this block were executed differently from the network's result".into(), None, None, vec![], false);
