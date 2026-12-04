@@ -5,6 +5,7 @@ pub mod compat;
 pub mod exec_check;
 pub mod node;
 pub mod persist;
+pub mod refetch;
 pub mod refdata;
 pub mod rosters;
 pub mod state_check;

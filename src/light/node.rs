@@ -46,6 +46,7 @@ pub struct LightNode {
     dir: PathBuf,
     hdr: File,
     hdr_len: u64,
+    refetch: Option<super::refetch::Refetch>,
     recent: VecDeque<(u64, PathBuf)>,
     since_ckpt: u64,
     cfg: NodeCfg,
@@ -147,17 +148,32 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None };
         n.refresh_fin();
         n.exec_catch_up();
         Ok(n)
     }
 
     /// After a restart the executor may be behind the verifier's tip: feed it the accepted blocks still in `recent/` (no verifier check is repeated).
-    /// A block missing from the window leaves a gap, which halts the executor at the next block with the reason (a fresh `meme-node execute --save-resume` reseeds it).
+    /// When the first block it needs is no longer there (the window is 64 blocks), the blocks are fetched again from the peer instead (`refetch_*`, driven
+    /// by `follower::live::run`); live blocks are skipped with the reason "catching up" meanwhile. A halt for a missing TDH table ends when the table is there.
     fn exec_catch_up(&mut self) {
+        if let Some(ex) = self.v.exec.as_mut() {
+            if ex.clear_halt_if_data() {
+                self.log.push(format!("light: the data the executor was waiting for is there now; state recomputation resumes at height {}", ex.height() + 1));
+            }
+        }
         let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
-        let (from, mut n) = (ex.height(), 0u64);
+        let from = ex.height();
+        if ex.halted().is_some() || from >= tip {
+            return;
+        }
+        if !self.recent.iter().any(|(h, _)| *h == from + 1) {
+            self.plan_refetch();
+            return;
+        }
+        let mut n = 0u64;
+        let ex = self.v.exec.as_mut().expect("exec");
         for (h, p) in self.recent.iter().filter(|(h, _)| *h > from && *h <= tip) {
             let Ok(raw) = fs::read(p) else { break };
             let Ok(m) = BlockMessage::parse(&raw) else { break };
@@ -173,6 +189,92 @@ impl LightNode {
         if n > 0 || from < tip {
             self.log.push(format!("light: executor caught up {n} block(s) from recent/ (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
         }
+    }
+
+    /// Start re-fetching the blocks between the executor's height and the verifier's tip. Needs every one of them in the verified header log.
+    fn plan_refetch(&mut self) {
+        let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
+        let from = ex.height();
+        let planned = super::refetch::verified_roots(&self.dir.join("headers.log"), self.hdr_len, from, tip).and_then(|roots| super::refetch::Refetch::plan(from, ex.last_root(), ex.parent_slot(), tip, roots));
+        match planned {
+            Ok(r) => {
+                ex.set_pause(Some(format!("catching up: fetching blocks {}..={} from the peer again to bring the state recomputation to the tip", from + 1, tip)));
+                self.log.push(format!("light: the executor is at height {from}, the tip {tip}: fetching {} block(s) from the peer again (passive, at most {} per request, one request every {} s)", tip - from, super::refetch::PER_REQUEST, super::refetch::MIN_INTERVAL.as_secs()));
+                self.refetch = Some(r);
+            }
+            Err(e) => {
+                ex.set_pause(Some(format!("state recomputation not started: {e:#}")));
+                self.log.push(format!("light: state recomputation not started: {e:#}"));
+            }
+        }
+    }
+
+    /// True while blocks are being fetched again for the executor.
+    pub fn refetch_active(&self) -> bool {
+        self.refetch.as_ref().is_some_and(|r| r.active())
+    }
+
+    /// `(slot, count)` of the next passive by-range request, if one is due (rate limited). The caller sends it and calls `refetch_deliver` or `refetch_error`.
+    pub fn refetch_next(&mut self) -> Option<(u64, u32)> {
+        self.refetch.as_mut()?.next_request(Instant::now())
+    }
+
+    pub fn refetch_error(&mut self, e: &str) {
+        if let Some(r) = self.refetch.as_mut() {
+            r.note_error(e);
+        }
+        self.refetch_progress();
+    }
+
+    /// The raw block records of an answer to the request of `refetch_next`.
+    pub fn refetch_deliver(&mut self, items: &[Vec<u8>]) {
+        let (Some(r), Some(ex)) = (self.refetch.as_mut(), self.v.exec.as_mut()) else { return };
+        match r.accept(items) {
+            Ok(blocks) => {
+                for m in &blocks {
+                    let o = ex.catch_up_block(&m.header, &m.root, &m.body);
+                    if o != super::exec_check::ExecOutcome::Match {
+                        let why = match o {
+                            super::exec_check::ExecOutcome::Skip { why, .. } | super::exec_check::ExecOutcome::Mismatch(why) => why,
+                            super::exec_check::ExecOutcome::Match => String::new(),
+                        };
+                        // the executor reports its own reason from here on (halted); the blocks after it are not fetched
+                        self.log.push(format!("light: fetching again stopped at block {}: {why}", m.header.height));
+                        ex.set_pause(None);
+                        self.refetch = None;
+                        return;
+                    }
+                }
+            }
+            Err(e) => self.log.push(format!("light: re-fetched blocks refused: {e:#}")),
+        }
+        self.refetch_progress();
+    }
+
+    fn refetch_progress(&mut self) {
+        let Some(r) = self.refetch.as_mut() else { return };
+        let Some(ex) = self.v.exec.as_mut() else { return };
+        if let Some(why) = r.failed.clone() {
+            ex.set_pause(Some(format!("state recomputation stopped: could not fetch the blocks it needs again ({why})")));
+            self.log.push(format!("light: state recomputation stopped: {why}"));
+            self.refetch = None;
+            return;
+        }
+        if !r.done() {
+            return;
+        }
+        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(r.to());
+        if tip > r.to() {
+            let ext = super::refetch::verified_roots(&self.dir.join("headers.log"), self.hdr_len, r.to(), tip).and_then(|roots| r.extend(tip, roots));
+            if let Err(e) = ext {
+                r.fail(format!("{e:#}"));
+                self.refetch_progress();
+            }
+            return;
+        }
+        ex.set_pause(None);
+        self.log.push(format!("light: the executor is at the tip again (height {}); {} block(s) were fetched again", ex.height(), r.fetched));
+        self.refetch = None;
     }
 
     /// Plain-language state of the verification since this process started, for the status page and the log.
@@ -192,6 +294,9 @@ impl LightNode {
                     s.push_str(&format!(". Waiting for the first block after the state snapshot at height {}", e.pre_state_height));
                 }
             }
+        }
+        if let Some(r) = self.refetch.as_ref().filter(|r| r.active()) {
+            s.push_str(&format!(". Catching up: fetching blocks again from the peer, next height {} of {}", r.next_height(), r.to()));
         }
         if let Some(r) = self.v.compat.last_unsupported_reason.as_deref() {
             s.push_str(&format!(". Last reason a block was only partly verified: {r}"));
