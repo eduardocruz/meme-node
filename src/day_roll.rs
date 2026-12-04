@@ -558,6 +558,13 @@ pub struct RollOut {
 /// Run the roll passes of one block. A block without a pending roll costs nothing and writes nothing (`RollOut::default()`).
 pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     let mut out = RollOut::default();
+    // Diagnostic probe knobs (docs/EXECUTOR.md 14p; only in the block named by EXEC_SCAN_PACE_H, default off): EXEC_ROLL_OFF=1 skips the whole roll, EXEC_VOTE_SCAN_OFF=1 skips the vote
+    // scan, EXEC_VOTE_FIRST_FREE=0 does not force the vote scan's first step when the walk and bindings already used the whole budget.
+    let probe = std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()) == Some(inp.height);
+    let knob = |n: &str, v: &str| probe && std::env::var(n).as_deref() == Ok(v);
+    if knob("EXEC_ROLL_OFF", "1") {
+        return Ok(out);
+    }
     if inp.slot < RULE7_FIRST_SLOT {
         return Ok(out);
     }
@@ -683,7 +690,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     }
 
     // ---- vote scan (V71.5 start gate, one voter per step, first step always taken, budget = what is left) ----
-    if let Some(mut v) = vs.take() {
+    if let Some(mut v) = vs.take().filter(|_| !knob("EXEC_VOTE_SCAN_OFF", "1")) {
         let before = v.clone();
         if v.matter == 0 {
             let may = waves_import_complete(ov);
@@ -697,7 +704,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         // a running vote reduction job (0611, singleton like 0709) holds the scan, as 0709 holds the rating scan: 19 of the 36 full-reduction commits of day 20788 show no 0612 change (V54.3 b);
         // its steps are `vote_job_plan` below, taken in the loop in place of a voter step
         let k0611 = key(0x0611, &[]);
-        let mut taken = false;
+        let mut taken = knob("EXEC_VOTE_FIRST_FREE", "0") && used >= budget;
         while v.matter != 0 {
             if let Some(raw) = ov.get(&k0611) {
                 let Some(job) = VoteJob::dec(&raw) else { return gap("0611-layout", format!("0611 value of {} bytes, expected 97", raw.len())) };
