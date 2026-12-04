@@ -204,6 +204,13 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
         if holder == pid { return fail(0x2701, 0x30000); }
     }
+    // V55.3 order [BIN]: (6) the stale-version test comes BEFORE (7) the category test and (8) the wallets read + `Meter::add(3,700 x N)`, so a stale RATING_SET (0x1001 / 0x70000, blocks 50692 / 50696 / 50700)
+    // meters nothing beyond the base work and takes the failed-tx leaf path of `tx_exec` (a failure after a Meter::add is refused there).
+    let bk = key(0x0703, &[&pid, &[km]]);
+    let mut bud = ex.get(&bk).and_then(|v| RaterBudget::dec(v)).unwrap_or_default();
+    let rk = key(0x0701, &[&pid, &[km], &[tk], &target, &cat]);
+    let old = ex.get(&rk).and_then(|v| Rating::dec(v));
+    if b.u("priorVersion") as u64 != old.as_ref().map(|o| o.updated).unwrap_or(0) { return fail(0x1001, 0x70000); }
     let new_cat = matter == 1 && !ex.has(&key(0x0705, &[&cat]));
     let cat_name = b.s("categoryName");
     if new_cat && cat_name.is_empty() { return fail(0x2703, 0x40000); }
@@ -211,11 +218,6 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
         ex.meter_add(3_700 * wallets)?;
     }
-    let bk = key(0x0703, &[&pid, &[km]]);
-    let mut bud = ex.get(&bk).and_then(|v| RaterBudget::dec(v)).unwrap_or_default();
-    let rk = key(0x0701, &[&pid, &[km], &[tk], &target, &cat]);
-    let old = ex.get(&rk).and_then(|v| Rating::dec(v));
-    if b.u("priorVersion") as u64 != old.as_ref().map(|o| o.updated).unwrap_or(0) { return fail(0x1001, 0x70000); }
     let nv = b.i("value") as i64;
     let (ov, oabs) = old.as_ref().map(|o| (o.value, o.value.unsigned_abs())).unwrap_or((0, 0));
     // V56.2: a rating on a merged-type target (status 3/4) may only shrink
