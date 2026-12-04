@@ -691,3 +691,36 @@ fn a_gap_in_the_local_blocks_waits_for_a_peer_and_then_continues() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// The real stall: the node restarted with its tip on the losing block, so the in-memory ring held only the checkpoint AT the tip and the common block
+/// (one below) had no checkpoint at or below it. The ring files of the previous run now supply one.
+#[test]
+fn a_losing_tip_is_switched_even_right_after_a_restart() {
+    let kp = keys();
+    let (h0, slot0) = (49_160u64, 53_290u64);
+    let dir = tmp("fk-restart");
+    let mut node = open_node(&dir, NodeCfg::default(), &kp, Some((h0, slot0)));
+    let a = run_of(&kp, PARENT_ROOT, h0, slot0, 10, 0);
+    for (m, raw) in &a {
+        assert!(node.on_chain_block(m, raw).accepted);
+    }
+    node.checkpoint().unwrap();
+    drop(node);
+    assert!(dir.join("light/ring/49168.json").exists(), "the ring entry at 49168 was written to disk");
+    // restart: resumed at the tip 49170 (the losing block)
+    let mut node = open_node(&dir, NodeCfg::default(), &kp, None);
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 10));
+    let b = run_of(&kp, a[8].0.root, h0 + 9, slot0 + 9, 3, 3);
+    let run: Vec<BlockMessage> = a[4..9].iter().map(|(m, _)| m.clone()).chain(b.iter().map(|(m, _)| m.clone())).collect();
+    assert!(node.fork_probe_slot().is_some());
+    let rep = node.fork_resolve(&run).unwrap();
+    assert_eq!((rep.ancestor, rep.resumed_at, rep.old_tip.0), (h0 + 9, h0 + 8, h0 + 10));
+    node.v.rd.pubkeys.insert(header::key_id(&kp.1), kp.1.clone());
+    let mut feed: Vec<&(BlockMessage, Vec<u8>)> = vec![&a[8]];
+    feed.extend(b.iter());
+    for (m, raw) in feed {
+        assert!(node.on_chain_block(m, raw).accepted);
+    }
+    assert_eq!(node.tip(), Some((h0 + 12, b[2].0.root)));
+    let _ = std::fs::remove_dir_all(dir);
+}

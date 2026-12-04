@@ -413,3 +413,35 @@ fn blocks_beyond_43875_when_the_data_has_them() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// A failure with a kept snapshot above it re-anchors from the periodic check alone: no new block arrives (the follower may be stalled on a fork, or all the
+/// blocks may already be local).
+#[test]
+fn a_failure_with_a_kept_snapshot_above_it_re_anchors_without_a_new_block() {
+    let c = Chain::new();
+    let (dir, sd, kept) = (tmp("tick"), tmp("tick-seed"), tmp("tick-kept"));
+    seed(&sd, TIP_H, TIP_ROOT);
+    let mut node = LightNode::open(&dir, NodeCfg { exec_dir: Some(sd.clone()), kept_dir: Some(kept.clone()), ..Default::default() }).unwrap();
+    node.v.tip = Some(Tip { height: TIP_H, slot: TIP_SLOT, root: TIP_ROOT });
+    node.v.rd.pubkeys.insert(header::key_id(&c.pk), c.pk.clone());
+    let rule = node.v.rd.rule_at(TIP_SLOT + 1);
+    let (m1, r1) = block_raw(&c, &TIP_ROOT, TIP_H + 1, TIP_SLOT + 1, rule);
+    assert!(node.on_chain_block(&m1, &r1).accepted);
+    let (m2, r2) = block_raw(&c, &m1.root, TIP_H + 2, TIP_SLOT + 2, rule);
+    assert!(node.on_chain_block(&m2, &r2).accepted);
+    assert!(node.v.exec.as_ref().unwrap().skipping(), "the first block could not be matched: waiting behind it");
+    assert!(!node.exec_tick(), "no snapshot above the failure yet: nothing to do");
+    // a kept snapshot of the chain's own state at the tip (102) appears; nothing else happens
+    let (sd2, wk) = (tmp("tick-seed2"), tmp("tick-keeper"));
+    seed(&sd2, TIP_H + 2, m2.root);
+    ExecCheck::open(&wk.join("exec"), Some(&sd2), vec![]).unwrap().keep_snapshot(&kept).unwrap();
+    assert!(node.exec_tick(), "re-anchored with no new block");
+    let ex = node.v.exec.as_ref().unwrap();
+    assert!(!ex.skipping());
+    assert_eq!(ex.height(), TIP_H + 2);
+    assert_eq!(ex.status().failures[0].anchor_height, Some(TIP_H + 2));
+    assert!(node.drain_log().iter().any(|l| l.contains("re-anchored on the kept snapshot at height 102")));
+    for d in [dir, sd, kept, sd2, wk] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

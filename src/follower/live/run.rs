@@ -627,12 +627,33 @@ impl Session {
     /// (`LightNode::fork_resolve`). Ok(true) when the verifier went back and the follower should fetch from there.
     async fn resolve_fork(&mut self, peer: PeerId) -> Result<bool> {
         let Some(slot) = self.light.as_mut().and_then(|l| l.fork_probe_slot()) else { return Ok(false) };
-        let req = BlocksRequest::ByRange { start: slot, count: 16 };
-        let id = net::send_blocks(&mut self.swarm, &peer, &req)?;
-        let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
-        let raw = resp.map_err(|e| anyhow!("chain-blocks failed: {e}"))?;
-        let items = BlocksResponse::decode_frame(&raw)?;
-        let run = items.parse_linked()?;
+        // The peer answers from its own batch boundary and at most `count` blocks, so one answer may end below our tip: go on from the last block until the run
+        // contains the network's block above our tip (bounded).
+        let tip_h = self.light.as_ref().and_then(|l| l.tip()).map(|t| t.0).unwrap_or(0);
+        let mut run: Vec<BlockMessage> = vec![];
+        let mut start = slot;
+        for _ in 0..6 {
+            let req = BlocksRequest::ByRange { start, count: 32 };
+            let id = net::send_blocks(&mut self.swarm, &peer, &req)?;
+            let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
+            let raw = resp.map_err(|e| anyhow!("chain-blocks failed: {e}"))?;
+            let items = BlocksResponse::decode_frame(&raw)?;
+            let got = items.parse_linked()?;
+            let before = run.len();
+            for m in got {
+                match run.last() {
+                    None => run.push(m),
+                    Some(l) if m.header.height == l.header.height + 1 && m.header.parent == l.root => run.push(m),
+                    Some(_) => {}
+                }
+            }
+            let Some(last) = run.last() else { break };
+            if run.len() == before || last.header.height > tip_h {
+                break;
+            }
+            start = last.header.slot + 1;
+        }
+        ensure!(!run.is_empty(), "the peer answered no blocks for slot {slot}");
         let Some(l) = self.light.as_mut() else { return Ok(false) };
         let rep = l.fork_resolve(&run)?;
         for line in l.drain_log() {
@@ -718,7 +739,7 @@ impl Session {
                     // of the previous height won). The verifier follows one linear chain and cannot switch branches, so say so plainly (once per episode)
                     // and let the caller wait for the next poll instead of counting a failure that drops the connection.
                     return Err(ForkAtTip(format!(
-                        "the network's block {start} builds on {} but this node's tip (height {}) is {}: a competing block won at height {}; this node cannot switch branches yet",
+                        "the network's block {start} builds on {} but this node's tip (height {}) is {}: a competing block won at height {}; the node switches to the network's branch when it can (a fork at most 8 blocks deep, above the finalized height)",
                         hex_short(&first.header.parent), th, hex_short(&troot), th
                     ))
                     .into());
@@ -784,6 +805,13 @@ impl Session {
                     Some(l) => l.tip_slot().is_none_or(|t| st.head_slot() > t),
                     None => top.is_none_or(|t| st.head_slot() > t),
                 };
+                // a failed block with a kept snapshot above it: re-anchor even when no new block arrives
+                if let Some(l) = self.light.as_mut() {
+                    l.exec_tick();
+                    for line in l.drain_log() {
+                        self.log.line(&line);
+                    }
+                }
                 self.refetch_step(peer).await;
                 if !behind {
                     if self.light.as_ref().is_some_and(|l| l.refetch_active()) {
@@ -817,7 +845,11 @@ impl Session {
                                 continue;
                             }
                             Ok(false) => {}
-                            Err(why) => self.log.line(&format!("blocks: not switching branch: {why:#}")),
+                            Err(why) => {
+                                self.log.line(&format!("blocks: not switching branch: {why:#}"));
+                                crate::watcher_status::set_fork_stall(Some(format!("{e:#}. Switching branch failed: {why:#}")));
+                                break;
+                            }
                         }
                         crate::watcher_status::set_fork_stall(Some(format!("{e:#}")));
                         break;
