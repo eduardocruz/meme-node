@@ -153,6 +153,46 @@ pub fn join(ex: &mut Exec, b: &Body) -> R {
     bind(ex, &w, &pid, 8, Z32, cycle)
 }
 
+/// 0x113 IDENTITY_MERGE (rule 10, 0.31.1). [INF] throughout: the handler was not read; the effects are the net diff of the one real merge (block 54,963, spec run 32, snapshots 53358 -> 55057):
+/// the source principal `from` (one wallet A, no handle) goes to status 4 with `merged_into` = the signer's principal (0101 60 -> 92 bytes), the destination's 0101 grows by one `merged_from`
+/// entry (67 -> 99 bytes), the wallet moves: `0102|A` = destination, via 5, no cid, bound_cycle = Meta cycle, index = the destination's next slot (0x5137, 1), 0103 and 010a move, and the
+/// membership log gets two changes (remove kind 2, bind kind 1: 0117 changes +2, wallets +-0 in the snapshot diff). Everything else is a named Gap (several wallets, a handle to keep,
+/// a state `unbind` does not cover, a source that is not a plain active principal, a full destination, an existing 011c row). Work: `base_op_work(0x113)` fitted to RU 527,400; maxWork 4,077,500 follows the wallet's
+/// `maxUnits` 48 and is not checked. The stepped merge (0x114, MERGE_RUNNING) is not wired.
+pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
+    let into = ex.ctx.principal;
+    if into == Z32 { return Err(Res::Gap("IDENTITY_MERGE signed by a bare wallet (no destination principal)")); }
+    let from = b.b32("from");
+    if from == into { return Err(Res::Gap("IDENTITY_MERGE of a principal into itself (result code not decoded)")); }
+    if b.u("keepHandle") != 0 { return Err(Res::Gap("IDENTITY_MERGE keepHandle (the handle move is not decoded)")); }
+    let src = ex.principal(&from).ok_or(Res::Gap("IDENTITY_MERGE: the source principal is absent (result code not decoded)"))?;
+    let dst = ex.principal(&into).ok_or(Res::State("merge: destination principal"))?;
+    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() || !src.merged_from.is_empty() || !src.handle.is_empty() || src.kind != dst.kind {
+        return Err(Res::Gap("IDENTITY_MERGE of anything but two active principals of one kind, a source without handle or earlier merges (result codes not decoded)"));
+    }
+    let ws = bound_wallets(ex, &from);
+    if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet and stepped merge are not decoded)")); }
+    if dst.wallets >= ex.ctx.rules.max_wallets { return Err(Res::Gap("IDENTITY_MERGE into a full principal (MERGE_OVER_CAP code not decoded)")); }
+    let a = ws[0];
+    let cycle = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
+    unbind(ex, &from, &a)?;
+    log_append(ex, 2, &from, &a)?;
+    bind(ex, &a, &into, 5, Z32, cycle)?;
+    let mut s2 = ex.principal(&from).ok_or(Res::State("merge: source"))?;
+    s2.status = 4;
+    s2.merged_into = Some(into);
+    ex.put_principal(&from, &s2);
+    let mut d2 = ex.principal(&into).ok_or(Res::State("merge: destination"))?;
+    d2.merged_from.push(from);
+    ex.put_principal(&into, &d2);
+    // 011c: a family that does not exist at snapshot 53358 and has one row (key 2 B, value 20 B: two u64 words, 1 and 1) at 55057; the only identity merge of the interval is this one [INF: a merge counter pair; any other source is possible]
+    let k = key(0x011c, &[]);
+    if ex.has(&k) { return Err(Res::Gap("IDENTITY_MERGE with an existing 011c row (the counter update is not decoded)")); }
+    ex.put(k, W::rec(0x011c).u64(1).u64(1).done());
+    ex.note("IDENTITY_MERGE effects, order and work are fitted to the single real merge (block 54,963) [INF]");
+    Ok(())
+}
+
 /// 0x110 `membership::remove` 0x103288300 (rule 6).
 pub fn remove(ex: &mut Exec, b: &Body) -> R {
     let (w, pid, now) = (b.addr("wallet"), ex.ctx.principal, ex.ctx.now_ms);
