@@ -462,6 +462,24 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
             }
             let mut v12 = r12.clone();
             v12[94..102].copy_from_slice(&ms.to_be_bytes());
+            // Diagnostic probe (EXEC_CREDIT_REFRESH=1 weight + last day, 2 weight only, 3 last day only; only in the block named by EXEC_SCAN_PACE_H; docs/EXECUTOR.md 14o): the vote touch also
+            // refreshes the row to the applied day's weight. Default behaviour is the V11.6 touch (t_last only).
+            let mut refreshed_w: Option<[u8; 8]> = None;
+            if cx.seq.is_some() && std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()) == cx.seq {
+                let mode = std::env::var("EXEC_CREDIT_REFRESH").ok().and_then(|x| x.parse::<u8>().ok()).unwrap_or(0);
+                let applied_day = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| crate::predict_sys::u32at(v, 4)).unwrap_or(0);
+                if mode != 0 {
+                    if let Some(w) = cx.tdh.and_then(|t| t.weight_of(applied_day, &k12)) {
+                        if mode == 1 || mode == 2 {
+                            v12[74..82].copy_from_slice(&w);
+                            refreshed_w = Some(w);
+                        }
+                        if mode == 1 || mode == 3 {
+                            v12[82..86].copy_from_slice(&applied_day.to_be_bytes());
+                        }
+                    }
+                }
+            }
             out.push((k12, Some(v12)));
             let number = u32::from_be_bytes(r12[70..74].try_into()?);
             if number > 0 {
@@ -470,6 +488,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
                 if let Some(r15) = prior.get(&k15).filter(|r| r.len() == 66) {
                     let mut v15 = r15.clone();
                     v15[54..62].copy_from_slice(&ms.to_be_bytes());
+                    if let Some(w) = refreshed_w {
+                        v15[36..44].copy_from_slice(&w);
+                    }
                     out.push((k15, Some(v15)));
                 }
             }
