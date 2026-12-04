@@ -40,6 +40,23 @@ impl Default for NodeCfg {
 }
 
 const REJECTED_CAP: usize = 100;
+/// An in-memory checkpoint of the verifier every this many accepted blocks, and how many are kept: the points a branch switch can return to.
+const RING_EVERY: u64 = 16;
+const RING_KEEP: usize = 4;
+/// Deepest branch switch taken (blocks above the common ancestor) and at most this many in an hour; a competing block at the tip is one or two deep.
+pub const MAX_ROLLBACK: u64 = 8;
+const MAX_ROLLBACKS_PER_HOUR: usize = 6;
+const FORK_TRY_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What a branch switch did (for the log and the status page).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkReport {
+    pub old_tip: (u64, B32),
+    pub ancestor: u64,
+    /// Height the verifier is back at (an in-memory checkpoint at or below the ancestor); blocks above it are fetched and verified again.
+    pub resumed_at: u64,
+    pub reexec: bool,
+}
 
 pub struct LightNode {
     pub v: LightVerifier,
@@ -59,6 +76,10 @@ pub struct LightNode {
     supply_tick: u64,
     /// The verifier panicked on a block: it is halted (state may be half-updated, so no checkpoint is written any more) and says why.
     halted: Option<String>,
+    ring: VecDeque<Ckpt>,
+    fork_times: VecDeque<Instant>,
+    last_fork_try: Option<Instant>,
+    pub fork_rollbacks: u64,
 }
 
 /// The three numbers the menu-bar app shows (`/api/status`: verified_height, finalized_height, head_height).
@@ -148,8 +169,12 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
         n.refresh_fin();
+        // the state the node resumed from is the first point a branch switch can return to
+        if let Some(c) = n.v.to_checkpoint(n.hdr_len) {
+            n.ring.push_back(c);
+        }
         n.exec_catch_up();
         Ok(n)
     }
@@ -384,7 +409,137 @@ impl LightNode {
             Err(p) => return self.on_panic(m, p),
         };
         self.after(&rep, m, raw);
+        if rep.accepted && !rep.duplicate && m.header.height % RING_EVERY == 0 {
+            if let Some(c) = self.v.to_checkpoint(self.hdr_len) {
+                self.ring.push_back(c);
+                while self.ring.len() > RING_KEEP {
+                    self.ring.pop_front();
+                }
+            }
+        }
         rep
+    }
+
+    /// Height and slot of each block of our own chain in the retained window, newest first (the tip, then its parents).
+    fn own_chain(&self) -> Vec<(u64, u64, B32)> {
+        let mut out = vec![];
+        let Some(t) = self.v.tip.as_ref() else { return out };
+        let mut root = t.root;
+        while let Some(w) = self.v.fc.window.iter().find(|w| w.root == root) {
+            out.push((w.height, w.slot, w.root));
+            if w.height == 0 {
+                break;
+            }
+            root = w.parent;
+        }
+        if out.is_empty() {
+            out.push((t.height, t.slot, t.root));
+        }
+        out
+    }
+
+    /// Test hook: the finalized height the node believes in.
+    pub fn set_finalized_height(&mut self, h: Option<u64>) {
+        self.fin_height = h;
+    }
+
+    /// The slot to ask the peer from when the network's next block does not build on our tip: the slot of our own block `MAX_ROLLBACK` below the tip (never below
+    /// the finalized height). None when a probe was made a moment ago, or when there is no tip.
+    pub fn fork_probe_slot(&mut self) -> Option<u64> {
+        if self.last_fork_try.is_some_and(|t| t.elapsed() < FORK_TRY_EVERY) {
+            return None;
+        }
+        let own = self.own_chain();
+        let (th, _, _) = *own.first()?;
+        let floor = th.saturating_sub(MAX_ROLLBACK).max(self.fin_height.unwrap_or(0));
+        let slot = own.iter().rev().find(|(h, _, _)| *h >= floor).map(|(_, s, _)| *s)?;
+        self.last_fork_try = Some(Instant::now());
+        Some(slot)
+    }
+
+    /// The peer's blocks (a consecutive linked run from its canonical chain, as served for a by-range request) show that the block above our tip builds on another
+    /// block than our tip. If the run shares a block with our own chain below the tip, and everything above that block is not finalized and at most `MAX_ROLLBACK`
+    /// deep, the verifier goes back to its newest in-memory checkpoint at or below that block (what a restart from a checkpoint would do), `headers.log` and
+    /// `recent/` are cut to match, and an executor that had run past it is reseeded from its newest kept snapshot. The blocks above are then fetched and verified
+    /// again, in full, like any other block: nothing from the peer's branch is trusted without every check. Both roots are logged.
+    pub fn fork_resolve(&mut self, run: &[BlockMessage]) -> Result<ForkReport> {
+        anyhow::ensure!(self.halted.is_none(), "the verifier is halted");
+        let tip = self.v.tip.as_ref().map(|t| (t.height, t.root)).ok_or_else(|| anyhow::anyhow!("no tip"))?;
+        anyhow::ensure!(run.windows(2).all(|w| w[1].header.height == w[0].header.height + 1 && w[1].header.parent == w[0].root), "the peer's run of blocks is not consecutive and linked");
+        let own = self.own_chain();
+        let at = |h: u64| own.iter().find(|(x, _, _)| *x == h).map(|(_, _, r)| *r);
+        let anc = run.iter().rev().find(|m| at(m.header.height) == Some(m.root)).ok_or_else(|| anyhow::anyhow!("the peer's blocks share no block with our recent chain (retained window): cannot find where the branches split"))?;
+        let ah = anc.header.height;
+        anyhow::ensure!(ah < tip.0, "the peer's chain contains our tip: there is no fork to resolve");
+        let theirs_above = run.iter().find(|m| m.header.height == ah + 1).ok_or_else(|| anyhow::anyhow!("the peer's run ends at the common block"))?;
+        anyhow::ensure!(at(ah + 1) != Some(theirs_above.root), "the blocks above the common block are identical");
+        let depth = tip.0 - ah;
+        anyhow::ensure!(depth <= MAX_ROLLBACK, "the branches split {depth} blocks below our tip (limit {MAX_ROLLBACK}): not switching automatically");
+        if let Some(f) = self.fin_height {
+            anyhow::ensure!(ah >= f, "the branches split at height {ah}, below the finalized height {f}: never rolled back");
+        }
+        let now = Instant::now();
+        while self.fork_times.front().is_some_and(|t| now.duration_since(*t) > std::time::Duration::from_secs(3600)) {
+            self.fork_times.pop_front();
+        }
+        anyhow::ensure!(self.fork_times.len() < MAX_ROLLBACKS_PER_HOUR, "{MAX_ROLLBACKS_PER_HOUR} branch switches in the last hour: stopping, something is wrong");
+        let idx = self.ring.iter().rposition(|c| c.height <= ah).ok_or_else(|| anyhow::anyhow!("no in-memory checkpoint at or below height {ah} yet (taken every {RING_EVERY} blocks)"))?;
+        let ck = self.ring.remove(idx).expect("index");
+        self.ring.truncate(idx);
+        let ck_h = ck.height;
+        self.log.push(format!(
+            "light: FORK at height {}: our tip {} is not on the network's chain (it continues from {} with block {}); common block {} at height {ah}; going back to height {ck_h} (depth {depth}) and verifying the network's branch from there",
+            tip.0, hex::encode(&tip.1[..4]), hex::encode(&anc.root[..4]), hex::encode(&theirs_above.root[..4]), hex::encode(&anc.root[..4])
+        ));
+        // the verifier: restored from the in-memory checkpoint, the executor and the state check moved over
+        let (exec, state) = (self.v.exec.take(), self.v.state.take());
+        let mut rd = RefData::bundled()?;
+        rd.extend_from(&self.dir)?;
+        let mut v = LightVerifier::from_checkpoint(rd, &ck).context("restoring the in-memory checkpoint")?;
+        v.feed.load_supply_at_start(&self.dir);
+        v.state = state;
+        v.exec = exec;
+        self.v = v;
+        // headers.log and recent/ cut back to the checkpoint
+        let keep = ck.hdr_log_len.min(self.hdr_len);
+        self.hdr.set_len(keep)?;
+        self.hdr_len = keep;
+        while let Some((h, p)) = self.recent.back().cloned() {
+            if h <= ck_h {
+                break;
+            }
+            let _ = fs::remove_file(&p);
+            self.recent.pop_back();
+        }
+        // an executor that ran past the checkpoint ran blocks of the losing branch: its store is no longer a chain state; reseed it from the newest kept snapshot
+        let mut reexec = false;
+        if self.v.exec.as_ref().is_some_and(|e| e.height() > ck_h) {
+            reexec = true;
+            let work = self.dir.join("exec");
+            self.v.exec = None;
+            let _ = fs::remove_dir_all(&work);
+            match self.cfg.kept_dir.clone() {
+                Some(k) => {
+                    let tdh_dirs = vec![self.dir.clone(), work.clone(), self.cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
+                    match ExecCheck::open_from_kept(&work, &k, ck_h, tdh_dirs) {
+                        Ok(e) => {
+                            self.log.push(format!("light: the executor had run past the common block; reseeded from the kept snapshot at height {}", e.height()));
+                            self.v.exec = Some(e);
+                        }
+                        Err(e) => self.log.push(format!("light: executor level OFF after the branch switch: {e:#}")),
+                    }
+                }
+                None => self.log.push("light: executor level OFF after the branch switch (no kept snapshots to reseed from)".to_string()),
+            }
+        }
+        crate::watcher_status::forget_exec_above(ck_h);
+        self.refetch = None;
+        self.fork_times.push_back(now);
+        self.fork_rollbacks += 1;
+        let _ = self.checkpoint();
+        self.exec_catch_up();
+        crate::watcher_status::set_fork_last(Some(format!("The network chose a different block at height {}; this app switched to the network's branch (went back {depth} block(s)) and checked it again.", tip.0)));
+        Ok(ForkReport { old_tip: tip, ancestor: ah, resumed_at: ck_h, reexec })
     }
 
     /// A verifier that panicked stays halted: its state may be half-updated, so it neither goes on nor writes a checkpoint

@@ -173,6 +173,32 @@ pub struct Light {
 
 /// Set while the peer's chain continues from another block than our tip; shown in plain words and cleared when a block is accepted again.
 static FORK_STALL: Mutex<Option<String>> = Mutex::new(None);
+/// The last branch switch the verifier made, in plain words (kept for the page).
+static FORK_LAST: Mutex<Option<String>> = Mutex::new(None);
+pub fn set_fork_last(w: Option<String>) {
+    *FORK_LAST.lock().unwrap_or_else(|e| e.into_inner()) = w;
+    set_fork_stall(None);
+}
+
+/// The verifier went back to `h`: executor-matched ranges above it are not the chain any more and are cut (the blocks show amber again until re-executed).
+pub fn forget_exec_above(h: u64) {
+    let mut g = GREEN.lock().unwrap_or_else(|e| e.into_inner());
+    let before = g.clone();
+    g.retain(|r| r.0 <= h);
+    for r in g.iter_mut() {
+        r.1 = r.1.min(h);
+    }
+    if *g != before {
+        if let Some(dir) = DIR.get() {
+            let doc = json!({"ranges": g.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>()});
+            let tmp = dir.join("green-ranges.json.tmp");
+            if std::fs::write(&tmp, doc.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, green_file(dir));
+            }
+        }
+    }
+}
+
 pub fn set_fork_stall(w: Option<String>) {
     *FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()) = w;
 }
@@ -498,6 +524,7 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // (which means header, proposer, FFG and vote checks): `off` unless the watcher was given an executor directory; `tracking`, `waiting`, `halted`
     // or `mismatch` otherwise. `state_root_reexecuted_height` is the highest height whose root was re-executed and matched, null if none.
     let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
+    v["fork_last"] = FORK_LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["fork_stall"] = FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
     v["state_root_reexecuted_height"] = exec["reexecuted_height"].clone();
@@ -606,6 +633,17 @@ mod tests {
         set_fork_stall(None);
         assert!(status_json(Some(&d), 6540, "meme-watcher")["fork_stall"].is_null());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_branch_switch_forgets_the_matched_range_above_the_return_height() {
+        // a private copy of the logic on a local list is not enough: use the global one with heights no other test touches
+        note_exec_range(200_000, 200_100);
+        forget_exec_above(200_040);
+        let g = GREEN.lock().unwrap().clone();
+        assert!(in_green(&g, 200_040) && !in_green(&g, 200_041), "{g:?}");
+        forget_exec_above(199_999);
+        assert!(!in_green(&GREEN.lock().unwrap(), 200_000));
     }
 
     #[test]
