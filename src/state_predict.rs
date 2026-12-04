@@ -511,7 +511,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         m.insert(k, v);
     }
     let mut ov = crate::predict_sys::Ov { prior, m };
-    sys_items(&b, &mut ov, cx, slot, &tdh)?;
+    let roll_entry_changes = sys_items(&b, &mut ov, cx, slot, &tdh)?;
     let txs = b.sections.iter().find(|s| s.0 == crate::body::SECTION_TXS).map(|s| s.1.as_slice()).unwrap_or(&[]);
     let fee_items: Vec<crate::tx_exec::FeeItem> = credited
         .iter()
@@ -530,7 +530,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         None
     } else {
         let height = cx.seq.ok_or_else(|| anyhow!("transactions need the block height"))?;
-        Some(crate::tx_exec::execute_txs_opts(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot, cx.fee_cover, cx.guess)?)
+        Some(crate::tx_exec::execute_txs_opts(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot, cx.fee_cover, crate::tx_exec::Guess { ordinal_start: roll_entry_changes, ..cx.guess })?)
     };
     match fee_total {
         Some(total) => crate::tx_exec::fee_block_end(&mut ov, slot, total, &fee_items)?,
@@ -541,9 +541,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
 }
 
 /// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
-pub const RULE6_SLOT: u64 = 47520;
+pub const RULE6_SLOT: u64 = crate::fork_table::SLOT_R6;
 
-fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<()> {
+fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<u32> {
     use crate::predict_sys::*;
     let prior = ov.prior;
     let applied = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(v, 4)).unwrap_or(0);
@@ -582,9 +582,10 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // (46377: 339,900 left by the walk, the roll spends it and `0c16` moves one candidate). A block without a pending roll spends 0 and writes nothing.
     let roll = crate::day_roll::run(
         ov,
-        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs },
+        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
     )
     .map_err(|g| crate::tx_exec::Unsupported(g.to_string()))?;
+    let roll_entry_changes = roll.entry_changes;
     for l in &roll.log {
         eprintln!("[day-roll] block {}: {l}", cx.seq.unwrap_or(0));
     }
@@ -639,7 +640,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     } else {
         unit_header_open(ov);
     }
-    Ok(())
+    Ok(roll_entry_changes)
 }
 
 /// `EXEC_IMPORT_SPLIT=log`: take the number of units of an import call from the real log instead of the meters (diagnostic).
