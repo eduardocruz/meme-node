@@ -28,11 +28,14 @@ pub struct NodeCfg {
     /// Opt in to the executor level (docs/LIGHT-MODE.md): the directory `meme-node execute --save-resume` wrote (a store at height N and
     /// `exec-resume.json`). It is only read; the watcher advances its own copy in `light/exec/`. Off by default.
     pub exec_dir: Option<PathBuf>,
+    /// `<home>/kept-snapshots`: state snapshots (up to 6) the executor level starts from when `light/exec` holds no store and no `exec_dir` is given, and
+    /// that it writes every 2,880 matched blocks. The newest one at or below the tip is used; without any the executor level stays off.
+    pub kept_dir: Option<PathBuf>,
 }
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None, kept_dir: None }
     }
 }
 
@@ -120,9 +123,15 @@ impl LightNode {
             }
         }
         let exec_work = dir.join("exec");
-        if cfg.exec_dir.is_some() || exec_work.join(crate::execute::RESUME_FILE).exists() {
+        let has_kept = cfg.kept_dir.as_ref().is_some_and(|k| !super::exec_check::list_kept(k).is_empty());
+        if cfg.exec_dir.is_some() || exec_work.join(crate::execute::RESUME_FILE).exists() || has_kept {
             let tdh_dirs = vec![dir.clone(), exec_work.clone(), cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
-            match ExecCheck::open(&exec_work, cfg.exec_dir.as_deref(), tdh_dirs) {
+            // an explicit seed directory wins; otherwise the newest kept snapshot at or below the verifier's tip (`ExecCheck::open_from_kept`)
+            let opened = match (cfg.exec_dir.as_deref(), cfg.kept_dir.as_deref()) {
+                (None, Some(k)) if !exec_work.join(crate::execute::RESUME_FILE).exists() => ExecCheck::open_from_kept(&exec_work, k, v.tip.as_ref().map(|t| t.height).unwrap_or(0), tdh_dirs),
+                (seed, _) => ExecCheck::open(&exec_work, seed, tdh_dirs),
+            };
+            match opened {
                 Ok(e) => {
                     log.push(format!("light: executor level on (state root re-executed, pre-state at height {}); NOT a check of signatures, proposers, FFG or votes", e.height()));
                     v.exec = Some(e);
@@ -164,6 +173,30 @@ impl LightNode {
         if n > 0 || from < tip {
             self.log.push(format!("light: executor caught up {n} block(s) from recent/ (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
         }
+    }
+
+    /// Plain-language state of the verification since this process started, for the status page and the log.
+    pub fn verification_summary(&self) -> String {
+        let full = self.v.fully_recomputed;
+        let partial = self.v.compat.partially_verified_blocks;
+        let mut s = format!("{full} block(s) of the newer rules fully verified (state root recomputed and equal to the header's), {partial} partially verified (checked for format, signatures, votes and finality, but the state was not recomputed)");
+        match self.v.exec.as_ref().map(|e| e.status()) {
+            None => s.push_str(". State recomputation is off: no state snapshot is available."),
+            Some(e) => {
+                if let Some(h) = e.reexecuted_height {
+                    s.push_str(&format!(". State recomputed up to height {h}"));
+                }
+                if let Some(w) = e.halted {
+                    s.push_str(&format!(". Recomputation stopped: {w}"));
+                } else if e.reexecuted_height.is_none() {
+                    s.push_str(&format!(". Waiting for the first block after the state snapshot at height {}", e.pre_state_height));
+                }
+            }
+        }
+        if let Some(r) = self.v.compat.last_unsupported_reason.as_deref() {
+            s.push_str(&format!(". Last reason a block was only partly verified: {r}"));
+        }
+        s
     }
 
     pub fn drain_log(&mut self) -> Vec<String> {
@@ -364,6 +397,17 @@ impl LightNode {
         }
         if let Some(e) = self.v.exec.as_mut() {
             e.checkpoint()?;
+            if let Some(k) = self.cfg.kept_dir.as_ref() {
+                match e.keep_snapshot_if_due(k) {
+                    Ok(Some(h)) => self.log.push(format!("light: kept a state snapshot at height {h} in {}", k.display())),
+                    Ok(None) => {}
+                    Err(err) => self.log.push(format!("light: could not keep a state snapshot: {err:#}")),
+                }
+            }
+        }
+        if self.v.exec.is_some() {
+            let sum = self.verification_summary();
+            self.log.push(format!("light: {sum}"));
         }
         self.refresh_fin();
         if let Some(mut c) = self.v.to_checkpoint(self.hdr_len) {
@@ -411,6 +455,7 @@ impl LightNode {
             exec: self.v.exec.as_ref().map(|e| e.status()),
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
+            verification_summary: self.verification_summary(),
             unsupported: self.v.compat.headline(),
             compat: self.v.compat.clone(),
         }
