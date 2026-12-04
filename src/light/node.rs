@@ -957,8 +957,7 @@ pub fn rebuild_ring_checkpoint(data: &Path, light: &Path, to: u64) -> Result<u64
         let mut node = LightNode::open(&root, NodeCfg { checkpoint_every: u64::MAX, ..Default::default() })?;
         let mut n = 0u64;
         crate::execute::for_each_canonical(data, to, |h, header, body| {
-            let raw = BlockMessage::encode(&header, &body);
-            let m = BlockMessage::parse(&raw)?;
+            let (m, raw) = BlockMessage::from_export(&header, &body).with_context(|| format!("block {h} of the export"))?;
             let rep = node.on_chain_block(&m, &raw);
             if !rep.accepted {
                 anyhow::bail!("block {h} was not accepted by the verifier while rebuilding ({:?}{})", rep.failures.first().map(|f| f.check.clone()), rep.unsupported.as_ref().map(|u| format!(", {u}")).unwrap_or_default());
