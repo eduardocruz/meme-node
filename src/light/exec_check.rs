@@ -157,6 +157,8 @@ pub struct ExecCheck {
     /// Kept snapshots that were refused as anchors (not on this chain).
     rejected: std::collections::BTreeSet<u64>,
     reanchored: bool,
+    /// Set when a roster arrived for the day a recorded failure was waiting for: the failure was withdrawn and the block is to be executed again.
+    retry: bool,
     /// Unbroken runs of matched heights since the process started (the status shows them as the green ranges).
     runs: Vec<(u64, u64)>,
 }
@@ -256,7 +258,7 @@ impl ExecCheck {
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, runs: vec![] })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -696,13 +698,64 @@ impl ExecCheck {
         }
         self.rosters.insert(day, ids);
         self.dw.insert(day, w);
+        self.withdraw_roster_failure(day);
         true
+    }
+
+    /// A failure recorded for a missing roster of `day` (the store did not move) is withdrawn when the roster is there: the block is executed again from the executor's height.
+    fn withdraw_roster_failure(&mut self, day: u64) {
+        let Some(idx) = self.skipping else { return };
+        let f = &self.failures[idx];
+        if f.anchor_height.is_none() && f.kind == "unsupported" && f.reason.contains(&format!("the roster of day {day} ")) && !self.dir.join(DIVERGED_FILE).exists() {
+            self.failures.remove(idx);
+            self.skipping = None;
+            self.retry = true;
+            self.save_failures();
+        }
+    }
+
+    /// True once after a failure was withdrawn because its missing roster arrived (the caller then runs the catch-up).
+    pub fn take_retry(&mut self) -> bool {
+        std::mem::take(&mut self.retry)
+    }
+
+    /// The day of the roster a recorded failure is waiting for, when the executor is behind such a failure and does not hold it.
+    pub fn wanted_roster_day(&self) -> Option<u64> {
+        let f = &self.failures[self.skipping?];
+        let day: u64 = f.reason.split("the roster of day ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+        (!self.has_roster(day)).then_some(day)
+    }
+
+    /// Day rosters rebuilt from the executor's own state: a day with a `0c17` record after the days held and no roster is derived from 0c13 / 0c15 / 0c12 and taken when the
+    /// root recomputed from it equals the record's root (`execute::rosters_from_state`). Returns the notes (one per day tried).
+    pub fn offer_from_state(&mut self) -> Vec<String> {
+        let Some(disk) = self.disk.as_ref() else { return vec![] };
+        let (_, mut r17, ..) = crate::execute::roster_inputs(&DiskView(disk));
+        let top = self.rosters.keys().copied().max().unwrap_or(0);
+        r17.retain(|d, _| *d > top && !(self.rosters.contains_key(d) && self.dw.contains_key(d)));
+        if r17.is_empty() {
+            return vec![];
+        }
+        let before: Vec<u64> = r17.keys().copied().collect();
+        let notes = crate::execute::rosters_from_state(&DiskView(disk), &r17, &mut self.rosters, &mut self.dw);
+        for d in before {
+            if self.has_roster(d) {
+                self.withdraw_roster_failure(d);
+            }
+        }
+        notes
     }
 
     /// Fallback for a day roster the roster feed could not supply: the validator folder's `lists/roster` (read only; see `execute::rosters_from_chain_folder`). Never replaces a held roster.
     pub fn offer_from_chain_folder(&mut self, chain: &Path, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>) -> Result<Vec<String>> {
         let Some(disk) = self.disk.as_ref() else { return Ok(vec![]) };
-        crate::execute::rosters_from_chain_folder(disk, chain, votes_x, &mut self.rosters, &mut self.dw)
+        let before: Vec<u64> = self.rosters.keys().copied().collect();
+        let notes = crate::execute::rosters_from_chain_folder(disk, chain, votes_x, &mut self.rosters, &mut self.dw)?;
+        let new: Vec<u64> = self.rosters.keys().copied().filter(|d| !before.contains(d)).collect();
+        for d in new {
+            self.withdraw_roster_failure(d);
+        }
+        Ok(notes)
     }
 
     /// True when the executor waits behind a failed block and a usable kept snapshot above it exists (not above `at_most`): `try_reanchor` would move it.

@@ -254,6 +254,10 @@ fn a_vote_of_a_day_without_a_roster_is_a_named_gap_until_the_roster_is_offered()
     assert_eq!((f.height, f.kind.as_str()), (101, "unsupported"));
     assert!(f.reason.contains(&format!("roster of day {day}")), "{}", f.reason);
     assert!(f.plain.contains("roster"), "{}", f.plain);
+    // the failure waits for exactly that roster; when it arrives the failure is withdrawn and the block is to be executed again (no snapshot above it needed)
+    assert_eq!(e.wanted_roster_day(), Some(day));
+    assert!(e.offer_roster(day, vec![[7u8; 32]], DayW::default()));
+    assert!(!e.skipping() && e.status().failures.is_empty() && e.take_retry() && !e.take_retry());
     // offered a roster: the block is no longer refused for that reason
     let (sd2, dir2) = (tmp("v-seed2"), tmp("v-work2"));
     seed(&sd2, TIP_H, TIP_ROOT);

@@ -169,6 +169,7 @@ pub fn apportion(total: u64, w: &[u64]) -> Vec<u64> {
 }
 
 /// One roster entry (0x80 bytes in memory; the hashed fields).
+#[derive(Clone, Debug)]
 pub struct Entry { pub key_id: B32, pub account: B32, pub weight: u64, pub first: bool, pub active: bool }
 
 fn leaf(e: &Entry) -> (B32, u128) {
