@@ -26,7 +26,9 @@ pub const ENV_OVERRIDE: &str = "MEME_FORK_SCHEDULE";
 pub const FORMAT: u32 = 1;
 const DAY_MS: u64 = 86_400_000;
 
-/// Rules the chain has been seen to run that are NOT in the 0.27.1 schedule file (`schedule-v1-v5.bin`), as `(version, first slot)`.
+/// Rules the chain runs that are NOT in the 0.27.1 schedule file (`schedule-v1-v5.bin`), as `(version, first slot)`: since table version 1 this is `fork_table::OBSERVED` (rules 6 to 9), the one table
+/// of the repo; the notes below are the history of rules 6 and 7 (rule 8: slot 53280, day 20789; rule 9: slot 56160, day 20790, see `fork_table::ROWS`).
+///
 /// Rule 6 ("identities and award claims", validator 0.28.0): the header `rule` first reads 6 at height 43511 (slot 47521, the last rule-5
 /// header is slot 47519), so it is in force from slot 47520 = first slot of day 20787 = 2026-11-30 00:00 UTC. The exact slot is inferred
 /// (every earlier rule starts on a day boundary); the parameters of rule 6 are not read (spec/RULE-SCHEDULE.md, STATE-TRANSITION V26.1).
@@ -39,7 +41,7 @@ const DAY_MS: u64 = 86_400_000;
 /// used for the header `rule` check only; the state transitions of rule 8 are not modelled by the watcher's state-root check.
 /// Rule 9 (official 0.31.0): activates at slot 56160 = first slot of day 20790 (2026-12-03 00:00 UTC), the `a` of the real entry `execute::rule9_schedule_entry`
 /// (checked equal in a test). Header rule check only, like rules 6 to 8.
-pub const OBSERVED_RULES: &[(u32, u64)] = &[(6, 47_520), (7, 50_400), (8, 53_280), (9, 56_160)];
+pub const OBSERVED_RULES: &[(u32, u64)] = &crate::fork_table::OBSERVED;
 /// Highest rule the executor and the state-root recomputation model. Blocks under a higher rule are only partly verified
 /// (rule 6 starts the identity import; its commits are not modelled, STATE-TRANSITION V26.2).
 pub const MODELLED_RULE: u32 = 5;
@@ -640,7 +642,7 @@ mod tests {
         assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520, 50400]).len(), 9);
         assert_eq!(activation_slots_with_observed(&[0, 10080]).len(), 2);
         let n = |slot: u64| activation_slots_with_observed(&file).iter().filter(|a| **a <= slot).count();
-        assert_eq!((n(47519), n(47520), n(47521), n(50399), n(50400)), (5, 6, 6, 6, 7));
+        assert_eq!((n(47519), n(47520), n(47521), n(50399), n(50400), n(53279), n(53280), n(56159), n(56160)), (5, 6, 6, 6, 7, 7, 8, 8, 9));
         assert_eq!((50_400 - 1440) % 2880, 0, "rule 7 starts on a UTC day boundary (first slot of day 20788)");
         assert_eq!((47_520 - 1440) % 2880, 0, "rule 6 starts on a UTC day boundary (genesis is at 12:00 UTC, 2880 slots a day), like rule 5 at 27360");
         assert!(MODELLED_RULE < 6);
