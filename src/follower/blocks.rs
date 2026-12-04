@@ -140,6 +140,25 @@ impl BlockMessage {
         Ok(body::body_root(&b.sections)? == self.header.body_root)
     }
 
+    /// A block from a chain-export record (`bodies-all/*.txt.gz`: header bytes and body bytes): `(message, raw bytes as the network carries them)`.
+    /// [verified on the 5,000 blocks 0..=4999 of `bodies-0-4999.txt.gz`] The export's `body` is `body_len` bytes read from just after the `4102` tag, so it
+    /// is the real body followed by the first 2 bytes beyond the message (the genesis record: `0001000000003ed8` = the 6-byte body `000100000000` + `3ed8`).
+    /// The header's `body_len` counts the tag and the body, so the real body is the export body without its last 2 bytes. A body that is already
+    /// `body_len - 2` bytes (a clean extract) is taken as it is. Any other length is an error.
+    pub fn from_export(header_bytes: &[u8], body: &[u8]) -> Result<(Self, Vec<u8>)> {
+        let h = header::parse_header(header_bytes)?;
+        ensure!(h.size == header_bytes.len(), "export header is {} bytes, parsed {}", header_bytes.len(), h.size);
+        let want = (h.body_len as usize).checked_sub(2).ok_or_else(|| anyhow::anyhow!("block {}: body_len {} < 2", h.height, h.body_len))?;
+        let real = if body.len() == want + 2 {
+            &body[..want]
+        } else if body.len() == want {
+            body
+        } else {
+            bail!("block {}: the header says the body is {want} bytes, the export holds {}", h.height, body.len());
+        };
+        Ok((Self { root: header::block_root(&h), header: h, body: real.to_vec() }, Self::encode(header_bytes, real)))
+    }
+
     pub fn encode(header_bytes: &[u8], body: &[u8]) -> Vec<u8> {
         let mut o = BLOCK_RECORD.to_vec();
         o.extend_from_slice(&HEADER_RECORD);

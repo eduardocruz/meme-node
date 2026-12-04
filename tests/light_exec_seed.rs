@@ -757,3 +757,60 @@ fn the_export_is_read_in_order_from_block_zero_and_a_hole_is_refused() {
     assert!(e.contains("block 3") || e.contains("3 is not") || e.contains("3"), "{e}");
     let _ = std::fs::remove_dir_all(data);
 }
+
+/// The real genesis record of the chain export (`bodies-0-4999.txt.gz` line 1): the export's body is 8 bytes (`0001000000003ed8`) while the header's body_len is 8
+/// for tag + a 6-byte body; the export body carries 2 bytes beyond the message. `from_export` must give the real block (root as in canonical-chain.txt).
+#[test]
+fn the_real_genesis_export_record_becomes_the_genesis_block() {
+    use meme_node::follower::blocks::BlockMessage;
+    let header = hex::decode("f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000994ba7bd7fb9ec4409121a5a30460f3a0963cd558887a26c219eb93384eae20a4c832d47e09292c430466320eaaafaae6bf21e4b494e7eb2ed45c59169a759b36b5f6d9a7b75b4f9986d11a6aa62750369d67156a69f9747984f2c32903b0f8700000008000100000002010000000000000000000000000000000000009184e72a0000020000000000000000000000000000000000000174876e8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000").unwrap();
+    let (m, raw) = BlockMessage::from_export(&header, &hex::decode("0001000000003ed8").unwrap()).unwrap();
+    assert_eq!(hex::encode(m.root), "e2be0f04b8694c86199fef202edfa7169845b8f77dee7fc1f638de8372147873");
+    assert_eq!((m.header.height, m.body.len()), (0, 6));
+    assert!(m.body_root_matches().unwrap());
+    let p = BlockMessage::parse(&raw).unwrap();
+    assert_eq!((p.root, p.body), (m.root, m.body.clone()));
+    // a clean extract (body already without the over-read) is the same block; any other length is refused
+    assert_eq!(BlockMessage::from_export(&header, &hex::decode("000100000000").unwrap()).unwrap().1, raw);
+    assert!(BlockMessage::from_export(&header, &hex::decode("00010000").unwrap()).is_err());
+}
+
+/// `seed-kept`: the parent slot is the slot of the snapshot's own block (the state may hold no 0a06 rows), and day rosters from another run's `exec-resume.json`
+/// are taken only for a day whose key count and weight equal the snapshot's 0c17 record.
+#[test]
+fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_rosters() {
+    use meme_node::state_predict::DayW;
+    use std::io::Write;
+    let kp = keys();
+    let (data, kept, sd, out) = (tmp("sk-data"), tmp("sk-kept"), tmp("sk-seed"), tmp("sk-out"));
+    let slot0 = 53_290u64;
+    seed(&sd, 3, slot0);
+    let (mut parent, mut lines, mut canon) = ([0u8; 32], String::new(), String::new());
+    for h in 1..=3u64 {
+        let (m, raw) = signed_block(&kp.0, &kp.1, &parent, h, slot0 - 3 + h, 8, [0; 32]);
+        lines.push_str(&format!("{}\n", serde_json::json!({"height": h, "header": hex::encode(&raw[8..8 + m.header.size]), "body": hex::encode(&m.body)})));
+        canon.push_str(&format!("{h} {} {}\n", m.header.slot, hex::encode(m.root)));
+        parent = m.root;
+    }
+    std::fs::create_dir_all(data.join("bodies-all")).unwrap();
+    let mut w = flate2::write::GzEncoder::new(std::fs::File::create(data.join("bodies-all/bodies-1-3.txt.gz")).unwrap(), flate2::Compression::new(1));
+    w.write_all(lines.as_bytes()).unwrap();
+    w.finish().unwrap();
+    std::fs::write(data.join("canonical-chain.txt"), canon).unwrap();
+    let bare = out.join("bare.snap");
+    bare_snapshot(&sd, 3, false, &bare);
+    let day = ((1_794_571_200_000u64 + 30_000 * slot0) / 86_400_000) as u64;
+    // another run's resume: a roster for the snapshot's day (0 keys, weight 0: equals the seed's 0c17) and one for a day the snapshot has no record of
+    let other = out.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    Resume { height: 9, block_root: [0; 32], state_root: [0; 32], th: ListAcc::default(), td: ListAcc::default(), b32: [0; 32], rosters: BTreeMap::from([(day, vec![]), (day + 5, vec![[1; 32]])]), dw: BTreeMap::from([(day, DayW::default()), (day + 5, DayW::default())]), parent_slot: None }.save(&other).unwrap();
+    let r = meme_node::execute::seed_kept_with(&data, &bare, &kept, &[other.join("exec-resume.json")]).unwrap();
+    let res = Resume::load(&kept.join("3")).unwrap();
+    assert_eq!(res.parent_slot, Some(slot0), "the slot of block 3's header");
+    assert!(res.rosters.contains_key(&day) && !res.rosters.contains_key(&(day + 5)));
+    assert!(r.roster_notes.iter().any(|n| n.contains(&format!("day {day}")) && n.contains("equals")), "{:?}", r.roster_notes);
+    assert!(r.roster_notes.iter().any(|n| n.contains("no 0c17 record")), "{:?}", r.roster_notes);
+    for d in [data, kept, sd, out] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
