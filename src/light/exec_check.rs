@@ -699,6 +699,12 @@ impl ExecCheck {
         true
     }
 
+    /// Fallback for a day roster the roster feed could not supply: the validator folder's `lists/roster` (read only; see `execute::rosters_from_chain_folder`). Never replaces a held roster.
+    pub fn offer_from_chain_folder(&mut self, chain: &Path, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>) -> Result<Vec<String>> {
+        let Some(disk) = self.disk.as_ref() else { return Ok(vec![]) };
+        crate::execute::rosters_from_chain_folder(disk, chain, votes_x, &mut self.rosters, &mut self.dw)
+    }
+
     /// True when the executor waits behind a failed block and a usable kept snapshot above it exists (not above `at_most`): `try_reanchor` would move it.
     pub fn can_reanchor(&self, at_most: u64) -> bool {
         let (Some(idx), Some(kept)) = (self.skipping, self.kept_dir.as_ref()) else { return false };
@@ -743,8 +749,16 @@ impl ExecCheck {
         self.th = r.th;
         self.td = r.td;
         self.b32 = r.b32;
+        // a day roster the executor was given (roster feed, validator folder) and the snapshot's resume lacks is kept: rosters are facts of the chain, not of a height
+        let (old_r, old_dw) = (std::mem::take(&mut self.rosters), std::mem::take(&mut self.dw));
         self.rosters = r.rosters;
         self.dw = r.dw;
+        for (d, ids) in old_r {
+            if let (false, Some(w)) = (self.has_roster(d), old_dw.get(&d)) {
+                self.rosters.insert(d, ids);
+                self.dw.insert(d, w.clone());
+            }
+        }
         self.parent_slot = r.parent_slot;
         self.last_kept = r.height;
         self.st.pre_state_height = r.height;

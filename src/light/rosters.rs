@@ -93,6 +93,7 @@ pub struct RosterFeed {
     /// Days that became Confirmed since the last [`RosterFeed::take_confirmed`].
     newly_confirmed: Vec<u32>,
     supply_stamp: Option<(SystemTime, u64)>,
+    leaf_stamp: Option<Vec<(u32, bool, (SystemTime, u64))>>,
     since_prune: u32,
     /// TDH days the feed started with (verified against the chain); the supply file does not replace them.
     fixed_days: Vec<u32>,
@@ -174,7 +175,7 @@ impl RosterFeed {
     }
 
     fn with(cs: Option<ChainState>, mode: Mode) -> Self {
-        RosterFeed { cs, mode, queue: VecDeque::new(), queue_bytes: 0, days: BTreeMap::new(), withdrawn: vec![], version: 0, log: vec![], newly_confirmed: vec![], supply_stamp: None, since_prune: 0, fixed_days: (20764..=20785).collect() }
+        RosterFeed { cs, mode, queue: VecDeque::new(), queue_bytes: 0, days: BTreeMap::new(), withdrawn: vec![], version: 0, log: vec![], newly_confirmed: vec![], supply_stamp: None, leaf_stamp: None, since_prune: 0, fixed_days: (20764..=20785).collect() }
     }
 
     pub fn version(&self) -> u64 {
@@ -363,14 +364,68 @@ impl RosterFeed {
     /// Read `<dir>/tdh-weights.txt` when it changed. Days the chain already needs are applied at once and the queue drains.
     /// Tables of bundled days (verified) are never replaced. Returns whether anything new was loaded.
     pub fn poll_supply(&mut self, dir: &Path) -> bool {
+        let leaves = self.poll_leaf_files(dir);
         let p = dir.join(SUPPLY_FILE);
-        let Ok(md) = std::fs::metadata(&p) else { return false };
+        let Ok(md) = std::fs::metadata(&p) else { return leaves };
         let stamp = (md.modified().unwrap_or(SystemTime::UNIX_EPOCH), md.len());
         if self.supply_stamp == Some(stamp) {
             return false;
         }
         self.supply_stamp = Some(stamp);
-        self.load_supply(&p)
+        self.load_supply(&p) || leaves
+    }
+
+    /// Day tables from wallet-leaf lists in `dir` (`tdh-wallet-leaves-own-<day>.json`, the validator's own `days/<day>.bin` as published in the spec repo, or
+    /// `tdh-wallet-leaves-<day>.json`): the weight of a wallet is its leaf's `identity_final`, the same table the executor builds from them (`TdhTables::apply_own_leaves`).
+    /// This is a supply of the same kind as `tdh-weights.txt`, for the days the file lacks; the roster it yields is still used only once a vote's x confirms it.
+    /// An `own` list wins over the plain one of the same day. Returns whether a table was added.
+    fn poll_leaf_files(&mut self, dir: &Path) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        let mut files: Vec<(u32, bool, std::path::PathBuf, (SystemTime, u64))> = vec![];
+        for e in rd.filter_map(|e| e.ok()) {
+            let n = e.file_name().to_string_lossy().to_string();
+            let Some(rest) = n.strip_prefix("tdh-wallet-leaves-").and_then(|r| r.strip_suffix(".json")) else { continue };
+            let (own, day) = match rest.strip_prefix("own-") {
+                Some(d) => (true, d),
+                None => (false, rest),
+            };
+            let Ok(day) = day.parse::<u32>() else { continue };
+            let Ok(md) = e.metadata() else { continue };
+            files.push((day, own, e.path(), (md.modified().unwrap_or(SystemTime::UNIX_EPOCH), md.len())));
+        }
+        files.sort();
+        let stamp: Vec<_> = files.iter().map(|f| (f.0, f.1, f.3)).collect();
+        if self.leaf_stamp.as_ref() == Some(&stamp) {
+            return false;
+        }
+        self.leaf_stamp = Some(stamp);
+        let Some(cs) = self.cs.as_mut() else { return false };
+        let mut added = vec![];
+        let mut done: Vec<u32> = vec![];
+        // own lists first (sorted: false < true, so walk in reverse per day)
+        for (day, own, p, _) in files.iter().rev() {
+            if self.fixed_days.contains(day) || done.contains(day) {
+                continue;
+            }
+            let parsed = std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| crate::day_roll::WalletLeaves::parse(&t));
+            match parsed {
+                Ok((d, leaves)) if d == *day => {
+                    let m: HashMap<String, u64> = leaves.iter().map(|(w, l)| (format!("0x{}", hex::encode(w)), l.identity_final)).collect();
+                    cs.add_tdh_day(*day, m);
+                    done.push(*day);
+                    added.push((*day, *own));
+                }
+                Ok((d, _)) => self.log.push(format!("light: {} ignored: it holds day {d}", p.display())),
+                Err(e) => self.log.push(format!("light: {} ignored: {e:#}", p.display())),
+            }
+        }
+        if added.is_empty() {
+            return false;
+        }
+        added.sort();
+        self.log.push(format!("light: TDH weights of day(s) {:?} built from wallet-leaf lists", added.iter().map(|a| a.0).collect::<Vec<_>>()));
+        self.drain();
+        true
     }
 
     fn load_supply(&mut self, p: &Path) -> bool {
@@ -413,6 +468,7 @@ impl RosterFeed {
             self.supply_stamp = Some((md.modified().unwrap_or(SystemTime::UNIX_EPOCH), md.len()));
             self.load_supply(&p);
         }
+        self.poll_leaf_files(dir);
     }
 
     // ---------------------------------------------------------------- checkpoint
@@ -573,6 +629,22 @@ mod tests {
             assert!(s.confirmed_days.contains(&20785), "{s:?}");
         }
         assert_eq!(f.roster(20785).unwrap().root, g.roster(20785).unwrap().root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Wallet-leaf lists in the light folder (the validator's own `days/<day>.bin` as published) supply the table of a day like `tdh-weights.txt`; bundled days are not replaced.
+    #[test]
+    fn wallet_leaf_lists_supply_a_day_table() {
+        let mut f = RosterFeed::new(a0()).unwrap();
+        let dir = std::env::temp_dir().join(format!("meme-feed-leaves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let leaf = |day: u32| serde_json::json!({"format": 1, "day": day, "leaves": [{"wallet": format!("0x{}", "ab".repeat(20)), "cid": format!("0x{}", "cd".repeat(32)), "identity_final": 5, "wallet_final": 5, "n_wallets": 1}]}).to_string();
+        std::fs::write(dir.join("tdh-wallet-leaves-own-20791.json"), leaf(20791)).unwrap();
+        std::fs::write(dir.join("tdh-wallet-leaves-20784.json"), leaf(20784)).unwrap(); // a bundled day: ignored
+        assert!(f.poll_supply(&dir));
+        let log = f.drain_log().join("\n");
+        assert!(log.contains("[20791]") && log.contains("wallet-leaf lists"), "{log}");
+        assert!(!f.poll_supply(&dir), "unchanged files are not read again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

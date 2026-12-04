@@ -762,7 +762,10 @@ fn main() -> Result<ExitCode> {
                 let tag = hex::encode(&k[..k.len().min(2)]);
                 let line = match (v, rows.get(k)) {
                     (Some(w), Some(r)) if w == r => { same += 1; "same".to_string() }
-                    (Some(w), Some(r)) => { diff += 1; let at = w.iter().zip(r.iter()).position(|(a, b)| a != b).map(|i| i.to_string()).unwrap_or_else(|| "length".into()); format!("DIFFERENT (written {} bytes, snapshot {} bytes, first differing byte {at})", w.len(), r.len()) }
+                    (Some(w), Some(r)) => { diff += 1; let at = w.iter().zip(r.iter()).position(|(a, b)| a != b).map(|i| i.to_string()).unwrap_or_else(|| "length".into()); 
+                        // a 0901 balance row is a 4-byte tag and a big-endian u128: show both balances and the difference (a later block moves it too, [INF] unless nothing touched the account since)
+                        let bal = if k.starts_with(&[0x09, 0x01]) && w.len() == 20 && r.len() == 20 { let (a, b) = (u128::from_be_bytes(w[4..20].try_into().unwrap()), u128::from_be_bytes(r[4..20].try_into().unwrap())); format!("; balance written {a}, snapshot {b}, snapshot - written = {}", b as i128 - a as i128) } else { String::new() };
+                        format!("DIFFERENT (written {} bytes, snapshot {} bytes, first differing byte {at}{bal})", w.len(), r.len()) }
                     (Some(w), None) => { absent += 1; format!("absent in the snapshot (written {} bytes)", w.len()) }
                     (None, None) => { same += 1; "deleted-ok".to_string() }
                     (None, Some(r)) => { diff += 1; format!("DELETED by the block but the snapshot has a row of {} bytes", r.len()) }
