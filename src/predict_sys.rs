@@ -577,7 +577,17 @@ pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_p
         f16[1] = f16[3];
     }
     if f16[0] != 0 {
-        let n = scan_pace(walk_work);
+        let mut n = scan_pace(walk_work);
+        // Diagnostic only (probe, no default effect): EXEC_SCAN_PACE_H=<height> EXEC_SCAN_PACE=<n> forces the scan pace of that one block, to brute-force
+        // the pace against the header root of a block whose real commit is absent (52,068).
+        if let (Some(h), Some(forced)) = (
+            std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()),
+            std::env::var("EXEC_SCAN_PACE").ok().and_then(|x| x.parse::<u32>().ok()),
+        ) {
+            if cx.seq == Some(h) {
+                n = forced;
+            }
+        }
         let rem_after = f16[1].saturating_sub(n);
         processed = f16[1] - rem_after;
         let mut i = f16[1];
