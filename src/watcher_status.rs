@@ -204,14 +204,69 @@ pub fn set_fork_stall(w: Option<String>) {
 }
 
 pub fn set_light(l: Light) {
-    // the executor's matched run (pre-state, reexecuted height] is fully verified: remembered (and saved) so the day view shows those blocks green
-    let e = &l.report["exec"];
-    if let (Some(p), Some(r)) = (e["pre_state_height"].as_u64(), e["reexecuted_height"].as_u64()) {
+    apply_exec_report(&l.report["exec"]);
+    *LIGHT.lock().unwrap() = Some(l);
+}
+
+/// What the executor level reports for the day view: its matched runs (green, remembered and saved) and its failures (purple).
+fn apply_exec_report(e: &Value) {
+    // the executor's matched runs are fully verified: remembered (and saved) so the day view shows those blocks green. After a re-anchor there are several runs.
+    if let Some(rs) = e["matched_ranges"].as_array() {
+        for r in rs {
+            if let (Some(a), Some(b)) = (r[0].as_u64(), r[1].as_u64()) {
+                note_exec_range(a, b);
+            }
+        }
+    } else if let (Some(p), Some(r)) = (e["pre_state_height"].as_u64(), e["reexecuted_height"].as_u64()) {
         if r > p {
             note_exec_range(p + 1, r);
         }
     }
-    *LIGHT.lock().unwrap() = Some(l);
+    if let Some(f) = e["failures"].as_array() {
+        set_failures(f.clone());
+    }
+}
+
+/// Blocks whose re-executed ledger did not match the header's, and the blocks skipped behind each (`exec-failures.json`, written by the executor level). Shown purple in the day view.
+static FAILS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn failures_file(dir: &Path) -> PathBuf {
+    dir.join("light").join("exec-failures.json")
+}
+
+pub fn set_failures(v: Vec<Value>) {
+    *FAILS.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+fn load_failures(dir: &Path) {
+    let Ok(t) = std::fs::read_to_string(failures_file(dir)) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
+    if let Some(a) = v["failures"].as_array() {
+        let mut g = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_empty() {
+            *g = a.clone();
+        }
+    }
+}
+
+/// `(from, to, plain reason, failed height)` of every block range the checker skipped behind a failed block: from the failed block up to the snapshot it re-anchored on, or to the tip while it waits.
+fn purple_ranges() -> Vec<(u64, u64, String, u64)> {
+    FAILS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|f| {
+            let h = f["height"].as_u64()?;
+            let plain = f["plain"].as_str().unwrap_or("The checker skipped this block").to_string();
+            Some((h, f["anchor_height"].as_u64().unwrap_or(u64::MAX), plain, h))
+        })
+        .collect()
+}
+
+/// `/api/failures`: the failures list in full, plain words first (public data: heights, roots, reasons).
+pub fn failures_json() -> Value {
+    let f = FAILS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    json!({"count": f.len(), "open": f.iter().filter(|x| x["anchor_height"].is_null()).count(), "failures": f, "skipped_ranges": purple_ranges().iter().map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2})).collect::<Vec<_>>()})
 }
 
 /// Inclusive height ranges whose state root the executor re-executed and found equal to the header's (merged, sorted). Saved in `green-ranges.json`
@@ -276,6 +331,7 @@ pub fn set_follower(s: Follower, note: Option<String>) {
 pub fn set_follower_dir(p: PathBuf) {
     load_days(&p);
     load_green(&p);
+    load_failures(&p);
     let _ = DIR.set(p);
 }
 
@@ -344,20 +400,26 @@ pub fn backfill_headers(path: PathBuf, len: u64) {
 pub fn day_json(day: u32) -> Value {
     let g = GRID.lock().unwrap_or_else(|e| e.into_inner());
     let green = GREEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let purple = purple_ranges();
     match g.get(&day) {
         Some(e) => {
             // a block accepted under a newer rule (`a`) whose state root the executor re-executed and matched is fully verified: shown `g`
-            let st: Vec<u8> = e.st.iter().zip(&e.h).map(|(&c, &h)| if c == b'a' && in_green(&green, h as u64) { b'g' } else { c }).collect();
-            let (mut full, mut partial, mut failed) = (0u32, 0u32, 0u32);
+            // green first (a matched block is verified); else purple (skipped behind a failed block, up to its re-anchor); else amber
+            let in_purple = |h: u64| purple.iter().any(|r| r.0 <= h && h <= r.1);
+            let st: Vec<u8> = e.st.iter().zip(&e.h).map(|(&c, &h)| if c == b'a' && in_green(&green, h as u64) { b'g' } else if c == b'a' && in_purple(h as u64) { b'p' } else { c }).collect();
+            let (mut full, mut partial, mut failed, mut skipped) = (0u32, 0u32, 0u32, 0u32);
             for &c in &st {
                 match c {
                     b'g' => full += 1,
                     b'a' => partial += 1,
                     b'r' => failed += 1,
+                    b'p' => skipped += 1,
                     _ => {}
                 }
             }
-            json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&st), "h": e.h, "full": full, "partial": partial, "failed": failed})
+            let (lo, hi) = (e.h.iter().copied().filter(|&h| h > 0).min().unwrap_or(0) as u64, e.h.iter().copied().max().unwrap_or(0) as u64);
+            let fl: Vec<Value> = purple.iter().filter(|r| r.0 <= hi && r.1 >= lo).map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2, "failed_height": r.3})).collect();
+            json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&st), "h": e.h, "full": full, "partial": partial, "failed": failed, "purple": skipped, "skipped": fl})
         }
         None => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": "", "h": []}),
     }
@@ -400,8 +462,8 @@ fn days_json() -> Vec<Value> {
     let grid_days: Vec<u32> = GRID.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
     let mut out: BTreeMap<u32, Value> = BTreeMap::new();
     for (d, a) in &days {
-        let (full, partial, failed) = day_counts(*d);
-        out.insert(*d, json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs, "full": full, "partial": partial, "failed": failed}));
+        let (full, partial, failed, purple) = day_counts(*d);
+        out.insert(*d, json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs, "full": full, "partial": partial, "failed": failed, "purple": purple}));
     }
     // days known only from the per-block picture (rebuilt from headers.log): no transaction count, but the honest block counts
     for d in grid_days {
@@ -410,16 +472,16 @@ fn days_json() -> Vec<Value> {
         }
         let v = day_json(d);
         let hs: Vec<u64> = v["h"].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).filter(|&h| h > 0).collect();
-        let (full, partial, failed) = (v["full"].as_u64().unwrap_or(0), v["partial"].as_u64().unwrap_or(0), v["failed"].as_u64().unwrap_or(0));
-        out.insert(d, json!({"day": d, "first": hs.iter().min(), "last": hs.iter().max(), "blocks": full + partial + failed, "txs": Value::Null, "full": full, "partial": partial, "failed": failed}));
+        let (full, partial, failed, purple) = (v["full"].as_u64().unwrap_or(0), v["partial"].as_u64().unwrap_or(0), v["failed"].as_u64().unwrap_or(0), v["purple"].as_u64().unwrap_or(0));
+        out.insert(d, json!({"day": d, "first": hs.iter().min(), "last": hs.iter().max(), "blocks": full + partial + failed + purple, "txs": Value::Null, "full": full, "partial": partial, "failed": failed, "purple": purple}));
     }
     out.into_values().collect()
 }
 
 /// Blocks of a chain day seen in the day grid: fully verified (`g`, including `a` cells the executor matched) and only partly verified (`a`).
-fn day_counts(day: u32) -> (u32, u32, u32) {
+fn day_counts(day: u32) -> (u32, u32, u32, u32) {
     let v = day_json(day);
-    (v["full"].as_u64().unwrap_or(0) as u32, v["partial"].as_u64().unwrap_or(0) as u32, v["failed"].as_u64().unwrap_or(0) as u32)
+    (v["full"].as_u64().unwrap_or(0) as u32, v["partial"].as_u64().unwrap_or(0) as u32, v["failed"].as_u64().unwrap_or(0) as u32, v["purple"].as_u64().unwrap_or(0) as u32)
 }
 
 fn save_days() {
@@ -537,6 +599,11 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     v["network_height"] = if nh > 0 { json!(nh) } else { Value::Null };
     v["activity"] = FEED.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().take(15).map(|a| json!({"height": a.height, "seconds_ago": now().saturating_sub(a.at), "txs": a.txs.iter().map(|(k, n)| json!({"kind": k, "count": n})).collect::<Vec<_>>()})).collect::<Vec<_>>().into();
     v["days"] = days_json().into();
+    // the blocks the ledger check skipped behind a failed block (count and the first few, in plain words; the full list is /api/failures)
+    {
+        let f = failures_json();
+        v["exec_failures"] = json!({"count": f["count"], "open": f["open"], "first": f["failures"].as_array().map(|a| a.iter().take(5).map(|x| json!({"height": x["height"], "plain": x["plain"], "anchor_height": x["anchor_height"], "kind": x["kind"]})).collect::<Vec<_>>()).unwrap_or_default()});
+    }
     v["activity_totals"] = json!(*TOTALS.lock().unwrap_or_else(|e| e.into_inner()));
     v["update_available"] = update_available;
     v["update"] = upd;
@@ -594,6 +661,45 @@ mod tests {
         let d = days_json();
         let x = d.iter().find(|x| x["day"] == 20791).unwrap();
         assert_eq!((x["full"].as_u64(), x["partial"].as_u64()), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn blocks_skipped_behind_a_failed_block_are_purple_until_the_re_anchor_and_green_after_it() {
+        // heights 7,000,005..=7,000,016 on slots 8,000,000..; the ledger did not match at 7,000,008, the executor re-anchored on the snapshot at 7,000,011 and matched 7,000,012..=7,000,014
+        let day = chain_day(8_000_000);
+        for i in 0..12u64 {
+            grid_set(8_000_000 + i, 60_005 + i, b'a');
+        }
+        grid_set(8_000_012, 60_017, b'r');
+        let report = json!({"exec": {"state": "tracking", "matched_ranges": [[60_012u64, 60_014u64]], "failures": [
+            {"height": 60_008u64, "kind": "state_root_mismatch", "plain": "The checker's ledger for this block differs from the network's", "anchor_height": 60_011u64}]}});
+        apply_exec_report(&report["exec"]);
+        let v = day_json(day);
+        let i0 = (8_000_000 - day_start(day)) as usize;
+        // 05,06,07 amber (before the failure) | 08,09,10,11 purple (the failure up to the anchor) | 12,13,14 green (matched after it) | 15,16 amber | refusal red
+        assert_eq!(&v["st"].as_str().unwrap()[i0..i0 + 13], "aaappppgggaar");
+        assert_eq!((v["full"].as_u64(), v["partial"].as_u64(), v["purple"].as_u64(), v["failed"].as_u64()), (Some(3), Some(5), Some(4), Some(1)));
+        // the reason reaches the page through /api/day
+        let sk = &v["skipped"][0];
+        assert_eq!((sk["from"].as_u64(), sk["to"].as_u64()), (Some(60_008), Some(60_011)));
+        assert!(sk["reason"].as_str().unwrap().contains("differs from the network"));
+        // the list at /api/failures and the status summary
+        let f = failures_json();
+        assert_eq!((f["count"].as_u64(), f["open"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(f["skipped_ranges"][0]["to"], 60_011);
+        // the day counts carry the purple blocks (not as amber, not as failed)
+        DAYS.lock().unwrap().insert(day, DayAgg { first: 60_005, last: 60_017, blocks: 13, txs: 0 });
+        let d = days_json();
+        let x = d.iter().find(|x| x["day"] == day).unwrap();
+        assert_eq!((x["full"].as_u64(), x["partial"].as_u64(), x["purple"].as_u64(), x["failed"].as_u64()), (Some(3), Some(5), Some(4), Some(1)));
+        // a failure still waiting for a snapshot: the skipped range is open-ended (to = null) and covers every later block of the day
+        let report = json!({"exec": {"failures": [{"height": 60_008u64, "kind": "state_root_mismatch", "plain": "The checker's ledger for this block differs from the network's", "anchor_height": null}]}});
+        apply_exec_report(&report["exec"]);
+        let v = day_json(day);
+        assert_eq!(&v["st"].as_str().unwrap()[i0..i0 + 13], "aaappppgggppr", "matched blocks stay green; the later blocks are purple while the snapshot is awaited");
+        assert!(v["skipped"][0]["to"].is_null());
+        assert_eq!(failures_json()["open"], 1);
+        set_failures(vec![]);
     }
 
     #[test]

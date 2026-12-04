@@ -154,8 +154,12 @@ impl LightNode {
                 (seed, _) => ExecCheck::open(&exec_work, seed, tdh_dirs),
             };
             match opened {
-                Ok(e) => {
+                Ok(mut e) => {
                     log.push(format!("light: executor level on (state root re-executed, pre-state at height {}); NOT a check of signatures, proposers, FFG or votes", e.height()));
+                    e.set_kept_dir(cfg.kept_dir.clone());
+                    if e.skipping() {
+                        log.push("light: the executor is waiting behind a block whose ledger did not match; it continues from the next kept snapshot above it (exec-failures.json)".to_string());
+                    }
                     v.exec = Some(e);
                 }
                 Err(e) => log.push(format!("light: executor level OFF: {e:#}")),
@@ -189,6 +193,19 @@ impl LightNode {
             }
         }
         let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
+        if ex.skipping() {
+            // behind a failed block: continue from a kept snapshot above it when there is one (the blocks up to it stay unverified), else keep waiting
+            match ex.try_reanchor(tip) {
+                Ok(Some(a)) => self.log.push(format!("light: the executor re-anchored on the kept snapshot at height {a} (the blocks between the failed block and {a} stay unchecked); it continues from there")),
+                Ok(None) => return,
+                Err(e) => {
+                    self.log.push(format!("light: re-anchoring the executor failed: {e:#}"));
+                    return;
+                }
+            }
+            ex.take_reanchored();
+        }
+        let ex = self.v.exec.as_mut().expect("exec");
         let from = ex.height();
         if ex.halted().is_some() || from >= tip {
             return;
@@ -689,6 +706,11 @@ impl LightNode {
             if let Err(e) = self.checkpoint() {
                 self.log.push(format!("light: ERROR writing checkpoint: {e:#}"));
             }
+        }
+        // the executor re-anchored on a kept snapshot while handling this block: bring it up to the tip (recent/ first, then the local raw store and the peer)
+        if self.v.exec.as_mut().is_some_and(|e| e.take_reanchored()) {
+            self.log.push(format!("light: the executor re-anchored while handling block {}; catching up to the tip", m.header.height));
+            self.exec_catch_up();
         }
     }
 

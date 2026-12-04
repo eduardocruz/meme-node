@@ -157,7 +157,7 @@ fn executor_failure_never_becomes_verified_and_never_changes_the_verifier() {
     assert_eq!(t.skip + t.fail, 1);
     let ex = node.v.exec.as_ref().unwrap().status();
     assert_eq!((ex.reexecuted_height, ex.matched), (None, 0));
-    assert!(ex.halted.is_some() || ex.mismatched > 0, "{ex:?}");
+    assert!(ex.halted.is_some() || ex.mismatched > 0 || !ex.failures.is_empty(), "{ex:?}");
     assert_ne!(ex.state, "tracking");
     // the next block is not compared either, and says why
     let (m2, raw2) = block_raw(&c, &m.root, TIP_H + 2, TIP_SLOT + 2, rule);
@@ -202,7 +202,7 @@ fn rules_the_executor_lacks_make_the_block_partial() {
         // the following block repeats the reason as a plain skip and is not counted partial a second time
         let m2 = block(&c, &m.root, tip_h + 2, slot + 1, rule);
         let rep2 = v.on_block(&m2);
-        assert!(rep2.skips.iter().any(|s| s.0 == "exec_root" && s.1.contains("executor halted")), "{tag}: {:?}", rep2.skips);
+        assert!(rep2.skips.iter().any(|s| s.0 == "exec_root" && s.1.contains("ledger check skipped")), "{tag}: {:?}", rep2.skips);
         assert!(!rep2.partial.iter().any(|p| p.contains("state root not re-executed")));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sd);
