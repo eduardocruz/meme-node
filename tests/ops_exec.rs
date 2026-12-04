@@ -608,7 +608,8 @@ fn rating_lifecycle() {
     let (o, s3) = apply(&s2, c.clone(), &hdr, 0x701, &body(0, h as u128));
     assert_eq!(o.status, Status::Ok);
     let s3 = s3.unwrap();
-    assert_eq!((tot(&s3).sum, tot(&s3).raters), (0, 0));
+    // the totals row of the last rater is deleted, not zeroed (block 50604: census 0704 d1, no put)
+    assert!(!s3.contains_key(&key(0x0704, &[&[1], &tgt, &[2], &[0; 32]])));
     assert!(!s3.keys().any(|k| k[..2] == [0x07, 0x01] || k[..2] == [0x07, 0x06] || k[..2] == [0x07, 0x07]));
     // self rating
     let me_body = Val::Struct(vec![("matter".into(), Val::Uint(2)), ("targetKind".into(), Val::Uint(1)), ("target".into(), Val::BytesN(vec![9; 32])), ("category".into(), Val::BytesN(vec![0; 32])), ("categoryName".into(), Val::Str("".into())), ("value".into(), Val::Int(1)), ("priorVersion".into(), Val::Uint(0))]);
