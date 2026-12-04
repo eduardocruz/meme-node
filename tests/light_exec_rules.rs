@@ -112,7 +112,7 @@ fn expected_root(seed_dir: &Path, work: &Path, height: u64, slot: u64, rule: u32
     let (mut th, mut td, mut b32) = (r.th, r.td, r.b32);
     fold_beside(&mut th, &mut td, &mut b32, height, &body::parse_body(&body).unwrap()).unwrap();
     let ((t1, _), (t2, _)) = disk.roots().unwrap();
-    let sched = known_schedule(parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap());
+    let sched = known_schedule(&parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 9);
     let ms = GENESIS_MS + SLOT_MS * slot;
     let day = (ms / 86_400_000) as u32;
     let w = Words {
@@ -277,7 +277,7 @@ fn kept_snapshots_are_picked_pruned_and_seed_the_executor() {
 /// The schedule the executor and the watcher share ends in the real rule-8 entry and changes the schedule root exactly at slot 53280.
 #[test]
 fn the_shared_schedule_has_the_real_rule_8_entry() {
-    let s = known_schedule(parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap());
+    let s = known_schedule(&parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 9);
     assert_eq!(s.iter().map(|e| e.version).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!((s[7].a, s[7].b), (53_280, 1_796_169_600_000));
     assert_eq!(s[8].a, 56_160);
