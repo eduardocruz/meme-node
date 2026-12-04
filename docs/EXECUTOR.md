@@ -462,3 +462,177 @@ Run-2 checks: the light verifier over 39200..=43316 (4117 blocks) refuses 0 and 
 
 - 0x604 membership, second Mac run (47059 stopped at "submit group has clauses"): V41 shows the 0404 index holds every member of a group including the ones its clauses select (materialised), key `0404 | group | version | side (1) | kind (1/2) | member`. The model now reads 0401, 0402 and then the 0404 evidence row (3 x 3,700) and admits the author on a row with side `MEMBER_SIDE` = 1 and the author principal as member word (kind unchecked, [INF]); this also explains why a clause group costs only 3 reads. Clause evaluation (`clause_value`, metric / category / rater / min / max) is still NOT decoded: a clause group whose 0404 rows do not contain the author stops with a Gap whose failure message carries the 0601 value, both groups' 0401/0402 hex and all 0404 rows.
 - 0x604 membership, third Mac run (V63): `is_member` now follows V63.4 (`GroupDef` codec, 0402 = 65 + 33 k + 81 c). Order: zero group id = open (0 reads); a ref version 0 reads 0401 first (one metered read [INF]); the 0402 read; exclusions (inline list, then side-2 0404 rows: present(kind 1), wallets, present per wallet); inclusions (same, side 1); mode 1 denies; clauses in order, first failure stops. 0404 key is `0404 | group | version | kind | side | member` (kind 1 principal / 2 wallet, side 1 include / 2 exclude: the V41 "side = 1 in all rows" byte is the kind). Clause metrics: 2 = 0701 `rater | CLAUSE_MATTER | 1 | member | category` (metered; matter 2 is [INF]), 3 = 0704 total (metered), 1 = `rating_cap` hook, 4 and a zero rater = Gap. Each metered read is 3,700. The Mac's 47059 submit group (0402 146 B: mode 2, one metric-2 clause, rater 2064a5ce.., min 1, max 2^53-1, ref version 0) is the unit-test fixture and costs 3 reads = 202,650. Under `-v` a refusal or a clause Gap carries the 0402 / 0401 / 0404 values and, per clause, the rater's 0701 rows on the member.
+
+## Rule-7 ops 0x401-0x404, 0x501-0x504, 0x605, 0x607-0x60a (spec V64-V69, PR #149; `exec/{r7,polls,decisions,waves,groups}.rs`)
+
+None of these ops is on chain yet (V58.1: only 0x606, 0x604, 0x301, 0x701, 0x103 were seen). Every order, code and byte count below is a [BIN] skeleton read of 0.29.0 (V65-V69),
+not data; the executor runs them ahead of time so a first occurrence does not stop it, and **each first occurrence must be diffed on the Mac, per key, before any of it is trusted**.
+`testdata/rule7_ops.json` holds the V50.1 base work and the record sizes the tests check (the spec has no machine-readable vectors for V65-V69). Shared: `exec/r7.rs`
+(0501 / 0502 / 0403 / 0401 codecs, `is_manager`, `check_controller`, `resolve`, `open_wave`, the prefetch helpers `want_member` / `want_manager` and `r7::wants`).
+Prefetch: every handler's keys are listed by one `want_*` function (tx_exec `bound_tx` calls `r7::wants`), and each handler's test runs the op a second time on a mini store holding
+only the listed keys and asserts the same status, work and writes (`r7::th::same_on_mini`), so a missed key cannot hide as an empty read.
+
+### Inferred constants (named in the code; replace each from the first on-chain tx)
+| constant | value | why |
+|---|---|---|
+| `r7::ROLE_MANAGER` / `ROLE_MODERATOR` | 1 / 2 | V70.2 [BIN] (no longer inferred) |
+| `r7::CREATED_IS_MS` | the 0501 / 0401 `created` word is a ms time | the real 47059 group's 0401 holds 0x1a1da652868 = 1,794,665,425,000 ms; the spec calls it "height" |
+| 0501 layout | 231 bytes, V42.3 data offsets; the **decision count of V65.6 / V69.3 has no slot** in it | 227 = 1 + 33 + 4 + 5 x 36 + 8 + 1 exactly; V69.1's field list (flags, policy hash, count) does not fit the data size |
+| `polls::POLL_CLOSE_KIND` | 0x0f34 | V67.1: the close item's 1102 kind is not given; 0x0f34..0x0f3b are the kinds 0.27.1 never uses |
+| `polls::POLL_PREPAY` | 0 | V67.1 `Meter::prepay`: amount not given |
+| `polls::BALLOT_FLAT_METER` | 3,700 | V67.2 "one flat Meter::add": amount not given |
+| `polls::SNAPSHOT_MISSING` | 0x1002 d 0x80000 | V67.1 step 6 `get_present` of 0d03: code not given (it only rejects) |
+| 060b layout | 125 + 4n (class E data); snapshotDay, a zero b32, minTdh, onlyPosters, a zero u8 in the 46 bytes @78; tallies @124; closed flag last | sizes and the bool at @122 are data, the mapping of body fields to those 46 bytes is inferred |
+| 060c value | u32 version, u8 k, k x u8 option index | V67.2: "a version and the selection" |
+
+### 0x607 POLL_CREATE (V67.1) and 0x608 POLL_BALLOT_SET (V67.2)
+0x607 is executed (rule 7): wave open (0x1002 / 0x2501 d 0x10000), `is_manager` (0x1004 d 0x10000), `0001` meta day == snapshotDay (0x1001 d 0x80000), 0613 count > 15 (0x261a), 0d03 present,
+then writes in order 060b, 0613 (u16 count + 1), the 1104 / 1102 / 1101 close item at closeTime (queue 1, objectRef the poll), prepay. RU = sig + 63,900 + 3,700 x is_manager reads + 50 x growth
+(`polls::create_ru`). **Size correction:** V67.1 prices the 060b record at 227 + 4n; the class E data say the *value* is 125 + 4n including the tag (V42.4), so the record is 64 + 34 + 125 + 4n = 223 + 4n
+(and a 6-byte 0613 value makes a new 0613 record 104 bytes, not 105). Mac check at the first 0x607: the 060b value length (125 + 4n), the 1102 item kind and data, the 0613 value, and the header RU.
+0x608 is a handler with tests on an inferred body (pollId, selection list, priorVersion) but is **refused in `bound_tx`** (`unsupported: POLL_BALLOT_SET: the body wire is not pinned`): the wire
+of `selection` / `priorVersion` is [INF] (V65.1), so the tx cannot be decoded or its txId computed. Its `tdh::as_read` needs the voter's TDH at the snapshot day (`hooks.tdh_weight`, Gap when a wallet is
+missing), and a session-key voter is a Gap (which wallet's 0102 is read is not decoded). 060c is written by the first 0x608 only.
+
+### 0x609 SETTLEMENT_REQUEST and 0x60a VOTE_RELEASE (V66.2, V66.3): RU-modelled, executed to a named Gap
+Both ops are decoded (`opschema` entries from the V65.1 field list, **field order inferred**: 0x609 decisionId b32, occurrence u32, maxEntries u16; 0x60a decisionId b32, voter b32) and priced
+(`decisions::settlement_ru`, `release_ru`, base 48,100 / 59,900). The handlers stop with `Gap` after their first pinned check: 0x609 after 0601 (0x1002 d 0x10000), because the write set of
+`settle_step` (060a result rows, entry scores, 0604 history) is not decoded and the 0601 status / occurrence / due-time fields are not located; 0x60a after 0609 (0x1002 d 0x20000), because the
+`charge_walk` constants (which two of the ten Work words), the 0609 value fields, the 0607 / 060e key orders and the release authority (V66.2: no principal-vs-voter check found) are open.
+`decisions::VOTER_BUDGET_VOTER_FIRST`: 0609 is keyed (voter, decision) as the data show (V42.5), not (decision, voter) as V66.2 writes. Because of the unpinned wire, a signer that does not
+recover for 0x607 / 0x609 / 0x60a is `unsupported`, not `invalid` (`tx_exec::NEW_WIRE_OPS`). Mac: at the first 0x609 / 0x60a diff the 060a / 0607 / 060e / 0609 writes, then build the handler.
+
+### 0x605 SUBMISSION_WITHDRAW (V66.1)
+Executed (`decisions::withdraw`, `entry_leave`): 0603 (0x1002 d 0x10000), author == principal (0x1004), version (0x1001 d 0x20000), active byte (0x2609), then the swap-remove of the decision's entry list
+(0610 row of the index <- the last row's entry, the moved entry's 0603 index rewritten, last 0610 removed, 0605 count - 1, 0601 entry counter - 1), then 0603 inactive with version + 1. 0 new bytes, no meter:
+RU = sig + 58,200 + 50 x (146 if nonce 0). Inferred: the entry **version** is the u32 @68 and the **active byte** the u8 @72 of the 0x604 entry value (slots 3 and 4), inactive = 0
+(`ENTRY_INACTIVE`), and the 0601 counter `leave` changes is the entry-count dword that 0x604 increments. Not evaluated (only rejects): the result-window test 0x2601. Mac: diff the 0603 of the withdrawn
+and of the moved entry, the 0610 rows, 0605 and the 0601 value.
+
+### 0x504 MODERATION_DECIDE (V69.4): the 0506 record is written at rule 7
+Executed (`waves::moderation_decide`): wave open, `is_manager` or a moderator 0403 row (one more metered read), policyVersion == the wave's version (0x1001 d 0x20000), `now + until` overflow (0x1008 d 0x40000), then per subject
+0603 (0x1002), its decision must belong to the wave (0x2504), `records::write` 0506 (wave, subject) = action u8, policy version u32, subject version u32, until u64, reasonHash b32, subjectId b32 (81 bytes, record 215),
+and for the removal action `entry_leave` (the 0x605 swap-remove). 0506 is first written by the first 0x504 (V45 listed it as unused until rule 8). RU = sig + 41,400 + 3,700 x reads + 50 x (215 x subjects [+ 146]).
+Inferred: `MOD_ACTION_REMOVE` = 2 (no action number is in the spec), `MOD_SUBJECT_METER` = 0 (the subject loop's meter amount is not given), the moderator role number (`ROLE_MODERATOR` = 2), the
+subject `version` is stored and not compared, an existing 0506 row is a `Gap`, and a removal does not touch the entry's own 0603 (V69.4 says only `entry_leave`). Mac: diff 0506 per subject (81-byte value), the action byte, the 0610 / 0603 / 0605
+changes of a removal and the header RU (the subject-loop meter).
+
+### 0x501 WAVE_CREATE, 0x502 WAVE_POLICY_REPLACE, 0x503 WAVE_CLOSE (V69.1-V69.3)
+0x501 is executed (`waves::wave_create`): `check_controller` (1 read, 0x100f d 0x20000), `resolve` read / post group, `resolve_admin` (0x2401 d `field << 16`, fields 3 / 4 / 5; the admin group may not be the open group,
+0x1004 d 0x50000), waveId = object_id(txId, 0, 0x501), writes 0502 (waveId, 1) (record 222), 0501 (record 329, status 1, submit / vote refs zero), 0403 manager row (179), numbers kind 8 (302 with an existing counter).
+RU = sig + 53,800 + 3,700 x 4 + 50 x (222 + 329 + 179 + 302 [+ 146]). `policy_hash` is not stored (no slot in the 227-byte 0501 / 120-byte 0502 layouts); the creator of the 0403 row is the tx principal.
+0x502 is executed for the **wave form** only (`wave_policy_replace`); a `decisionId` (the `lifecycle::policy_replace` path, V69.2: 0601 / 060d DecisionConfig rows) is a named `Gap`. Detail fields follow the body order, 1-based
+(read 6, post 7, admin 8; 0x1001 d 0x20000). 0x503 is executed when no 0601 value names the wave: the **wave's decision count of V65.6 / V69.3 has no slot in the 227-byte 0501 layout** (V42.3 data), so a wave with any
+decision is a `Gap` (the count would be 0 again after an archive, but the 0601 status byte is not located). V69.1's field list for 0501 (flags, policy hash, decision count) does not fit the data size and is not followed.
+Mac: at the first 0x501, diff the 0501 value byte by byte (the five GroupRefs' slots, the `created` word as ms vs height, the status), the 0502 and 0403 values, and the kind-8 number rows; at the first 0x503 where 0x2506 could matter,
+find where the count lives.
+
+### 0x401 GROUP_CREATE, 0x402 GROUP_REPLACE, 0x403 ROLE_GRANT, 0x404 ROLE_REVOKE (V68; `exec/groups.rs`)
+0x401 / 0x402 write the 0401 (46 bytes) and 0402 (V63.2) records with the codecs the real 47059 group uses: **the test reproduces that group's 0401 and 0402 byte for byte** (version 1, controller, present byte 1,
+creation time in ms, visibility; the 0402 trailing u64 is the creation height, `GroupDef::enc_h`). `defHash` is the body's; **an absent `defHash` is a named `Gap`** (the chain's hash formula is not decoded). The 0404 member
+edges are not written (V68.6), both ref counts are 0 and the inline lists carry the members. RU = sig + 45,700 / 53,100 + 3,700 x (1 + c2) + 50 x (148 + 167 + 33 k + 81 c) / (167 + 33 k + 81 c) [+ 146]; the counts
+of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also answers an `expectedVersion` that is not the current version with 0x1001 d 0x20000 (V68.3 names only "0402 (expected + 1) exists") [INF].
+0x403 / 0x404 use `r7::is_manager`, the 0403 row `0403 | scope | member | role` and the three-field value; **not evaluated** (only reject): 0x2402 ROLE_EXCEEDS_ISSUER (the role order is open, V68.6).
+0x404 lets the holder revoke its own role without reading the admin group; any other caller needs the wave's admin group (`is_member`). Mac: diff the first 0401 / 0402 against these codecs (the visibility byte, the
+`created` word), the 0403 value field order and the role numbers, and for a 0x402 the old 0402 version row staying.
+
+### V70 (spec PR #150) folded in
+* `is_member` (submission.rs) already read 0401 first for a version-0 ref and 0402 only for a pinned one (V70.1); `r7::vector_tests::v70_vectors` runs the spec's three `r7.is_member_order` vectors (`testdata/rule7_v70.json`) against it (3 / 2 / 3 reads).
+* 0403: key `0403 | scope | role | member` (67 B), value 48 B (version u32, grantor b32, expiresAt u64), record 179 (the two `r7.role_grant_row` vectors are byte-checked). The earlier (scope, member, role) order was wrong and is fixed.
+  `is_manager`: expiresAt 0 is a manager at once, otherwise `is_member(admin)`, otherwise `now < expiresAt`; an expired grant is ignored, not deleted (`r7::manager_expiry_semantics`). WAVE_CREATE's manager row is for the controller word.
+* 0401 flag bytes are constants 1 / 1 at create (V70.6): the body's `visibility` is not stored; 0x402 copies them. 0601 offsets: status @40, occurrence @292 + 8g, due time @296 + 8g, disposition @304 + 8g: 0x605 now evaluates the result window (0x2601),
+  0x609 evaluates 0x2606 / 0x261b (not the schedule-flag part) before its Gap. 0x609's `settle_step` write set is known to be 060a, 0603, 0610, 0605, 0601 (+ 0614) (V70.3) but the score arithmetic and row layout are open, so it stays a Gap.
+  0x60a has **no principal check** (V70.5; a vote is released only when the decision is finished / archived or the entry inactive) but the walk constants and 0609 fields are open: Gap. `polls::close` (V70.4: 0613 - 1, 060b status 2, new 060a of 63 bytes / record 169) is a queue-run step, not an op: not implemented.
+* Conflict left open: V70.6 lists 0501 `to_fields` as version, three GroupRefs, u32 (policy version), u32 (decision count), status, two flag bytes, which does not match the 227-byte / five-ref layout of the imported waves (V42.3); this build keeps the data layout, so the decision count is still not readable (0x503 Gap with decisions).
+
+### V71 (spec PR #151) folded in
+* **Score and keep** (`exec/result.rs`): 0604 rows are (t, totalAfter, integralAt); `A(x) = integralAt + totalAfter x (x - t)` of the last row with t <= x (0 before the first row); Y > 0 -> `floor((A(X) - A(X - Y)) / Y)`
+  (floor division, also for negatives; overflow or X < Y is `None`, an internal error), Y = 0 -> totalAfter of the last row strictly before X, else 0. `keep` is a descending top-k insert, k = winnersPerResult; a tie goes
+  after the earlier entry [INF, not checked on data]. All 6 + 4 spec vectors (`testdata/rule7_v71.json`, copied unchanged) run in `result::tests::v71_vectors`.
+* **060a ResultRecord** (`result::ResultRecord`): `63 + 69 n` value bytes, record `64 + 42 + 63 + 69 n`: occurrence u32, status u8 (0 counting, 1 skipped, 2 decided, 3 cancelled), pauseId u32, winners (u32 count + 69-byte
+  rows: entryId b32, u8, i128 score, u64, u64, u32), outcomeHash b32, settledHeight u64, stage u8 (0 none, 1 scoring, 3 final), next u32, origin u8 (1 native, 2 legacy). `ResultRecord::poll_close` is what `polls::close` writes
+  (status 2, stage 3, origin 1, empty list). Both byte vectors (empty list 169 / three rows 376) are reproduced. Byte order of the three non-score words is big-endian [INF].
+* **Flag bytes renamed** (V71.3). 0401: visibility (1 public), activeFrom (u64), origin (1 native / 2 legacy; the imported fixture's last byte 2 is legacy); `group_create` writes visibility 1 and origin 1; the source of
+  activeFrom is open (the tx time in ms is written). 0601: frozen / status (1 draft, 2 published, 3 ended, 4 archived) / origin / phase (1 open, 2 settling; the old "disposition"). 0501: type, status (1 open, 2 closed), origin.
+  The wire offsets of the 0601 / 0501 bytes stay the data-derived ones; V71's `+0x190..` offsets are in-memory.
+* **0501 layout, the open conflict, now resolved by hypothesis**: V71.3 names the wave's in-memory words (three GroupRefs, u32 policyVersion `+0xc8` = 1 at create, u32 decisionCount `+0xcc` = 0, type / status / origin).
+  The 227-byte wire layout keeps its size: `Wave` now has `policy_version` (@150), `decision_count` (@154) and a 64-byte zero `tail` where the guessed submit / vote refs used to be (those were always zero from 0x501 and
+  V69.1 resolves only three refs). 0x502 / 0x504 compare against the policy version, 0x502 bumps both versions, **0x503 refuses a non-zero decision count with 0x2506 (detail 0 [INF])** and keeps a `Gap` when a 0601 value
+  names the wave while the count reads 0 (then the slot hypothesis is wrong for that record). **Unconfirmed on a real record: Mac, at the first 0x501 compare bytes 150..158 of the 0501 value and the position of
+  the status / origin bytes.**
+* **fixed_items** (`result::fixed_items`, V71.4): DecisionConfig item n counted from `kind` = 0; with entries {1, 25}, draft without entries {22}, published or later without entries {14, 15, 16, 17, 22}; the three vectors
+  run. It is not called by any executed op yet (0x610 / 0x611 / 0x502-with-decisionId are not in this branch's scope, so item replacement is not evaluated).
+* **0612 vote scan start** (V71.5): at the day roll `scan::start` writes 0612 = (voters, scanDay = D, scanMatter = 1, scanNext = voters, finishedDay unchanged) (17 value bytes) when the waves import is completed, the
+  Meta second u32 is >= D, D > finishedDay and scanMatter == 0. **Not implemented**: the forward executor has no daily-roll apply hook (only `predict_sys::day_roll_cursor` prediction), and the identity of the Meta word and
+  the `scan::run` step transitions are open. The roll executor (day 20789, expected apply 49,177..49,203) must write that 0612 row after the kind-1 apply; the gate table is in the `r7.scan_gate` vectors (not wired).
+* **0609 key order**: V71 does not touch it; the data-derived (voter, decision) order stays against V66.2's (decision, voter) (`VOTER_BUDGET_VOTER_FIRST`). 060b layout and 0613 size: no V71 correction (V70.4's u16 count and
+  status 2 at close are already used).
+* **Still gapped**: 0x609 (`settle_step`: outcomeHash, per-entry Work word, which config words are score X / Y, tie order, pauses::opening layout, the 0x1009 stop limit), 0x60a (walk constants, 0609 fields), 0x502 with a
+  decisionId, the 0x608 wire (tx refused as unsupported), poll-close queue kind / prepay placeholders, 0x605 entry offsets, `outcome_hash`.
+
+### V72 (spec PR #152) folded in (`exec/result.rs`, vectors `testdata/rule7_v72.json`, 23 copied unchanged; the 22 non-replay ones run in `result::tests::v72_vectors`)
+* outcomeHash: `settle_step` copies Decision `+0xa8` (config `outcome_template_hash`) into the 060a; only `polls::close` hashes (`settle_decided`).
+* Score window: X = Decision `+0x108` (nextResultTime), Y = `+0xa0` (time_lock) (`settle_xy`); the live leaderboard clamps X to `min(X, now)` for kind 1, first_result != 0, status 2 (`leaderboard_xy`).
+* keep order: all descending on (score, Entry `+0x88` = Winner `w64a`, `+0x90` = `w64b`, `+0xc4` = `w32`, entryId bytes); imported entries (words 0) sort by larger entryId (`keep_winner`; it counts the rows with a larger
+  key like the spec tool, which is the same as a sorted insert for a sorted list). The old `keep` (ties after) is superseded.
+* 060a: header `060a0001`; shapes `settle_counting` (status 0 / stage 1), `settle_skipped` (1 / 3 + pauseId, settledHeight = time), `settle_decided` (2 / 3, rows, hash); stage 2 is never written (API prints `unknown`); status 3 has no
+  writer. The three vectors are byte-exact (63 / 63 / 201 bytes).
+* `pauses_opening`: rows (from, until, pauseId), walked from the last index; until != 0 && until < X removes, from > X skips, else open (window ending at X is open); smallest open id. Kept order follows the vector (original
+  order); the on-chain swap-remove order is [INF]. Return layout +4 opened, +8 pauseId, +0xc livePauses before.
+* Work word = number of 0604 reads `score` made, max over the entries is `settle_step`'s return (+0xc); per entry 12,600 and once 18,500 at table 2 [INF]. Not modelled: the executor charges no step cost yet.
+* 0612 (V72.8, corrects V71.5): start iff import completed, votes_may_start, `010d.doneDay >= Meta day`, `Meta day > finishedDay`, scanMatter 0 -> (voters, A, 1, voters, finishedDay); steps lower scanNext by 1, a step at 0
+  finishes with (voters, 0, 0, 0, scanDay) (`scan_may_start`, `scan_after_steps`, 7 vectors incl. the committed 0612 rows). Not wired: no daily-roll hook in this branch (the day-roll PR owns it).
+* **0x609 stays a Gap**, now with the exact remainder: `schedule_step` (`series::next_time`: new occurrence / due time or status 3) is undecoded, and the in-memory config offsets used above are not mapped to the 0601 wire
+  layout (351 + 8g); the per-call entry cap and the `Work` argument are open. **0x60a**: V72 does not touch the vote walk (0607 / 060e removals, charge_walk constants, 0609 fields): still a Gap. Day-20789 0911: one put per
+  commit and a delete of 0911[20788] in the walk's finishing commit (roll executor).
+
+### V73 (spec PR #153) folded in (`testdata/rule7_v73.json`, 31 vectors copied; 30 run in `exec/v73.rs`, the replay entry is the spec tool's)
+* **0501 is 231 bytes and the earlier hypothesis is replaced** (V73.7, `r7::Wave`): version u32 @4, controller b32 @8 [INF: zero = none], type @40, status @41 (1 open, 2 closed), read / post / admin GroupRefs @42 / @78 / @114,
+  **policyVersion @150, policy hash b32 @154..186, metadataCid (u32 length + data) @186, decisionCount @226, origin @230**. Three GroupRefs only (the five-ref reading and the 64-byte tail are gone); no `created` word.
+  The cid is the body's `metadataCid` (36 bytes gives the 231 / 329 sizes). 0x503's 0x2506 reads @226; 0x502 / 0x504 compare policyVersion @150. **The policy hash formula is not decoded: zeros are written
+  (`POLICY_HASH_STUB`) and a note is recorded** by 0x501 / 0x502, so those 0501 values differ from the chain until the hash is decoded (Mac: diff bytes 154..186 of the first 0501).
+* **0x607 close item** (V73.8): kind **0x0f37**, due = closeTime, objectRef = pollId, data = closeTime BE u64 (item record 141), `Meter::prepay(169)` = 8,450 RU added to the work (`POLL_PREPAY`). The 060b last byte is the
+  poll **status** (1 open, 2 closed), not a closed flag.
+* **0x608 is unblocked** (V73.6; schema entry `PollBallotSet`: pollId b32, selection u32 bitmask, priorVersion u32, voter address; 60 bytes; the voter's EIP-712 type is taken as `address` [INF]): order 060b (0x1002), closed or
+  `now >= closeTime` (0x2617) BEFORE the binding, 0102 of the body's voter address with identity word == principal (0x2111 d 0x40000), TDH vs minTdh (0x2619; `hooks.tdh_weight`, a missing value is a Gap when minTdh > 0, the
+  forward executor does not fill it yet), onlyPosters: flat 3,700 then `is_member(post)` else `is_manager` else 0x260a, 060c checks (0x1001 d 0x30000, 0x2618 range / popcount, 0x100c), tallies by bit, put 060b then put 060c
+  = (selection, stored version + 1) (12 bytes). **A first ballot is a named Gap**: it must bump the poll's voter counter (u32) and the 060b layout (125 + 4 n) has no located slot for it (`POLL_VOTER_COUNTER_OFF`); changes of
+  an existing ballot execute. The bound_tx refusal is removed and 0x608 joins `NEW_WIRE_OPS` and the prefetch (`want_ballot`).
+* **settle charges** (V73.3 corrects V72.7): `settle_limits(n)` = (n, 52 n + 4,000, 64 n + 5,000); `settle_charge` = n x livePauses + 196,400 per entry + 241,800 at the end of the pass (at n 3,700). **0x1009**: `Meter` total =
+  work + base + (envelope + written) x price, saturating, exhausted when total > limit; the limit is the tx's maxWork [INF: `METER_LIMIT_IS_TX_MAX_WORK`], which the executor's RU > max_work test already models.
+* **0x60a constants** (V73.4 / V73.5): walk from the last vote, `steps = min(count, 256)`, charge = examined x 7,900 + released x 12,600 (`Work::of` words w0, w1, `work_words`); 0609 = key `voter | decision`, 36 bytes
+  (u64, u32, u64, u32, u64), `budget_store`: f1 != 0 put, else remove (leave_list first when f3 != u32 max) (`VoterBudget`). The vote removal itself (0607 / 060e keys, weights, the keep test's entry byte) is not decoded.
+* **Still gapped**: 0x609 (`series::next_time` / schedule_step, mapping of the in-memory config offsets to the 0601 wire layout, per-call entry cap), 0x60a removal, 0x608 first ballot (voter counter slot) and TDH
+  hook filling, 0x502 with a decisionId, the policy hash, the 0612 / 0911 roll items (day-roll PR).
+
+### V75 (spec PR #155) folded in (`exec/series.rs`, vectors `testdata/rule7_v75.json` (37) and the corrected `rule7_v72.json`)
+* **series::next_time / schedule_step** (`series::next_time`, `View::schedule_step`): the V75.1 algorithm in 128-bit arithmetic (13 vectors, 3 schedule_step, 3 open); None sets status 3 and endedHeight (+347 + s) := the block height,
+  Some rewrites the occurrence (+292 + s) and the due time (+296 + s); archived only sets phase := 1; time_lock is not an input. `open_times` is the 0x260f / due := first_result rule (the 0x611 open op is not in this branch).
+* **0601 layout** (V75.2): the value is `355 + 8 g` including the 4-byte header (387 + 8 g with a creditor); the spec's "351 + 8 g" was the field bytes. The existing offsets (status 40, frozen 41, config 115, occurrence 292 + s,
+  entryCount 305 + s) are unchanged and checked by `r7.decision_layout`; the config table (`CFG_*`, `View`) maps time_lock, outcome_template_hash, winners_per_result, rolling, schedule_end, first_result to wire offsets
+  (the gap count is read from the config at value offset 216, so a creditor's 32 bytes are told apart from four gap slots). `r7.config_wire` (3) pins the table.
+* **0x609 now executes the paths that do not score entries**: checks (decisionId zero 0x10d d 0x10000, maxEntries outside 1..1,024 0x109 d 0x30000, then the V66.3 gates), 060a keyed `decisionId | due u64 BE` (a record whose
+  stage != 1 is an internal error), the `n x livePauses` charge, `pauses::opening` at X with swap-remove of expired 0614 rows (rows rewritten / deleted, livePauses decremented), and then either the **skipped** record (pause open) or,
+  for a decision with **no entries**, the end charge 64 n + 5,000 and the **decided** record (hash = config outcome_template_hash), each followed by `schedule_step` and the put of 0601. settledHeight is written as the block time
+  in ms (`SETTLED_TIME_IS_MS` [INF]); the skipped path charges no end charge [INF]; 0601's phase byte is not touched outside archived. The write order is (0614 changes), 060a, 0601.
+* **Still gapped for 0x609: a decision with entries.** The pass loop (score X / Y, keep, `next` advancing per V75.3 with the body's maxEntries as the per-call cap, decided at next == entryCount) is decoded in `exec::result`
+  and its vectors run, but the Entry's 0604 row-range slot (+0xc8), where the final score lands in 0603, which entries `entry::leave` and the 0605 / 0610 effects, and the partial-pass 060a with `next` are not located.
+* **0x60a is unchanged by V75** (vote removal still undecoded). **Group activeFrom** (V75.4): create already wrote the block time in ms; `group_replace` now re-stamps it. **pauses_opening** is a swap-remove (the V72 vectors were
+  regenerated by the spec and pass: kept ids [9, 4], and [4, 2, 3] for the fourth).
+* Spec main also carries V76 (policy_hash, 0x60a vote removal, poll counter, 0x608 wallet type, maxWork limit): not folded here.
+
+### V76 (spec PR #156) folded in (`exec/v76.rs`, vectors `testdata/rule7_v76.json`)
+Supersedes these earlier statements: the 0x608 first-ballot Gap and `voter` field, the 125 + 4 n poll layout, and the `POLICY_HASH_STUB` note.
+* **policy_hash** (V76.1): `r7::policy_hash(value_0502)` = `hash::k(value[4..])` (the 0502 value without its header). `POLICY_HASH_STUB` is gone; 0x501 / 0x502 write the real hash at 0501 offset 154..186. The
+  0502 value's trailing word is the **block height** (`policy_value(.., ex.ctx.height)`), not the time.
+* **0x60a vote removal** (V76.2, `vote_release_cap`): walk from the last vote (steps = min(count, 256)); for each vote the 0607 row and its 060e index slot are deleted / swapped (put_060e, put_0607_index, del_060e, del_0607 order
+  as in the vectors), the entry's active byte decides keep (the V73.4 keep test is corrected: it reads **Entry field 7**, offset `109 + len(cid)` = the 0604 index offset - 69, `entry_off_active`), charge = examined x 7,900 + released
+  x 12,600. The budget is put when f1 != 0, else removed after `leave_list(slot)` (swap-remove in the 060f list, `scanNext = min(n - 1, scanNext)`, the moved voter's 0609 f3 rewritten). `r7.release_walk` (cap overridden through
+  `run::apply_with`) and `r7.leave` run the vectors. **[INF]** the 060f list key is `060f | slot u32 BE` (`voter_at_key`); the spec names the value (voter, decision) but not the key.
+* **0x607 / 060b** (V76.3): the poll value is `133 + 4 n` (`POLL_OFF_*`); the voter counter is the u32 at offset **124**; 0x607 creates it as 0 and a first ballot adds 1 (the Gap is removed).
+* **0x608** (V76.4): the body carries `wallet` (address, the EIP-712 type) instead of `voter`; binding is 0102 of `wallet` against the principal (0x2111 d 0x40000). `tdh_held` is a node-local hook (`Hooks.tdh_held`); the
+  0x2619 refusal is `minTdh > 0 && !tdh_held` (a hook that is not filled is a Gap only when minTdh > 0). Vector `ballot_type` gates asserted.
+* **maxWork limit** (V76.5): the executor's `ru > ctx.max_work` -> 0x1009 is the limit (`METER_LIMIT_IS_TX_MAX_WORK`, confirmed in intent). **Open [INF]**: a pre-handler check against `work::admission_bound_stored`
+  is not modelled; the bound is kept as the named open constant.
+* **Still gapped**: 0x609 with entries (0604 row-range slot +0xc8, final-score write into 0603, the `entry::leave` set, the partial-pass 060a with `next`); `vote::reducing` 0x261c; the 060f slot key (inferred);
+  the admission bound; 0x502 with a decisionId; the 0612 / 0911 roll items (day-roll PR #130).

@@ -1,0 +1,580 @@
+{
+ "area": "rule7-v71",
+ "doc": "STATE-TRANSITION.md V71, tools/rule7_v71.py",
+ "regenerate": "python3 conformance/gen_rule7_v71.py",
+ "source_tools": [
+  "tools/rule7_v71.py"
+ ],
+ "count": 20,
+ "evidence_legend": {
+  "bin": "read from the 0.29.0 binary, no tx on chain yet",
+  "data": "the 060a value total of commit 46337",
+  "model": "worked arithmetic of the decoded formulas"
+ },
+ "vectors": [
+  {
+   "name": "score, window inside one segment: A(30) = 210, A(20) = 50 + 8 * 10 = 130, (210 - 130) / 10 = 8",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [
+     [
+      0,
+      5,
+      0
+     ],
+     [
+      10,
+      8,
+      50
+     ],
+     [
+      30,
+      2,
+      210
+     ]
+    ],
+    "X": 30,
+    "Y": 10
+   },
+   "expected": {
+    "score": 8
+   }
+  },
+  {
+   "name": "score over a window that spans two segments: A(40) = 210 + 2 * 10 = 230, A(20) = 130, 100 / 20 = 5",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [
+     [
+      0,
+      5,
+      0
+     ],
+     [
+      10,
+      8,
+      50
+     ],
+     [
+      30,
+      2,
+      210
+     ]
+    ],
+    "X": 40,
+    "Y": 20
+   },
+   "expected": {
+    "score": 5
+   }
+  },
+  {
+   "name": "score floors: A(25) - A(0) = 50 + 8 * 15 = 170 over a window of 25 -> 6 (170 / 25 = 6.8)",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [
+     [
+      0,
+      5,
+      0
+     ],
+     [
+      10,
+      8,
+      50
+     ],
+     [
+      30,
+      2,
+      210
+     ]
+    ],
+    "X": 25,
+    "Y": 25
+   },
+   "expected": {
+    "score": 6
+   }
+  },
+  {
+   "name": "score, Y = 0: the total after the last record strictly before X (record at t = 10 is not before X = 10 -> 5)",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [
+     [
+      0,
+      5,
+      0
+     ],
+     [
+      10,
+      8,
+      50
+     ],
+     [
+      30,
+      2,
+      210
+     ]
+    ],
+    "X": 10,
+    "Y": 0
+   },
+   "expected": {
+    "score": 5
+   }
+  },
+  {
+   "name": "score, Y = 0, no record before X: 0",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [
+     [
+      0,
+      5,
+      0
+     ],
+     [
+      10,
+      8,
+      50
+     ],
+     [
+      30,
+      2,
+      210
+     ]
+    ],
+    "X": 0,
+    "Y": 0
+   },
+   "expected": {
+    "score": 0
+   }
+  },
+  {
+   "name": "score with an entry that has no history: 0",
+   "kind": "r7.score",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "hist": [],
+    "X": 100,
+    "Y": 10
+   },
+   "expected": {
+    "score": 0
+   }
+  },
+  {
+   "name": "keep, k = 3: a 80 enters second, the 40 drops out",
+   "kind": "r7.keep",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "winners": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ]
+    ],
+    "new": [
+     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     80
+    ],
+    "k": 3
+   },
+   "expected": {
+    "top": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      80
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ]
+    ]
+   }
+  },
+  {
+   "name": "keep, k = 3: a 10 does not enter a full list",
+   "kind": "r7.keep",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "winners": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ]
+    ],
+    "new": [
+     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     10
+    ],
+    "k": 3
+   },
+   "expected": {
+    "top": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ]
+    ]
+   }
+  },
+  {
+   "name": "keep, k = 4: a 10 is appended while the list has room",
+   "kind": "r7.keep",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "winners": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ]
+    ],
+    "new": [
+     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     10
+    ],
+    "k": 4
+   },
+   "expected": {
+    "top": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ],
+     [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      10
+     ]
+    ]
+   }
+  },
+  {
+   "name": "keep, k = 3: a 100 enters first",
+   "kind": "r7.keep",
+   "evidence": "model",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "winners": [
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ],
+     [
+      "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      40
+     ]
+    ],
+    "new": [
+     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     100
+    ],
+    "k": 3
+   },
+   "expected": {
+    "top": [
+     [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      100
+     ],
+     [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      90
+     ],
+     [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      70
+     ]
+    ]
+   }
+  },
+  {
+   "name": "V71 [BIN] Winner wire row = 69 bytes (b32, u8, i128, u64, u64, u32)",
+   "kind": "r7.winner_row",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "entry": "1111111111111111111111111111111111111111111111111111111111111111",
+    "u8": 1,
+    "score": 8,
+    "u64a": 2,
+    "u64b": 3,
+    "u32": 4
+   },
+   "expected": {
+    "row": "111111111111111111111111111111111111111111111111111111111111111101000000000000000000000000000000080000000000000002000000000000000300000004",
+    "width": 69
+   }
+  },
+  {
+   "name": "V71 [BIN] Winner row with a negative score (two's complement i128)",
+   "kind": "r7.winner_row",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "entry": "2222222222222222222222222222222222222222222222222222222222222222",
+    "u8": 0,
+    "score": -1,
+    "u64a": 0,
+    "u64b": 0,
+    "u32": 0
+   },
+   "expected": {
+    "row": "222222222222222222222222222222222222222222222222222222222222222200ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000",
+    "width": 69
+   }
+  },
+  {
+   "name": "V71 [BIN + data] polls::close ResultRecord with an empty list: 63 value bytes, record 64 + 42 + 63 = 169 (decided, stage 3, origin native)",
+   "kind": "r7.result_record",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "decision": "3333333333333333333333333333333333333333333333333333333333333333",
+    "occurrence": 1,
+    "status": 2,
+    "pause_id": 0,
+    "rows": [],
+    "hash": "4444444444444444444444444444444444444444444444444444444444444444",
+    "settled_height": 47000,
+    "stage": 3,
+    "next": 0,
+    "origin": 1
+   },
+   "expected": {
+    "value": "060a0001000000010200000000000000004444444444444444444444444444444444444444444444444444444444444444000000000000b798030000000001",
+    "value_len": 63,
+    "record": 169,
+    "key": "060a33333333333333333333333333333333333333333333333333333333333333330000000000000001"
+   }
+  },
+  {
+   "name": "V71 [BIN + data] ResultRecord with three winner rows: 63 + 69 * 3 = 270 value bytes (the 498 rows of commit 46337 total 63 * 498 + 69 * 209 = 45,795 [data])",
+   "kind": "r7.result_record",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "decision": "3333333333333333333333333333333333333333333333333333333333333333",
+    "occurrence": 2,
+    "status": 2,
+    "pause_id": 0,
+    "rows": [
+     {
+      "entry": "5050505050505050505050505050505050505050505050505050505050505050",
+      "u8": 1,
+      "score": 100,
+      "u64a": 0,
+      "u64b": 0,
+      "u32": 0
+     },
+     {
+      "entry": "5151515151515151515151515151515151515151515151515151515151515151",
+      "u8": 1,
+      "score": 99,
+      "u64a": 1,
+      "u64b": 1,
+      "u32": 1
+     },
+     {
+      "entry": "5252525252525252525252525252525252525252525252525252525252525252",
+      "u8": 1,
+      "score": 98,
+      "u64a": 2,
+      "u64b": 2,
+      "u32": 2
+     }
+    ],
+    "hash": "5555555555555555555555555555555555555555555555555555555555555555",
+    "settled_height": 47100,
+    "stage": 3,
+    "next": 0,
+    "origin": 1
+   },
+   "expected": {
+    "value": "060a0001000000020200000000000000035050505050505050505050505050505050505050505050505050505050505050010000000000000000000000000000006400000000000000000000000000000000000000005151515151515151515151515151515151515151515151515151515151515151010000000000000000000000000000006300000000000000010000000000000001000000015252525252525252525252525252525252525252525252525252525252525252010000000000000000000000000000006200000000000000020000000000000002000000025555555555555555555555555555555555555555555555555555555555555555000000000000b7fc030000000001",
+    "value_len": 270,
+    "record": 376,
+    "key": "060a33333333333333333333333333333333333333333333333333333333333333330000000000000002"
+   }
+  },
+  {
+   "name": "V71 [BIN] fixed_items: decision with entries -> items {1, 25} (item 25 has no DecisionConfig field)",
+   "kind": "r7.fixed_items",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "has_entries": true,
+    "status": 2
+   },
+   "expected": {
+    "items": [
+     1,
+     25
+    ],
+    "fields": [
+     "credit_source",
+     null
+    ]
+   }
+  },
+  {
+   "name": "V71 [BIN] fixed_items: draft without entries -> {22} = threshold",
+   "kind": "r7.fixed_items",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "has_entries": false,
+    "status": 1
+   },
+   "expected": {
+    "items": [
+     22
+    ],
+    "fields": [
+     "threshold"
+    ]
+   }
+  },
+  {
+   "name": "V71 [BIN] fixed_items: published without entries -> {14, 15, 16, 17, 22} = gaps, rolling, schedule_end, time_lock, threshold",
+   "kind": "r7.fixed_items",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "has_entries": false,
+    "status": 2
+   },
+   "expected": {
+    "items": [
+     14,
+     15,
+     16,
+     17,
+     22
+    ],
+    "fields": [
+     "gaps",
+     "rolling",
+     "schedule_end",
+     "time_lock",
+     "threshold"
+    ]
+   }
+  },
+  {
+   "name": "V71 [BIN] 0612 start gate, day 20789 after 20788 finished: all conditions hold",
+   "kind": "r7.scan_gate",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "may_start": true,
+    "import_completed": true,
+    "second_u32": 20789,
+    "D": 20789,
+    "finished_day": 20788,
+    "scan_matter": 0
+   },
+   "expected": {
+    "start": true
+   }
+  },
+  {
+   "name": "V71 [BIN] 0612 start gate: a scan still running (scanMatter != 0) does not restart",
+   "kind": "r7.scan_gate",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "may_start": true,
+    "import_completed": true,
+    "second_u32": 20789,
+    "D": 20789,
+    "finished_day": 20788,
+    "scan_matter": 1
+   },
+   "expected": {
+    "start": false
+   }
+  },
+  {
+   "name": "V71 [BIN] 0612 start gate: the day already finished (D == finishedDay) does not restart",
+   "kind": "r7.scan_gate",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V71",
+   "input": {
+    "may_start": true,
+    "import_completed": true,
+    "second_u32": 20789,
+    "D": 20788,
+    "finished_day": 20788,
+    "scan_matter": 0
+   },
+   "expected": {
+    "start": false
+   }
+  }
+ ]
+}

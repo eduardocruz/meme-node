@@ -267,6 +267,9 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// bytes, `Fee::charge`, `pay` (net debit of the payer, FEE_POOL, `0a07`, a session key's capability budget kind 4 `spent` += fee).
 /// Keys `queue_add` (queue 1) reads for an item due at `due`: the head `1101` and the bucket row `1104` of `max(head bucket, day(due))`
 /// (the head bucket being day(now) for an empty queue).
+/// Ops of 0.29.0 whose body wire is taken from the registry strings of V65.1 (field names and widths; the order is the order listed there): a signer that does not
+/// recover is `unsupported`, never `invalid`.
+const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -324,6 +327,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
         let signer = tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?;
         if signer != hex0x(&e.key_id[12..]) {
+            if NEW_WIRE_OPS.contains(&op) {
+                return unsupported(format!("{opname}: signer {signer} is not the key id; the body wire of this 0.29.0 op is read from V65.1 [INF field order], so the txId may be wrong"));
+            }
             return invalid(format!("signer {signer} is not the key id"));
         }
         let s20: [u8; 20] = e.key_id[12..].try_into().unwrap();
@@ -435,6 +441,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                     want.push(ekey(0x0004, &[&[10], &[0u8; 32], &v[4..12]]));
                 }
             }
+        }
+        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
+            // rule-7 handlers of `exec::{polls, decisions, waves, groups}`: each `want_*` lists every key its handler reads (a missed key reads as absent)
+            let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
+            want.extend(crate::exec::r7::wants(op, &get, &scan, &e.principal, &b, slot_ms));
         }
         0x701 => {
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
@@ -621,7 +632,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x103 | 0x301 | 0x604 | 0x701) {
+        if matches!(x.op_type, 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
