@@ -181,11 +181,11 @@ fn executor_failure_never_becomes_verified_and_never_changes_the_verifier() {
     let _ = std::fs::remove_dir_all(&sd);
 }
 
-/// A rule above the executor's (10; rules 6..9 are modelled) and the rule-6 identity import: the executor lacks them, so the block is partly verified (reported once, at the stop), never a Pass.
+/// A rule above the executor's (11; rules 6..10 are modelled) and the rule-6 identity import: the executor lacks them, so the block is partly verified (reported once, at the stop), never a Pass.
 #[test]
 fn rules_the_executor_lacks_make_the_block_partial() {
     let c = Chain::new();
-    for (tag, tip_h, slot, rule, want) in [("rule10", 43_900u64, 47_600u64, 10u32, "header rule 10"), ("import", 43_510, 47_521, 6, "identity import")] {
+    for (tag, tip_h, slot, rule, want) in [("rule11", 43_900u64, 47_600u64, 11u32, "header rule 11"), ("import", 43_510, 47_521, 6, "identity import")] {
         let (dir, sd) = (tmp(tag), tmp(&format!("{tag}-seed")));
         seed(&sd, tip_h, TIP_ROOT);
         let mut v = LightVerifier::new(RefData::bundled().unwrap());

@@ -284,7 +284,7 @@ fn rule_newer_than_the_schedule_is_flagged() {
 fn rule_6_block_passes_the_rule_check_and_is_partial() {
     let c = Chain::new();
     let mut v = c.verifier();
-    assert_eq!(v.max_rule(), 9);
+    assert_eq!(v.max_rule(), 10);
     assert_eq!(v.rd.rule_at(47_519), 5);
     assert_eq!(v.rd.rule_at(47_520), 6);
     let (tip_h, tip_slot) = (43_510u64, 47_519u64);
@@ -366,15 +366,15 @@ fn rule_9_block_passes_the_rule_check_and_is_partial() {
     assert!(v2.on_block(&m8).failures.iter().any(|f| f.check == "rule"));
 }
 
-/// Rule 10 is not in the schedule: still "newer than this build" (Skip, partial), never a failure.
+/// Rule 11 is not in the schedule: still "newer than this build" (Skip, partial), never a failure.
 #[test]
-fn rule_10_stays_newer_than_the_schedule() {
+fn rule_11_stays_newer_than_the_schedule() {
     let c = Chain::new();
     let mut v = c.verifier();
-    let (tip_h, tip_slot) = (51_000u64, 56_159u64);
+    let (tip_h, tip_slot) = (55_000u64, 59_159u64);
     v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
-    let slot = 56_161;
-    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 10, plain_body(slot, 10, &TIP_ROOT, vec![]), None, true);
+    let slot = 59_161;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 11, plain_body(slot, 11, &TIP_ROOT, vec![]), None, true);
     let rep = v.on_block(&m);
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 1);

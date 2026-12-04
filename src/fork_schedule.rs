@@ -637,12 +637,13 @@ mod tests {
     #[test]
     fn observed_rule_6_extends_the_file_rules_in_order_only() {
         let file = [0u64, 10080, 12960, 18720, 27360];
-        assert_eq!(activation_slots_with_observed(&file), vec![0, 10080, 12960, 18720, 27360, 47520, 50400, 53280, 56160]);
+        assert_eq!(activation_slots_with_observed(&file), vec![0, 10080, 12960, 18720, 27360, 47520, 50400, 53280, 56160, 59040]);
         // idempotent on a list that already has rule 6, and never invents a rule after a gap
-        assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520, 50400]).len(), 9);
+        assert_eq!(activation_slots_with_observed(&[0, 10080, 12960, 18720, 27360, 47520, 50400]).len(), 10);
         assert_eq!(activation_slots_with_observed(&[0, 10080]).len(), 2);
         let n = |slot: u64| activation_slots_with_observed(&file).iter().filter(|a| **a <= slot).count();
         assert_eq!((n(47519), n(47520), n(47521), n(50399), n(50400), n(53279), n(53280), n(56159), n(56160)), (5, 6, 6, 6, 7, 7, 8, 8, 9));
+        assert_eq!((n(59039), n(59040)), (9, 10));
         assert_eq!((50_400 - 1440) % 2880, 0, "rule 7 starts on a UTC day boundary (first slot of day 20788)");
         assert_eq!((47_520 - 1440) % 2880, 0, "rule 6 starts on a UTC day boundary (genesis is at 12:00 UTC, 2880 slots a day), like rule 5 at 27360");
         assert!(MODELLED_RULE < 6);
@@ -654,6 +655,9 @@ mod tests {
         // rule 9: slot 56160 = first slot of day 20790, equal to the `a` of the real entry of the 0.31.0 binary
         assert_eq!((n(56159), n(56160)), (8, 9));
         assert_eq!((56_160 - 1440) % 2880, 0);
-        assert_eq!(OBSERVED_RULES.last(), Some(&(9, crate::execute::rule9_schedule_entry().a)));
+        assert_eq!(OBSERVED_RULES[3], (9, crate::execute::rule9_schedule_entry().a));
+        // rule 10: slot 59040 = first slot of day 20791, equal to the `a` of the real entry of the 0.31.1 binary
+        assert_eq!(OBSERVED_RULES.last(), Some(&(10, crate::fork_table::entry(10).unwrap().a)));
+        assert_eq!((59_040 - 1440) % 2880, 0);
     }
 }

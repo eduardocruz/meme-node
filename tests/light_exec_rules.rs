@@ -198,7 +198,7 @@ fn rule_8_without_a_snapshot_stays_partial_with_the_reason() {
     assert_eq!((v.fully_recomputed, v.compat.partially_verified_blocks, v.compat.needs_update), (0, 1, true));
 }
 
-/// A block before the snapshot height, and a block the executor reports as unsupported (rule 10), are partial with a precise reason and never a pass; the
+/// A block before the snapshot height, and a block the executor reports as unsupported (rule 11), are partial with a precise reason and never a pass; the
 /// executor stays unusable for the later blocks, and says so.
 #[test]
 fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
@@ -217,10 +217,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
     seed(&sd2, 49_158, 53_281);
     let ex2 = ExecCheck::open(&work2.join("exec"), Some(&sd2), vec![]).unwrap();
     let mut v2 = verifier(&kp, (49_158, 53_279), Some(ex2));
-    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 10, [3; 32]);
+    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 11, [3; 32]);
     let rep9 = v2.on_block(&m9);
     assert!(rep9.accepted, "{rep9:?}");
-    assert!(rep9.partial.iter().any(|p| p.contains("header rule 10")), "{:?}", rep9.partial);
+    assert!(rep9.partial.iter().any(|p| p.contains("header rule 11")), "{:?}", rep9.partial);
     assert_eq!(v2.counters["exec_root"].pass, 0);
     assert_eq!(v2.fully_recomputed, 0);
     for d in [work, sd, work2, sd2] {

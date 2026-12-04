@@ -23,6 +23,9 @@ fn handle_free(ex: &Exec, h: &str, detail: u32) -> R {
 pub fn identity_create(ex: &mut Exec, b: &Body) -> R {
     if ex.ctx.actor_tag != 0 { return Err(Res::Internal("IDENTITY_CREATE signed by other than principal zero")); }
     let native = ex.ctx.rules.version >= 6;
+    // rule 8 (spec V82.4 [data + BIN negative]): IDENTITY_CREATE meters ONE more read of 3,700 than rule 7 (block 50449, empty handle, RU 226,200 = the rule-7 model 222,500 + 3,700; the same
+    // +3,700 is in its rule-8 bound). The fit is to that one block and holds, out of sample, for the creates at 51428 and 52000 (V89.11); its place in the handler order is not pinned.
+    if ex.ctx.rules.version >= 8 { ex.meter_add(3_700)?; }
     let (signer, now, height) = (ex.ctx.actor, ex.ctx.now_ms, ex.ctx.height);
     let handle = b.s("handle");
     let cid = b.bytes("profileDocCid");
