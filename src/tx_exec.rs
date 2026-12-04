@@ -336,7 +336,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let siglen = if session { 64 } else { 65 };
     // IDENTITY_JOIN carries exactly two entries: the principal's wallet (role 0) and the joining wallet's consent (role 4, secp256k1, 65 bytes; OPS-WIRE 3); every other op has one
     let join = op == 0x10f;
-    if join {
+    let merge = op == 0x113;
+    if merge {
+        // IDENTITY_MERGE (rule 10, block 54,963): the signer's wallet (role 0) and the source's wallet consent (role 5, secp256k1, 65 bytes); role 5 is not charged as sigWork (only roles 0, 2, 4 are) [INF]
+        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[1].role != 5 || x.signatures[1].key_type != 1 || x.signatures[0].sig.len() != 65 || x.signatures[1].sig.len() != 65 {
+            return unsupported("IDENTITY_MERGE with a signature list other than (role 0 wallet key, role 5 consent) of two 65-byte signatures");
+        }
+    } else if join {
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[1].role != 4 || x.signatures[1].key_type != 1 || x.signatures[0].sig.len() != 65 || x.signatures[1].sig.len() != 65 {
             return unsupported("IDENTITY_JOIN with a signature list other than (role 0 wallet key, role 4 consent) of two 65-byte signatures");
         }
@@ -352,6 +358,16 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("{opname} that does not decode ({er})")))?;
     if slot_ms < e.not_before || slot_ms > e.expires_at {
         return invalid(format!("tx not valid at the slot time {slot_ms} (notBefore {}, expiresAt {})", e.not_before, e.expires_at));
+    }
+    if merge {
+        // [INF] the role-5 consent is signed over the same txId digest (verified on the real tx of block 54,963); its signer must be the source principal's wallet
+        let from = Body(&d.body).b32("from");
+        let c = crate::tx::recover_signer(&x.signatures[1].sig, &d.tx_id).map_err(|er| InvalidTx(format!("merge consent signature: {er}")))?;
+        let mut theirs = ov.scan(&ekey(0x0103, &[&from])).into_iter().filter(|kv| kv.0.len() == 2 + 32 + 32 + 20 || kv.0.len() == 2 + 32 + 20);
+        let w = theirs.next().map(|kv| hex0x(&kv.0[kv.0.len() - 20..]));
+        if w.as_deref() != Some(c.as_str()) {
+            return unsupported(format!("IDENTITY_MERGE: the role-5 signature recovers {c}, not the source principal's wallet {w:?} (the consent rule is not decoded)"));
+        }
     }
     if join {
         // [INF] the consent is signed over the same txId digest (OP-VECTORS: "join consent entries are signed with the same digest"); its signer must be the joining wallet
@@ -444,6 +460,26 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // the joining wallet's binding and LeftAt row, the principal's wallets (0103 rows, 0101 above), the kind-5 counter, the membership log head and Meta (the bound cycle)
             let w = b.addr("wallet");
             want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[])]);
+            for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
+                want.push(kv.0);
+            }
+        }
+        0x113 => {
+            // the source principal, its wallets (0102 / 0103 / 010a rows, 0114), the destination's slots and counter, the log head, Meta, and the rows `unbind` checks for a Gap
+            let from = b.b32("from");
+            want.extend([ekey(0x0101, &[&from]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x011c, &[]), ekey(0x0918, &[&from]), ekey(0x0109, &[&from]), ekey(0x0c12, &[&from])]);
+            for kv in ov.scan(&ekey(0x0103, &[&from])) {
+                let w: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
+                want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0c12, &[&addr_word(&w)])]);
+                want.push(kv.0);
+            }
+            for pid in [&from, &e.principal] {
+                for i in 0..=255u8 {
+                    let k = ekey(0x010a, &[pid, &[i]]);
+                    if ov.get(&k).is_none() { break; }
+                    want.push(k);
+                }
+            }
             for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
                 want.push(kv.0);
             }
@@ -767,12 +803,11 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if x.op_type == 0x105 && x.op_version >= 2 && x.env.principal != [0u8; 32] {
             return unsupported("gap in POLICY_SET v2: only the bare-wallet creation of block 54,114 is wired (a principal-bound v2 policy is not decoded)");
         }
-        // rule 10 identity merge (spec RULE10-SCHEDULE-0.31.1.md): the wire fields and result-code TEXTS are known, the handler (state writes, work, numeric codes) is not read, and the only real
-        // 0x113 (block 54,963) cannot be checked without the 54,962 state: a named Gap, never a guess.
-        if matches!(x.op_type, 0x113 | 0x114) {
-            return unsupported(format!("gap in {}: rule-10 identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x113 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
+        // rule 10 IDENTITY_MERGE (0x113) is wired for the one shape seen on chain (`exec::h1xx::identity_merge`, [INF]); the stepped merge 0x114 is a named gap
+        if matches!(x.op_type, 0x114) {
+            return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
