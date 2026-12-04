@@ -500,3 +500,140 @@ fn a_corrupt_local_block_and_a_gap_fall_back_to_the_peer() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Branch switch: the network's block above our tip builds on a sibling of our tip.
+
+/// `n` linked signed blocks above (`parent`, `height0`), slots from `slot0 + 1`, each slot shifted by `shift` (a competing branch has other slots, so other roots).
+fn run_of(kp: &(blst::min_pk::SecretKey, Vec<u8>), parent: B32, height0: u64, slot0: u64, n: u64, shift: u64) -> Vec<(BlockMessage, Vec<u8>)> {
+    let mut p = parent;
+    let mut out = vec![];
+    for i in 1..=n {
+        let (m, raw) = signed_block(&kp.0, &kp.1, &p, height0 + i, slot0 + i + shift, 8, [0; 32]);
+        p = m.root;
+        out.push((m, raw));
+    }
+    out
+}
+
+#[test]
+fn a_losing_tip_is_switched_to_the_network_branch_and_the_files_follow() {
+    let kp = keys();
+    let (h0, slot0) = (49_160u64, 53_290u64);
+    let dir = tmp("fk-node");
+    let mut node = open_node(&dir, NodeCfg::default(), &kp, Some((h0, slot0)));
+    // our chain A: 10 blocks, tip 49170 (the in-memory checkpoint is taken at 49168)
+    let a = run_of(&kp, PARENT_ROOT, h0, slot0, 10, 0);
+    for (m, raw) in &a {
+        assert!(node.on_chain_block(m, raw).accepted);
+    }
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 10));
+    // the network's chain: shares A up to 49169, then a different block 49170 and two more
+    let b = run_of(&kp, a[8].0.root, h0 + 9, slot0 + 9, 3, 3);
+    assert_ne!(b[0].0.root, a[9].0.root);
+    // block 49171 of the network does not link to our tip: the ordinary path refuses it (this is the stall)
+    assert_ne!(b[1].0.header.parent, a[9].0.root);
+    let run: Vec<BlockMessage> = a[4..9].iter().map(|(m, _)| m.clone()).chain(b.iter().map(|(m, _)| m.clone())).collect();
+    assert!(node.fork_probe_slot().is_some());
+    let rep = node.fork_resolve(&run).unwrap();
+    assert_eq!((rep.ancestor, rep.resumed_at, rep.old_tip.0), (h0 + 9, h0 + 8, h0 + 10));
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 8), "back at the in-memory checkpoint at or below the common block");
+    let log = node.drain_log().join("\n");
+    assert!(log.contains("FORK at height 49170"), "{log}");
+    // (the test's proposer key was injected into the live verifier, not into the bundled data a restored verifier starts from)
+    node.v.rd.pubkeys.insert(header::key_id(&kp.1), kp.1.clone());
+    // the follower now fetches from the common block on: the shared block 49169, then the network's branch
+    let mut feed: Vec<&(BlockMessage, Vec<u8>)> = vec![&a[8]];
+    feed.extend(b.iter());
+    for (m, raw) in feed {
+        let r = node.on_chain_block(m, raw);
+        assert!(r.accepted, "{:?} {:?}", r.failures, r.partial);
+    }
+    assert_eq!(node.tip(), Some((h0 + 12, b[2].0.root)));
+    assert_eq!(node.fork_rollbacks, 1);
+    // headers.log holds the network's block at 49170, not ours
+    let hp = dir.join("light/headers.log");
+    let len = std::fs::metadata(&hp).unwrap().len();
+    let roots = meme_node::light::refetch::verified_roots(&hp, len, h0 + 8, h0 + 12).unwrap();
+    assert_eq!(roots.get(&(h0 + 10)), Some(&b[0].0.root));
+    assert_ne!(roots.get(&(h0 + 10)), Some(&a[9].0.root));
+    assert_eq!(roots.len(), 4, "49169..=49172 once each");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_branch_switch_never_goes_below_the_finalized_height_or_deeper_than_the_limit() {
+    let kp = keys();
+    let (h0, slot0) = (49_160u64, 53_290u64);
+    let mk = |tag: &str| {
+        let dir = tmp(tag);
+        let mut node = open_node(&dir, NodeCfg::default(), &kp, Some((h0, slot0)));
+        let a = run_of(&kp, PARENT_ROOT, h0, slot0, 12, 0);
+        for (m, raw) in &a {
+            assert!(node.on_chain_block(m, raw).accepted);
+        }
+        (node, a, dir)
+    };
+    // finalized at 49170: a split at 49169 is below it
+    let (mut node, a, d1) = mk("fk-fin");
+    let b = run_of(&kp, a[8].0.root, h0 + 9, slot0 + 9, 4, 3);
+    let run: Vec<BlockMessage> = a[4..9].iter().map(|(m, _)| m.clone()).chain(b.iter().map(|(m, _)| m.clone())).collect();
+    node.set_finalized_height(Some(h0 + 10));
+    let e = node.fork_resolve(&run).unwrap_err().to_string();
+    assert!(e.contains("below the finalized height"), "{e}");
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 12), "nothing was rolled back");
+    // a split 10 blocks below the tip (limit 8)
+    let (mut node, a, d2) = mk("fk-deep");
+    let b = run_of(&kp, a[1].0.root, h0 + 2, slot0 + 2, 11, 3);
+    let run: Vec<BlockMessage> = a[0..2].iter().map(|(m, _)| m.clone()).chain(b.iter().map(|(m, _)| m.clone())).collect();
+    let e = node.fork_resolve(&run).unwrap_err().to_string();
+    assert!(e.contains("limit"), "{e}");
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 12));
+    // a run that contains our own tip is no fork; a run with no common block is refused; an unlinked run is refused
+    let (mut node, a, d3) = mk("fk-none");
+    let own: Vec<BlockMessage> = a.iter().map(|(m, _)| m.clone()).collect();
+    assert!(node.fork_resolve(&own).unwrap_err().to_string().contains("no fork"));
+    let alien = run_of(&kp, [9; 32], h0 + 5, slot0 + 5, 3, 9);
+    let alien: Vec<BlockMessage> = alien.iter().map(|(m, _)| m.clone()).collect();
+    assert!(node.fork_resolve(&alien).unwrap_err().to_string().contains("share no block"));
+    let mut broken: Vec<BlockMessage> = a[4..8].iter().map(|(m, _)| m.clone()).collect();
+    broken.remove(1);
+    assert!(node.fork_resolve(&broken).unwrap_err().to_string().contains("not consecutive"));
+    assert_eq!(node.tip().map(|t| t.0), Some(h0 + 12));
+    for d in [d1, d2, d3] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// An executor that had run blocks of the losing branch is reseeded from its newest kept snapshot (its store is no longer a chain state), and the matched
+/// range shown green above the checkpoint is forgotten.
+#[test]
+fn a_branch_switch_reseeds_an_executor_that_ran_the_losing_blocks() {
+    let kp = keys();
+    let (h0, slot0, n) = (49_160u64, 53_290u64, 20u64);
+    let (dir, sd, kept, ow) = (tmp("fk-ex-node"), tmp("fk-ex-seed"), tmp("fk-ex-kept"), tmp("fk-ex-o"));
+    seed(&sd, h0, slot0);
+    let a = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+    let mut ex = ExecCheck::open(&tmp("fk-ex-w0").join("exec"), Some(&sd), vec![]).unwrap();
+    ex.keep_snapshot(&kept).unwrap();
+    drop(ex);
+    let mut node = open_node(&dir, NodeCfg { exec_dir: Some(sd.clone()), kept_dir: Some(kept.clone()), ..Default::default() }, &kp, Some((h0, slot0)));
+    for (m, raw) in &a {
+        assert!(node.on_chain_block(m, raw).accepted);
+    }
+    assert_eq!(node.v.exec.as_ref().unwrap().status().reexecuted_height, Some(h0 + n), "the executor matched every block of our branch");
+    meme_node::watcher_status::note_exec_range(h0 + 1, h0 + n);
+    // the network's branch splits after 49175 (depth 5)
+    let b = run_of(&kp, a[14].0.root, h0 + 15, slot0 + 15, 6, 3);
+    let run: Vec<BlockMessage> = a[10..15].iter().map(|(m, _)| m.clone()).chain(b.iter().map(|(m, _)| m.clone())).collect();
+    let rep = node.fork_resolve(&run).unwrap();
+    assert_eq!((rep.ancestor, rep.resumed_at, rep.reexec), (h0 + 15, h0 + 8, true));
+    let log = node.drain_log().join("\n");
+    assert!(log.contains("reseeded from the kept snapshot at height 49160"), "{log}");
+    let e = node.v.exec.as_ref().expect("executor reseeded");
+    assert_eq!((e.height(), e.halted()), (h0 + 8, None), "reseeded at the kept snapshot, then caught up from recent/ to the checkpoint the verifier returned to");
+    assert!(log.contains("executor caught up"), "{log}");
+    for d in [dir, sd, kept, ow] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
