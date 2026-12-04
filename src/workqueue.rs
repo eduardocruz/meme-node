@@ -5,10 +5,14 @@
 use std::collections::BTreeMap;
 
 pub const DAY_MS: u64 = 86_400_000;
-/// `Prices::of(rules)` +0xe8, +0xf0, +0xf8: 20,000 / 5,000 / 5,000.
+/// `Prices::of(rules)` +0xe8, +0xf0, +0xf8: 20,000 / 5,000 / 5,000 for rules 1..5 (this is the table `cost` uses).
 const PRICE_E8: u64 = 20_000;
 const PRICE_F0: u64 = 5_000;
 const PRICE_F8: u64 = 5_000;
+/// Rule 6+ (spec V92): 75,300 / 8,700 / 5,000; the poll-close item 0xf37 costs 14,800.
+const PRICE6_E8: u64 = 75_300;
+const PRICE6_F0: u64 = 8_700;
+const PRICE6_F8: u64 = 5_000;
 pub const STAGED_TTL: u64 = 1024;
 pub const STAGED_PER_BLOCK: usize = 48;
 
@@ -26,12 +30,25 @@ pub fn cost(kind: u16, data: &[u8]) -> u64 {
     }
 }
 
+/// `cost` at a rule version: the rule-6+ table (75,300 / 8,700 / 5,000, 0xf37 = 14,800) from rule 6, the old one below.
+pub fn cost_at(rule: u32, kind: u16, data: &[u8]) -> u64 {
+    if rule < 6 { return cost(kind, data); }
+    match kind {
+        0xf31 | 0xf33 => PRICE6_E8,
+        0xf32 => PRICE6_F0,
+        0xf37 => 14_800,
+        0xf3e | 0xf3f => cost(kind, data),
+        _ => PRICE6_F8,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Item { pub kind: u16, pub due: u64, pub data: Vec<u8> }
 
 /// One queue (queueId 1 is the only one used). `head` = (headBucket, headSeq, pending).
 #[derive(Default)]
-pub struct Queue { pub head: (u64, u64, u64), count: BTreeMap<u64, u64>, items: BTreeMap<u64, Vec<Item>> }
+pub struct Queue { /// rule version whose price table `run` uses (0 / 1..5 = the old table)
+    pub rule: u32, pub head: (u64, u64, u64), count: BTreeMap<u64, u64>, items: BTreeMap<u64, Vec<Item>> }
 impl Queue {
     pub fn new() -> Queue { Queue::default() }
     /// `queue::add`: an empty queue restarts at today's bucket; a past due time lands in the head bucket. Returns (bucket, seq).
@@ -68,7 +85,7 @@ impl Queue {
                 continue;
             }
             let it = self.items[&hb][hs as usize].clone();
-            let c = cost(it.kind, &it.data);
+            let c = cost_at(self.rule, it.kind, &it.data);
             if !done.is_empty() && spent + c > work_left { break; }
             spent += c;
             done.push((hb, hs, it.kind));
