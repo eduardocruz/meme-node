@@ -148,7 +148,7 @@ impl LightNode {
         let has_kept = cfg.kept_dir.as_ref().is_some_and(|k| !super::exec_check::list_kept(k).is_empty());
         if cfg.exec_dir.is_some() || exec_work.join(crate::execute::RESUME_FILE).exists() || has_kept {
             let tdh_dirs = vec![dir.clone(), exec_work.clone(), cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
-            // an explicit seed directory wins; otherwise the newest kept snapshot at or below the verifier's tip (`ExecCheck::open_from_kept`)
+            // an explicit seed directory wins; otherwise the OLDEST kept snapshot at or below the verifier's tip (`ExecCheck::open_from_kept`)
             let opened = match (cfg.exec_dir.as_deref(), cfg.kept_dir.as_deref()) {
                 (None, Some(k)) if !exec_work.join(crate::execute::RESUME_FILE).exists() => ExecCheck::open_from_kept(&exec_work, k, v.tip.as_ref().map(|t| t.height).unwrap_or(0), tdh_dirs),
                 (seed, _) => ExecCheck::open(&exec_work, seed, tdh_dirs),

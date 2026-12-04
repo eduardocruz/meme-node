@@ -119,10 +119,11 @@ pub fn list_kept(kept: &Path) -> Vec<Kept> {
     v
 }
 
-/// How the watcher picks the snapshot to start the forward run from: the highest one at or below `at_most` (the verifier's tip). Blocks of the chain
-/// before its height are not executed (stay at the level without state recomputation); None when no snapshot qualifies.
+/// How the watcher picks the snapshot to start the forward run from: the LOWEST one at or below `at_most` (the verifier's tip), so every block from the
+/// oldest kept snapshot on is executed and checked; later snapshots are used only to re-anchor after a failure. Blocks of the chain before its height are
+/// not executed (stay at the level without state recomputation); None when no snapshot qualifies.
 pub fn pick_kept(list: &[Kept], at_most: u64) -> Option<Kept> {
-    list.iter().filter(|k| k.height <= at_most).max_by_key(|k| k.height).cloned()
+    list.iter().filter(|k| k.height <= at_most).min_by_key(|k| k.height).cloned()
 }
 
 pub struct ExecCheck {
@@ -258,7 +259,7 @@ impl ExecCheck {
         Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, runs: vec![] })
     }
 
-    /// Seed `work` (which must hold no store) from the kept snapshot with the highest height that is `<= at_most` (the verifier's tip, so the blocks after it
+    /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
     /// can still be fed), and open it. Errors say why there is none; the caller then stays at the level without the executor.
     pub fn open_from_kept(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
         // a store that stopped matching: it is replaced by the lowest kept snapshot above the failed block (re-anchor), or refused when there is none
