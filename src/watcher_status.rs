@@ -49,6 +49,7 @@ fn plain_kind(op: u16) -> String {
 /// Called by the follower for each block the verifier accepted: remembers what happened in it (counts per kind of transaction).
 pub fn note_block(m: &crate::follower::blocks::BlockMessage) {
     LAST_BLOCK_AT.store(now(), Ordering::SeqCst);
+    set_fork_stall(None);
     crate::live_status::note_new_block();
     grid_set(m.header.slot, m.header.height, if m.header.rule > crate::fork_schedule::MODELLED_RULE { b'a' } else { b'g' });
     let body = crate::body::parse_body(&m.body).ok();
@@ -168,6 +169,12 @@ pub struct Light {
     pub peer_head_slot: Option<u64>,
     /// The verifier's own status document (`light::status::Status` as JSON).
     pub report: Value,
+}
+
+/// Set while the peer's chain continues from another block than our tip; shown in plain words and cleared when a block is accepted again.
+static FORK_STALL: Mutex<Option<String>> = Mutex::new(None);
+pub fn set_fork_stall(w: Option<String>) {
+    *FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()) = w;
 }
 
 pub fn set_light(l: Light) {
@@ -491,6 +498,7 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // (which means header, proposer, FFG and vote checks): `off` unless the watcher was given an executor directory; `tracking`, `waiting`, `halted`
     // or `mismatch` otherwise. `state_root_reexecuted_height` is the highest height whose root was re-executed and matched, null if none.
     let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
+    v["fork_stall"] = FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
     v["state_root_reexecuted_height"] = exec["reexecuted_height"].clone();
     v["state_root_reexecuted_blocks"] = exec["matched"].clone();
@@ -587,6 +595,17 @@ mod tests {
         // a matched executor range turns only the cells inside it green
         note_exec_range(91_001, 91_002);
         assert_eq!(c(20801), (2, 3, 0));
+    }
+
+    #[test]
+    fn a_fork_at_the_tip_is_reported_in_plain_words_and_cleared() {
+        set_fork_stall(Some("the network's block 7 builds on aaaa but this node's tip is bbbb".into()));
+        let d = std::env::temp_dir().join(format!("wfork-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(status_json(Some(&d), 6540, "meme-watcher")["fork_stall"].as_str().unwrap().contains("builds on"));
+        set_fork_stall(None);
+        assert!(status_json(Some(&d), 6540, "meme-watcher")["fork_stall"].is_null());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
