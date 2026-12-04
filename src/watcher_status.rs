@@ -171,7 +171,68 @@ pub struct Light {
 }
 
 pub fn set_light(l: Light) {
+    // the executor's matched run (pre-state, reexecuted height] is fully verified: remembered (and saved) so the day view shows those blocks green
+    let e = &l.report["exec"];
+    if let (Some(p), Some(r)) = (e["pre_state_height"].as_u64(), e["reexecuted_height"].as_u64()) {
+        if r > p {
+            note_exec_range(p + 1, r);
+        }
+    }
     *LIGHT.lock().unwrap() = Some(l);
+}
+
+/// Inclusive height ranges whose state root the executor re-executed and found equal to the header's (merged, sorted). Saved in `green-ranges.json`
+/// next to `days.json`, so a restart or a backfill of `headers.log` does not forget them. Only the day view reads it (cells `a` inside a range show as `g`).
+static GREEN: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn green_file(dir: &Path) -> PathBuf {
+    dir.join("green-ranges.json")
+}
+
+fn merge_ranges(v: &mut Vec<(u64, u64)>, lo: u64, hi: u64) -> bool {
+    if lo > hi || v.iter().any(|&(a, b)| a <= lo && hi <= b) {
+        return false;
+    }
+    v.push((lo, hi));
+    v.sort();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for &(a, b) in v.iter() {
+        match out.last_mut() {
+            Some(l) if a <= l.1.saturating_add(1) => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    *v = out;
+    true
+}
+
+/// The executor matched the header state roots of heights `lo..=hi` (an unbroken run). Never lowers or removes anything already recorded.
+pub fn note_exec_range(lo: u64, hi: u64) {
+    let changed = merge_ranges(&mut GREEN.lock().unwrap_or_else(|e| e.into_inner()), lo, hi);
+    if changed {
+        if let Some(dir) = DIR.get() {
+            let doc = json!({"ranges": GREEN.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>()});
+            let tmp = dir.join("green-ranges.json.tmp");
+            if std::fs::write(&tmp, doc.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, green_file(dir));
+            }
+        }
+    }
+}
+
+fn load_green(dir: &Path) {
+    let Ok(t) = std::fs::read_to_string(green_file(dir)) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
+    let mut g = GREEN.lock().unwrap_or_else(|e| e.into_inner());
+    for r in v["ranges"].as_array().into_iter().flatten() {
+        if let (Some(a), Some(b)) = (r[0].as_u64(), r[1].as_u64()) {
+            merge_ranges(&mut g, a, b);
+        }
+    }
+}
+
+fn in_green(g: &[(u64, u64)], h: u64) -> bool {
+    g.iter().any(|&(a, b)| a <= h && h <= b)
 }
 
 pub fn set_follower(s: Follower, note: Option<String>) {
@@ -181,6 +242,7 @@ pub fn set_follower(s: Follower, note: Option<String>) {
 
 pub fn set_follower_dir(p: PathBuf) {
     load_days(&p);
+    load_green(&p);
     let _ = DIR.set(p);
 }
 
@@ -248,8 +310,21 @@ pub fn backfill_headers(path: PathBuf, len: u64) {
 /// `/api/day?d=20787`: the cells of one chain day. `h` holds the block height per slot (0 where `st` is `.`).
 pub fn day_json(day: u32) -> Value {
     let g = GRID.lock().unwrap_or_else(|e| e.into_inner());
+    let green = GREEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match g.get(&day) {
-        Some(e) => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&e.st), "h": e.h}),
+        Some(e) => {
+            // a block accepted under a newer rule (`a`) whose state root the executor re-executed and matched is fully verified: shown `g`
+            let st: Vec<u8> = e.st.iter().zip(&e.h).map(|(&c, &h)| if c == b'a' && in_green(&green, h as u64) { b'g' } else { c }).collect();
+            let (mut full, mut partial) = (0u32, 0u32);
+            for &c in &st {
+                match c {
+                    b'g' => full += 1,
+                    b'a' => partial += 1,
+                    _ => {}
+                }
+            }
+            json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&st), "h": e.h, "full": full, "partial": partial})
+        }
         None => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": "", "h": []}),
     }
 }
@@ -287,7 +362,16 @@ fn load_days(dir: &Path) {
 }
 
 fn days_json() -> Vec<Value> {
-    DAYS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, a)| json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs})).collect()
+    DAYS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, a)| {
+        let (full, partial) = day_counts(*d);
+        json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs, "full": full, "partial": partial})
+    }).collect()
+}
+
+/// Blocks of a chain day seen in the day grid: fully verified (`g`, including `a` cells the executor matched) and only partly verified (`a`).
+fn day_counts(day: u32) -> (u32, u32) {
+    let v = day_json(day);
+    (v["full"].as_u64().unwrap_or(0) as u32, v["partial"].as_u64().unwrap_or(0) as u32)
 }
 
 fn save_days() {
@@ -432,6 +516,56 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn executor_matched_blocks_turn_green_and_the_rest_stay_amber() {
+        // day 20791 starts at slot 59040; heights 5000.. are not used by any other test
+        for i in 0..6u64 {
+            grid_set(59040 + i, 5000 + i, b'a');
+        }
+        grid_set(59047, 5007, b'r');
+        let st0 = day_json(20791)["st"].as_str().unwrap().to_string();
+        assert_eq!(&st0[..8], "aaaaaa.r", "before the executor reports: all amber");
+        // the executor re-executed 5001..=5003 and stopped at a mismatch at 5004 (reexecuted height 5003, pre-state 5000)
+        let report = json!({"exec": {"state": "mismatch", "pre_state_height": 5000, "reexecuted_height": 5003, "matched": 3}});
+        set_light(Light { verified: Some(5006), report, ..Default::default() });
+        let v = day_json(20791);
+        assert_eq!(&v["st"].as_str().unwrap()[..8], "agggaa.r", "5001..=5003 green, the pre-state block and 5004+ stay amber, a refusal stays red");
+        assert_eq!((v["full"].as_u64(), v["partial"].as_u64()), (Some(3), Some(3)));
+        // backfilling the same heights again (a restart reading headers.log) cannot undo it: the overlay is derived, never written into the grid
+        for i in 0..6u64 {
+            grid_set(59040 + i, 5000 + i, b'a');
+        }
+        assert_eq!(&day_json(20791)["st"].as_str().unwrap()[..6], "agggaa");
+        // the day counts in /api/status carry the same numbers
+        DAYS.lock().unwrap().insert(20791, DayAgg { first: 5000, last: 5005, blocks: 6, txs: 0 });
+        let d = days_json();
+        let x = d.iter().find(|x| x["day"] == 20791).unwrap();
+        assert_eq!((x["full"].as_u64(), x["partial"].as_u64()), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn green_ranges_merge_and_survive_a_restart() {
+        let mut v = vec![];
+        assert!(merge_ranges(&mut v, 10, 20));
+        assert!(merge_ranges(&mut v, 21, 30), "adjacent ranges join");
+        assert!(!merge_ranges(&mut v, 12, 15), "already covered");
+        assert!(merge_ranges(&mut v, 50, 60));
+        assert_eq!(v, vec![(10, 30), (50, 60)]);
+        assert!(in_green(&v, 30) && !in_green(&v, 31) && in_green(&v, 50));
+        // saved file, read back by a new process (load_green)
+        let d = std::env::temp_dir().join(format!("wgreen-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(green_file(&d), r#"{"ranges":[[7000,7009],[7010,7019]]}"#).unwrap();
+        load_green(&d);
+        assert!(in_green(&GREEN.lock().unwrap(), 7015));
+        grid_set(61920 + 200, 7015, b'a'); // day 20792
+        assert_eq!(day_json(20792)["st"].as_str().unwrap().as_bytes()[200], b'g');
+        std::fs::write(green_file(&d), "not json").unwrap();
+        load_green(&d); // a broken file is ignored
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn status_shape_and_heights() {
         let d = std::env::temp_dir().join(format!("wstatus-{}", std::process::id()));
