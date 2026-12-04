@@ -147,6 +147,11 @@ function execCard(st){
   else if(c==='waiting')t='The ledger (state) check is ready and waiting for the first block after its saved starting state.';
   else if(c==='mismatch')t=`The ledger (state) check found a block whose recomputed ledger differs from the network's. ${nf(n)} block(s) before it matched (up to block ${nf(hh)}). Later blocks stay marked as not fully checked.`;
   else t=`The ledger (state) check stopped after ${nf(n)} matching block(s)${hh!=null?' (up to block '+nf(hh)+')':''}; later blocks are checked for signatures and votes only.`;
+  const cu=st.exec_catchup;
+  if(cu){const nx=nf(cu.next),to=nf(cu.to);
+    if(cu.source==='local')t=`The ledger (state) check is checking from local blocks (already on this computer, no network needed): now at block ${nx} of ${to}; ${nf(cu.local_blocks)} block(s) done so far.`;
+    else if((st.peers_connected||0)>0)t=`The ledger (state) check is getting missing blocks from the network (next needed: block ${nx} of ${to}); ${nf(cu.local_blocks)} block(s) were done from local storage.`;
+    else t=`The ledger (state) check is waiting for a peer for missing blocks (next needed: block ${nx} of ${to}); ${nf(cu.local_blocks)} block(s) were done from local storage.`}
   const cls=c==='tracking'?'pass':c==='mismatch'?'fail':'';
   const ver=st.version?`This is Meme Watcher version ${st.version}, build ${st.git_sha||'unknown'}${st.build_date?' of '+st.build_date:''}. `:'';
   const fk=(st.fork_stall?` Note: ${st.fork_stall}. This app tries to switch to the network's branch automatically (only blocks that are not final, at most 8 deep).`:'')+(st.fork_last?` ${st.fork_last}`:'');

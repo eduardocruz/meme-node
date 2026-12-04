@@ -524,6 +524,8 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // (which means header, proposer, FFG and vote checks): `off` unless the watcher was given an executor directory; `tracking`, `waiting`, `halted`
     // or `mismatch` otherwise. `state_root_reexecuted_height` is the highest height whose root was re-executed and matched, null if none.
     let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
+    v["exec_catchup"] = light.as_ref().map(|l| l.report["exec_catchup"].clone()).unwrap_or(Value::Null);
+    v["peers_connected"] = PEERS.load(Ordering::SeqCst).into();
     v["fork_last"] = FORK_LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["fork_stall"] = FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
@@ -644,6 +646,18 @@ mod tests {
         assert!(in_green(&g, 200_040) && !in_green(&g, 200_041), "{g:?}");
         forget_exec_above(199_999);
         assert!(!in_green(&GREEN.lock().unwrap(), 200_000));
+    }
+
+    #[test]
+    fn the_catch_up_source_and_peer_count_reach_the_status() {
+        let d = std::env::temp_dir().join(format!("wcatch-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let report = json!({"exec": {"state": "waiting"}, "exec_catchup": {"source": "waiting_for_peer", "from": 100, "next": 150, "to": 400, "local_blocks": 50, "peer_blocks": 0}});
+        set_light(Light { verified: Some(400), report, ..Default::default() });
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!((v["exec_catchup"]["source"].as_str(), v["exec_catchup"]["next"].as_u64(), v["exec_catchup"]["local_blocks"].as_u64()), (Some("waiting_for_peer"), Some(150), Some(50)));
+        assert!(v["peers_connected"].is_u64());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

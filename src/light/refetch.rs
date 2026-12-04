@@ -116,9 +116,9 @@ impl Refetch {
     /// Up to `LOCAL_PER_CALL` consecutive blocks from the local store, authenticated like a peer's answer (parse, links to the previous block, root equal to
     /// the verified header's). The first block that fails (corrupt file, a fork's sibling, a wrong block) is dropped from the local map and ends this call
     /// without failing the episode: the peer is asked for that height instead.
-    pub fn take_local(&mut self) -> Vec<BlockMessage> {
+    pub fn take_local(&mut self, max: usize) -> Vec<BlockMessage> {
         let mut out = vec![];
-        while !self.done() && out.len() < LOCAL_PER_CALL {
+        while !self.done() && out.len() < max.max(1) {
             let Some(raw) = self.local.get(&self.next) else { break };
             let ok = BlockMessage::parse(raw).ok().filter(|m| m.header.height == self.next && m.header.parent == self.anchor && self.roots.get(&m.header.height) == Some(&m.root))
                 // the block root covers the header only: the body must also hash to the header's body root (a flipped byte on disk must not reach the executor)
@@ -136,6 +136,11 @@ impl Refetch {
             out.push(m);
         }
         out
+    }
+
+    /// Blocks taken from the peer so far (not from the local store).
+    pub fn peer_blocks(&self) -> u64 {
+        self.fetched - self.local_hits
     }
 
     pub fn done(&self) -> bool {

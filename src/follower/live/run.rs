@@ -261,21 +261,36 @@ pub async fn run(cfg: Config) -> Result<Summary> {
     }
     s.log.line(&format!("stage {:?}, {} peer addresses, socks on loopback", s.cfg.stage, peers.len()));
 
+    // The executor's catch-up from blocks already on disk needs no peer: run it now, before the first dial.
+    s.pump_local_all().await;
     let mut failures = 0u32;
-    for dialed in 0..s.cfg.max_dials {
+    let mut dialed = 0u32;
+    // Light mode keeps dialing for as long as the process lives (a bad Tor connection or a sleeping computer must not end the follower and with it the
+    // executor); other modes stop after `max_dials`.
+    while s.light.is_some() || dialed < s.cfg.max_dials {
         if s.stop {
             break;
         }
         let addr = peers[dialed as usize % peers.len()].clone();
-        s.log.line(&format!("dial attempt {} of {}", dialed + 1, s.cfg.max_dials));
-        match s.on_peer(addr).await {
+        dialed += 1;
+        s.log.line(&format!("dial attempt {dialed}"));
+        let (t0, w0) = (Instant::now(), std::time::SystemTime::now());
+        let res = s.on_peer(addr).await;
+        // a sleeping computer: the monotonic clock stops or the wall clock jumps; Tor circuits need minutes to recover afterwards (only logged, Tor is not touched)
+        let jump = std::time::SystemTime::now().duration_since(w0).unwrap_or_default().as_secs() as i64 - t0.elapsed().as_secs() as i64;
+        let mut extra = 0;
+        if jump.abs() > 60 {
+            s.log.line(&format!("the clock jumped about {jump} s during this attempt (the computer slept or woke): Tor circuits need a few minutes to work again; waiting a little longer before the next dial"));
+            extra = 30;
+        }
+        match res {
             Ok(()) => break,
             Err(e) => {
                 failures += 1;
                 s.log.line(&format!("peer session ended: {e:#}"));
-                let back = Duration::from_secs((5u64 << failures.min(6)).min(300));
-                s.log.line(&format!("backoff {} s", back.as_secs()));
-                tokio::time::sleep(back).await;
+                let back = Duration::from_secs((5u64 << failures.min(6)).min(300) + extra);
+                s.log.line(&format!("backoff {} s (the executor goes on with blocks already on disk)", back.as_secs()));
+                s.sleep_pumping(back).await;
             }
         }
     }
@@ -412,11 +427,46 @@ impl Session {
         }
     }
 
-    /// Pump events until `f` returns a value. Fails on timeout or when `peer` disconnects.
+    /// Run the executor's catch-up from the local raw store (no peer needed), one chunk, then let the event loop breathe. True when blocks were run.
+    async fn pump_chunk(&mut self, max: usize) -> bool {
+        let n = self.light.as_mut().map(|l| l.refetch_pump_local(max)).unwrap_or(0);
+        if n > 0 {
+            self.light_flush(false);
+            tokio::task::yield_now().await;
+        }
+        n > 0
+    }
+
+    /// All of the catch-up that is on disk, chunk by chunk (before the first dial).
+    async fn pump_local_all(&mut self) {
+        while self.pump_chunk(crate::light::refetch::LOCAL_PER_CALL).await {}
+        self.light_flush(true);
+    }
+
+    /// `tokio::time::sleep` that keeps running local catch-up chunks while it waits.
+    async fn sleep_pumping(&mut self, dur: Duration) {
+        let end = Instant::now() + dur;
+        while Instant::now() < end {
+            if !self.pump_chunk(crate::light::refetch::LOCAL_PER_CALL).await {
+                tokio::time::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))).await;
+            }
+        }
+    }
+
+    /// Pump events until `f` returns a value. Fails on timeout or when `peer` disconnects. While it waits (a dial can take minutes over Tor) the
+    /// executor's catch-up from blocks on disk goes on in small chunks, so a slow or failing peer never holds it back.
     async fn wait<T>(&mut self, peer: Option<PeerId>, dur: Duration, what: &str, mut f: impl FnMut(&Ev) -> Option<T>) -> Result<T> {
         let deadline = Instant::now() + dur;
         loop {
-            let ev = timeout(deadline.saturating_duration_since(Instant::now()), self.next_ev()).await.map_err(|_| anyhow!("timed out waiting for {what}"))?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let ev = match timeout(left.min(Duration::from_millis(100)), self.next_ev()).await {
+                Ok(ev) => ev,
+                Err(_) if left <= Duration::from_millis(100) => return Err(anyhow!("timed out waiting for {what}")),
+                Err(_) => {
+                    self.pump_chunk(16).await;
+                    continue;
+                }
+            };
             if let Some(t) = f(&ev) {
                 return Ok(t);
             }
@@ -438,8 +488,8 @@ impl Session {
             }
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => { self.stop = true; self.log.line("interrupted"); return Ok(()); }
-                r = timeout(left, self.next_ev()) => match r {
-                    Err(_) => return Ok(()),
+                r = timeout(left.min(Duration::from_millis(100)), self.next_ev()) => match r {
+                    Err(_) => { if left <= Duration::from_millis(100) { return Ok(()); } self.pump_chunk(16).await; }
                     Ok(Ev::Closed(p)) if p == peer => bail!("peer closed the connection"),
                     Ok(_) => {}
                 }
