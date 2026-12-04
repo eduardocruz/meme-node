@@ -160,7 +160,8 @@ fn add_totals(ex: &mut Exec, tk: u8, target: &B32, matter: u8, cat: &B32, delta:
         let mut t = ex.get(&kk).and_then(|v| Total::dec(v)).unwrap_or_default();
         t.sum = t.sum.checked_add(delta).ok_or(Res::Fail(0x1008, 0))?;
         t.raters = if draters >= 0 { t.raters.checked_add(draters as u64) } else { t.raters.checked_sub(draters.unsigned_abs()) }.ok_or(Res::Fail(0x1008, 0))?;
-        ex.put(kk, t.enc());
+        // The last rater leaving a totals row deletes it (block 50604, the first rating removal in the replay: census 0704 d1 / p0, no put). Before this a zero row was put.
+        if t.raters == 0 && delta <= 0 && draters < 0 { ex.del(&kk); } else { ex.put(kk, t.enc()); }
     }
     Ok(())
 }

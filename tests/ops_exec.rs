@@ -144,6 +144,31 @@ fn identity_create_native() {
     assert_eq!(o2.status, Status::Fail(0x2101, 0));
 }
 
+/// Spec V82.4 / V89.11: from rule 8 an IDENTITY_CREATE meters one more read (3,700). Block 50,449 (empty handle, nonce 0): the executor was exactly 3,700 short of the header RU 226,200
+/// (executed 222,500). Rule 7 is unchanged.
+#[test]
+fn identity_create_rule_8_meters_one_more_read() {
+    let v = vec_named("identity-create ok (native)");
+    let work_at = |ver: u32| {
+        let mut r = rules_for(&v);
+        r.version = ver;
+        let c = ctx_for(&v, r);
+        let mut s = Store::new();
+        put(&mut s, key(0x0001, &[]), W::rec(0x0001).u32(20789).done());
+        let (o, after) = run(&v, &s, Ctx { actor_tag: 0, ..c });
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        // the rule-8 bind records Meta.tdhCycleCurrent as the binding's boundCycle (spec V79.6), rules 6 and 7 record 0
+        let b = Binding::dec(&after.unwrap()[&key(0x0102, &[&v.signer])]).unwrap();
+        assert_eq!(b.bound_cycle, if ver >= 8 { 20789 } else { 0 });
+        o.work
+    };
+    assert_eq!(base_op_work(0x101, 8), Some(61_300));
+    assert_eq!(work_at(8) - work_at(7), 3_700);
+    assert_eq!(work_at(9), work_at(8));
+    // 50,449: 90,000 + (61,300 + 3,700) + 50 x (1,278 handler bytes with no 0105 row + 146 nonce record) = 226,200
+    assert_eq!(90_000 + 61_300 + 3_700 + 50 * (1_278 + 146), 226_200);
+}
+
 #[test]
 fn identity_create_bound_signer() {
     let v = vec_named("identity-create bound signer");
@@ -583,7 +608,8 @@ fn rating_lifecycle() {
     let (o, s3) = apply(&s2, c.clone(), &hdr, 0x701, &body(0, h as u128));
     assert_eq!(o.status, Status::Ok);
     let s3 = s3.unwrap();
-    assert_eq!((tot(&s3).sum, tot(&s3).raters), (0, 0));
+    // the totals row of the last rater is deleted, not zeroed (block 50604: census 0704 d1, no put)
+    assert!(!s3.contains_key(&key(0x0704, &[&[1], &tgt, &[2], &[0; 32]])));
     assert!(!s3.keys().any(|k| k[..2] == [0x07, 0x01] || k[..2] == [0x07, 0x06] || k[..2] == [0x07, 0x07]));
     // self rating
     let me_body = Val::Struct(vec![("matter".into(), Val::Uint(2)), ("targetKind".into(), Val::Uint(1)), ("target".into(), Val::BytesN(vec![9; 32])), ("category".into(), Val::BytesN(vec![0; 32])), ("categoryName".into(), Val::Str("".into())), ("value".into(), Val::Int(1)), ("priorVersion".into(), Val::Uint(0))]);

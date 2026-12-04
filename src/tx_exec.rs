@@ -306,8 +306,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let e = &x.env;
     let op = x.op_type;
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
-    if !(6..=9).contains(&e.rule_version) {
-        return unsupported(format!("{opname} at rule version {} (only 6 to 9 are modelled)", e.rule_version));
+    if !(6..=10).contains(&e.rule_version) {
+        return unsupported(format!("{opname} at rule version {} (only 6 to 10 are modelled)", e.rule_version));
     }
     if e.rule_version >= 8 {
         // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
@@ -421,7 +421,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // the new principal id, the signer's binding and LeftAt row, the handle row, the kind-1 and kind-5 counters and the membership log head
             let pid = crate::exec::member::object_id(&d.tx_id, 0, 0x101);
             let signer: [u8; 20] = e.key_id[12..].try_into().unwrap();
-            want.extend([ekey(0x0101, &[&pid]), ekey(0x0102, &[&signer]), ekey(0x0114, &[&signer]), ekey(0x0003, &[&[1], &[0u8; 32]]), ekey(0x0003, &[&[5], &pid]), ekey(0x0117, &[]), ekey(0x0104, &[&pid])]);
+            want.extend([ekey(0x0101, &[&pid]), ekey(0x0102, &[&signer]), ekey(0x0114, &[&signer]), ekey(0x0003, &[&[1], &[0u8; 32]]), ekey(0x0003, &[&[5], &pid]), ekey(0x0117, &[]), ekey(0x0104, &[&pid]), ekey(0x0001, &[])]);
             let h = b.s("handle");
             if !h.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&h));
@@ -727,6 +727,21 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut ordinal = guess.ordinal_start;
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
+        // rule 9 wallet rules: POLICY_SET / RECOVERY_START v2 (opVersion 2: + dailyLimit u128, recoveryDelayDays u16, soloStop u8; RECOVERY_START2 + starters u16). The body DECODES (schema variants, the body
+        // ends exactly at the signatures on block 54,114), but the v2 handler (checks, writes, work) is not read, and `exec::policy` is the v1 handler: a named Gap.
+        if matches!(x.op_type, 0x105 | 0x106) && x.op_version >= 2 {
+            return unsupported(format!("gap in {} v{}: the rule-9 wallet-rule handler (dailyLimit, recoveryDelayDays, soloStop) is not decoded; only the v1 policy handler exists; first on chain at block 54,114", crate::ops::lookup(x.op_type).map_or("?", |o| o.0), x.op_version));
+        }
+        // IDENTITY_JOIN (0x10f): `exec::h1xx::join` exists, but tx_exec does not yet prefetch the keys it reads and writes (0102 / 0114 of the wallet, 0103, 010a slot, the kind-5 counter and numbers, the 0117 log head,
+        // 0001) for a principal-bound tx, and there is no pre-state here to check the choice against: a named Gap (first on chain at block 54,447).
+        if x.op_type == 0x10f {
+            return unsupported("gap in IDENTITY_JOIN: tx_exec does not wire the principal-bound 0x10f handler (key prefetch and write set unchecked against any pre-state); first on chain at block 54,447");
+        }
+        // rule 10 identity merge (spec RULE10-SCHEDULE-0.31.1.md): the wire fields and result-code TEXTS are known, the handler (state writes, work, numeric codes) is not read, and the only real
+        // 0x113 (block 54,963) cannot be checked without the 54,962 state: a named Gap, never a guess.
+        if matches!(x.op_type, 0x113 | 0x114) {
+            return unsupported(format!("gap in {}: rule-10 identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x113 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
+        }
         if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
@@ -1223,7 +1238,7 @@ mod tests {
         o.extend_from_slice(&tx[263..]);
         let m = pre_state(2, true);
         let e = run(&m, &o).0.unwrap_err();
-        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 9 are modelled)");
+        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 10 are modelled)");
         // not valid before notBefore: invalid block
         let mut ov = Ov { prior: &m, m: BTreeMap::new() };
         let e = execute_txs(&[tx.clone()], &mut ov, 39596, 43548, 1_795_877_474_552, Some(43547)).unwrap_err();

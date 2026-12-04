@@ -779,7 +779,7 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
     if matches!(d.status, 3 | 4) {
         return Ok(VoterPlan { price: voter_step_price(true, 0), job: None, finished: Some((a, b, bud)) });
     }
-    let rules = crate::exec::rules::Rules::chain(7);
+    let rules = crate::exec::rules::Rules::chain(crate::fork_table::rule_at_slot(inp.slot).max(7));
     if rules.ptdh {
         return gap("vote-ptdh", "Rules::ptdh is on: the scan credit goes through bound_wallets / cap_wallets with room_reads (not wired)");
     }
@@ -875,7 +875,7 @@ fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<J
         }
     }
     let now = crate::state::GENESIS_MS + inp.slot * crate::state::SLOT_MS;
-    let mut ctx = crate::exec::Ctx::new(crate::exec::Rules::chain(7));
+    let mut ctx = crate::exec::Ctx::new(crate::exec::Rules::chain(crate::fork_table::rule_at_slot(inp.slot).max(7)));
     ctx.height = inp.height;
     ctx.now_ms = now;
     ctx.hooks.entry_ordinal = Some(ordinal);
