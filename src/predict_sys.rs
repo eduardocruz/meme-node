@@ -180,6 +180,26 @@ impl TdhTables {
 /// and moves `total_tdh` by the same delta. Returns the note to report (`residual_applied: derived_not_checked_against_chain ...`).
 pub const RESIDUAL_DAY: u32 = 20789;
 pub const RESIDUAL_ACCOUNT: [u8; 20] = [0x43, 0x71, 0x6e, 0x58, 0x82, 0x7d, 0x9f, 0x24, 0x9f, 0xdd, 0xe1, 0x53, 0xa0, 0xa4, 0x82, 0x7d, 0x0c, 0xe0, 0xa7, 0x25];
+/// DERIVED WORKAROUND [INF], same switch (`MEME_NO_RESIDUAL=1`) and same removal rule as [`TdhTables::apply_residual`]: day 20790. Spec V96.1b: the derived minus chain difference at the
+/// day-20790 item (block 52,066) keeps the same +1,957 TDH as day 20789 (derived total 2,214,904,290, chain 2,214,902,333) and all of it sits on the same identity, so the account's derived
+/// 97,338 (`tdh-account-weights-all-20790.json`) becomes 95,381. Applied only when the loaded day-20790 table holds exactly those two numbers (account weight and total). The chain's own
+/// value of this account on day 20790 is not published anywhere (only the item's total), so this is an inference; the block that first reads the day-20790 weight of the account decides it.
+pub const RESIDUAL_DAY_2: u32 = 20790;
+impl TdhTables {
+    pub fn apply_residual_20790(&mut self) -> Option<String> {
+        if std::env::var("MEME_NO_RESIDUAL").is_ok_and(|v| v == "1") {
+            return None;
+        }
+        let t = self.days.get_mut(&RESIDUAL_DAY_2)?;
+        if t.by_addr.get(&RESIDUAL_ACCOUNT) != Some(&97_338) || t.total_tdh != 2_214_904_290 {
+            return None;
+        }
+        t.by_addr.insert(RESIDUAL_ACCOUNT, 97_338 - 1_957);
+        t.total_tdh -= 1_957;
+        Some(format!("residual_applied: derived_not_checked_against_chain (day {RESIDUAL_DAY_2}, account 0x{}: weight 97338 -> 95381, inferred from the item's total, V96.1b; a workaround until the Mac's own leaf list replaces it)", hex::encode(RESIDUAL_ACCOUNT)))
+    }
+}
+
 impl TdhTables {
     pub fn apply_residual(&mut self, json: &str) -> anyhow::Result<Option<String>> {
         if std::env::var("MEME_NO_RESIDUAL").is_ok_and(|v| v == "1") {
@@ -1129,6 +1149,12 @@ mod residual_tests {
         assert!(t.apply_residual(&file(20788, &acct, 96970)).unwrap().is_none());
         assert!(t.apply_residual(&file(20789, "0x0000000000000000000000000000000000000001", 96970)).unwrap().is_none());
         assert!(t.apply_residual(&file(20789, &acct, 5)).unwrap().is_none());
+        let mut t = tables(20790, RESIDUAL_ACCOUNT, 97338);
+        t.days.get_mut(&20790).unwrap().total_tdh = 2_214_904_290;
+        assert!(t.apply_residual_20790().is_some());
+        assert_eq!(t.day_table(20790).unwrap().by_addr[&RESIDUAL_ACCOUNT], 95381);
+        assert_eq!(t.day_table(20790).unwrap().total_tdh, 2_214_902_333);
+        assert!(t.apply_residual_20790().is_none(), "applies once: the derived value is gone");
         let mut t = tables(20788, RESIDUAL_ACCOUNT, 96970);
         assert!(t.apply_residual(&file(20789, &acct, 96970)).unwrap().is_none());
         assert_eq!(t.day_table(20788).unwrap().by_addr[&RESIDUAL_ACCOUNT], 96970);

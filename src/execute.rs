@@ -682,6 +682,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             Err(e) => eprintln!("[execute] note: tdh-residual-20789.json unreadable: {e}"),
         }
     }
+    if let Some(n) = tdh.apply_residual_20790() {
+        eprintln!("[execute] note: {n}");
+        rep.workarounds.push(n);
+    }
     for d in leaves.days().into_iter().filter(|d| leaves.is_unverified(*d)) {
         rep.workarounds.push(format!("leaves_unverified: derived_not_checked_against_chain (wallet leaves of day {d} do not hash to the chain's wallet_root)"));
         eprintln!("[execute] note: wallet leaves of day {d} are derived from public Ethereum data and do NOT hash to the chain's wallet_root (derived_not_checked_against_chain): a root mismatch caused by the rating or vote scan of that day may be this table's, not the executor's");
