@@ -41,8 +41,12 @@ impl Default for NodeCfg {
 
 const REJECTED_CAP: usize = 100;
 /// An in-memory checkpoint of the verifier every this many accepted blocks, and how many are kept: the points a branch switch can return to.
-const RING_EVERY: u64 = 16;
-const RING_KEEP: usize = 4;
+const RING_EVERY: u64 = 8;
+const RING_KEEP: usize = 6;
+/// Every this many blocks the ring entry is also written to `light/ring/<height>.json` (the newest `RING_FILES` are kept), so a restart does not leave the node
+/// with a single checkpoint at its tip: a competing block at the tip is then still switchable, whatever happened before the restart.
+const RING_DISK_EVERY: u64 = 16;
+const RING_FILES: usize = 4;
 /// Deepest branch switch taken (blocks above the common ancestor) and at most this many in an hour; a competing block at the tip is one or two deep.
 pub const MAX_ROLLBACK: u64 = 8;
 const MAX_ROLLBACKS_PER_HOUR: usize = 6;
@@ -175,7 +179,9 @@ impl LightNode {
         recent.sort();
         let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
         n.refresh_fin();
-        // the state the node resumed from is the first point a branch switch can return to
+        // older points a branch switch can return to: the ring files of the previous run (never above the state the node resumed from)
+        n.load_ring_files();
+        // the state the node resumed from is the newest point a branch switch can return to
         if let Some(c) = n.v.to_checkpoint(n.hdr_len) {
             n.ring.push_back(c);
         }
@@ -187,20 +193,44 @@ impl LightNode {
     /// When the first block it needs is no longer there (the window is 64 blocks), the blocks are fetched again from the peer instead (`refetch_*`, driven
     /// by `follower::live::run`); live blocks are skipped with the reason "catching up" meanwhile. A halt for a missing TDH table ends when the table is there.
     fn exec_catch_up(&mut self) {
+        // a failure met while catching up may have a kept snapshot above it: re-anchor and go on from there (bounded: every pass moves the store up)
+        for _ in 0..8 {
+            if !self.exec_catch_up_once() {
+                break;
+            }
+        }
+    }
+
+    /// The executor's periodic check (the follower calls it every poll, and the catch-up calls it when it stops): when the executor is waiting behind a failed
+    /// block and a kept snapshot above it exists, re-anchor on it and bring it to the tip from the local blocks. No new block is needed. True when it re-anchored.
+    pub fn exec_tick(&mut self) -> bool {
+        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        if !self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip)) {
+            return false;
+        }
+        let before = self.v.exec.as_ref().map(|e| e.height());
+        self.refetch = None;
+        self.exec_catch_up();
+        let ex = self.v.exec.as_mut();
+        ex.map(|e| e.height()) != before
+    }
+
+    /// One pass of the catch-up. True when the pass ended on a failure that has a snapshot above it (the caller goes round again).
+    fn exec_catch_up_once(&mut self) -> bool {
         if let Some(ex) = self.v.exec.as_mut() {
             if ex.clear_halt_if_data() {
                 self.log.push(format!("light: the data the executor was waiting for is there now; state recomputation resumes at height {}", ex.height() + 1));
             }
         }
-        let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
+        let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return false };
         if ex.skipping() {
             // behind a failed block: continue from a kept snapshot above it when there is one (the blocks up to it stay unverified), else keep waiting
             match ex.try_reanchor(tip) {
                 Ok(Some(a)) => self.log.push(format!("light: the executor re-anchored on the kept snapshot at height {a} (the blocks between the failed block and {a} stay unchecked); it continues from there")),
-                Ok(None) => return,
+                Ok(None) => return false,
                 Err(e) => {
                     self.log.push(format!("light: re-anchoring the executor failed: {e:#}"));
-                    return;
+                    return false;
                 }
             }
             ex.take_reanchored();
@@ -208,11 +238,11 @@ impl LightNode {
         let ex = self.v.exec.as_mut().expect("exec");
         let from = ex.height();
         if ex.halted().is_some() || from >= tip {
-            return;
+            return false;
         }
         if !self.recent.iter().any(|(h, _)| *h == from + 1) {
             self.plan_refetch();
-            return;
+            return false;
         }
         let mut n = 0u64;
         let ex = self.v.exec.as_mut().expect("exec");
@@ -231,6 +261,8 @@ impl LightNode {
         if n > 0 || from < tip {
             self.log.push(format!("light: executor caught up {n} block(s) from recent/ (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
         }
+        // the run met a failed block: is there a snapshot above it?
+        self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip))
     }
 
     /// Start re-fetching the blocks between the executor's height and the verifier's tip. Needs every one of them in the verified header log.
@@ -298,6 +330,7 @@ impl LightNode {
     /// Run up to `max` blocks of the executor's catch-up that are already on disk (the local raw store), with no peer involved at all. Returns how many were run.
     /// The follower calls this while it is dialing, backing off or idle, so a bad Tor connection never stops the executor.
     pub fn refetch_pump_local(&mut self, max: usize) -> usize {
+        self.exec_tick();
         self.refetch_use_local(max)
     }
 
@@ -328,6 +361,10 @@ impl LightNode {
                 self.log.push(format!("light: fetching again stopped at block {}: {why}", m.header.height));
                 ex.set_pause(None);
                 self.refetch = None;
+                // a failure with a kept snapshot above it: re-anchor now and replay from the anchor (local raw blocks first), no new block needed
+                if self.v.exec.as_ref().is_some_and(|e| e.skipping()) {
+                    self.exec_catch_up();
+                }
                 return true;
             }
         }
@@ -449,6 +486,9 @@ impl LightNode {
         self.after(&rep, m, raw);
         if rep.accepted && !rep.duplicate && m.header.height % RING_EVERY == 0 {
             if let Some(c) = self.v.to_checkpoint(self.hdr_len) {
+                if m.header.height % RING_DISK_EVERY == 0 {
+                    self.write_ring_file(&c);
+                }
                 self.ring.push_back(c);
                 while self.ring.len() > RING_KEEP {
                     self.ring.pop_front();
@@ -456,6 +496,53 @@ impl LightNode {
             }
         }
         rep
+    }
+
+    fn ring_dir(&self) -> PathBuf {
+        self.dir.join("ring")
+    }
+
+    fn write_ring_file(&mut self, c: &Ckpt) {
+        let d = self.ring_dir();
+        let r = fs::create_dir_all(&d).and_then(|_| serde_json::to_vec(c).map_err(std::io::Error::other)).and_then(|b| write_atomic(&d.join(format!("{}.json", c.height)), &b).map_err(std::io::Error::other));
+        if let Err(e) = r {
+            self.log.push(format!("light: could not write a ring checkpoint: {e}"));
+            return;
+        }
+        self.prune_ring_files(None);
+    }
+
+    /// Ring files sorted by height; `above`: delete those above this height as well (they belong to a branch that was left).
+    fn prune_ring_files(&mut self, above: Option<u64>) {
+        let mut v: Vec<(u64, PathBuf)> = fs::read_dir(self.ring_dir()).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json")?.parse().ok()?, e.path()))).collect();
+        v.sort();
+        if let Some(a) = above {
+            for (h, p) in v.iter().filter(|(h, _)| *h > a) {
+                let _ = (h, fs::remove_file(p));
+            }
+            v.retain(|(h, _)| *h <= a);
+        }
+        for (_, p) in v.iter().take(v.len().saturating_sub(RING_FILES)) {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    fn load_ring_files(&mut self) {
+        let top = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        let mut v: Vec<(u64, PathBuf)> = fs::read_dir(self.ring_dir()).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json")?.parse().ok()?, e.path()))).collect();
+        v.sort();
+        for (h, p) in v {
+            if h >= top {
+                let _ = fs::remove_file(&p); // not behind the resume point: stale
+                continue;
+            }
+            match fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Ckpt>(&b).ok()) {
+                Some(c) if c.height == h && c.hdr_log_len <= self.hdr_len => self.ring.push_back(c),
+                _ => {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
     }
 
     /// Height and slot of each block of our own chain in the retained window, newest first (the tip, then its parents).
@@ -525,6 +612,7 @@ impl LightNode {
         let ck = self.ring.remove(idx).expect("index");
         self.ring.truncate(idx);
         let ck_h = ck.height;
+        self.prune_ring_files(Some(ck_h));
         self.log.push(format!(
             "light: FORK at height {}: our tip {} is not on the network's chain (it continues from {} with block {}); common block {} at height {ah}; going back to height {ck_h} (depth {depth}) and verifying the network's branch from there",
             tip.0, hex::encode(&tip.1[..4]), hex::encode(&anc.root[..4]), hex::encode(&theirs_above.root[..4]), hex::encode(&anc.root[..4])
@@ -559,7 +647,7 @@ impl LightNode {
             match self.cfg.kept_dir.clone() {
                 Some(k) => {
                     let tdh_dirs = vec![self.dir.clone(), work.clone(), self.cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
-                    match ExecCheck::open_from_kept(&work, &k, ck_h, tdh_dirs) {
+                    match ExecCheck::open_from_kept_pick(&work, &k, ck_h, tdh_dirs, true) {
                         Ok(e) => {
                             self.log.push(format!("light: the executor had run past the common block; reseeded from the kept snapshot at height {}", e.height()));
                             self.v.exec = Some(e);

@@ -262,6 +262,12 @@ impl ExecCheck {
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
     /// can still be fed), and open it. Errors say why there is none; the caller then stays at the level without the executor.
     pub fn open_from_kept(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
+        Self::open_from_kept_pick(work, kept, at_most, tdh_dirs, false)
+    }
+
+    /// Like `open_from_kept`; `newest`: take the highest snapshot at or below `at_most` instead of the lowest. Used after a branch switch, where the blocks below
+    /// the snapshot were already checked and only a state at or below the common block is needed.
+    pub fn open_from_kept_pick(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>, newest: bool) -> Result<ExecCheck> {
         // a store that stopped matching: it is replaced by the lowest kept snapshot above the failed block (re-anchor), or refused when there is none
         let mut failed_at: Option<u64> = None;
         if let Ok(b) = std::fs::read_to_string(work.join(DIVERGED_FILE)) {
@@ -279,6 +285,7 @@ impl ExecCheck {
         let list = list_kept(kept);
         let pick = match failed_at {
             Some(fh) => list.iter().filter(|k| k.height > fh && k.height <= at_most).min_by_key(|k| k.height).cloned(),
+            None if newest => list.iter().filter(|k| k.height <= at_most).max_by_key(|k| k.height).cloned(),
             None => pick_kept(&list, at_most),
         };
         let Some(pick) = pick else {
@@ -658,6 +665,13 @@ impl ExecCheck {
     /// True once after a re-anchor (the caller then runs the catch-up to the tip).
     pub fn take_reanchored(&mut self) -> bool {
         std::mem::take(&mut self.reanchored)
+    }
+
+    /// True when the executor waits behind a failed block and a usable kept snapshot above it exists (not above `at_most`): `try_reanchor` would move it.
+    pub fn can_reanchor(&self, at_most: u64) -> bool {
+        let (Some(idx), Some(kept)) = (self.skipping, self.kept_dir.as_ref()) else { return false };
+        let fh = self.failures[idx].height;
+        list_kept(kept).iter().any(|k| k.height > fh && k.height <= at_most && !self.rejected.contains(&k.height))
     }
 
     /// While stuck behind a failed block: re-anchor on the lowest kept snapshot above it that is not above `at_most` (the chain's own state, seeded like `seed-kept`). Returns the snapshot's height
