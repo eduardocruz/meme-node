@@ -421,7 +421,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // the new principal id, the signer's binding and LeftAt row, the handle row, the kind-1 and kind-5 counters and the membership log head
             let pid = crate::exec::member::object_id(&d.tx_id, 0, 0x101);
             let signer: [u8; 20] = e.key_id[12..].try_into().unwrap();
-            want.extend([ekey(0x0101, &[&pid]), ekey(0x0102, &[&signer]), ekey(0x0114, &[&signer]), ekey(0x0003, &[&[1], &[0u8; 32]]), ekey(0x0003, &[&[5], &pid]), ekey(0x0117, &[]), ekey(0x0104, &[&pid])]);
+            want.extend([ekey(0x0101, &[&pid]), ekey(0x0102, &[&signer]), ekey(0x0114, &[&signer]), ekey(0x0003, &[&[1], &[0u8; 32]]), ekey(0x0003, &[&[5], &pid]), ekey(0x0117, &[]), ekey(0x0104, &[&pid]), ekey(0x0001, &[])]);
             let h = b.s("handle");
             if !h.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&h));

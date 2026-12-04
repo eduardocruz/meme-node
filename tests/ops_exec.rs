@@ -153,8 +153,13 @@ fn identity_create_rule_8_meters_one_more_read() {
         let mut r = rules_for(&v);
         r.version = ver;
         let c = ctx_for(&v, r);
-        let (o, _) = run(&v, &Store::new(), Ctx { actor_tag: 0, ..c });
+        let mut s = Store::new();
+        put(&mut s, key(0x0001, &[]), W::rec(0x0001).u32(20789).done());
+        let (o, after) = run(&v, &s, Ctx { actor_tag: 0, ..c });
         assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        // the rule-8 bind records Meta.tdhCycleCurrent as the binding's boundCycle (spec V79.6), rules 6 and 7 record 0
+        let b = Binding::dec(&after.unwrap()[&key(0x0102, &[&v.signer])]).unwrap();
+        assert_eq!(b.bound_cycle, if ver >= 8 { 20789 } else { 0 });
         o.work
     };
     assert_eq!(base_op_work(0x101, 8), Some(61_300));
