@@ -712,6 +712,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let froms: Vec<PathBuf> = std::env::var("EXEC_ROSTERS_FROM").map(|v| v.split(',').filter(|x| !x.is_empty()).map(PathBuf::from).collect()).unwrap_or_default();
         let chain_dir = std::env::var("EXEC_ROSTERS_CHAIN").ok().map(PathBuf::from);
         if !froms.is_empty() || chain_dir.is_some() {
+            let mut votes_x: BTreeMap<u64, std::collections::BTreeSet<B32>> = BTreeMap::new();
+            for c in chain.values() {
+                vote_roots(&c.body, &mut votes_x);
+            }
             let view = DiskView(&disk);
             let (mut r17, mut r17full, mut key_acct, mut t_last) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
             for (k, v) in view.scan(&[0x0c, 0x17]) {
@@ -732,7 +736,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     t_last.insert(<[u8; 20]>::try_from(&k[14..34]).unwrap(), u64::from_be_bytes(v[94..102].try_into().unwrap()));
                 }
             }
-            for n in borrow_rosters(&mut rosters, &mut dw, &r17, &r17full, &key_acct, &t_last, &froms, chain_dir.as_deref())? {
+            for n in borrow_rosters(&mut rosters, &mut dw, &r17, &r17full, &votes_x, &key_acct, &t_last, &froms, chain_dir.as_deref())? {
                 eprintln!("[execute] roster: {n}");
             }
         }
@@ -1116,7 +1120,7 @@ struct ChainR17 {
 /// Days the data folder lacks: first from other runs' `exec-resume.json` files (key count and total weight must equal the snapshot's 0c17), then from the chain
 /// folder's `lists/roster` (`rosters_from_chain`). `r17` holds (N, W) of every 0c17 record, `r17full` the whole record (only filled when a chain folder is given).
 #[allow(clippy::too_many_arguments)]
-fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>, r17: &BTreeMap<u64, (usize, u64)>, r17full: &BTreeMap<u64, ChainR17>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters_from: &[PathBuf], chain_dir: Option<&Path>) -> Result<Vec<String>> {
+fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>, r17: &BTreeMap<u64, (usize, u64)>, r17full: &BTreeMap<u64, ChainR17>, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters_from: &[PathBuf], chain_dir: Option<&Path>) -> Result<Vec<String>> {
     let mut roster_notes = vec![];
     for f in rosters_from {
         let r = Resume::load_file(f).with_context(|| format!("--rosters-from {}", f.display()))?;
@@ -1137,25 +1141,65 @@ fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, 
         }
     }
     if let Some(cd) = chain_dir {
-        roster_notes.extend(rosters_from_chain(cd, r17full, key_acct, t_last, rosters, dw)?);
+        roster_notes.extend(rosters_from_chain(cd, r17full, key_acct, t_last, votes_x, rosters, dw)?);
     }
     Ok(roster_notes)
 }
 
-/// Day rosters from the validator's own chain folder (`<chain>/lists/roster/*`, read only): files of the roster-sync format (`5307 0001`, day u32 at 4, roster
-/// root at 8..40, key count u32 at 40, then 152-byte records: key id 0..32, public key 32..80, weight u64 at 112..120). A file is used for a day the snapshot
-/// has a `0c17` record for and nothing else supplied, only when its root equals the record's root and its key count and total weight equal N and W. The file has
-/// no `first` / `active` flags: `first` = the key's account (0c13, from the snapshot) is not an account of the previous day's roster; `active` = not first and
-/// the account's t_last (0c12, as of the snapshot) within 24 h before the 22:00 fix. They are checked against the record's F and X: equal = exact, else the
-/// roster is still used and the note says the active weights are approximate [INF].
-fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Result<Vec<String>> {
+fn w_first(id: &B32, prev_accts: &std::collections::BTreeSet<[u8; 20]>, key_acct: &BTreeMap<B32, [u8; 20]>) -> bool {
+    key_acct.get(id).is_none_or(|a| !prev_accts.contains(a))
+}
+
+/// The folders that hold roster files: `<chain>/lists/roster`, or (when `chain` is the validator's `chain/` and the data sits one level down) `<chain>/<id>/lists/roster`.
+fn chain_roster_dirs(chain: &Path) -> Result<Vec<PathBuf>> {
+    let direct = chain.join("lists").join("roster");
+    if direct.is_dir() {
+        return Ok(vec![direct]);
+    }
+    let mut v = vec![];
+    for e in std::fs::read_dir(chain).with_context(|| format!("reading {}", chain.display()))? {
+        let d = e?.path().join("lists").join("roster");
+        if d.is_dir() {
+            v.push(d);
+        }
+    }
+    if v.is_empty() {
+        bail!("no lists/roster under {} (give the validator's chain folder or its <id> subfolder)", chain.display());
+    }
+    v.sort();
+    Ok(v)
+}
+
+/// The roster roots the votes of a body name: `(day of the vote's slot, field x)`.
+pub fn vote_roots(body: &[u8], out: &mut BTreeMap<u64, std::collections::BTreeSet<B32>>) {
+    let Ok(b) = parse_body(body) else { return };
+    for s in b.sections.iter().filter(|s| s.0 == 3) {
+        for it in &s.1 {
+            if let Ok(v) = crate::votes::parse_vote(it) {
+                out.entry(crate::consensus::model::day_of_slot(v.slot)).or_default().insert(v.x);
+            }
+        }
+    }
+}
+
+/// Day rosters from the validator's own chain folder (`<chain>/lists/roster/*` or `<chain>/<id>/lists/roster/*`, read only): files of the roster-sync format
+/// (`5307 0001`, day u32 at 4, roster root at 8..40, key count u32 at 40, then 152-byte records: key id 0..32, public key 32..80, weight u64 at 112..120). A file
+/// is used for a day nothing else supplied. With a `0c17` record for the day in the snapshot: only when its root equals the record's root and its key count and
+/// total weight equal N and W. Without one: only when its root is the field x of a vote of that day in the canonical blocks (`votes_x`), or, when no vote of
+/// that day was scanned, taken and named UNVERIFIED (the first block's state root is then the check). The file has no `first` / `active` flags: `first` = the
+/// key's account (0c13, from the snapshot) is not an account of the previous day's roster; `active` = not first and the account's t_last (0c12, as of the
+/// snapshot) within 24 h before the 22:00 fix. With a 0c17 they are checked against its F and X, without one the roster root is recomputed from the derived
+/// leaves and compared with the vote root: equal = exact, else the roster is still used and the note says the active weights are approximate [INF].
+fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Result<Vec<String>> {
     let mut notes = vec![];
-    let dir = chain.join("lists").join("roster");
+    let dirs = chain_roster_dirs(chain)?;
     let mut files: Vec<PathBuf> = vec![];
-    for e in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
-        let p = e?.path();
-        if p.is_file() {
-            files.push(p);
+    for dir in &dirs {
+        for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let p = e?.path();
+            if p.is_file() {
+                files.push(p);
+            }
         }
     }
     files.sort();
@@ -1167,15 +1211,36 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
         }
         let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
         let n = u32::from_be_bytes(b[40..44].try_into()?) as usize;
-        let Some(rec) = r17.get(&day) else { continue };
-        if b.len() < 44 + 152 * n || b[8..40] != rec.root {
-            notes.push(format!("day {day}: {} is not the roster of the snapshot's 0c17 (root differs)", p.display()));
+        if b.len() < 44 + 152 * n {
             continue;
         }
+        let root: B32 = b[8..40].try_into()?;
         let ents: Vec<(B32, u64)> = (0..n).map(|i| { let e = &b[44 + 152 * i..44 + 152 * (i + 1)]; (e[..32].try_into().unwrap(), u64::from_be_bytes(e[112..120].try_into().unwrap())) }).collect();
-        if ents.len() != rec.n || ents.iter().map(|e| e.1).sum::<u64>() != rec.w {
-            notes.push(format!("day {day}: {} has {} keys / weight {} but 0c17 says {} / {}", p.display(), ents.len(), ents.iter().map(|e| e.1).sum::<u64>(), rec.n, rec.w));
-            continue;
+        match r17.get(&day) {
+            Some(rec) => {
+                if root != rec.root {
+                    notes.push(format!("day {day}: {} is not the roster of the snapshot's 0c17 (root differs)", p.display()));
+                    continue;
+                }
+                if ents.len() != rec.n || ents.iter().map(|e| e.1).sum::<u64>() != rec.w {
+                    notes.push(format!("day {day}: {} has {} keys / weight {} but 0c17 says {} / {}", p.display(), ents.len(), ents.iter().map(|e| e.1).sum::<u64>(), rec.n, rec.w));
+                    continue;
+                }
+            }
+            None => {
+                if rosters.contains_key(&day) && dw.contains_key(&day) {
+                    continue;
+                }
+                match votes_x.get(&day) {
+                    Some(xs) if xs.contains(&root) => {}
+                    Some(_) => {
+                        notes.push(format!("day {day}: {} not used: its root is not the vote field x of that day", p.display()));
+                        continue;
+                    }
+                    // no vote of that day in the blocks scanned: nothing to compare the root with; the roster is still taken and named unverified
+                    None => {}
+                }
+            }
         }
         found.insert(day, ents);
     }
@@ -1183,7 +1248,7 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
         if rosters.contains_key(&day) && dw.contains_key(&day) {
             continue;
         }
-        let rec = &r17[&day];
+        let rec = r17.get(&day);
         let prev_accts: std::collections::BTreeSet<[u8; 20]> = rosters.get(&(day - 1)).into_iter().flatten().filter_map(|id| key_acct.get(id).copied()).collect();
         let fix_ms = day * 86_400_000 - 7_200_000;
         let (mut w, mut act, mut fsum, mut xsum) = (BTreeMap::new(), BTreeMap::new(), 0u64, 0u64);
@@ -1191,7 +1256,7 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
         for (id, wt) in &ents {
             let a = key_acct.get(id);
             missing_acct += a.is_none() as usize;
-            let first = a.is_none_or(|a| !prev_accts.contains(a));
+            let first = w_first(id, &prev_accts, key_acct);
             let tl = a.and_then(|a| t_last.get(a)).copied().unwrap_or(0);
             let active = !first && tl > 0 && fix_ms.saturating_sub(tl) < 86_400_000;
             w.insert(*id, *wt);
@@ -1199,8 +1264,28 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             fsum += if first { *wt } else { 0 };
             xsum += if active { *wt } else { 0 };
         }
-        let exact = fsum == rec.f && xsum == rec.x;
-        notes.push(format!("day {day}: roster of {} keys, weight {} from the chain folder's lists/roster (root equals the snapshot's 0c17); first weight {fsum} (0c17 {}), active weight {xsum} (0c17 {}){}", ents.len(), rec.w, rec.f, rec.x, if exact { ": flags exact".to_string() } else { format!(": flags APPROXIMATE [INF] ({missing_acct} keys without a 0c13 account); the active weights feed the FFG tally and vote credits") }));
+        let (exact, how) = match rec {
+            Some(rec) => (fsum == rec.f && xsum == rec.x, format!("root equals the snapshot's 0c17); first weight {fsum} (0c17 {}), active weight {xsum} (0c17 {})", rec.f, rec.x)),
+            None => {
+                // no 0c17: recompute the roster root from the derived leaves (account words from 0c13) and compare it with the vote root
+                let mut es: Vec<crate::roster_derive::Entry> = ents.iter().filter_map(|(id, wt)| {
+                    let a = key_acct.get(id)?;
+                    let mut acct = [0u8; 32];
+                    acct[12..].copy_from_slice(a);
+                    Some(crate::roster_derive::Entry { key_id: *id, account: acct, weight: *wt, first: w_first(id, &prev_accts, key_acct), active: act.get(id).is_some_and(|x| *x > 0) })
+                }).collect();
+                es.sort_by_key(|e| e.key_id);
+                let rr = (es.len() == ents.len()).then(|| crate::roster_derive::roster_record(day as u32, &es).1);
+                let file_root = votes_x.get(&day).and_then(|xs| xs.iter().next().copied());
+                let how = match file_root {
+                    Some(_) => "no 0c17 for the day in the snapshot: file root equals the vote field x of that day".to_string(),
+                    None => "no 0c17 for the day and no vote of that day in the scanned blocks: UNVERIFIED, the first block's state root is the check".to_string(),
+                };
+                (rr.is_some() && rr == file_root, format!("{how}; recomputed root {}", if rr == file_root && rr.is_some() { "equals it" } else { "not compared / differs" }))
+            }
+        };
+        let wsum: u64 = ents.iter().map(|e| e.1).sum();
+        notes.push(format!("day {day}: roster of {} keys, weight {wsum} from the chain folder's lists/roster ({how}{}", ents.len(), if exact { "; flags exact".to_string() } else { format!("; flags APPROXIMATE [INF] ({missing_acct} keys without a 0c13 account); the active weights feed the FFG tally and vote credits") }));
         let mut ids: Vec<B32> = ents.iter().map(|e| e.0).collect();
         ids.sort();
         rosters.insert(day, ids);
@@ -1275,7 +1360,19 @@ pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &
     let (mut rosters, mut dw) = rosters_for(data, &sf, &|d| has17.contains(&d))?;
     let r17n: BTreeMap<u64, ChainR17> = r17full.iter().map(|(d, r)| (*d, ChainR17 { root: r.root, n: r.n, w: r.w, x: r.x, f: r.f })).collect();
     let _ = &r17;
-    let roster_notes = borrow_rosters(&mut rosters, &mut dw, &r17, &r17n, &key_acct, &t_last, rosters_from, chain_dir)?;
+    let mut votes_x: BTreeMap<u64, std::collections::BTreeSet<B32>> = BTreeMap::new();
+    if chain_dir.is_some() {
+        // the roster roots the canonical votes name (field x), for a day without a 0c17: the last 20,000 blocks up to the snapshot; a chain export that cannot be
+        // read in order is not fatal here: the days then have no vote to compare with and are named UNVERIFIED
+        let from = snap.saturating_sub(20_000);
+        let _ = for_each_canonical(data, snap, |h, _hdr, body| {
+            if h >= from {
+                vote_roots(&body, &mut votes_x);
+            }
+            Ok(true)
+        });
+    }
+    let roster_notes = borrow_rosters(&mut rosters, &mut dw, &r17, &r17n, &votes_x, &key_acct, &t_last, rosters_from, chain_dir)?;
     // the parent slot of the first block after the snapshot is the slot of the snapshot's own block
     let parent_slot = Some(hdr.slot);
     let dir = kept.join(snap.to_string());

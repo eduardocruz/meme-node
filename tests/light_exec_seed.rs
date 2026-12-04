@@ -827,7 +827,20 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
     assert!(Resume::load(&kept2.join("3")).unwrap().rosters.contains_key(&day));
     assert!(r2.roster_notes.iter().any(|n| n.contains("lists/roster") && n.contains("flags exact")), "{:?}", r2.roster_notes);
     assert!(r2.roster_notes.iter().any(|n| n.contains("root differs")), "{:?}", r2.roster_notes);
+    // the validator's bare chain/ folder (data one level down, chain/<id>/lists/roster) works too, and a day the snapshot has no 0c17 for is taken from its file
+    // with a stated check: no vote of that day in the scanned blocks, so it is named UNVERIFIED (the first block's state root is the check)
+    let bare_chain = out.join("barechain");
+    std::fs::create_dir_all(bare_chain.join("abc123/lists/roster")).unwrap();
+    std::fs::write(bare_chain.join("abc123/lists/roster/good"), ce(day as u32, 0x42)).unwrap();
+    std::fs::write(bare_chain.join("abc123/lists/roster/later"), ce(day as u32 + 3, 0x77)).unwrap();
+    let kept3 = tmp("sk-kept3");
+    let r3 = meme_node::execute::seed_kept_with(&data, &bare, &kept3, &[], Some(&bare_chain)).unwrap();
+    let res3 = Resume::load(&kept3.join("3")).unwrap();
+    assert!(res3.rosters.contains_key(&day), "{:?}", r3.roster_notes);
+    assert!(res3.rosters.contains_key(&(day + 3)), "{:?}", r3.roster_notes);
+    assert!(r3.roster_notes.iter().any(|n| n.contains(&format!("day {}", day + 3)) && n.contains("UNVERIFIED")), "{:?}", r3.roster_notes);
     let _ = std::fs::remove_dir_all(kept2);
+    let _ = std::fs::remove_dir_all(kept3);
     for d in [data, kept, sd, out] {
         let _ = std::fs::remove_dir_all(d);
     }
