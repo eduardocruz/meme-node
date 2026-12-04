@@ -263,7 +263,31 @@ fn a_vote_of_a_day_without_a_roster_is_a_named_gap_until_the_roster_is_offered()
     let o = e2.on_block(&m.header, &m.root, &m.body);
     let why = e2.status().failures.first().map(|f| f.reason.clone()).unwrap_or_default();
     assert!(!why.contains("roster of day"), "{o:?} {why}");
-    for d in [sd, dir, sd2, dir2] {
+    // the optional validator folder (either layout; only lists/roster): a file whose root is a vote field x of that day is taken, a file nobody's vote names is not
+    let chain = tmp("v-chain");
+    std::fs::create_dir_all(chain.join("abc/lists/roster")).unwrap();
+    let mut ce = vec![0x53, 0x07, 0, 1];
+    ce.extend(((day + 2) as u32).to_be_bytes());
+    ce.extend([0x55u8; 32]);
+    ce.extend(1u32.to_be_bytes());
+    let mut rec = vec![0u8; 152];
+    rec[..32].copy_from_slice(&[7u8; 32]);
+    rec[112..120].copy_from_slice(&5u64.to_be_bytes());
+    ce.extend(rec);
+    ce.extend([0u8; 32]);
+    std::fs::write(chain.join("abc/lists/roster/f"), &ce).unwrap();
+    let (sd3, dir3) = (tmp("v-seed3"), tmp("v-work3"));
+    seed(&sd3, TIP_H, TIP_ROOT);
+    let mut e3 = ExecCheck::open(&dir3.join("exec"), Some(&sd3), vec![]).unwrap();
+    let wrong: std::collections::BTreeMap<u64, std::collections::BTreeSet<[u8; 32]>> = [(day + 2, [[0x66u8; 32]].into_iter().collect())].into();
+    let notes = e3.offer_from_chain_folder(&chain, &wrong).unwrap();
+    assert!(!e3.has_roster(day + 2), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("not the vote field x") || n.contains("not used")), "{notes:?}");
+    let right: std::collections::BTreeMap<u64, std::collections::BTreeSet<[u8; 32]>> = [(day + 2, [[0x55u8; 32]].into_iter().collect())].into();
+    let notes = e3.offer_from_chain_folder(&chain, &right).unwrap();
+    assert!(e3.has_roster(day + 2), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains(&format!("day {}: candidate", day + 2))), "{notes:?}");
+    for d in [sd, dir, sd2, dir2, sd3, dir3, chain] {
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -31,11 +31,14 @@ pub struct NodeCfg {
     /// `<home>/kept-snapshots`: state snapshots (up to 6) the executor level starts from when `light/exec` holds no store and no `exec_dir` is given, and
     /// that it writes every 2,880 matched blocks. The newest one at or below the tip is used; without any the executor level stays off.
     pub kept_dir: Option<PathBuf>,
+    /// Optional, read only: the validator's `chain/` folder (or `chain/<id>`). Only `lists/roster` is opened, and only to fill a day roster the executor lacks when the
+    /// roster feed cannot supply it; a roster is used only if its root is a vote field x of that day (or equals the snapshot's 0c17). Off by default.
+    pub validator_chain: Option<PathBuf>,
 }
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None, kept_dir: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None }
     }
 }
 
@@ -69,6 +72,7 @@ pub struct LightNode {
     hdr_len: u64,
     refetch: Option<super::refetch::Refetch>,
     recent: VecDeque<(u64, PathBuf)>,
+    chain_scan: Option<Instant>,
     since_ckpt: u64,
     cfg: NodeCfg,
     started: Instant,
@@ -177,7 +181,7 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), chain_scan: None, since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
         n.refresh_fin();
         // older points a branch switch can return to: the ring files of the previous run (never above the state the node resumed from)
         n.load_ring_files();
@@ -359,6 +363,42 @@ impl LightNode {
         }
         if !added.is_empty() {
             self.log.push(format!("light: the executor took the confirmed rosters of day(s) {added:?} from the roster feed"));
+        }
+        self.offer_chain_rosters();
+    }
+
+    /// Fallback when the roster feed has not supplied a day (default path): the optional validator folder's `lists/roster`, read only. At open and then at most once a
+    /// minute; the votes of the blocks in `recent/` supply the roster roots a file is checked against. The first scan logs one line per file and candidate day.
+    fn offer_chain_rosters(&mut self) {
+        let Some(chain) = self.cfg.validator_chain.clone() else { return };
+        if self.chain_scan.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        let first = self.chain_scan.is_none();
+        self.chain_scan = Some(Instant::now());
+        let mut votes_x = std::collections::BTreeMap::new();
+        for (_, p) in self.recent.iter() {
+            if let Ok(raw) = fs::read(p) {
+                if let Ok(m) = BlockMessage::parse(&raw) {
+                    crate::execute::vote_roots(&m.body, &mut votes_x);
+                }
+            }
+        }
+        let Some(ex) = self.v.exec.as_mut() else { return };
+        match ex.offer_from_chain_folder(&chain, &votes_x) {
+            Ok(notes) => {
+                let taken = notes.iter().any(|n| n.contains("from the chain folder's lists/roster"));
+                if first || taken {
+                    for n in notes {
+                        self.log.push(format!("light: roster folder: {n}"));
+                    }
+                }
+            }
+            Err(e) => {
+                if first {
+                    self.log.push(format!("light: roster folder {} not usable: {e:#}", chain.display()));
+                }
+            }
         }
     }
 

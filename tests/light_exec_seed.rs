@@ -833,12 +833,20 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
     std::fs::create_dir_all(bare_chain.join("abc123/lists/roster")).unwrap();
     std::fs::write(bare_chain.join("abc123/lists/roster/good"), ce(day as u32, 0x42)).unwrap();
     std::fs::write(bare_chain.join("abc123/lists/roster/later"), ce(day as u32 + 3, 0x77)).unwrap();
+    // the Mac's folder: seven files, one per day
+    for k in 1..=5u32 {
+        std::fs::write(bare_chain.join(format!("abc123/lists/roster/d{k}")), ce(day as u32 - k, 0x10 + k as u8)).unwrap();
+    }
     let kept3 = tmp("sk-kept3");
     let r3 = meme_node::execute::seed_kept_with(&data, &bare, &kept3, &[], Some(&bare_chain)).unwrap();
     let res3 = Resume::load(&kept3.join("3")).unwrap();
     assert!(res3.rosters.contains_key(&day), "{:?}", r3.roster_notes);
     assert!(res3.rosters.contains_key(&(day + 3)), "{:?}", r3.roster_notes);
     assert!(r3.roster_notes.iter().any(|n| n.contains(&format!("day {}", day + 3)) && n.contains("UNVERIFIED")), "{:?}", r3.roster_notes);
+    assert!(r3.roster_notes.iter().any(|n| n.contains("7 file(s)")), "{:?}", r3.roster_notes);
+    for k in [day - 5, day - 4, day - 3, day - 2, day - 1, day, day + 3] {
+        assert!(r3.roster_notes.iter().any(|n| n.starts_with(&format!("day {k}: candidate"))), "day {k}: {:?}", r3.roster_notes);
+    }
     let _ = std::fs::remove_dir_all(kept2);
     let _ = std::fs::remove_dir_all(kept3);
     for d in [data, kept, sd, out] {
