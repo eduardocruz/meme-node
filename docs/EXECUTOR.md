@@ -1043,3 +1043,12 @@ On the spec thread's answer, `TdhTables::apply_residual` (`predict_sys.rs`, one 
 ## Update 14l: 52,068 probe, forced roster-scan pace (diagnostic)
 
 Run33 shows the 10 `0c12` rewrites at 52,068 are vote touches (t2 only, indexes 4,28,38,...) plus ONE scan row (the highest index, day-20790 weight): the scan pace there is n = 1 because the settlement walk is still running (V13.2). The spec has no rule that gives the touched rows day-20790 weights at 52,068; the snapshot-53358 weights are the end of the roll. The open question is the pace (and so how many rows get day-20790 weights): `EXEC_SCAN_PACE_H=52068 EXEC_SCAN_PACE=<n>` forces n for that block only; try n = 0..=120 with the existing EXEC_TRY noop variant and compare with the header root.
+## Update 14k: POLICY_SET v2 (bare tx, op 0x105 version 2) [INF]
+
+Real tx at block 54,114 (`testdata/tx-54114.hex`) and the real 244-byte `0109|account` row in snapshot 55057 (`testdata/row-0109-v2-55057.hex`): the v2 body encodes to the row byte for byte (`tests/policy_v2.rs`). Row: header `0109 0002`, policy, u128 daily limit, u16 recovery delay days, u8 solo stop, pending none, u64 seq (0 on creation), 13 zero bytes.
+
+[INF] items a Mac replay at 54,114 decides:
+- RU: the header says 294,100. Fitted base 176,300 = 294,100 - 90,000 (role-0 secp256k1) - 10,700 (bytes) - 50 x (64+34+244). The role-6 (64 B) signature is assumed uncharged and unverified; if it is charged 20,000 the base is 156,300.
+- the 13-byte zero tail and `Policy::check` on v2 (not applied) are taken from the single real row.
+- an existing 0109 row (change of a v2 policy) and a principal-bound v2 are named Gaps; RECOVERY_START v2 stays a Gap.
+- Prefetch: 0109 of the actor.
