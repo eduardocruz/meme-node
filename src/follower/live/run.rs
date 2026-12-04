@@ -171,6 +171,16 @@ struct Session {
     last_status: std::time::Instant,
 }
 
+/// The peer's chain continues from a different block than our tip (see `ingest`): reported, never counted as a failure of the peer.
+#[derive(Debug)]
+pub struct ForkAtTip(pub String);
+impl std::fmt::Display for ForkAtTip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ForkAtTip {}
+
 const DIAL_WAIT: Duration = Duration::from_secs(150);
 const IDENTIFY_WAIT: Duration = Duration::from_secs(70);
 const REQUEST_WAIT: Duration = Duration::from_secs(75);
@@ -548,7 +558,14 @@ impl Session {
         let Some(l) = self.light.as_mut() else { return };
         match resp {
             Ok(Ok(raw)) => match BlocksResponse::decode_frame(&raw) {
-                Ok(items) => l.refetch_deliver(&items.0),
+                Ok(items) => {
+                    // keep the answer in the same raw store the live follower writes (`chain/raw`), so a later catch-up finds these heights locally
+                    if let (false, Some(h)) = (items.0.is_empty(), l.refetch_next_height()) {
+                        let _ = self.store.put_raw(&format!("blocks-{h}-{count}"), &raw);
+                    }
+                    let Some(l) = self.light.as_mut() else { return };
+                    l.refetch_deliver(&items.0)
+                }
                 Err(e) => l.refetch_error(&format!("{e:#}")),
             },
             Ok(Err(e)) => l.refetch_error(&e),
@@ -626,7 +643,16 @@ impl Session {
         ensure!(first.header.height >= start, "answer starts at {} below the requested {start}", first.header.height);
         if let Some((th, troot)) = self.top() {
             if start == th + 1 {
-                ensure!(first.header.height == start && first.header.parent == troot, "answer does not continue our stored chain at height {start}");
+                if !(first.header.height == start && first.header.parent == troot) {
+                    // Not a misbehaving peer: the network's block at this height builds on another block than the one we hold as our tip (a competing block
+                    // of the previous height won). The verifier follows one linear chain and cannot switch branches, so say so plainly (once per episode)
+                    // and let the caller wait for the next poll instead of counting a failure that drops the connection.
+                    return Err(ForkAtTip(format!(
+                        "the network's block {start} builds on {} but this node's tip (height {}) is {}: a competing block won at height {}; this node cannot switch branches yet",
+                        hex_short(&first.header.parent), th, hex_short(&troot), th
+                    ))
+                    .into());
+                }
             }
         } else {
             self.log.line("blocks: store was empty, the first block is not anchored to an earlier one");
@@ -708,6 +734,14 @@ impl Session {
                 match self.fetch(peer, start).await {
                     Ok(0) => break, // nothing new (or a rejected block): wait for the next poll
                     Ok(_) => fails = 0,
+                    Err(e) if e.downcast_ref::<ForkAtTip>().is_some() => {
+                        // not counted towards the three-failures rule: dropping and re-dialling the peer cannot help and only slows the catch-up of the executor
+                        if self.sum.polls % 20 == 1 {
+                            self.log.line(&format!("blocks: {e:#}"));
+                        }
+                        crate::watcher_status::set_fork_stall(Some(format!("{e:#}")));
+                        break;
+                    }
                     Err(e) => {
                         fails += 1;
                         self.log.line(&format!("blocks request failed ({fails} of {MAX_CONSECUTIVE_FAILURES}): {e:#}"));

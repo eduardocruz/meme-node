@@ -141,13 +141,16 @@ function execCard(st){
   const c=st.state_root_check||'off',n=st.state_root_reexecuted_blocks||0,hh=st.state_root_reexecuted_height;
   let t;
   if(c==='off')t='The ledger (state) check is off: this app has no saved starting state yet, so blocks under the newest rules are checked for signatures, block makers and votes only.';
-  else if(c==='tracking')t=`The ledger (state) check is running: ${nf(n)} block(s) were recomputed and matched the network exactly, up to block ${nf(hh)}.`;
+  else if(c==='tracking'){const from=(st.light&&st.light.exec&&st.light.exec.pre_state_height!=null)?st.light.exec.pre_state_height+1:null,z=st.verified_height;
+    t=`The ledger (state) check is running: checking from block ${from!=null?nf(from):'?'}, now at block ${nf(hh)} of ${z!=null?nf(z):'?'}${z!=null&&hh!=null&&z>hh?' ('+nf(z-hh)+' blocks to go)':' (up to date)'}. ${nf(n)} block(s) were recomputed and matched the network exactly.`}
+  else if(c==='waiting'&&/catching up|getting the blocks/i.test(st.verification_summary||''))t='The ledger (state) check is catching up: it is getting the blocks between its saved starting state and now.';
   else if(c==='waiting')t='The ledger (state) check is ready and waiting for the first block after its saved starting state.';
   else if(c==='mismatch')t=`The ledger (state) check found a block whose recomputed ledger differs from the network's. ${nf(n)} block(s) before it matched (up to block ${nf(hh)}). Later blocks stay marked as not fully checked.`;
   else t=`The ledger (state) check stopped after ${nf(n)} matching block(s)${hh!=null?' (up to block '+nf(hh)+')':''}; later blocks are checked for signatures and votes only.`;
   const cls=c==='tracking'?'pass':c==='mismatch'?'fail':'';
   const ver=st.version?`This is Meme Watcher version ${st.version}, build ${st.git_sha||'unknown'}${st.build_date?' of '+st.build_date:''}. `:'';
-  return `<div class="cards"><div class="card" style="grid-column:1/-1"><b class="${cls}">Ledger check</b><span>${esc(ver+t)}${st.verification_summary?'<br>'+esc(st.verification_summary):''}</span></div></div>`;
+  const fk=st.fork_stall?` Note: ${st.fork_stall}.`:'';
+  return `<div class="cards"><div class="card" style="grid-column:1/-1"><b class="${cls}">Ledger check</b><span>${esc(ver+t+fk)}${st.verification_summary?'<br>'+esc(st.verification_summary):''}</span></div></div>`;
 }
 function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}
 function renderWatcher(st){SUM=st.verification_summary||'';

@@ -200,6 +200,15 @@ impl LightNode {
             Ok(r) => {
                 ex.set_pause(Some(format!("catching up: fetching blocks {}..={} from the peer again to bring the state recomputation to the tip", from + 1, tip)));
                 self.log.push(format!("light: the executor is at height {from}, the tip {tip}: fetching {} block(s) from the peer again (passive, at most {} per request, one request every {} s)", tip - from, super::refetch::PER_REQUEST, super::refetch::MIN_INTERVAL.as_secs()));
+                let mut r = r;
+                // the blocks the watcher already holds in `chain/raw` (every answer it ever received) are used first; only the missing heights go to the peer
+                if let Some(raw) = self.dir.parent().map(|p| p.join("chain").join("raw")) {
+                    let idx = super::refetch::index_local(&raw, from, tip);
+                    if !idx.is_empty() {
+                        self.log.push(format!("light: {} of those block(s) are already in the local raw store; the peer is asked only for the missing ones", idx.len()));
+                    }
+                    r.set_local(idx);
+                }
                 self.refetch = Some(r);
             }
             Err(e) => {
@@ -216,7 +225,50 @@ impl LightNode {
 
     /// `(slot, count)` of the next passive by-range request, if one is due (rate limited). The caller sends it and calls `refetch_deliver` or `refetch_error`.
     pub fn refetch_next(&mut self) -> Option<(u64, u32)> {
-        self.refetch.as_mut()?.next_request(Instant::now())
+        self.refetch_use_local();
+        let r = self.refetch.as_mut()?;
+        if r.has_local_next() {
+            return None; // more blocks are held locally: take them on the next call instead of asking the peer
+        }
+        r.next_request(Instant::now())
+    }
+
+    /// Height of the next block the refetch wants (for naming the raw capture of its answer).
+    pub fn refetch_next_height(&self) -> Option<u64> {
+        self.refetch.as_ref().map(|r| r.next_height())
+    }
+
+    /// Feed the executor from the local raw store (at most `LOCAL_PER_CALL` blocks per call).
+    fn refetch_use_local(&mut self) {
+        let Some(r) = self.refetch.as_mut() else { return };
+        let blocks = r.take_local();
+        if blocks.is_empty() {
+            return;
+        }
+        if self.feed_exec(&blocks) {
+            return;
+        }
+        self.refetch_progress();
+    }
+
+    /// Run re-fetched blocks through the executor. True when it stopped (its reason is logged and the episode ended).
+    fn feed_exec(&mut self, blocks: &[BlockMessage]) -> bool {
+        let Some(ex) = self.v.exec.as_mut() else { return true };
+        for m in blocks {
+            let o = ex.catch_up_block(&m.header, &m.root, &m.body);
+            if o != super::exec_check::ExecOutcome::Match {
+                let why = match o {
+                    super::exec_check::ExecOutcome::Skip { why, .. } | super::exec_check::ExecOutcome::Mismatch(why) => why,
+                    super::exec_check::ExecOutcome::Match => String::new(),
+                };
+                // the executor reports its own reason from here on (halted); the blocks after it are not fetched
+                self.log.push(format!("light: fetching again stopped at block {}: {why}", m.header.height));
+                ex.set_pause(None);
+                self.refetch = None;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn refetch_error(&mut self, e: &str) {
@@ -228,22 +280,14 @@ impl LightNode {
 
     /// The raw block records of an answer to the request of `refetch_next`.
     pub fn refetch_deliver(&mut self, items: &[Vec<u8>]) {
-        let (Some(r), Some(ex)) = (self.refetch.as_mut(), self.v.exec.as_mut()) else { return };
+        let Some(r) = self.refetch.as_mut() else { return };
+        if self.v.exec.is_none() {
+            return;
+        }
         match r.accept(items) {
             Ok(blocks) => {
-                for m in &blocks {
-                    let o = ex.catch_up_block(&m.header, &m.root, &m.body);
-                    if o != super::exec_check::ExecOutcome::Match {
-                        let why = match o {
-                            super::exec_check::ExecOutcome::Skip { why, .. } | super::exec_check::ExecOutcome::Mismatch(why) => why,
-                            super::exec_check::ExecOutcome::Match => String::new(),
-                        };
-                        // the executor reports its own reason from here on (halted); the blocks after it are not fetched
-                        self.log.push(format!("light: fetching again stopped at block {}: {why}", m.header.height));
-                        ex.set_pause(None);
-                        self.refetch = None;
-                        return;
-                    }
+                if self.feed_exec(&blocks) {
+                    return;
                 }
             }
             Err(e) => self.log.push(format!("light: re-fetched blocks refused: {e:#}")),
@@ -296,7 +340,7 @@ impl LightNode {
             }
         }
         if let Some(r) = self.refetch.as_ref().filter(|r| r.active()) {
-            s.push_str(&format!(". Catching up: fetching blocks again from the peer, next height {} of {}", r.next_height(), r.to()));
+            s.push_str(&format!(". Catching up: getting the blocks it needs again (next height {} of {}; {} taken from the local store, {} from the peer)", r.next_height(), r.to(), r.local_hits, r.fetched - r.local_hits));
         }
         if let Some(r) = self.v.compat.last_unsupported_reason.as_deref() {
             s.push_str(&format!(". Last reason a block was only partly verified: {r}"));
