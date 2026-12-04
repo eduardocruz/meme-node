@@ -669,6 +669,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     if !tdh.has_day(20785) {
         bail!("tdh-account-weights-20785.json not found");
     }
+    // the validator's own day lists (spec run 29) define the account weights of their days; the residual workarounds below only act where the derived value is still loaded
+    for n in tdh.apply_own_leaves(&[o.data.clone(), crate_root().join("testdata/consensus")])? {
+        eprintln!("[execute] note: {n}");
+    }
     rep.tdh_days = tdh.days();
     // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, V96 spec data: format 1 hex leaves for 20785 and 20787..20790
     let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
