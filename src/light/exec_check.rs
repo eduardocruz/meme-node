@@ -90,6 +90,10 @@ pub struct ExecStatus {
     pub first_mismatch: Option<ExecRecent>,
     pub recent: Vec<ExecRecent>,
     pub persist_error: Option<String>,
+    /// Inclusive height ranges re-executed and matched since the process started (several after a re-anchor).
+    pub matched_ranges: Vec<[u64; 2]>,
+    /// Every recorded failure (`exec-failures.json`), oldest first.
+    pub failures: Vec<ExecFailure>,
 }
 
 /// A kept snapshot: `<kept>/<height>/{state.snap.gz, exec-resume.json}`.
@@ -123,7 +127,8 @@ pub fn pick_kept(list: &[Kept], at_most: u64) -> Option<Kept> {
 
 pub struct ExecCheck {
     dir: PathBuf,
-    disk: DiskState,
+    /// None only while the store is being replaced by a re-anchor (or after one failed): every use then reports a closed store.
+    disk: Option<DiskState>,
     height: u64,
     last_root: B32,
     th: ListAcc,
@@ -143,6 +148,42 @@ pub struct ExecCheck {
     halted: Option<String>,
     st: ExecStatus,
     recent: VecDeque<ExecRecent>,
+    /// Blocks whose executed state root did not match the header's (docs/EXECUTOR.md, update 14q): recorded, never fatal.
+    failures: Vec<ExecFailure>,
+    /// Index into `failures` of the failure the store is still stuck behind (None: the store is a chain state at `height` and executes on).
+    skipping: Option<usize>,
+    kept_dir: Option<PathBuf>,
+    /// Kept snapshots that were refused as anchors (not on this chain).
+    rejected: std::collections::BTreeSet<u64>,
+    reanchored: bool,
+    /// Unbroken runs of matched heights since the process started (the status shows them as the green ranges).
+    runs: Vec<(u64, u64)>,
+}
+
+/// The failures list sits next to the executor store directory, named after it (`<data-dir>/light/exec` -> `<data-dir>/light/exec-failures.json`): public data only (heights, roots, plain words).
+pub fn failures_path(work: &Path) -> PathBuf {
+    work.with_file_name(format!("{}-failures.json", work.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "exec".into())))
+}
+
+/// One block whose re-executed state root did not equal the header's. The executor records it, skips ahead to the next kept snapshot above it and goes on from there.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct ExecFailure {
+    pub height: u64,
+    /// `state_root_mismatch` or `tx_results_mismatch`.
+    pub kind: String,
+    /// The technical reason (what differed).
+    pub reason: String,
+    /// The same in plain words, for the page.
+    pub plain: String,
+    pub predicted_root: Option<String>,
+    pub header_root: Option<String>,
+    /// First differing family, when it is known (it is not without the real commit: then null).
+    pub first_family: Option<String>,
+    /// Families (4-hex tags) the executor wrote in this block, as a hint where to look.
+    pub families_written: Vec<String>,
+    /// The kept snapshot height the executor re-anchored on; None while it is still waiting for one.
+    pub anchor_height: Option<u64>,
+    pub at: u64,
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -157,6 +198,15 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The failures list of a previous run (a missing or broken file is an empty list).
+pub fn load_failures(path: &Path) -> Vec<ExecFailure> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| serde_json::from_value(v["failures"].clone()).ok()).unwrap_or_default()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// The rule schedule through rule 8: the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
@@ -201,21 +251,36 @@ impl ExecCheck {
         }
         let tdh = TdhTables::load(&tdh_dirs)?;
         let leaves = WalletLeaves::load(&tdh_dirs).unwrap_or_default();
-        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None };
-        Ok(ExecCheck { dir: work.to_path_buf(), disk, height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new() })
+        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![] };
+        let failures = load_failures(&failures_path(work));
+        // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
+        let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, runs: vec![] })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the highest height that is `<= at_most` (the verifier's tip, so the blocks after it
     /// can still be fed), and open it. Errors say why there is none; the caller then stays at the level without the executor.
     pub fn open_from_kept(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
+        // a store that stopped matching: it is replaced by the lowest kept snapshot above the failed block (re-anchor), or refused when there is none
+        let mut failed_at: Option<u64> = None;
         if let Ok(b) = std::fs::read_to_string(work.join(DIVERGED_FILE)) {
-            bail!("the executor store in {} stopped matching the chain earlier ({}); delete the directory to reseed it", work.display(), b.trim());
+            let fh = b.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok());
+            match fh {
+                Some(fh) if list_kept(kept).iter().any(|k| k.height > fh && k.height <= at_most) => failed_at = Some(fh),
+                _ => bail!("the executor store in {} stopped matching the chain earlier ({}); delete the directory to reseed it", work.display(), b.trim()),
+            }
         }
-        if work.join(RESUME_FILE).exists() {
-            return Self::from_dir(work, tdh_dirs);
+        if failed_at.is_none() && work.join(RESUME_FILE).exists() {
+            let mut e = Self::from_dir(work, tdh_dirs)?;
+            e.kept_dir = Some(kept.to_path_buf());
+            return Ok(e);
         }
         let list = list_kept(kept);
-        let Some(pick) = pick_kept(&list, at_most) else {
+        let pick = match failed_at {
+            Some(fh) => list.iter().filter(|k| k.height > fh && k.height <= at_most).min_by_key(|k| k.height).cloned(),
+            None => pick_kept(&list, at_most),
+        };
+        let Some(pick) = pick else {
             bail!("no kept snapshot at or below height {at_most} in {} ({} kept)", kept.display(), list.len());
         };
         std::fs::create_dir_all(work)?;
@@ -242,13 +307,21 @@ impl ExecCheck {
         drop(disk);
         // the resume record goes last: an interrupted seeding has none, so the next start seeds again
         r.save(work)?;
-        Self::from_dir(work, tdh_dirs)
+        let mut e = Self::from_dir(work, tdh_dirs)?;
+        e.kept_dir = Some(kept.to_path_buf());
+        if let Some(fh) = failed_at {
+            if let Some(f) = e.failures.iter_mut().find(|f| f.height == fh && f.anchor_height.is_none()) {
+                f.anchor_height = Some(pick.height);
+            }
+            e.save_failures();
+        }
+        Ok(e)
     }
 
     /// Write the executor's current state as a kept snapshot (`<kept>/<height>/`) when `KEEP_EVERY` blocks have matched since the last one, and prune to `KEEP_MAX`.
     /// Only a store that matched up to its height (not halted, not diverged) is ever kept. Returns the height kept, if any.
     pub fn keep_snapshot_if_due(&mut self, kept: &Path) -> Result<Option<u64>> {
-        if self.halted.is_some() || self.st.mismatched > 0 || self.st.reexecuted_height != Some(self.height) || self.height < self.last_kept + KEEP_EVERY {
+        if self.halted.is_some() || self.skipping.is_some() || self.st.reexecuted_height != Some(self.height) || self.height < self.last_kept + KEEP_EVERY {
             return Ok(None);
         }
         self.keep_snapshot(kept).map(Some)
@@ -256,17 +329,17 @@ impl ExecCheck {
 
     pub fn keep_snapshot(&mut self, kept: &Path) -> Result<u64> {
         use std::io::Write;
-        self.disk.checkpoint()?;
+        self.disk_mut()?.checkpoint()?;
         let dir = kept.join(self.height.to_string());
         let tmp = kept.join(format!("{}.tmp", self.height));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
-        let n = self.disk.range(&[], None)?.count() as u64;
+        let n = self.disk_ref()?.range(&[], None)?.count() as u64;
         let mut w = flate2::write::GzEncoder::new(std::io::BufWriter::new(std::fs::File::create(tmp.join(KEPT_STATE))?), flate2::Compression::new(1));
         w.write_all(b"6529STATE1")?;
         w.write_all(&self.height.to_be_bytes())?;
         w.write_all(&n.to_be_bytes())?;
-        for kv in self.disk.range(&[], None)? {
+        for kv in self.disk_ref()?.range(&[], None)? {
             let (k, v) = kv?;
             w.write_all(&(k.len() as u32).to_be_bytes())?;
             w.write_all(&k)?;
@@ -340,7 +413,9 @@ impl ExecCheck {
         let mut s = self.st.clone();
         s.recent = self.recent.iter().cloned().collect();
         s.halted = self.halted.clone();
-        s.state = if s.mismatched > 0 {
+        s.matched_ranges = self.runs.iter().map(|r| [r.0, r.1]).collect();
+        s.failures = self.failures.clone();
+        s.state = if self.skipping.is_some() {
             "mismatch"
         } else if self.halted.is_some() {
             "halted"
@@ -353,7 +428,18 @@ impl ExecCheck {
     }
 
     pub fn checkpoint(&mut self) -> Result<()> {
-        self.disk.checkpoint()
+        match self.disk.as_mut() {
+            Some(d) => d.checkpoint(),
+            None => Ok(()),
+        }
+    }
+
+    fn disk_ref(&self) -> Result<&DiskState> {
+        self.disk.as_ref().ok_or_else(|| anyhow!("the executor store is closed (a re-anchor failed)"))
+    }
+
+    fn disk_mut(&mut self) -> Result<&mut DiskState> {
+        self.disk.as_mut().ok_or_else(|| anyhow!("the executor store is closed (a re-anchor failed)"))
     }
 
     fn record(&mut self, h: u64, o: &ExecOutcome) {
@@ -366,6 +452,10 @@ impl ExecCheck {
             ExecOutcome::Match => {
                 self.st.matched += 1;
                 self.st.reexecuted_height = Some(h);
+                match self.runs.last_mut() {
+                    Some(l) if l.1 + 1 == h => l.1 = h,
+                    _ => self.runs.push((h, h)),
+                }
             }
             ExecOutcome::Mismatch(_) => self.st.mismatched += 1,
             ExecOutcome::Skip { .. } => self.st.skipped += 1,
@@ -411,6 +501,22 @@ impl ExecCheck {
         if let Some(w) = &self.halted {
             return ExecOutcome::Skip { why: format!("executor halted: {w}"), unsupported: false };
         }
+        if let Some(idx) = self.skipping {
+            // the store is stuck behind a failed block: look for a kept snapshot above it (the chain's own state); until there is one, this block is skipped (purple)
+            match self.try_reanchor(h.height) {
+                Ok(Some(a)) if a < h.height => {
+                    return ExecOutcome::Skip { why: format!("re-anchored on the kept snapshot at height {a}; catching up to block {}", h.height), unsupported: false };
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    let f = &self.failures[idx];
+                    return ExecOutcome::Skip { why: format!("ledger check skipped: block {} did not match the network's ledger ({}); waiting for a saved state snapshot above it to continue from", f.height, f.kind), unsupported: true };
+                }
+                Err(e) => {
+                    return self.halt(format!("re-anchoring failed: {e:#}"), false);
+                }
+            }
+        }
         if h.height <= self.height {
             return ExecOutcome::Skip { why: format!("at or below the executor's pre-state (height {})", self.height), unsupported: false };
         }
@@ -444,7 +550,8 @@ impl ExecCheck {
             }
         }
         let predicted = {
-            let view = DiskView(&self.disk);
+            let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
+            let view = DiskView(disk);
             let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: Some(&self.leaves) };
             predict_tx(body, &view, &cx)
         };
@@ -457,10 +564,10 @@ impl ExecCheck {
         };
         if let Some(d) = tx_header_check(h.height, h, txr.as_ref()) {
             let why = format!("{}: executed {:?}, header {:?}", d.kind, d.predicted, d.real);
-            self.halted = Some(why.clone());
-            return ExecOutcome::Mismatch(why);
+            return self.fail(h, "tx_results_mismatch", why, "The transactions of this block were executed differently from the network's result".into(), None, None, vec![], false);
         }
-        if let Err(e) = self.disk.apply_commit(h.height, &ops) {
+        let families: Vec<String> = { let mut f: Vec<u16> = ops.iter().filter(|(k, _)| k.len() >= 2).map(|(k, _)| u16::from_be_bytes([k[0], k[1]])).collect(); f.sort_unstable(); f.dedup(); f.into_iter().take(40).map(|t| format!("{t:04x}")).collect() };
+        if let Err(e) = self.disk_mut().and_then(|d| d.apply_commit(h.height, &ops)) {
             return self.halt(format!("store error: {e:#}"), false);
         }
         self.parent_slot = Some(h.slot);
@@ -469,7 +576,7 @@ impl ExecCheck {
             if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.is_some() {
                 let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
                 if let (false, Some(prev)) = (self.rosters.contains_key(&d), self.rosters.get(&(d - 1))) {
-                    let (ids, w) = derive_roster_next(&DiskView(&self.disk), prev, GENESIS_MS + h.slot * SLOT_MS);
+                    let (ids, w) = derive_roster_next(&DiskView(self.disk.as_ref().expect("store")), prev, GENESIS_MS + h.slot * SLOT_MS);
                     self.rosters.insert(d, ids);
                     self.dw.insert(d, w);
                 }
@@ -485,9 +592,7 @@ impl ExecCheck {
         };
         if computed != h.state_root {
             let why = format!("state root: executed {} header {}", hex::encode(computed), hex::encode(h.state_root));
-            self.halted = Some(why.clone());
-            let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {} {}\n", h.height, why));
-            return ExecOutcome::Mismatch(why);
+            return self.fail(h, "state_root_mismatch", why, "The checker's ledger for this block differs from the network's".into(), Some(hex::encode(computed)), Some(hex::encode(h.state_root)), families, true);
         }
         self.height = h.height;
         self.last_root = *root;
@@ -500,11 +605,106 @@ impl ExecCheck {
         ExecOutcome::Match
     }
 
+    /// A block whose executed result differs from the header's: recorded (and saved), the store is no longer a chain state (`store_moved`: it applied the block's writes, so a marker keeps a restart
+    /// from reusing it), and the executor skips ahead to the next kept snapshot above the block. Never halts.
+    #[allow(clippy::too_many_arguments)]
+    fn fail(&mut self, h: &Header, kind: &str, reason: String, plain: String, predicted: Option<String>, header_root: Option<String>, families: Vec<String>, store_moved: bool) -> ExecOutcome {
+        if store_moved {
+            let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {} {}\n", h.height, reason));
+        }
+        let idx = match self.failures.iter().position(|f| f.height == h.height && f.anchor_height.is_none()) {
+            Some(i) => i,
+            None => {
+                self.failures.push(ExecFailure { height: h.height, kind: kind.into(), reason: reason.clone(), plain, predicted_root: predicted, header_root, first_family: None, families_written: families, anchor_height: None, at: now_secs() });
+                self.failures.len() - 1
+            }
+        };
+        self.skipping = Some(idx);
+        self.save_failures();
+        ExecOutcome::Mismatch(reason)
+    }
+
+    fn save_failures(&mut self) {
+        let p = failures_path(&self.dir);
+        let doc = serde_json::json!({"failures": self.failures});
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, doc.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+
+    pub fn set_kept_dir(&mut self, k: Option<PathBuf>) {
+        self.kept_dir = k;
+    }
+
+    pub fn failures(&self) -> &[ExecFailure] {
+        &self.failures
+    }
+
+    /// True while the store is behind a failed block and waits for a snapshot above it.
+    pub fn skipping(&self) -> bool {
+        self.skipping.is_some()
+    }
+
+    /// True once after a re-anchor (the caller then runs the catch-up to the tip).
+    pub fn take_reanchored(&mut self) -> bool {
+        std::mem::take(&mut self.reanchored)
+    }
+
+    /// While stuck behind a failed block: re-anchor on the lowest kept snapshot above it that is not above `at_most` (the chain's own state, seeded like `seed-kept`). Returns the snapshot's height
+    /// when it re-anchored. The snapshot is checked by the chain itself: the next block must build on its block root, else the executor halts as for any wrong pre-state.
+    pub fn try_reanchor(&mut self, at_most: u64) -> Result<Option<u64>> {
+        let (Some(idx), Some(kept)) = (self.skipping, self.kept_dir.clone()) else { return Ok(None) };
+        let fh = self.failures[idx].height;
+        let Some(pick) = list_kept(&kept).into_iter().filter(|k| k.height > fh && k.height <= at_most && !self.rejected.contains(&k.height)).min_by_key(|k| k.height) else { return Ok(None) };
+        let r = Resume::load(&pick.dir)?;
+        if r.height != pick.height {
+            self.rejected.insert(pick.height);
+            bail!("kept snapshot {} says height {}", pick.dir.display(), r.height);
+        }
+        let raw = read_gz(&pick.dir.join(KEPT_STATE))?;
+        let (seq, mut it) = snapshot_records(&raw)?;
+        if seq != pick.height {
+            self.rejected.insert(pick.height);
+            bail!("kept snapshot {} holds state at height {seq}", pick.dir.display());
+        }
+        // close the store, replace its files with the snapshot, reopen
+        self.disk = None;
+        for e in std::fs::read_dir(&self.dir)? {
+            let p = e?.path();
+            if p.is_file() {
+                std::fs::remove_file(&p)?;
+            }
+        }
+        let cfg = DiskCfg { mem_limit: 8 << 20, cache_bytes: 8 << 20, max_segs: 4, fsync: false, trie_cache_bytes: 8 << 20 };
+        let mut disk = DiskState::open(&self.dir, cfg)?;
+        disk.load_snapshot(seq, &mut it)?;
+        drop(raw);
+        disk.checkpoint()?;
+        r.save(&self.dir)?;
+        self.disk = Some(disk);
+        self.height = r.height;
+        self.last_root = r.block_root;
+        self.th = r.th;
+        self.td = r.td;
+        self.b32 = r.b32;
+        self.rosters = r.rosters;
+        self.dw = r.dw;
+        self.parent_slot = r.parent_slot;
+        self.last_kept = r.height;
+        self.st.pre_state_height = r.height;
+        self.skipping = None;
+        self.reanchored = true;
+        self.failures[idx].anchor_height = Some(pick.height);
+        self.save_failures();
+        Ok(Some(pick.height))
+    }
+
     fn commitment_of(&self, h: &Header) -> Result<B32> {
-        let ((t1, _), (t2, _)) = self.disk.roots()?;
+        let ((t1, _), (t2, _)) = self.disk_ref()?.roots()?;
         let slot_start_ms = GENESIS_MS + SLOT_MS * h.slot;
         let day = (slot_start_ms / 86_400_000) as u32;
-        let roster = |d: u32| -> Option<B32> { self.disk.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().and_then(|v| v.get(4..36).and_then(|x| x.try_into().ok())) };
+        let roster = |d: u32| -> Option<B32> { self.disk_ref().ok()?.get(&[&[0x0c, 0x17][..], &d.to_be_bytes()].concat()).ok().flatten().and_then(|v| v.get(4..36).and_then(|x| x.try_into().ok())) };
         let (rd, rd1, nd) = match (roster(day), roster(day + 1)) {
             (Some(r), Some(r1)) => (r, r1, ((day as u64 + 1) * 86_400_000 - GENESIS_MS) / SLOT_MS),
             (Some(r), None) => (r, [0; 32], 0),
