@@ -1085,3 +1085,7 @@ Watcher side (`light::exec_check`, `watcher_status`, `dashboard`). A block whose
 4. Kept snapshots are written again after a re-anchor (the guard is "behind a failed block", not "ever mismatched").
 
 Only mismatches continue: an unsupported rule, op or missing table still halts the executor level as before (`rules_the_executor_lacks_make_the_block_partial`); making those re-anchorable too is a small change in `step` (call `fail` instead of `halt`). Tests: `tests/light_exec_continue.rs` (synthetic mismatch, skip, re-anchor at the snapshot's block and below the current block, match after it) and `watcher_status::tests::blocks_skipped_behind_a_failed_block_...` (purple, green after the anchor, open-ended range, counts, /api/failures).
+
+### 14q addendum: unsupported cases also continue
+
+An unsupported rule, op or Gap (header rule above the executor's, the rule-6 import window, an unreadable body, a missing TDH table, a predict `Unsupported`/`InvalidTx` or Gap such as the 54,114 RU mismatch or 0x114, a panic) no longer halts the executor. It calls the same failure path as a mismatch: an entry of kind `unsupported` in `exec-failures.json` (plain-language reason), the blocks behind it go purple, and the executor re-anchors on the next kept snapshot above it. The verifier still reports the block as partially verified once, when the failure is recorded. Only structural problems still halt: a height gap, a wrong parent / pre-state not on this chain, a store error, a closed store, a failed re-anchor.
