@@ -396,6 +396,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.extend(queue1_keys(ov, slot_ms, b.u("expiresAt") as u64));
             }
         }
+        // the principal's profile row (absent = version 0, the first replace of a native identity created without a profile)
+        0x102 => want.push(ekey(0x0104, &[&e.principal])),
         0x103 => {
             // the new handle's 0105 row, the old one's (it becomes a status-2 reservation) and the cooldown-end queue item of the old one
             let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
@@ -640,7 +642,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut rep = TxReport::default();
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
