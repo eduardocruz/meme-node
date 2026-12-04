@@ -149,7 +149,7 @@ function execCard(st){
   else t=`The ledger (state) check stopped after ${nf(n)} matching block(s)${hh!=null?' (up to block '+nf(hh)+')':''}; later blocks are checked for signatures and votes only.`;
   const cls=c==='tracking'?'pass':c==='mismatch'?'fail':'';
   const ver=st.version?`This is Meme Watcher version ${st.version}, build ${st.git_sha||'unknown'}${st.build_date?' of '+st.build_date:''}. `:'';
-  const fk=st.fork_stall?` Note: ${st.fork_stall}.`:'';
+  const fk=(st.fork_stall?` Note: ${st.fork_stall}. This app tries to switch to the network's branch automatically (only blocks that are not final, at most 8 deep).`:'')+(st.fork_last?` ${st.fork_last}`:'');
   return `<div class="cards"><div class="card" style="grid-column:1/-1"><b class="${cls}">Ledger check</b><span>${esc(ver+t+fk)}${st.verification_summary?'<br>'+esc(st.verification_summary):''}</span></div></div>`;
 }
 function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}

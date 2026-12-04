@@ -573,6 +573,26 @@ impl Session {
         }
     }
 
+    /// The network's block above our tip does not build on our tip: ask the peer for its blocks from a little below our tip and let the node decide
+    /// (`LightNode::fork_resolve`). Ok(true) when the verifier went back and the follower should fetch from there.
+    async fn resolve_fork(&mut self, peer: PeerId) -> Result<bool> {
+        let Some(slot) = self.light.as_mut().and_then(|l| l.fork_probe_slot()) else { return Ok(false) };
+        let req = BlocksRequest::ByRange { start: slot, count: 16 };
+        let id = net::send_blocks(&mut self.swarm, &peer, &req)?;
+        let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await?;
+        let raw = resp.map_err(|e| anyhow!("chain-blocks failed: {e}"))?;
+        let items = BlocksResponse::decode_frame(&raw)?;
+        let run = items.parse_linked()?;
+        let Some(l) = self.light.as_mut() else { return Ok(false) };
+        let rep = l.fork_resolve(&run)?;
+        for line in l.drain_log() {
+            self.log.line(&line);
+        }
+        self.log.line(&format!("blocks: switched branch: old tip {} ({}), common block at height {}, verifier back at {}{}", rep.old_tip.0, hex_short(&rep.old_tip.1), rep.ancestor, rep.resumed_at, if rep.reexec { ", executor reseeded" } else { "" }));
+        self.light_flush(true);
+        Ok(true)
+    }
+
     async fn fetch(&mut self, peer: PeerId, start: u64) -> Result<usize> {
         // The peer's by-range `start` is a SLOT, not a height: it answers from the first block whose slot is >= start (slots run ahead of
         // heights, so asking for height+1 made it answer from far below, e.g. 42428 for a request of 46423). With a verified tip, ask for
@@ -738,6 +758,16 @@ impl Session {
                         // not counted towards the three-failures rule: dropping and re-dialling the peer cannot help and only slows the catch-up of the executor
                         if self.sum.polls % 20 == 1 {
                             self.log.line(&format!("blocks: {e:#}"));
+                        }
+                        // try to switch to the network's branch (bounded, never below the finalized height); on success go on fetching from the common block
+                        match self.resolve_fork(peer).await {
+                            Ok(true) => {
+                                crate::watcher_status::set_fork_stall(None);
+                                fails = 0;
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(why) => self.log.line(&format!("blocks: not switching branch: {why:#}")),
                         }
                         crate::watcher_status::set_fork_stall(Some(format!("{e:#}")));
                         break;
