@@ -511,7 +511,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         m.insert(k, v);
     }
     let mut ov = crate::predict_sys::Ov { prior, m };
-    sys_items(&b, &mut ov, cx, slot, &tdh)?;
+    let roll_entry_changes = sys_items(&b, &mut ov, cx, slot, &tdh)?;
     let txs = b.sections.iter().find(|s| s.0 == crate::body::SECTION_TXS).map(|s| s.1.as_slice()).unwrap_or(&[]);
     let fee_items: Vec<crate::tx_exec::FeeItem> = credited
         .iter()
@@ -530,7 +530,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         None
     } else {
         let height = cx.seq.ok_or_else(|| anyhow!("transactions need the block height"))?;
-        Some(crate::tx_exec::execute_txs_opts(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot, cx.fee_cover, cx.guess)?)
+        Some(crate::tx_exec::execute_txs_opts(txs, &mut ov, height, slot, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, cx.parent_slot, cx.fee_cover, crate::tx_exec::Guess { ordinal_start: roll_entry_changes, ..cx.guess })?)
     };
     match fee_total {
         Some(total) => crate::tx_exec::fee_block_end(&mut ov, slot, total, &fee_items)?,
@@ -541,9 +541,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
 }
 
 /// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
-pub const RULE6_SLOT: u64 = 47520;
+pub const RULE6_SLOT: u64 = crate::fork_table::SLOT_R6;
 
-fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<()> {
+fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<u32> {
     use crate::predict_sys::*;
     let prior = ov.prior;
     let applied = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(v, 4)).unwrap_or(0);
@@ -565,6 +565,8 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     grants(b, ov, cx, slot, applied, &mut f16);
+    membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
+    queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
@@ -580,9 +582,10 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // (46377: 339,900 left by the walk, the roll spends it and `0c16` moves one candidate). A block without a pending roll spends 0 and writes nothing.
     let roll = crate::day_roll::run(
         ov,
-        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs },
+        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
     )
     .map_err(|g| crate::tx_exec::Unsupported(g.to_string()))?;
+    let roll_entry_changes = roll.entry_changes;
     for l in &roll.log {
         eprintln!("[day-roll] block {}: {l}", cx.seq.unwrap_or(0));
     }
@@ -637,7 +640,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     } else {
         unit_header_open(ov);
     }
-    Ok(())
+    Ok(roll_entry_changes)
 }
 
 /// `EXEC_IMPORT_SPLIT=log`: take the number of units of an import call from the real log instead of the meters (diagnostic).
@@ -811,14 +814,16 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
         for x in [tot, w1, w2, 0] {
             v05.extend(x.to_be_bytes());
         }
-        ov.insert(k05, Some(v05));
+        // a candidate without attested weight writes no row (real 49194: the zero rows of c = 410b3ab2.. / agree f75c0159.. do not exist before or after; the real tally rows all have
+        // a nonzero total), and an unchanged row is not a write either
+        put_tally(&mut ov, prior, k05, v05, tot);
         let mut k06 = vec![0x0d, 0x06];
         k06.extend(a.to_be_bytes());
         k06.extend(bb.to_be_bytes());
         k06.extend(agree);
         let mut v06 = vec![0x0d, 0x06, 0, 1];
         v06.extend(tot.to_be_bytes());
-        ov.insert(k06, Some(v06));
+        put_tally(&mut ov, prior, k06, v06, tot);
     }
     // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key])
     if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8) {
@@ -1089,4 +1094,42 @@ fn ffg_step(v: &mut [u8], p: &[u8], e: u64, prior: &dyn View, out: &[(Vec<u8>, O
     }
     let y = u(p, 141) + 1;
     v[141..149].copy_from_slice(&y.to_be_bytes());
+}
+
+/// One tally row (`0d05` / `0d06`) of a candidate: skipped when the candidate's total is zero and the row does not exist yet, or when the row already holds the value.
+fn put_tally(ov: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>, prior: &dyn View, k: Vec<u8>, v: Vec<u8>, total: u64) {
+    let cur = match ov.get(&k) {
+        Some(o) => o.clone(),
+        None => prior.get(&k),
+    };
+    if cur.as_ref() == Some(&v) || (total == 0 && cur.is_none()) {
+        return;
+    }
+    ov.insert(k, Some(v));
+}
+
+#[cfg(test)]
+mod tally_tests {
+    use super::*;
+    struct E;
+    impl View for E {
+        fn get(&self, _: &[u8]) -> Option<Vec<u8>> { None }
+        fn scan(&self, _: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> { vec![] }
+    }
+    #[test]
+    fn a_candidate_with_total_zero_writes_no_tally_row() {
+        let mut ov = BTreeMap::new();
+        let k = vec![0x0d, 0x05, 0, 0, 0x51, 0x35, 0, 0, 0x51, 0x35, 0x41];
+        let mut v = vec![0x0d, 0x05, 0, 1];
+        v.extend([0u8; 32]);
+        put_tally(&mut ov, &E, k.clone(), v.clone(), 0);
+        assert!(ov.is_empty());
+        // a nonzero total is written, and a row that exists is updated even to zero
+        let mut v2 = v.clone();
+        v2[10] = 5;
+        put_tally(&mut ov, &E, k.clone(), v2.clone(), 7);
+        assert_eq!(ov[&k], Some(v2.clone()));
+        put_tally(&mut ov, &E, k.clone(), v, 0);
+        assert_ne!(ov[&k], Some(v2));
+    }
 }

@@ -87,3 +87,72 @@ fn refusals() {
     let (o, _) = apply(&pre("zzz_old"), c, &Hdr { principal: ME, key_id: Z32, auth_ref: None, not_before: 0 }, 0x103, &body("abcdefghi", ""));
     assert_eq!(o.status, Status::Fail(0x1001, 0x20000));
 }
+
+// ---- rule 8 (STATE-TRANSITION V86): RU = 90,000 + 43,800 + 3,700 x (2N + 3) + 50 x new bytes; the three rule-8 claims on chain, as synthetic states ----
+const NOW8: u64 = 1_796_206_500_000;
+fn run8(s: &Store, b: &Val) -> (Outcome, Store) {
+    let mut c = Ctx::new(Rules::chain(8));
+    c.principal = ME;
+    c.actor_tag = 1;
+    c.height = 50384;
+    c.now_ms = NOW8;
+    c.sig_work = SIG[1];
+    let (o, n) = apply(s, c, &Hdr { principal: ME, key_id: Z32, auth_ref: None, not_before: 0 }, 0x103, b);
+    assert_eq!(o.status, Status::Ok, "{o:?}");
+    (o, n.unwrap())
+}
+/// a rule-8 pre-state: `wallets` bound wallets, the current handle (its 0105 row present unless `old_row` is false), the queue of the rename exists (head + the bucket of the due day)
+fn pre8(cur: &str, wallets: u8, old_row: bool) -> Store {
+    let mut s = Store::new();
+    let mut p = Principal::new(1, 1, [1; 20], cur);
+    p.wallets = wallets;
+    s.insert(key(0x0101, &[&ME]), p.enc());
+    if !cur.is_empty() && old_row { s.insert(handle_key(cur), Handle { principal: ME, status: 1, since: 1, reserved_until: 0 }.enc()); }
+    let due = NOW8 + 2_592_000_000;
+    s.insert(key(0x1101, &[&[1]]), W::rec(0x1101).u64(NOW8 / 86_400_000).u64(0).u64(5).done());
+    s.insert(key(0x1104, &[&[1], &(due / 86_400_000).to_be_bytes()]), W::rec(0x1104).u64(3).done());
+    s
+}
+/// header RU of a nonce-0 tx: the envelope `0202` (146) and, for a signer's first tx, the 90-byte `0904` marker are charged outside the handler
+fn header_ru8(o: &Outcome, marker: bool) -> u64 { SIG[1] + o.ru + 50 * (146 + if marker { 90 } else { 0 }) }
+
+/// 50384 (observed, Mac run 24): 3 wallets, rename 12 -> 11 bytes (0101 72 -> 71), new row fresh, old row present, marker present: 535 bytes, 9 reads, header RU 193,850.
+#[test]
+fn rule8_claim_50384() {
+    let (o, st) = run8(&pre8("oldhandle123", 3, true), &body("newhandle12", "oldhandle123"));
+    assert_eq!(header_ru8(&o, false), 193_850);
+    assert_eq!(o.work, 43_800 + 3_700 * 9);
+    // 0105 new 134 + 1102 145 + 0132 110 (the old row is rewritten in place, the shrinking 0101 is not credited, 1101 / 1104 exist)
+    assert_eq!(o.growth, 134 + 145 + 110);
+    let c = &st[&key(0x0132, &[&ME])];
+    assert_eq!((c.len(), hex::encode(c)), (12, format!("01320001{:016x}", NOW8)));
+    assert_eq!(key(0x0132, &[&ME]).len(), 34);
+    let old = Handle::dec(&st[&handle_key("oldhandle123")]).unwrap();
+    assert_eq!((old.status, old.principal, old.reserved_until), (2, Z32, NOW8 + 2_592_000_000));
+}
+
+/// 51632 (Mac run 24, observed pre-state): 1 wallet, the new 10-byte handle ABSENT (fresh row), the old 7-byte handle PRESENT (status 1), the 1102 item of the old handle absent
+/// (its bucket exists), marker present, nonce 0, 0101 67 -> 70: 532 bytes (146 + 133 + 140 + 110 + 3), 5 reads, header RU 178,900.
+#[test]
+fn rule8_claim_51632() {
+    let (o, st) = run8(&pre8("oldhand", 1, true), &body("newhandle1", "oldhand"));
+    assert_eq!(header_ru8(&o, false), 178_900);
+    assert_eq!(o.growth, 133 + 140 + 110 + 3);
+    assert_eq!(st[&key(0x0101, &[&ME])].len() - pre8("oldhand", 1, true)[&key(0x0101, &[&ME])].len(), 3);
+}
+
+/// 51969 (observed): 1 wallet, a first claim of a 5-byte handle (0101 60 -> 65) by a signer without the 0904 marker (90 more bytes): 479 bytes, 5 reads, 176,250.
+#[test]
+fn rule8_claim_51969() {
+    let (o, _) = run8(&pre8("", 1, false), &body("fiver", ""));
+    assert_eq!(header_ru8(&o, true), 176_250);
+    assert_eq!(o.growth, 128 + 110 + 5);
+}
+
+/// rule 7 keeps the old model: no 0132, no reads.
+#[test]
+fn rule7_claim_is_unchanged() {
+    let (o, st) = run(&pre(""), 1, &body("abcdefghi", ""));
+    assert!(!st.contains_key(&key(0x0132, &[&ME])));
+    assert_eq!(o.work, 43_800);
+}

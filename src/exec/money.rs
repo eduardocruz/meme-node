@@ -150,11 +150,13 @@ pub fn award_claim(ex: &mut Exec, b: &Body) -> R {
     credit(ex, 1, &pid, amount)
 }
 
+/// The third key byte of `0704`: the rating matter for a principal target, **3 for a wave target** (real rows of 48305, snapshots 46635 / 47659: `0704 02 <wave> 03 <cat>`; the other wave-rating keys are not seen).
+pub fn totals_axis(tk: u8, matter: u8) -> u8 { if tk == 2 { 3 } else { matter } }
 fn add_totals(ex: &mut Exec, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i128, draters: i64) -> R {
     let mut keys = vec![*cat];
     if matter == 1 { keys.push([0xff; 32]); }
     for c in keys {
-        let kk = key(0x0704, &[&[tk], target, &[matter], &c]);
+        let kk = key(0x0704, &[&[tk], target, &[totals_axis(tk, matter)], &c]);
         let mut t = ex.get(&kk).and_then(|v| Total::dec(v)).unwrap_or_default();
         t.sum = t.sum.checked_add(delta).ok_or(Res::Fail(0x1008, 0))?;
         t.raters = if draters >= 0 { t.raters.checked_add(draters as u64) } else { t.raters.checked_sub(draters.unsigned_abs()) }.ok_or(Res::Fail(0x1008, 0))?;
@@ -172,22 +174,45 @@ fn scan_put(ex: &mut Exec, a: u32, b: u32, rest: &[u8]) { ex.put(key(0x0708, &[]
 /// 3,700 per bound wallet: `Prices` table 0, fits the header RU of all 7 archived blocks, V50.2), stale check, spend_grant, over budget, writes.
 /// Gaps (stop with `Res::Gap`): `check_scope` against grant scopes, `spend_grant` of a grantee (unless `hooks.guess_spend_grant`), a running 0709 job (the
 /// `scan::reducing` predicate of this op is not decoded), and `cap::cap` itself (hook `rating_cap`; with `hooks.cap_unchecked` the 0x2702 test is skipped and noted).
-/// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 stops with a Gap.
+/// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 is `wave_rep::set` (V56.1, first on chain: 48305).
 pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     let (pid, matter, tk, target, cat) = (ex.ctx.principal, b.u("matter") as u8, b.u("targetKind") as u8, b.b32("target"), b.b32("category"));
-    if tk == 2 { return Err(Res::Gap("RATING_SET with targetKind 2 (wave target): handlers::wave_rep::set 0x103261e30 (V56.1/V58.4: 11,100 RU prefix + 3,700 per group read of Reader::is_member / Reader::cap, wave record, membership) needs the 0501 wave record layout and waves::membership, not modelled")); }
+    // the rating family (0701 / 0702 / 0703 / 0706 / 0704) of a wave target lives under axis 3, not the matter (real 48305 puts)
+    let km = totals_axis(tk, matter);
+    if tk == 2 {
+        // `wave_rep::set` 0x103261e30 (V56.1): inline Meter 3 x 3,700 first (Rules::waves() is checked by Op::check)
+        ex.meter_add(11_100)?;
+    }
     if ex.has(&key(0x0709, &[])) { return Err(Res::Gap("RATING_SET while a 0709 reduction job exists: the scan::reducing / merging predicate of rating::set is not decoded")); }
     if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() { return Err(Res::Gap("rating::check_scope against grant scopes")); }
-    let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
-    if holder == pid { return fail(0x2701, 0x30000); }
+    if tk == 2 {
+        // wave target: the wave record (0x1002), the rater is not the wave's controller [INF which word] (0x2701), `Reader::is_member(rater)` on the wave's read group (0x260a);
+        // 3,700 per group read inside is_member (V58.4 correction): the real 48305 fits two reads (0401 + 0402 of the read group) and no 3,700 x wallets
+        let w = ex.get(&key(0x0501, &[&target])).and_then(|v| super::r7::Wave::dec(v)).ok_or(Res::Fail(0x1002, 0x30000))?;
+        if w.controller == Some(pid) { return fail(0x2701, 0x30000); }
+        let w0 = ex.work;
+        // the real wave of 48305 has a zero read group, a non-zero admin group and costs exactly 2 group reads (RU 213,850): the reads are the admin group's 0401 + 0402 [INF: the
+        // owner test of V56.1 step 4 is a manager test, `is_member(admin)`, a member being refused 0x2701]
+        if w.admin.id != Z32 && super::submission::is_member(ex, &w.admin.id, w.admin.ver, &pid, &|_| String::new())? { return fail(0x2701, 0x30000); }
+        if !super::submission::is_member(ex, &w.read.id, w.read.ver, &pid, &|_| String::new())? { return fail(0x260a, 0x30000); }
+        let (c0, c1) = (key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &cat]), key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &[0xff; 32]]));
+        ex.note(leak_note(format!("0x701 wave diag: read group {} ver {}; {} metered group reads (admin + read); 0703 count {}; 0704 category row {}, all-categories row {}; 0109 of the rater {}", super::submission::hx_pub(&w.read.id), w.read.ver, (ex.work - w0) / 3_700,
+            ex.get(&key(0x0703, &[&pid, &[km]])).and_then(|v| RaterBudget::dec(v)).map(|b| b.count.to_string()).unwrap_or("absent".into()),
+            if ex.has(&c0) { "present" } else { "ABSENT (charged new)" }, if ex.has(&c1) { "present" } else { "ABSENT (charged new)" }, if ex.has(&key(0x0109, &[&pid])) { "present" } else { "absent" })));
+    } else {
+        let holder = { let t = ex.principal(&target).filter(|t| t.kind == 1 && (1..=4).contains(&t.status)).ok_or(Res::Fail(0x100f, 0x30000))?; t.merged_into.unwrap_or(target) };
+        if holder == pid { return fail(0x2701, 0x30000); }
+    }
     let new_cat = matter == 1 && !ex.has(&key(0x0705, &[&cat]));
     let cat_name = b.s("categoryName");
     if new_cat && cat_name.is_empty() { return fail(0x2703, 0x40000); }
-    let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
-    ex.meter_add(3_700 * wallets)?;
-    let bk = key(0x0703, &[&pid, &[matter]]);
+    if tk == 1 {
+        let wallets = ex.principal(&pid).map(|p| p.wallets as u64).unwrap_or(0);
+        ex.meter_add(3_700 * wallets)?;
+    }
+    let bk = key(0x0703, &[&pid, &[km]]);
     let mut bud = ex.get(&bk).and_then(|v| RaterBudget::dec(v)).unwrap_or_default();
-    let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);
+    let rk = key(0x0701, &[&pid, &[km], &[tk], &target, &cat]);
     let old = ex.get(&rk).and_then(|v| Rating::dec(v));
     if b.u("priorVersion") as u64 != old.as_ref().map(|o| o.updated).unwrap_or(0) { return fail(0x1001, 0x70000); }
     let nv = b.i("value") as i64;
@@ -237,9 +262,9 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
                 if matter == 1 { scan_put(ex, c.checked_add(1).ok_or(Res::Fail(0x1008, 0))?, r2, &rest) } else { scan_put(ex, r1, c.checked_add(1).ok_or(Res::Fail(0x1008, 0))?, &rest) }
             }
             let i = bud.count;
-            ex.put(key(0x0706, &[&pid, &[matter], &i.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&target).raw(&cat).done());
+            ex.put(key(0x0706, &[&pid, &[km], &i.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&target).raw(&cat).done());
             ex.put(rk, Rating { value: nv, updated: h, via_grant: via, index: i }.enc());
-            ex.put(key(0x0702, &[&[tk], &target, &[matter], &cat, &pid]), empty_val(0x0702));
+            ex.put(key(0x0702, &[&[tk], &target, &[km], &cat, &pid]), empty_val(0x0702));
             add_totals(ex, tk, &target, matter, &cat, nv as i128, 1)?;
             bud.spent = bud.spent.checked_add(nv.unsigned_abs()).ok_or(Res::Internal("a rater's spent out of range"))?;
             bud.count += 1;
@@ -256,18 +281,18 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         }
         Some(o) => {
             ex.del(&rk);
-            ex.del(&key(0x0702, &[&[tk], &target, &[matter], &cat, &pid]));
+            ex.del(&key(0x0702, &[&[tk], &target, &[km], &cat, &pid]));
             let last = bud.count - 1;
             if o.index != last {
-                let lk = key(0x0706, &[&pid, &[matter], &last.to_be_bytes()]);
+                let lk = key(0x0706, &[&pid, &[km], &last.to_be_bytes()]);
                 let lv = ex.get(&lk).cloned().ok_or(Res::State("0706 slot"))?;
                 let mut r = Rd::val(&lv).ok_or(Res::State("0706"))?;
                 let (ltk, lt, lc) = (r.u8().unwrap(), r.b32().unwrap(), r.b32().unwrap());
-                ex.put(key(0x0706, &[&pid, &[matter], &o.index.to_be_bytes()]), lv.clone());
-                let mk = key(0x0701, &[&pid, &[matter], &[ltk], &lt, &lc]);
+                ex.put(key(0x0706, &[&pid, &[km], &o.index.to_be_bytes()]), lv.clone());
+                let mk = key(0x0701, &[&pid, &[km], &[ltk], &lt, &lc]);
                 if let Some(mut mr) = ex.get(&mk).and_then(|v| Rating::dec(v)) { mr.index = o.index; ex.put(mk, mr.enc()); }
             }
-            ex.del(&key(0x0706, &[&pid, &[matter], &last.to_be_bytes()]));
+            ex.del(&key(0x0706, &[&pid, &[km], &last.to_be_bytes()]));
             add_totals(ex, tk, &target, matter, &cat, -(ov as i128), -1)?;
             bud.spent = bud.spent.checked_sub(oabs).ok_or(Res::Internal("a rater's spent out of range"))?;
             bud.count = last;
@@ -280,7 +305,7 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
                     let lv = ex.get(&lk).cloned().ok_or(Res::State("0707 slot"))?;
                     let moved: B32 = Rd::val(&lv).and_then(|mut r| r.b32()).ok_or(Res::State("0707"))?;
                     ex.put(key(0x0707, &[&[matter], &bud.rater_index.to_be_bytes()]), lv);
-                    let mk = key(0x0703, &[&moved, &[matter]]);
+                    let mk = key(0x0703, &[&moved, &[km]]);
                     if let Some(mut mb) = ex.get(&mk).and_then(|v| RaterBudget::dec(v)) { mb.rater_index = bud.rater_index; ex.put(mk, mb.enc()); }
                 }
                 ex.del(&key(0x0707, &[&[matter], &lastr.to_be_bytes()]));
@@ -292,3 +317,5 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 fn numbers_n(ex: &Exec, kind: u8, id: &B32) -> Option<u64> { number_of(ex, kind, &Z32, id) }
+
+fn leak_note(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }

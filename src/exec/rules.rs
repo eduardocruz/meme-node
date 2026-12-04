@@ -41,6 +41,12 @@ pub struct Rules {
     /// +0x208 co-signers allowed on keep/leave
     pub max_cosigners: u64,
     pub max_validity_ms: u64,
+    /// +0x456 maxActiveEntries (u16; 1,024 at the v7 schedule, V73.4 / V75.3): 0x604 refuses 0x2615 at `entryCount >= this`.
+    /// `Rules::ptdh()`: the proxy-TDH credit is on (0x606 meters the credit read for credit source 3 only then; V92).
+    pub ptdh: bool,
+    pub max_active_entries: u64,
+    /// +0x458 maxVotesPerVoter (u16; 256 at the v7 schedule, V73.4): 0x606 refuses 0x260d at `live votes >= this` for a first vote on an entry.
+    pub max_votes_per_voter: u64,
     // 0x301 Op::check lists
     pub grant_kinds: Vec<u8>,
     pub grant_key_types: Vec<u8>,
@@ -111,7 +117,8 @@ impl Rules {
             max_payout_recipients: 32,
             rejoin_wait_ms: 86_400_000,
             keep_wait_ms: 604_800_000,
-            handle_cooldown_ms: 2_592_000_000,
+            // rule 8: `handleClaimWaitMs` (v8 param 0x065e, the real entry of the 0.30.0 schedule); the same 30 days as the rule-7 cooldown
+            handle_cooldown_ms: if v >= 8 { crate::execute::rule8_param_u64(0x065e).unwrap_or(2_592_000_000) } else { 2_592_000_000 },
             policy_delay_ms: 172_800_000,
             recovery_delay_ms: 2_592_000_000,
             max_proposal_ms: 2_592_000_000,
@@ -127,6 +134,9 @@ impl Rules {
             work_selector: if r6 { 2 } else { 0 },
             max_cosigners: if r6 { 0 } else { 15 },
             max_validity_ms: 86_400_000,
+            ptdh: false,
+            max_active_entries: 1_024,
+            max_votes_per_voter: 256,
             grant_kinds: gl.grant_kinds,
             grant_key_types: gl.grant_key_types,
             // Rule 7 (`rule_version_7` = `waves::open`, STATE-TRANSITION V44.4) registers the waves/groups/decisions ops; the first rule-7 CAPABILITY_GRANT (block 46788) lists

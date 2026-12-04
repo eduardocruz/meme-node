@@ -67,6 +67,7 @@ fn pre_state(c: &Case, nonce: u64, counters_old: bool, queue_old: bool, anchor: 
     m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
     m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+    m.insert(key(0x0904, &[&c.signer]), val(0x0904, &[]));
     for a in [c.signer, anchor] {
         m.insert(key(0x0901, &[&[2], &word(&a), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
     }
@@ -238,7 +239,8 @@ fn refusals_stay_unsupported_or_invalid() {
     c4.now_ms = parse_tx(&c4.tx).unwrap().env.not_before - 1;
     let m4 = pre_state(&c4, 0, false, false, c4.signer);
     assert!(run(&m4, &c4, FeeCover::ByRule).0.unwrap_err().downcast_ref::<InvalidTx>().is_some());
-    // key already enrolled: the handler fails 0x2204, which is a failed tx (never seen on chain): refused, nothing written for the block
+    // key already enrolled: the handler fails 0x2204 before it meters or writes anything: a failed tx. The first failure leaf on chain (49286, 0x2120) shows the shape: the leaf carries
+    // (code, detail), the nonce stays bumped, the fee is paid, the RU is sigWork + opWork only.
     let mut m5 = pre_state(&c, 0, false, false, c.signer);
     let d = meme_node::opschema::decode_tx(&c.tx).unwrap();
     let grantee = match &d.body {
@@ -250,8 +252,9 @@ fn refusals_stay_unsupported_or_invalid() {
     };
     let sk = meme_node::exec::rec::SessionKey { key_type: 2, public_key: grantee.clone(), grant_id: z(), status: 1, added_height: 1, revoked_height: 0, lanes_used: 0 };
     m5.0.insert(key(0x0201, &[&c.principal, &grantee]), sk.enc());
-    let e = run(&m5, &c, FeeCover::ByRule).0.unwrap_err();
-    assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x2204"), "{e}");
+    let rep = run(&m5, &c, FeeCover::ByRule).0.unwrap();
+    assert_eq!((rep.results[0].1, rep.results[0].2), (0x2204, 0x20000));
+    assert_eq!(rep.used_ru, 90_000 + 57_000 + 146 * 50, "sigWork + opWork + the new nonce record (nonce 0): no handler growth is charged for a failed tx");
 }
 
 #[test]

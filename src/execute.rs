@@ -79,6 +79,8 @@ pub struct ExecReport {
     pub first_divergence: Option<Divergence>,
     /// Days that have a TDH weights table (spec/data `tdh-account-weights[-all]-<day>.json`).
     pub tdh_days: Vec<u32>,
+    /// Derived workarounds in force (`residual_applied`, unverified leaves): repeated in summary.json's reason.
+    pub workarounds: Vec<String>,
     /// Every `TdhDailyApply` item (kind 1) of an executed block that has a derived item for its day (`tdh-daily-item-derived-<day>.json`): the
     /// executor takes the item from the block body, the derived one is only compared (informational, never a verdict).
     pub derived_item_checks: Vec<DerivedItemCheck>,
@@ -87,6 +89,49 @@ pub struct ExecReport {
     pub peak_rss_kb: u64,
     pub disk_bytes: u64,
     pub seconds: f64,
+}
+
+/// `summary.json`, written next to `--report` (docs/EXECUTOR.md, "summary.json"): the few fields a dashboard needs. No paths, addresses or other private data.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Summary {
+    pub schema: u32,
+    /// First block the run was asked to execute and the last one requested.
+    pub from: u64,
+    pub to: u64,
+    /// `null` when every requested block matched.
+    pub first_stop_block: Option<u64>,
+    /// `match` (no stop), `gap` (a named Gap), `no_data` (an input file or block is missing), `unsupported` (outside what the spec defines) or `root_mismatch` (the state root differs).
+    pub first_stop_kind: String,
+    pub reason: String,
+    pub last_matched_block: Option<u64>,
+    pub blocks_matched: u64,
+    /// Rule (schedule) version of the last executed block.
+    pub rule: Option<u32>,
+    pub generated_at: String,
+}
+
+/// Map `Divergence::kind` to the summary's kind.
+pub fn stop_kind(kind: &str) -> &'static str {
+    if kind.starts_with("no data") { "no_data" }
+    else if kind == "state_root" || kind == "writes" { "root_mismatch" }
+    else if kind.starts_with("unsupported: gap in ") || kind.starts_with("unsupported: day roll [") { "gap" }
+    else { "unsupported" }
+}
+
+impl ExecReport {
+    pub fn summary(&self, to: u64, last_matched: Option<u64>, rule: Option<u32>, now_secs: u64) -> Summary {
+        let complete = self.first_divergence.is_none() && self.matched == (to + 1).saturating_sub(self.first);
+        let (block, kind, reason) = match &self.first_divergence {
+            Some(d) => (Some(d.height), stop_kind(&d.kind), format!("{}{}", d.kind, if d.detail.is_empty() { String::new() } else { format!(" ({})", d.detail) })),
+            None if complete => (None, "match", String::new()),
+            None => (Some(self.first + self.executed), "unsupported", "the run ended without a recorded stop".to_string()),
+        };
+        let mut reason: String = if self.workarounds.is_empty() { reason.chars().take(600).collect() } else { reason.chars().take(380).collect() };
+        if !self.workarounds.is_empty() {
+            reason.push_str(&format!(" [{}]", self.workarounds.join("; ")));
+        }
+        Summary { schema: 1, from: self.first, to, first_stop_block: block, first_stop_kind: kind.into(), reason, last_matched_block: last_matched, blocks_matched: self.matched, rule, generated_at: crate::civil::iso(now_secs) }
+    }
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -112,6 +157,29 @@ fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// Both derived workarounds (the residual and the unverified leaves) are named in summary.json's reason.
+    #[test]
+    fn the_summary_reason_reports_the_derived_workarounds() {
+        let mut r = ExecReport { first: 1, executed: 1, matched: 0, ..Default::default() };
+        r.workarounds = vec!["residual_applied: derived_not_checked_against_chain (x)".into(), "leaves_unverified: derived_not_checked_against_chain (y)".into()];
+        r.first_divergence = Some(Divergence { height: 5, kind: "state_root".into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: String::new() });
+        let s = r.summary(5, None, Some(9), 0);
+        assert!(s.reason.contains("residual_applied") && s.reason.contains("leaves_unverified"), "{}", s.reason);
+    }
+    #[test]
+    fn the_summary_names_the_first_stop_and_its_kind() {
+        let div = |kind: &str| Divergence { height: 49203, kind: kind.into(), family: String::new(), key: String::new(), predicted: None, real: None, detail: "d".into() };
+        let mut r = ExecReport { first: 46636, executed: 10, matched: 10, ..Default::default() };
+        let s = r.summary(46645, Some(46645), Some(9), 1_700_000_000);
+        assert_eq!((s.first_stop_kind.as_str(), s.first_stop_block, s.blocks_matched, s.rule), ("match", None, 10, Some(9)));
+        assert_eq!(s.generated_at, "2023-11-14T22:13:20Z");
+        for (k, want) in [("no data: TDH weights of day 20789", "no_data"), ("state_root", "root_mismatch"), ("writes", "root_mismatch"), ("unsupported: gap in vote: x", "gap"), ("unsupported: day roll [vote-job-step]: x", "gap"), ("unsupported: queue::run", "unsupported"), ("invalid block: x", "unsupported")] {
+            r.first_divergence = Some(div(k));
+            let s = r.summary(46700, Some(49202), Some(9), 0);
+            assert_eq!((s.first_stop_kind.as_str(), s.first_stop_block, s.last_matched_block), (want, Some(49203), Some(49202)), "{k}");
+        }
+    }
+
     use super::*;
 
     fn body_with(items: Vec<Vec<u8>>) -> Body {
@@ -168,7 +236,7 @@ pub fn missing_tdh_day(body: &Body, tables: &TdhTables) -> Option<u32> {
 pub fn tx_header_check(h: u64, hdr: &Header, r: Option<&TxReport>) -> Option<Divergence> {
     let r = r?;
     let used = |id: u8| hdr.resources.iter().find(|x| x.0 == id).map(|x| x.1);
-    let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: "the header's resources/results root disagree with the executed transactions (tx_exec)".into() });
+    let bad = |what: &str, p: String, real: String| Some(Divergence { height: h, kind: format!("tx results: {what}"), family: String::new(), key: String::new(), predicted: Some(p), real: Some(real), detail: format!("the header's resources/results root disagree with the executed transactions (tx_exec){}", if r.notes.is_empty() { String::new() } else { format!("; model notes: {}", r.notes.join(" || ")) }) });
     if used(1) != Some(r.used_bytes) {
         return bad("bytes used", r.used_bytes.to_string(), format!("{:?}", used(1)));
     }
@@ -485,6 +553,11 @@ fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
     None
 }
 
+/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 9), all from the one fork table (`fork_table`).
+pub fn known_schedule(file: &[crate::state::SchedEntry], up_to: u32) -> Vec<crate::state::SchedEntry> {
+    crate::fork_table::known_schedule(file, up_to)
+}
+
 fn day_of_ms(ms: u64) -> u32 {
     (ms / 86_400_000) as u32
 }
@@ -502,7 +575,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // hash in 0x061b, zero word, activation slot 47520 [INF]: the commitment of block 43511 and every block to 43543 equals the header's `state_root`
     // with it (`predict_import::rule6_schedule_entry`). It activates at slot 47520, so no earlier block sees it.
     if sched.last().is_some_and(|e| e.version == 5) {
-        sched.push(crate::predict_import::rule6_schedule_entry());
+        sched = known_schedule(&sched, 6);
     }
     // snapshot into the disk store
     if o.state_dir.join("META").exists() {
@@ -548,8 +621,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     }
                     let mut e = r6.clone();
                     e.version = 7;
-                    e.a = 50_400;
-                    e.b = crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS;
+                    e.a = crate::fork_table::SLOT_R7;
+                    e.b = crate::state::GENESIS_MS + crate::fork_table::SLOT_R7 * crate::state::SLOT_MS;
                     let hv = h.clone().unwrap_or_else(|| r6.params.iter().find(|p| p.0 == 0x061b).map(|p| p.1.clone()).unwrap_or_default());
                     e.params = match mode {
                         0 => r6.params.iter().map(|p| if p.0 == 0x061b { (p.0, hv.clone()) } else { p.clone() }).collect(),
@@ -567,33 +640,15 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
-        // The real entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
-        let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
-        let e7 = crate::state::SchedEntry {
-            version: 7,
-            params: vec![
-                (0x061d, be(7600, 4)),
-                (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
-                (0x0661, be(64, 2)),
-                (0x0662, be(255, 1)),
-                (0x0663, be(3_600_000, 8)),
-                (0x0664, be(0x5bc826a6000, 8)),
-                (0x0665, be(2_592_000_000, 8)),
-                (0x0666, be(16, 2)),
-                (0x0667, be(1024, 2)),
-                (0x0668, be(256, 2)),
-            ],
-            a: 50_400,
-            b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
-            word: [0; 32],
-        };
-        let mut with = sched.clone();
-        if !with.iter().any(|x| x.version == 6) {
-            with.push(r6.clone());
-        }
+        // The real entries of rules 7 to 9 come from the one fork table (`fork_table::entry`: 0.29.0 / 0.30.0 / 0.31.0 binaries).
+        let e7 = crate::fork_table::entry(7).unwrap();
+        let e8 = rule8_schedule_entry();
+        let e9 = rule9_schedule_entry();
+        let with = known_schedule(&sched, 9);
         let mut plain = sched.clone();
-        plain.push(e7.clone());
-        with.push(e7);
+        plain.push(e7);
+        plain.push(e8);
+        plain.push(e9);
         variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
         variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
@@ -624,13 +679,27 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     check_roster_fixture(&disk, &rosters, &dw)?;
     // TDH account weights per day: public Ethereum data (spec/data/tdh-account-weights[-all]-<day>.json), not a commit. The table is chosen by the day
     // of the applied daily item (day 20785 until the block that applies the day-20786 item; the -all- table of 20786 also prices accounts that join later).
-    let tdh = TdhTables::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    let mut tdh = TdhTables::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
     if !tdh.has_day(20785) {
         bail!("tdh-account-weights-20785.json not found");
     }
     rep.tdh_days = tdh.days();
-    // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, none is committed yet
+    // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, V96 spec data: format 1 hex leaves for 20785 and 20787..20790
     let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    if let Ok(t) = std::fs::read_to_string(o.data.join("tdh-residual-20789.json")) {
+        match tdh.apply_residual(&t) {
+            Ok(Some(n)) => {
+                eprintln!("[execute] note: {n}");
+                rep.workarounds.push(n);
+            }
+            Ok(None) => eprintln!("[execute] note: tdh-residual-20789.json present but not applied (MEME_NO_RESIDUAL=1, or the table / account does not match exactly)"),
+            Err(e) => eprintln!("[execute] note: tdh-residual-20789.json unreadable: {e}"),
+        }
+    }
+    for d in leaves.days().into_iter().filter(|d| leaves.is_unverified(*d)) {
+        rep.workarounds.push(format!("leaves_unverified: derived_not_checked_against_chain (wallet leaves of day {d} do not hash to the chain's wallet_root)"));
+        eprintln!("[execute] note: wallet leaves of day {d} are derived from public Ethereum data and do NOT hash to the chain's wallet_root (derived_not_checked_against_chain): a root mismatch caused by the rating or vote scan of that day may be this table's, not the executor's");
+    }
     let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
@@ -640,7 +709,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut trace = String::new();
     // (height, block root, header state root) of the last block that matched; `dirty`: a block was applied whose root did not match
     let mut last_ok: Option<(u64, B32, B32)> = None;
+    let mut prev_words_slot: Option<Vec<(&'static str, String)>> = None;
     let mut dirty = false;
+    let mut last_rule: Option<u32> = None;
     for h in first..=o.to {
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("the archive's block data ends before {h} (canonical-chain.txt and bodies-all/*.gz); ingest a fresh chain export (scripts/export_chain_mac.sh, docs/EXPORT-MAC.md) and re-run") });
@@ -727,6 +798,40 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             next_day_slot: nd,
             rule,
         };
+        // A header whose rule is newer than every activated schedule entry (rule 8 from block 49159, slot 53280): the entry is in no binary we hold (0.29.0 knows versions 1..7), so
+        // candidates for it are tried against the header's state root (the tree roots are right, only the rule word and the schedule root move). [INF] until one matches.
+        let words = if hdr.rule > rule && commitment(&words) != hdr.state_root {
+            let mut chosen = None;
+            // the rule word alone (no new schedule entry), then the candidate entries
+            let alone = Words { rule: hdr.rule, ..words };
+            if commitment(&alone) == hdr.state_root {
+                chosen = Some(("rule word only, schedule unchanged".to_string(), sched.clone(), alone));
+            }
+            for (vn, v) in rule_next_candidates(&sched, hdr.rule, hdr.slot) {
+                let r2 = v.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
+                let w2 = Words { sched: schedule_root(&v, hdr.slot), rule: r2, ..words };
+                if chosen.is_none() && commitment(&w2) == hdr.state_root {
+                    chosen = Some((vn, v, w2));
+                    break;
+                }
+            }
+            match chosen {
+                Some((vn, v, w2)) => {
+                    eprintln!("[execute] rule-{} schedule entry candidate `{vn}` reproduces the header state root of block {h} (INF: the entry is in no binary)", hdr.rule);
+                    sched = v;
+                    w2
+                }
+                None => {
+                    eprintln!(
+                        "[execute] no rule-{} schedule entry candidate matched block {h}; words: rule {} height {} slot_start_ms {} epoch {} tree1 {} tree2 {} b80 {} tdh {} roster_d {} roster_d1 {} next_day_slot {} txh {} sched {} header_state_root {}",
+                        hdr.rule, words.rule, words.height, words.slot_start_ms, words.epoch, hex::encode(words.tree1), hex::encode(words.tree2), hex::encode(words.b80), hex::encode(words.tdh), hex::encode(words.roster_d), hex::encode(words.roster_d1), words.next_day_slot, hex::encode(words.txh), hex::encode(words.sched), hex::encode(hdr.state_root)
+                    );
+                    words
+                }
+            }
+        } else {
+            words
+        };
         let words = if h == first && !variants.is_empty() && commitment(&words) != hdr.state_root {
             let mut chosen = None;
             for (vn, v) in variants.iter() {
@@ -761,6 +866,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
         }
         rep.executed += 1;
+        last_rule = Some(words.rule as u32);
+        let prev_words = prev_words_slot.replace(word_list(&words));
         rep.final_app_leaves = n1;
         rep.final_reg_leaves = n2;
         if commitment(&words) == hdr.state_root {
@@ -770,6 +877,17 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 eprintln!("[execute] {h} ok, {} writes, state_root {}", ops.len(), hex::encode(hdr.state_root));
             }
         } else {
+            // words diff: our commitment inputs at the mismatch, and which of them moved since the previous executed block (the header holds
+            // only the root, so the real words are not known)
+            {
+                let now = word_list(&words);
+                let moved: Vec<&str> = match &prev_words {
+                    Some(p) => now.iter().zip(p.iter()).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect(),
+                    None => Vec::new(),
+                };
+                eprintln!("[execute] ROOT MISMATCH at block {h}: words: {} header_state_root {} computed {}", now.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), hex::encode(hdr.state_root), hex::encode(commitment(&words)));
+                eprintln!("[execute] words changed since the previous executed block: {}", if prev_words.is_some() { moved.join(",") } else { "(no previous block)".into() });
+            }
             // diagnose: the first write that differs from the real commit; none means the state is right and a root word is wrong
             let d = real.get(&h).and_then(|r| diff_writes(h, &ops, r)).unwrap_or_else(|| Divergence {
                 height: h,
@@ -846,10 +964,32 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     }
     if let Some(p) = &o.report {
         std::fs::write(p, serde_json::to_string_pretty(&rep)? + "\n")?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let sm = rep.summary(o.to, last_ok.map(|l| l.0), last_rule, now);
+        std::fs::write(p.with_file_name("summary.json"), serde_json::to_string_pretty(&sm)? + "\n")?;
     }
     Ok(rep)
 }
 
+
+/// The named inputs of the state commitment, as printable strings (the `words:` line of a root mismatch).
+fn word_list(w: &Words) -> Vec<(&'static str, String)> {
+    vec![
+        ("rule", w.rule.to_string()),
+        ("height", w.height.to_string()),
+        ("slot_start_ms", w.slot_start_ms.to_string()),
+        ("epoch", w.epoch.to_string()),
+        ("tree1", hex::encode(w.tree1)),
+        ("tree2", hex::encode(w.tree2)),
+        ("b80", hex::encode(w.b80)),
+        ("tdh", hex::encode(w.tdh)),
+        ("roster_d", hex::encode(w.roster_d)),
+        ("roster_d1", hex::encode(w.roster_d1)),
+        ("next_day_slot", w.next_day_slot.to_string()),
+        ("txh", hex::encode(w.txh)),
+        ("sched", hex::encode(w.sched)),
+    ]
+}
 
 /// File name of the resume record inside an executor state directory.
 pub const RESUME_FILE: &str = "exec-resume.json";
@@ -1013,4 +1153,114 @@ fn third_tree_experiment(disk: &DiskState, w: &Words, variants: &[(String, Vec<c
     }
     eprintln!("[execute] third-tree experiment: {tried} combinations, match: {found}");
     Ok(())
+}
+
+/// Candidates for the schedule entry of a rule newer than the loaded schedule (rule 8: activation slot 53280 = the first slot of day 20789, the header's first `rule` 8 block 49159
+/// and the last rule-7 block 49158 at slot 53279 leave no other activation slot). The parameter set is unknown: the binary 0.29.0 has Definitions for versions 1..7 only.
+pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot: u64) -> Vec<(String, Vec<crate::state::SchedEntry>)> {
+    let Some(last) = sched.iter().max_by_key(|e| e.version).cloned() else { return vec![] };
+    let a = slot;
+    let ms = GENESIS_MS + a * SLOT_MS;
+    let have = |ids: &[u16]| -> Vec<(u16, Vec<u8>)> { last.params.iter().filter(|p| ids.contains(&p.0)).cloned().collect() };
+    let without = |ids: &[u16]| -> Vec<(u16, Vec<u8>)> { last.params.iter().filter(|p| !ids.contains(&p.0)).cloned().collect() };
+    let sets: Vec<(&str, Vec<(u16, Vec<u8>)>)> = vec![
+        ("params of the previous entry", last.params.clone()),
+        ("no params", vec![]),
+        ("only 0x061d", have(&[0x061d])),
+        ("without 0x061d (= only 0x0660..0x0668)", without(&[0x061d])),
+    ];
+    let mut out = vec![];
+    if rule == 8 && !sched.iter().any(|e| e.version == 8) {
+        let mut v = sched.to_vec();
+        v.push(rule8_schedule_entry());
+        out.push(("real entry of the 0.30.0 binary".to_string(), v));
+    }
+    if rule == 9 && !sched.iter().any(|e| e.version == 9) {
+        let mut v = sched.to_vec();
+        if !v.iter().any(|e| e.version == 8) {
+            v.push(rule8_schedule_entry());
+        }
+        v.push(rule9_schedule_entry());
+        out.push(("real entry of the 0.31.0 binary".to_string(), v));
+    }
+    for (n, params) in sets {
+        for (bn, b) in [("b = slot time", ms), ("b = 0", 0)] {
+            let mut v = sched.to_vec();
+            v.push(crate::state::SchedEntry { version: rule, params: params.clone(), a, b, word: [0; 32] });
+            out.push((format!("v{rule} a={a} {n}, {bn}"), v));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod rule_next_tests {
+    use super::*;
+    use crate::state::SchedEntry;
+    #[test]
+    fn rule8_candidates_activate_at_the_first_rule8_slot_and_change_the_schedule_root() {
+        let e7 = SchedEntry { version: 7, params: vec![(0x061d, vec![0, 0, 0x1d, 0xb0]), (0x0660, vec![9; 32]), (0x0661, vec![0, 64])], a: 50_400, b: GENESIS_MS + 50_400 * SLOT_MS, word: [0; 32] };
+        let c = rule_next_candidates(&[e7.clone()], 8, 53_280);
+        assert_eq!(c.len(), 9);
+        let r7 = crate::state::schedule_root(&[e7], 53_280);
+        let mut roots = std::collections::BTreeSet::new();
+        for (n, v) in &c {
+            let e = v.last().unwrap();
+            assert_eq!((e.version, e.a), (8, 53_280), "{n}");
+            assert_ne!(crate::state::schedule_root(v, 53_280), r7);
+            // not yet active one slot earlier: the rule-7 root, as block 49158 needs
+            assert_eq!(crate::state::schedule_root(v, 53_279), r7, "{n}");
+            roots.insert(crate::state::schedule_root(v, 53_280));
+        }
+        assert_eq!(roots.len(), 9);
+    }
+}
+
+/// The real rule-8 entry, read by the Mac from the RuleSchedule file embedded in the installed 0.30.0 binary (spec branch notes/rule8-schedule-0.30.0, RULE8-SCHEDULE-0.30.0.md; entries 1..7
+/// identical to 0.29.0): version 8, three params (0x065d u64 1000, 0x065e u64 2,592,000,000 = 30 days in ms, 0x065f u16 30; the ten params of v7 are not inherited), a = 53280, b = 1796169600000, word 0.
+pub use crate::fork_table::{RULE8_ENTRY_HEX, RULE9_ENTRY_HEX};
+pub fn rule8_schedule_entry() -> crate::state::SchedEntry { crate::fork_table::entry(8).unwrap() }
+
+#[cfg(test)]
+mod rule8_entry_tests {
+    use super::*;
+    #[test]
+    fn the_real_rule8_entry_parses_and_activates_at_slot_53280() {
+        let e = rule8_schedule_entry();
+        assert_eq!((e.version, e.a, e.b, e.word), (8, 53_280, 1_796_169_600_000, [0; 32]));
+        assert_eq!(e.b, GENESIS_MS + 53_280 * SLOT_MS);
+        assert_eq!(e.params.iter().map(|p| (p.0, hex::encode(&p.1))).collect::<Vec<_>>(), vec![(0x065d, "00000000000003e8".to_string()), (0x065e, "000000009a7ec800".into()), (0x065f, "001e".into())]);
+        let e7 = crate::state::SchedEntry { version: 7, params: vec![], a: 50_400, b: 0, word: [0; 32] };
+        let before = crate::state::schedule_root(&[e7.clone()], 53_279);
+        assert_eq!(crate::state::schedule_root(&[e7.clone(), e.clone()], 53_279), before);
+        assert_ne!(crate::state::schedule_root(&[e7, e], 53_280), before);
+    }
+}
+
+/// A big-endian integer param of the real rule-8 schedule entry (0x065d handleMinTdh 1000, 0x065e handleClaimWaitMs 2,592,000,000, 0x065f handleSeasonDays 30 [names INF]).
+pub fn rule8_param_u64(id: u16) -> Option<u64> {
+    let e = rule8_schedule_entry();
+    let v = &e.params.iter().find(|p| p.0 == id)?.1;
+    (v.len() <= 8).then(|| v.iter().fold(0u64, |a, b| (a << 8) | *b as u64))
+}
+
+/// The real rule-9 entry, read from the RuleSchedule file embedded in the official 0.31.0 binary (spec branch notes/rule9-schedule-0.31.0, RULE9-SCHEDULE-0.31.0.md; entries 1..8 unchanged):
+/// version 9, five params (0x0611 recoveryDelayMs u64 2,592,000,000; 0x0614 maxSharedMembers u8 16; 0x0615 policyDelayMs u64 172,800,000; 0x0650 policyFeePerDay u128 1e19; 0x0690 everydayReserve u128 1e18, new),
+/// a = 56160 (first slot of day 20790), b = 1796256000000, word 0.
+pub fn rule9_schedule_entry() -> crate::state::SchedEntry { crate::fork_table::entry(9).unwrap() }
+
+#[cfg(test)]
+mod rule9_entry_tests {
+    use super::*;
+    #[test]
+    fn the_real_rule9_entry_parses_and_activates_at_slot_56160() {
+        let e = rule9_schedule_entry();
+        assert_eq!((e.version, e.a, e.b, e.word), (9, 56_160, 1_796_256_000_000, [0; 32]));
+        assert_eq!(e.b, GENESIS_MS + 56_160 * SLOT_MS);
+        assert_eq!(e.params.iter().map(|p| (p.0, hex::encode(&p.1))).collect::<Vec<_>>(), vec![(0x0611, "000000009a7ec800".to_string()), (0x0614, "10".into()), (0x0615, "000000000a4cb800".into()), (0x0650, "00000000000000008ac7230489e80000".into()), (0x0690, "00000000000000000de0b6b3a7640000".into())]);
+        let (e7, e8) = (rule8_schedule_entry(), rule8_schedule_entry());
+        let before = crate::state::schedule_root(&[e7.clone(), e8.clone()], 56_159);
+        assert_eq!(crate::state::schedule_root(&[e7.clone(), e8.clone(), e.clone()], 56_159), before);
+        assert_ne!(crate::state::schedule_root(&[e7, e8, e], 56_160), before);
+    }
 }

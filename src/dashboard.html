@@ -188,6 +188,16 @@ function render(){
     return `<div class="b ${bad?'bad':'ok'} ${sel==b.height?'sel':''}" title="slot ${b.slot}, rule ${b.rule}" onclick="pick(${b.height})">${b.height}</div>`}).join('')+'</div><div id="detail"></div>';
   h+='<h2>Check families</h2><div class="scroll"><table><tr><th>Family</th><th>Pass</th><th></th></tr>'+Object.entries(fam).map(([k,v])=>
     `<tr><td>${esc(k)}</td><td class="${v.p==v.n?'pass':'fail'}">${v.p} / ${v.n}</td><td><div class="bar"><i style="width:${100*v.p/v.n}%"></i></div></td></tr>`).join('')+'</table></div>';
+  { const R=D.replay;
+    h+='<h2>Replaying the chain from our own rules</h2>';
+    if(R&&R.available){
+      h+=`<p class="sub">${esc(R.headline)}</p><div class="cards">`+
+        `<div class="card"><b>${nf(R.blocks_matched)}</b><span>blocks rebuilt correctly (${nf(R.from)} to ${nf(R.to)} asked for)</span></div>`+
+        `<div class="card"><b>${R.last_matched_block==null?'none':nf(R.last_matched_block)}</b><span>last block that matched</span></div>`+
+        `<div class="card"><b class="${R.stopped?'fail':'pass'}">${R.stopped?(R.stop_block==null?'?':nf(R.stop_block)):'No stop'}</b><span>${R.stopped?'first block where it stopped':'it did not stop'}</span></div></div>`+
+        (R.stopped&&R.reason?`<p class="sub">Why: ${esc(R.reason)}</p>`:'')+(R.generated_at?`<p class="sub">Saved ${esc(R.generated_at)}.</p>`:'');
+    } else h+=`<p class="sub">${esc(R&&R.why?R.why:'No replay result has been saved here yet.')}</p>`;
+  }
   const G=D.gaps;
   if(G&&G.open){h+=`<h2>What the read-only verifier is still missing</h2><p class="sub">Verified ${G.reproduced_pct}% of the checklist. Missing ${G.missing_pct}%: <b>${G.closable_pct}% closable now</b> and <b>${G.data_bound_pct}% data-bound</b> (needs data we cannot read). Reachable ceiling with today's data: <b>${G.ceiling_pct}%</b>. Each row is weight x (1 - reproduced) of ${G.total_weight} total weight, generated from the spec checklist.</p>
     <div class="scroll"><table><tr><th>ID</th><th>Check</th><th>Missing</th><th></th><th>Kind</th><th>Why</th></tr>`+G.open.map(x=>`<tr><td>${esc(x.id)}</td><td>${esc(x.check)}</td><td>${x.gap_pct}%</td><td><div class="bar"><i style="width:${Math.min(100,x.gap_pct*8)}%"></i></div></td><td><span class="pill ${x.kind=='closable'?'partial':'todo'}">${x.kind}</span></td><td>${esc(x.why)}</td></tr>`).join('')+`<tr><td></td><td><b>Total missing</b></td><td><b>${G.missing_pct}%</b></td><td></td><td></td><td>${G.closable_pct}% closable + ${G.data_bound_pct}% data-bound</td></tr></table></div>`}
