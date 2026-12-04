@@ -1089,8 +1089,10 @@ impl LightVerifier {
             return Some("no state snapshot to start the recomputation from (docs/LIGHT-MODE.md, executor level; the watcher keeps snapshots in kept-snapshots/)".into());
         };
         let was_halted = ex.halted().is_some();
+        let was_failed = ex.failures().len();
         let o = ex.on_block(&m.header, &m.root, &m.body);
         let now_halted = ex.halted().map(str::to_string);
+        let new_failure = ex.failures().len() > was_failed;
         self.exec = Some(ex);
         match o {
             ExecOutcome::Match => {
@@ -1105,7 +1107,7 @@ impl LightVerifier {
             ExecOutcome::Skip { why, unsupported } => {
                 self.rec(rep, "exec_root", Ck::Skip, why.clone());
                 // reported once, when the executor stops: every later block repeats the same reason as a plain Skip
-                if unsupported && !was_halted && now_halted.is_some() {
+                if unsupported && !was_halted && (now_halted.is_some() || new_failure) {
                     partial.push(format!("state root not re-executed from here: {why}"));
                 }
                 Some(why)

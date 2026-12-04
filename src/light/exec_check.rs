@@ -476,9 +476,8 @@ impl ExecCheck {
     }
 
     /// The store has applied block `height` but no root was compared: halt, and mark the store so that a restart does not trust it.
-    fn abandon(&mut self, height: u64, why: String) -> ExecOutcome {
-        let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {height} {why}\n"));
-        self.halt(format!("unsupported: {why}"), true)
+    fn abandon(&mut self, h: &Header, why: String) -> ExecOutcome {
+        self.cannot(h, format!("unsupported: {why}"), "The checker could not finish this block".into(), true)
     }
 
     /// Run one accepted block, in chain order. Never panics: a panic inside the executor halts it (the store may be half-written).
@@ -487,7 +486,7 @@ impl ExecCheck {
             Ok(o) => o,
             Err(p) => {
                 let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into());
-                self.halt(format!("unsupported: internal error in the executor at block {} ({msg}); the store may be half-written", h.height), true)
+                self.cannot(h, format!("unsupported: internal error in the executor at block {} ({msg}); the store may be half-written", h.height), "The checker hit an internal error on this block".into(), true)
             }
         };
         self.record(h.height, &o);
@@ -510,7 +509,7 @@ impl ExecCheck {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     let f = &self.failures[idx];
-                    return ExecOutcome::Skip { why: format!("ledger check skipped: block {} did not match the network's ledger ({}); waiting for a saved state snapshot above it to continue from", f.height, f.kind), unsupported: true };
+                    return ExecOutcome::Skip { why: format!("ledger check skipped: block {} could not be checked or did not match the network's ledger ({}); waiting for a saved state snapshot above it to continue from", f.height, f.kind), unsupported: true };
                 }
                 Err(e) => {
                     return self.halt(format!("re-anchoring failed: {e:#}"), false);
@@ -527,14 +526,14 @@ impl ExecCheck {
             return self.halt(format!("the pre-state is not on this chain: block {} does not build on the block {} the executor stopped at", h.height, self.height), false);
         }
         if h.rule > EXEC_RULE {
-            return self.halt(format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), true);
+            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
         }
         if (IMPORT_RANGE.0..=IMPORT_RANGE.1).contains(&h.height) {
-            return self.halt(format!("unsupported: block {} is in the rule-6 identity import ({}..={}), which needs the export's state log (local-only data)", h.height, IMPORT_RANGE.0, IMPORT_RANGE.1), true);
+            return self.cannot(h, format!("unsupported: block {} is in the rule-6 identity import ({}..={}), which needs the export's state log (local-only data)", h.height, IMPORT_RANGE.0, IMPORT_RANGE.1), "The checker cannot run the rule-6 identity import blocks (it needs local-only data)".into(), false);
         }
         let parsed = match parse_body(body) {
             Ok(b) => b,
-            Err(e) => return self.halt(format!("unsupported: body not readable by the executor: {e:#}"), true),
+            Err(e) => return self.cannot(h, format!("unsupported: body not readable by the executor: {e:#}"), "The checker cannot read this block's body".into(), false),
         };
         if let Some(day) = missing_tdh_day(&parsed, &self.tdh) {
             // a table may have been dropped into the directory since: look again before giving up
@@ -546,7 +545,7 @@ impl ExecCheck {
             }
             if missing_tdh_day(&parsed, &self.tdh).is_some() {
                 self.halt_day = Some(day);
-                return self.halt(format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), true);
+                return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
             }
         }
         let predicted = {
@@ -559,7 +558,7 @@ impl ExecCheck {
             Ok(x) => x,
             Err(e) => {
                 let why = e.chain().find_map(|c| c.downcast_ref::<Unsupported>().map(|u| u.to_string()).or_else(|| c.downcast_ref::<InvalidTx>().map(|u| u.to_string()))).unwrap_or_else(|| format!("{e:#}"));
-                return self.halt(format!("unsupported: {why}"), true);
+                return self.cannot(h, format!("unsupported: {why}"), "The checker doesn't handle something in this block yet".into(), false);
             }
         };
         if let Some(d) = tx_header_check(h.height, h, txr.as_ref()) {
@@ -584,11 +583,11 @@ impl ExecCheck {
         }
         // from here the store has moved past the last matched block: whatever follows that is not a Match leaves it unusable (marker file)
         if let Err(e) = fold_beside(&mut self.th, &mut self.td, &mut self.b32, h.height, &parsed) {
-            return self.abandon(h.height, format!("store advanced but the Beside accumulators could not be extended: {e:#}"));
+            return self.abandon(h, format!("store advanced but the Beside accumulators could not be extended: {e:#}"));
         }
         let computed = match self.commitment_of(h) {
             Ok(c) => c,
-            Err(e) => return self.abandon(h.height, format!("store advanced but the state root is not computable: {e:#}")),
+            Err(e) => return self.abandon(h, format!("store advanced but the state root is not computable: {e:#}")),
         };
         if computed != h.state_root {
             let why = format!("state root: executed {} header {}", hex::encode(computed), hex::encode(h.state_root));
@@ -621,7 +620,16 @@ impl ExecCheck {
         };
         self.skipping = Some(idx);
         self.save_failures();
-        ExecOutcome::Mismatch(reason)
+        if kind == "unsupported" {
+            ExecOutcome::Skip { why: reason, unsupported: true }
+        } else {
+            ExecOutcome::Mismatch(reason)
+        }
+    }
+
+    /// A block the executor cannot check (a rule, op, Gap, missing table or internal error): recorded like a mismatch (kind `unsupported`), skipped, re-anchored on a kept snapshot above it. Never halts.
+    fn cannot(&mut self, h: &Header, why: String, plain: String, store_moved: bool) -> ExecOutcome {
+        self.fail(h, "unsupported", why, plain, None, None, vec![], store_moved)
     }
 
     fn save_failures(&mut self) {
