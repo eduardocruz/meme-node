@@ -157,6 +157,22 @@ fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// The 54,114 hypothesis probes: fee moves of the 0901 rows, and adopting a later snapshot's values for the rows that differ.
+    #[test]
+    fn the_fee_and_adopt_variants_are_built_from_the_write_set() {
+        let row = |b: u128| Some([&[0x09u8, 0x01, 0, 1][..], &b.to_be_bytes()[..]].concat());
+        let base: Vec<Op> = vec![(vec![0x09, 0x01, 1], row(100)), (vec![0x09, 0x01, 2], row(7)), (vec![0x01, 0x09, 3], Some(vec![1, 2, 3]))];
+        let v = fee_variants(&base, 10);
+        // op 0: +10 -10 +5 -5 (the 4 single moves; 100 - 5 and 100 - 10 fit), op 1: +10 +5 +/-... (7 - 10 and 7 - 5 -> only -5 underflows? 7 >= 5 so it fits, 7 < 10 does not) and two pair moves (1 -> 0 needs 7 >= 10: no)
+        assert!(v.iter().any(|(n, o)| n == "fee op 0 0901 -fee" && o[0].1 == row(90)));
+        assert!(v.iter().any(|(n, o)| n == "fee move from 0901 op 0 to op 1" && o[0].1 == row(90) && o[1].1 == row(17)));
+        assert!(!v.iter().any(|(n, _)| n == "fee move from 0901 op 1 to op 0"), "7 cannot pay 10");
+        assert!(v.iter().all(|(_, o)| o[2] == base[2]), "only 0901 ops change");
+        let snap: BTreeMap<Vec<u8>, Vec<u8>> = [(vec![0x09, 0x01, 1], row(90).unwrap()), (vec![0x09, 0x01, 2], row(7).unwrap()), (vec![0x01, 0x09, 3], vec![9])].into();
+        let a = adopt_variants(&base, &snap);
+        assert_eq!(a.len(), 3, "two rows differ: 2^2 - 1 subsets");
+        assert!(a.iter().any(|(_, o)| o[0].1 == row(90) && o[2].1 == Some(vec![9]) && o[1].1 == row(7)));
+    }
     /// Both derived workarounds (the residual and the unverified leaves) are named in summary.json's reason.
     #[test]
     fn the_summary_reason_reports_the_derived_workarounds() {
@@ -446,6 +462,52 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
     }
     // EXEC_TRY_SCAN=1: single-op variants of the derived write set: (a) each op removed, (b) each key of the pre-state not written by the block deleted in addition,
     // (c) each op of the block that is a put gets its key deleted instead
+    // EXEC_TRY_EXTRA=<jsonl>: like EXEC_TRY, but each line's ops are ADDED to the derived write set (a key already in it is replaced), e.g. a row the real block may write that we do not
+    if let Ok(path) = std::env::var("EXEC_TRY_EXTRA") {
+        for l in std::fs::read_to_string(path)?.lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(l)?;
+            let extra: Vec<Op> = v["ops"].as_array().into_iter().flatten().map(|o| (hex::decode(o[0].as_str().unwrap()).unwrap(), o[1].as_str().map(|x| hex::decode(x).unwrap()))).collect();
+            let mut ops: Vec<Op> = base.iter().filter(|b| !extra.iter().any(|e| e.0 == b.0)).cloned().collect();
+            ops.extend(extra);
+            println!("TRY {} {}", v["name"].as_str().unwrap_or("?"), if eval(disk, &ops)? { "MATCH" } else { "no" });
+        }
+    }
+    // EXEC_TRY_FEE=<n> (default 5641600000000000, the fee of the 54,114 POLICY_SET v2) [INF hypothesis probe]: see `fee_variants`
+    if let Ok(f) = std::env::var("EXEC_TRY_FEE") {
+        let mut hits = 0;
+        let vs = fee_variants(base, f.parse().unwrap_or(5_641_600_000_000_000));
+        for (name, ops) in &vs {
+            if eval(disk, ops)? {
+                println!("TRY {name} MATCH");
+                hits += 1;
+            }
+        }
+        println!("TRY fee done, {hits} matches over {} variants", vs.len());
+    }
+    // EXEC_TRY_ADOPT=<snapshot of a LATER height> [INF hypothesis probe]: see `adopt_variants`. A MATCH names the rows whose real value this block's write set gets wrong.
+    if let Ok(sp) = std::env::var("EXEC_TRY_ADOPT") {
+        let spath = Path::new(&sp);
+        let b = std::fs::read(spath)?;
+        let raw = if b.starts_with(&[0x1f, 0x8b]) { read_gz(spath)? } else { b };
+        let (_, it) = snapshot_records(&raw)?;
+        let keys: std::collections::BTreeSet<&Vec<u8>> = base.iter().map(|o| &o.0).collect();
+        let mut snap: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        for (k, v) in it {
+            if keys.contains(&k) {
+                snap.insert(k, v);
+            }
+        }
+        let vs = adopt_variants(base, &snap);
+        eprintln!("[try-adopt] {} variants", vs.len());
+        let mut hits = 0;
+        for (name, ops) in &vs {
+            if eval(disk, ops)? {
+                println!("TRY {name} MATCH");
+                hits += 1;
+            }
+        }
+        println!("TRY adopt done, {hits} matches over {} variants", vs.len());
+    }
     if std::env::var("EXEC_TRY_PAIRS").is_ok() {
         // every pair of ops removed together (n^2/2 variants)
         let mut hits = 0;
@@ -495,6 +557,50 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
     }
     // the store's sequence number has moved past the block: the search ends the run
     bail!("EXEC_TRY: variants of block {h} evaluated (diagnostic run, stop)")
+}
+
+/// Hypothesis variants of a block's write set for the fee split [INF]: each 0901 balance op (4-byte tag + big-endian u128) moved by +-n and +-n/2, and every ordered pair of
+/// 0901 ops with n moved from one to the other (a fee charged to / credited to another account, or split differently).
+pub fn fee_variants(base: &[Op], fee: u128) -> Vec<(String, Vec<Op>)> {
+    let bal = |v: &Option<Vec<u8>>| v.as_ref().filter(|v| v.len() == 20).map(|v| u128::from_be_bytes(v[4..20].try_into().unwrap()));
+    let with = |v: &Option<Vec<u8>>, nb: u128| v.as_ref().map(|v| [&v[..4], &nb.to_be_bytes()[..]].concat());
+    let idx: Vec<usize> = (0..base.len()).filter(|i| base[*i].0.starts_with(&[0x09, 0x01]) && bal(&base[*i].1).is_some()).collect();
+    let mut out = vec![];
+    for &i in &idx {
+        let b = bal(&base[i].1).unwrap();
+        for (name, nb) in [("+fee", b.checked_add(fee)), ("-fee", b.checked_sub(fee)), ("+fee/2", b.checked_add(fee / 2)), ("-fee/2", b.checked_sub(fee / 2))] {
+            let Some(nb) = nb else { continue };
+            let mut ops = base.to_vec();
+            ops[i].1 = with(&base[i].1, nb);
+            out.push((format!("fee op {i} 0901 {name}"), ops));
+        }
+        for &j in idx.iter().filter(|j| **j != i) {
+            let (Some(nb), Some(nj)) = (b.checked_sub(fee), bal(&base[j].1).unwrap().checked_add(fee)) else { continue };
+            let mut ops = base.to_vec();
+            ops[i].1 = with(&base[i].1, nb);
+            ops[j].1 = with(&base[j].1, nj);
+            out.push((format!("fee move from 0901 op {i} to op {j}"), ops));
+        }
+    }
+    out
+}
+
+/// Hypothesis variants [INF]: every non-empty subset (at most 14 rows) of the written rows that differ from a LATER snapshot is replaced by the snapshot's value (a row that
+/// nothing touched after the block still holds its real value of that block).
+pub fn adopt_variants(base: &[Op], snap: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<(String, Vec<Op>)> {
+    let cand: Vec<usize> = (0..base.len()).filter(|i| base[*i].1.is_some() && snap.get(&base[*i].0).is_some_and(|r| Some(r) != base[*i].1.as_ref())).collect();
+    let n = cand.len().min(14);
+    let mut out = vec![];
+    for mask in 1u32..(1u32 << n) {
+        let mut ops = base.to_vec();
+        for (b, i) in cand.iter().take(n).enumerate() {
+            if mask >> b & 1 == 1 {
+                ops[*i].1 = snap.get(&base[*i].0).cloned();
+            }
+        }
+        out.push((format!("adopt rows {:?}", (0..n).filter(|b| mask >> b & 1 == 1).map(|b| format!("{}#{}", hex::encode(&base[cand[b]].0[..2]), cand[b])).collect::<Vec<_>>()), ops));
+    }
+    out
 }
 
 pub fn fold_beside(th: &mut ListAcc, td: &mut ListAcc, b32: &mut B32, h: u64, body: &Body) -> Result<()> {
@@ -717,25 +823,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 vote_roots(&c.body, &mut votes_x);
             }
             let view = DiskView(&disk);
-            let (mut r17, mut r17full, mut key_acct, mut t_last) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-            for (k, v) in view.scan(&[0x0c, 0x17]) {
-                if k.len() == 6 && v.len() >= 100 {
-                    let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
-                    let rec = ChainR17 { root: v[4..36].try_into().unwrap(), n: u32::from_be_bytes(v[68..72].try_into().unwrap()) as usize, w: u64::from_be_bytes(v[76..84].try_into().unwrap()), x: u64::from_be_bytes(v[84..92].try_into().unwrap()), f: u64::from_be_bytes(v[92..100].try_into().unwrap()) };
-                    r17.insert(d, (rec.n, rec.w));
-                    r17full.insert(d, rec);
-                }
-            }
-            for (k, v) in view.scan(&[0x0c, 0x13]) {
-                if k.len() == 34 && v.len() == 92 {
-                    key_acct.insert(<B32>::try_from(&k[2..34]).unwrap(), <[u8; 20]>::try_from(&v[16..36]).unwrap());
-                }
-            }
-            for (k, v) in view.scan(&[0x0c, 0x12]) {
-                if k.len() == 34 && v.len() == 102 {
-                    t_last.insert(<[u8; 20]>::try_from(&k[14..34]).unwrap(), u64::from_be_bytes(v[94..102].try_into().unwrap()));
-                }
-            }
+            let (r17, r17full, key_acct, t_last) = roster_inputs(&view);
             for n in borrow_rosters(&mut rosters, &mut dw, &r17, &r17full, &votes_x, &key_acct, &t_last, &froms, chain_dir.as_deref())? {
                 eprintln!("[execute] roster: {n}");
             }
@@ -1146,6 +1234,37 @@ fn borrow_rosters(rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, 
     Ok(roster_notes)
 }
 
+/// What `rosters_from_chain` needs from a state: every 0c17 record, the 0c13 key -> account words, the 0c12 t_last of each account.
+pub fn roster_inputs(view: &impl View) -> (BTreeMap<u64, (usize, u64)>, BTreeMap<u64, ChainR17>, BTreeMap<B32, [u8; 20]>, BTreeMap<[u8; 20], u64>) {
+    let (mut r17, mut r17full, mut key_acct, mut t_last) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for (k, v) in view.scan(&[0x0c, 0x17]) {
+        if k.len() == 6 && v.len() >= 100 {
+            let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
+            let rec = ChainR17 { root: v[4..36].try_into().unwrap(), n: u32::from_be_bytes(v[68..72].try_into().unwrap()) as usize, w: u64::from_be_bytes(v[76..84].try_into().unwrap()), x: u64::from_be_bytes(v[84..92].try_into().unwrap()), f: u64::from_be_bytes(v[92..100].try_into().unwrap()) };
+            r17.insert(d, (rec.n, rec.w));
+            r17full.insert(d, rec);
+        }
+    }
+    for (k, v) in view.scan(&[0x0c, 0x13]) {
+        if k.len() == 34 && v.len() == 92 {
+            key_acct.insert(<B32>::try_from(&k[2..34]).unwrap(), <[u8; 20]>::try_from(&v[16..36]).unwrap());
+        }
+    }
+    for (k, v) in view.scan(&[0x0c, 0x12]) {
+        if k.len() == 34 && v.len() == 102 {
+            t_last.insert(<[u8; 20]>::try_from(&k[14..34]).unwrap(), u64::from_be_bytes(v[94..102].try_into().unwrap()));
+        }
+    }
+    (r17, r17full, key_acct, t_last)
+}
+
+/// The watcher's fallback (an optional read-only setting for the validator's folder): the missing day rosters of a state held in `disk`, from the folder's
+/// `lists/roster` (either layout), checked as in `seed-kept`. `votes_x` = the roster roots the canonical votes seen name, by day. One note per file and per candidate day.
+pub fn rosters_from_chain_folder(disk: &DiskState, chain: &Path, votes_x: &BTreeMap<u64, std::collections::BTreeSet<B32>>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Result<Vec<String>> {
+    let (_r17, r17full, key_acct, t_last) = roster_inputs(&DiskView(disk));
+    rosters_from_chain(chain, &r17full, &key_acct, &t_last, votes_x, rosters, dw)
+}
+
 fn w_first(id: &B32, prev_accts: &std::collections::BTreeSet<[u8; 20]>, key_acct: &BTreeMap<B32, [u8; 20]>) -> bool {
     key_acct.get(id).is_none_or(|a| !prev_accts.contains(a))
 }
@@ -1203,17 +1322,22 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
         }
     }
     files.sort();
+    notes.push(format!("chain folder {}: roster folder(s) {}, {} file(s)", chain.display(), dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "), files.len()));
     let mut found: BTreeMap<u64, Vec<(B32, u64)>> = BTreeMap::new();
+    let mut file_days: BTreeMap<u64, usize> = BTreeMap::new();
     for p in &files {
         let b = std::fs::read(p)?;
         if b.len() < 44 || b[0..2] != [0x53, 0x07] {
+            notes.push(format!("file {}: {} bytes, starts {}: not a roster file (5307 ...), ignored", p.display(), b.len(), hex::encode(&b[..b.len().min(4)])));
             continue;
         }
         let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
         let n = u32::from_be_bytes(b[40..44].try_into()?) as usize;
         if b.len() < 44 + 152 * n {
+            notes.push(format!("file {}: day {day}, {n} keys but only {} bytes (need {}): truncated or another record size, ignored", p.display(), b.len(), 44 + 152 * n));
             continue;
         }
+        *file_days.entry(day).or_default() += 1;
         let root: B32 = b[8..40].try_into()?;
         let ents: Vec<(B32, u64)> = (0..n).map(|i| { let e = &b[44 + 152 * i..44 + 152 * (i + 1)]; (e[..32].try_into().unwrap(), u64::from_be_bytes(e[112..120].try_into().unwrap())) }).collect();
         match r17.get(&day) {
@@ -1229,6 +1353,7 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             }
             None => {
                 if rosters.contains_key(&day) && dw.contains_key(&day) {
+                    notes.push(format!("day {day}: roster already held, file {} not needed", p.display()));
                     continue;
                 }
                 match votes_x.get(&day) {
@@ -1243,6 +1368,22 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             }
         }
         found.insert(day, ents);
+    }
+    // every candidate day: needed (0c17 record or a vote names it) and not held, or having a file: one line with the verdict
+    let mut cand: std::collections::BTreeSet<u64> = r17.keys().copied().chain(votes_x.keys().copied()).chain(file_days.keys().copied()).collect();
+    cand.retain(|d| !rosters.contains_key(d) || !dw.contains_key(d) || file_days.contains_key(d));
+    for d in cand {
+        let held = rosters.contains_key(&d) && dw.contains_key(&d);
+        let why = if found.contains_key(&d) && !held {
+            "a file passed the checks (see the next lines)".to_string()
+        } else if held {
+            "already held by the executor (nothing to take)".to_string()
+        } else if !file_days.contains_key(&d) {
+            format!("NOT taken: no file for this day in the roster folder (days of the files: {:?})", file_days.keys().collect::<Vec<_>>())
+        } else {
+            "NOT taken: the file was refused (reason on the line above)".to_string()
+        };
+        notes.push(format!("day {d}: candidate (0c17 record: {}, votes naming a root: {}, files: {}): {why}", r17.contains_key(&d), votes_x.get(&d).map_or(0, |x| x.len()), file_days.get(&d).copied().unwrap_or(0)));
     }
     for (day, ents) in found {
         if rosters.contains_key(&day) && dw.contains_key(&day) {
