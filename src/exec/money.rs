@@ -273,6 +273,9 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
             bud.count += 1;
             ex.put(bk, bud.enc());
         }
+        // block 51,171 (the same principal, target, category and value 504 as its own rating of 51,168, priorVersion 51,168): result Ok, RU with the wallets read, and a census with no
+        // rating write at all (no 0701 / 0703 / 0704). An unchanged value rewrites nothing (the row keeps its updatedHeight).
+        Some(o) if nv == o.value => {}
         Some(mut o) if nv != 0 => {
             add_totals(ex, tk, &target, matter, &cat, nv as i128 - ov as i128, 0)?;
             o.value = nv;
