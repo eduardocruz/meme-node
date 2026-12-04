@@ -19,6 +19,7 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x101 => h1xx::identity_create(ex, b),
         0x102 => h1xx::profile_replace(ex, b),
         0x103 => h1xx::handle_claim(ex, b),
+        0x105 if policy::is_v2(b) => policy::policy_set_v2_bare(ex, b),
         0x105 => policy::policy_set(ex, b),
         0x106 => policy::recovery_start(ex, b),
         0x10a => policy::shared_create(ex, b),

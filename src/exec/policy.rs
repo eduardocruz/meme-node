@@ -296,3 +296,32 @@ pub fn proposal_cancel(ex: &mut Exec, id: &B32) -> R {
     ex.put(kk, p.enc());
     Ok(())
 }
+
+/// True for the rule-9 body of POLICY_SET (opVersion 2: + dailyLimit u128, recoveryDelayDays u16, soloStop u8).
+pub fn is_v2(b: &Body) -> bool { matches!(b.0, super::Val::Struct(fs) if fs.iter().any(|(n, _)| n == "dailyLimit")) }
+
+/// The v2 `0109` record, decoded field by field from the one row on chain (block 54,114, snapshot 55,057: 244 bytes, test `policy_v2_row`): header `0109 0002`, the policy (version 2, same
+/// member / node encoding as v1), `dailyLimit` u128, `recoveryDelayDays` u16, `soloStop` u8, `pending` none, `seq` u64 and then 13 bytes that are zero in that row [INF: they are not named
+/// anywhere; the layout of the tail past `soloStop` (pending, seq, 13 bytes) is read from one row, so the order pending / seq and the zero tail are a fit].
+pub fn enc_v2(p: &Policy, daily_limit: u128, recovery_delay_days: u16, solo_stop: u8, seq: u64) -> Vec<u8> {
+    let mut w = p.put(W(vec![0x01, 0x09, 0x00, 0x02]));
+    w = w.u128(daily_limit).u16(recovery_delay_days).u8(solo_stop).u8(0).u64(seq);
+    for _ in 0..13 { w = w.u8(0); }
+    w.done()
+}
+
+/// 0x105 `policy_set` v2 (rule 9) by a bare wallet that has no policy yet: puts `0109 || 12 zero bytes || wallet` (block 54,114: the 0109 family goes 0 -> 1 rows between the snapshots,
+/// the row is the v2 record above). Everything else is a named Gap: an existing record, a principal-bound caller, the v2 `Policy::check` (version 2 bodies are accepted unchecked), the
+/// order and codes of the handler, and its work: `Meter::add(176,300)` is the amount that closes the header RU of that block (294,100 = 90,000 + 10,700 + 176,300 + 50 x (64 + 34 + 244))
+/// [INF, one block, fitted; the second signature (role 6, 64 bytes) is taken as not charged].
+pub fn policy_set_v2_bare(ex: &mut Exec, b: &Body) -> R {
+    if ex.ctx.actor_tag != 0 { return Err(Res::Gap("POLICY_SET v2 by other than a bare wallet (principal-bound accounts)")); }
+    let acct = addr_word(&ex.ctx.actor);
+    let k = key(0x0109, &[&acct]);
+    if ex.has(&k) { return Err(Res::Gap("POLICY_SET v2 on an account that already has a 0109 record (update path: weakening / strengthening for v2 is not decoded)")); }
+    ex.meter_add(176_300)?;
+    ex.note("POLICY_SET v2: Policy::check v2, the handler order and codes are not decoded; work 176,300 fitted to block 54,114 [INF]");
+    let pol = policy_of(b);
+    ex.put(k, enc_v2(&pol, b.u("dailyLimit"), b.u("recoveryDelayDays") as u16, b.u("soloStop") as u8, 0));
+    Ok(())
+}
