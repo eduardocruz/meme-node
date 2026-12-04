@@ -359,6 +359,50 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
     Ok((th, td, b32, keep))
 }
 
+/// Every canonical block `0..=to` of a data folder in height order, one chunk file at a time (memory stays at one chunk): `f(height, header bytes, body bytes)`;
+/// return false to stop. Block 0 is included when the export has it. Errors when a height is missing.
+pub fn for_each_canonical(data: &Path, to: u64, mut f: impl FnMut(u64, Vec<u8>, Vec<u8>) -> Result<bool>) -> Result<()> {
+    use std::io::Read;
+    let canon = crate::data::canonical_heights(data, to)?;
+    let mut next = 0u64;
+    for file in crate::data::body_chunk_files(data)? {
+        if chunk_start(&file) > to {
+            break;
+        }
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&file)?).read_to_string(&mut s).with_context(|| format!("reading {}", file.display()))?;
+        let mut mine: BTreeMap<u64, Canon> = BTreeMap::new();
+        for l in s.lines().filter(|l| !l.trim().is_empty()) {
+            let d: Line = serde_json::from_str(l)?;
+            if d.height > to || d.body.is_empty() {
+                continue;
+            }
+            let header = unhex(&d.header)?;
+            let Ok(hdr) = parse_header(&header) else { continue };
+            if canon.get(&block_root(&hdr)) != Some(&d.height) {
+                continue;
+            }
+            mine.insert(d.height, Canon { header, body: unhex(&d.body)? });
+        }
+        for (h, c) in mine {
+            if h < next {
+                continue;
+            }
+            if h != next {
+                bail!("the canonical block {next} is not in the body chunks (next found: {h})");
+            }
+            next = h + 1;
+            if !f(h, c.header, c.body)? {
+                return Ok(());
+            }
+        }
+    }
+    if next <= to {
+        bail!("the canonical blocks {next}..={to} are not in the body chunks of {}", data.display());
+    }
+    Ok(())
+}
+
 /// Diagnostic (EXEC_TRY, EXEC_TRY_H, EXEC_DUMP): evaluate alternative write sets for one block. Each line of the JSONL file is
 /// `{"name":..,"ops":[[key_hex, value_hex|null],..]}`; the ops are applied, the state root is compared with the header's, and the store is restored.
 #[allow(clippy::too_many_arguments)]

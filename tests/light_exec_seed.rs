@@ -724,3 +724,36 @@ fn a_losing_tip_is_switched_even_right_after_a_restart() {
     assert_eq!(node.tip(), Some((h0 + 12, b[2].0.root)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The offline checkpoint rebuild (`meme-node light-ring`) reads the chain export in height order from block 0, one chunk at a time, and refuses a hole.
+#[test]
+fn the_export_is_read_in_order_from_block_zero_and_a_hole_is_refused() {
+    use std::io::Write;
+    let kp = keys();
+    let data = tmp("fe-data");
+    let mut parent = [0u8; 32];
+    let (mut lines, mut canon) = (String::new(), String::new());
+    for h in 0..=4u64 {
+        let (m, raw) = signed_block(&kp.0, &kp.1, &parent, h, 53_290 + h, 8, [0; 32]);
+        if h != 3 {
+            lines.push_str(&format!("{}\n", serde_json::json!({"height": h, "header": hex::encode(&raw[8..8 + m.header.size]), "body": hex::encode(&m.body)})));
+        }
+        canon.push_str(&format!("{h} {} {}\n", m.header.slot, hex::encode(m.root)));
+        parent = m.root;
+    }
+    std::fs::create_dir_all(data.join("bodies-all")).unwrap();
+    let mut w = flate2::write::GzEncoder::new(std::fs::File::create(data.join("bodies-all/bodies-0-4.txt.gz")).unwrap(), flate2::Compression::new(1));
+    w.write_all(lines.as_bytes()).unwrap();
+    w.finish().unwrap();
+    std::fs::write(data.join("canonical-chain.txt"), canon).unwrap();
+    let mut seen = vec![];
+    meme_node::execute::for_each_canonical(&data, 2, |h, _, _| {
+        seen.push(h);
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(seen, vec![0, 1, 2]);
+    let e = meme_node::execute::for_each_canonical(&data, 4, |_, _, _| Ok(true)).unwrap_err().to_string();
+    assert!(e.contains("block 3") || e.contains("3 is not") || e.contains("3"), "{e}");
+    let _ = std::fs::remove_dir_all(data);
+}
