@@ -105,6 +105,7 @@ pub fn serve(c: Config) -> Result<()> {
                 let d = p.split("d=").nth(1).and_then(|x| x.split('&').next()).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
                 ("200 OK", "application/json", crate::watcher_status::day_json(d).to_string())
             }
+            ["GET", p, ..] if p.starts_with("/api/failures") => ("200 OK", "application/json", crate::watcher_status::failures_json().to_string()),
             ["GET", p, ..] if p.starts_with("/api/version") => ("200 OK", "application/json", version_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/report") => match build(&c) {
                 Ok(v) => ("200 OK", "application/json", v.to_string()),
@@ -122,6 +123,13 @@ pub fn serve(c: Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_page_knows_the_purple_state_and_the_failures_section() {
+        // purple = checked except the ledger, skipped because the ledger did not match an earlier block (docs/EXECUTOR.md 14q); the reason shows when a square is clicked
+        for needle in ["bgrid i.p{background:#8b5cf6}", "class=\"sw purple\"", "c.p", "k==='p'", "x.purple", "failuresCard", "/api/failures", "doesn't know this block's ledger rule yet"] {
+            assert!(PAGE.contains(needle), "page lacks {needle}");
+        }
+    }
     #[test]
     fn the_replay_panel_data_reads_summary_json_and_degrades_when_it_is_absent() {
         let d = std::env::temp_dir().join(format!("replay-panel-{}", std::process::id()));
