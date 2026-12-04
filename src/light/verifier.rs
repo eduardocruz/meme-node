@@ -1088,6 +1088,12 @@ impl LightVerifier {
         let Some(mut ex) = self.exec.take() else {
             return Some("no state snapshot to start the recomputation from (docs/LIGHT-MODE.md, executor level; the watcher keeps snapshots in kept-snapshots/)".into());
         };
+        // day rosters the chain confirmed (exact key sets and weights) for the days a seeded executor lacks
+        for (d, r) in self.feed.confirmed() {
+            if !ex.has_roster(d as u64) {
+                ex.offer_roster(d as u64, r.keys.clone(), crate::state_predict::DayW { w: r.weights.clone(), act: r.active.clone() });
+            }
+        }
         let was_halted = ex.halted().is_some();
         let was_failed = ex.failures().len();
         let o = ex.on_block(&m.header, &m.root, &m.body);

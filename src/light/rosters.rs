@@ -202,6 +202,11 @@ impl RosterFeed {
         self.days.get(&(day as u32)).filter(|r| r.state == DayState::Confirmed)
     }
 
+    /// Every roster the chain confirmed (day, roster): the exact day rosters and key weights the verifier itself votes with.
+    pub fn confirmed(&self) -> impl Iterator<Item = (u32, &DayRoster)> {
+        self.days.iter().filter(|(_, r)| r.state == DayState::Confirmed).map(|(d, r)| (*d, r))
+    }
+
     /// Why there is no usable derived roster for `day` (a Skip reason).
     pub fn why_not(&self, day: u64) -> String {
         match &self.mode {
