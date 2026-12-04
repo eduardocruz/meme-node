@@ -174,6 +174,42 @@ impl TdhTables {
 }
 
 
+impl TdhTables {
+    /// Replace the account table of every day that has the validator's OWN wallet-leaf list (`tdh-wallet-leaves-own-<day>.json`, spec run 29: the node's `days/<day>.bin`, whose wallet_root recomputes to the
+    /// chain's) by the table that list defines: the weight of an account is the `identity_final` of its wallet's leaf (checked against the derived tables: equal on every account but the residual ones, which is
+    /// what the residual workarounds patched; on day 20790 two more accounts differ, 0x0871e687.. 45,546 -> 5,338 and 0x51360d99.. 45,546 -> 40,208), an account without a leaf weighs 0, and `total_tdh` is the sum
+    /// of one `identity_final` per cid (equal to the chain item's total on days 20789 and 20790). Returns one note per replaced day. The residual workarounds then do not apply (their derived value no longer matches).
+    pub fn apply_own_leaves(&mut self, dirs: &[std::path::PathBuf]) -> anyhow::Result<Vec<String>> {
+        let mut notes = vec![];
+        let mut files: BTreeMap<u32, std::path::PathBuf> = BTreeMap::new();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                if let Some(day) = n.strip_prefix("tdh-wallet-leaves-own-").and_then(|r| r.strip_suffix(".json")).and_then(|r| r.parse::<u32>().ok()) {
+                    files.entry(day).or_insert_with(|| e.path());
+                }
+            }
+        }
+        for (day, p) in files {
+            let (d, leaves) = crate::day_roll::WalletLeaves::parse(&std::fs::read_to_string(&p)?)?;
+            anyhow::ensure!(d == day, "{}: day {d} under the name of day {day}", p.display());
+            let mut by_addr = BTreeMap::new();
+            let mut per_cid: BTreeMap<[u8; 32], u64> = BTreeMap::new();
+            for (w, l) in &leaves {
+                by_addr.insert(*w, l.identity_final);
+                per_cid.insert(l.cid, l.identity_final);
+            }
+            let total_tdh: u64 = per_cid.values().sum();
+            let before = self.days.get(&day).map(|t| (t.by_addr.len(), t.total_tdh));
+            self.all.insert(day);
+            self.days.insert(day, TdhWeights { day, total_tdh, by_addr });
+            notes.push(format!("own_leaves: the validator's own day-{day} wallet list defines the account weights ({} wallets, total {total_tdh}; replaced {:?})", leaves.len(), before));
+        }
+        Ok(notes)
+    }
+}
+
 /// DERIVED WORKAROUND, remove when the Mac's own day-20789 leaf list replaces it (one function, one env switch `MEME_NO_RESIDUAL=1`, one doc line in docs/EXECUTOR.md Update 13).
 /// V96.1 `tdh-residual-20789.json`: the chain's weight of ONE account differs from the Ethereum-derived one on day 20789. Applied ONLY for day [`RESIDUAL_DAY`] and ONLY for the account
 /// [`RESIDUAL_ACCOUNT`] when the file's derived value equals the loaded table's (anything else in the file, any other day or account, is ignored). Sets that account's weight to the chain value
@@ -1127,6 +1163,34 @@ mod day_roll_queue_tests {
 #[cfg(test)]
 mod residual_tests {
     use super::*;
+    fn leaf_hex(w: u8, cid: u8, idf: u64, wf: u64, n: u8) -> String {
+        let mut b = vec![w; 20];
+        b.extend([cid; 32]);
+        b.extend(idf.to_be_bytes());
+        b.extend(wf.to_be_bytes());
+        b.push(n);
+        hex::encode(b)
+    }
+    #[test]
+    fn own_leaves_define_the_account_table_and_the_total() {
+        let dir = std::env::temp_dir().join(format!("own-leaves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // two wallets of one identity (identity_final 100) and one of another (7); the derived table says otherwise
+        let leaves = [leaf_hex(1, 9, 100, 60, 2), leaf_hex(2, 9, 100, 40, 2), leaf_hex(3, 8, 7, 7, 1)];
+        std::fs::write(dir.join("tdh-wallet-leaves-own-20790.json"), serde_json::json!({"format": 1, "day": 20790, "leaves": leaves}).to_string()).unwrap();
+        let mut t = tables(20790, RESIDUAL_ACCOUNT, 97_338);
+        let notes = t.apply_own_leaves(&[dir.clone()]).unwrap();
+        assert_eq!(notes.len(), 1);
+        let d = t.day_table(20790).unwrap();
+        assert_eq!((d.total_tdh, d.by_addr[&[1u8; 20]], d.by_addr[&[2u8; 20]], d.by_addr[&[3u8; 20]]), (107, 100, 100, 7));
+        assert!(!d.by_addr.contains_key(&RESIDUAL_ACCOUNT), "an account without a leaf weighs 0");
+        assert!(t.apply_residual_20790().is_none(), "the residual does not apply on top of an own list");
+        // the same file feeds the rating scan's leaves, as verified
+        let w = crate::day_roll::WalletLeaves::load(&[dir.clone()]).unwrap();
+        assert!(w.has_day(20790) && !w.is_unverified(20790));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn tables(day: u32, acct: [u8; 20], w: u64) -> TdhTables {
         let mut t = TdhTables::default();
         t.insert(TdhWeights { day, total_tdh: 100_000, by_addr: [(acct, w)].into_iter().collect() }, true).unwrap();
