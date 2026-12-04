@@ -637,3 +637,57 @@ fn a_branch_switch_reseeds_an_executor_that_ran_the_losing_blocks() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The executor's catch-up from blocks on disk needs no peer.
+
+#[test]
+fn the_executor_advances_from_local_blocks_with_no_peer_at_all() {
+    let kp = keys();
+    let n = 6u64;
+    let (node0, blocks, dirs, h0, _slot0) = behind_node("lp-hit", n);
+    drop(node0);
+    put_raw_file(&dirs[0], &format!("1796000000000-blocks-{}-16.bin", h0 + 1), blocks.iter().map(|(_, r)| r.clone()).collect());
+    let mut b = open_after(&dirs[0], &dirs[2], &kp);
+    let c = b.exec_catchup().expect("catching up");
+    assert_eq!((c.source, c.next, c.to), ("local", h0 + 1, h0 + n), "the first thing it needs is on disk");
+    // no request is ever made: only the local pump runs, in small chunks like the follower's idle loop does
+    assert_eq!(b.refetch_pump_local(2), 2);
+    assert_eq!(b.v.exec.as_ref().unwrap().height(), h0 + 2);
+    assert_eq!(b.exec_catchup().unwrap().local_blocks, 2);
+    assert_eq!(b.refetch_pump_local(100), 4);
+    assert!(b.exec_catchup().is_none(), "at the tip");
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted(), ex.status().matched), (h0 + n, None, n));
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn a_gap_in_the_local_blocks_waits_for_a_peer_and_then_continues() {
+    let kp = keys();
+    let n = 6u64;
+    let (node0, blocks, dirs, h0, _slot0) = behind_node("lp-gap", n);
+    drop(node0);
+    let mut items: Vec<Vec<u8>> = blocks.iter().map(|(_, r)| r.clone()).collect();
+    items.drain(2..4); // heights 3 and 4 of the run are not on disk
+    put_raw_file(&dirs[0], &format!("1796000000000-blocks-{}-16.bin", h0 + 1), items);
+    let mut b = open_after(&dirs[0], &dirs[2], &kp);
+    assert_eq!(b.refetch_pump_local(100), 2, "the two blocks before the gap");
+    assert_eq!(b.v.exec.as_ref().unwrap().height(), h0 + 2);
+    let c = b.exec_catchup().unwrap();
+    assert_eq!((c.source, c.next), ("waiting_for_peer", h0 + 3), "{c:?}");
+    assert_eq!(b.refetch_pump_local(100), 0, "nothing more can run without the peer");
+    assert_eq!(b.v.exec.as_ref().unwrap().height(), h0 + 2, "still waiting");
+    // the peer answers: the missing blocks and the rest
+    let (start, count) = b.refetch_next().expect("a request is due");
+    let ans = peer_answer(&blocks, start, count);
+    b.refetch_deliver(&ans);
+    assert!(b.exec_catchup().is_none(), "{}", b.drain_log().join("\n"));
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted()), (h0 + n, None));
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

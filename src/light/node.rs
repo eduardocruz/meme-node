@@ -250,7 +250,7 @@ impl LightNode {
 
     /// `(slot, count)` of the next passive by-range request, if one is due (rate limited). The caller sends it and calls `refetch_deliver` or `refetch_error`.
     pub fn refetch_next(&mut self) -> Option<(u64, u32)> {
-        self.refetch_use_local();
+        self.refetch_use_local(super::refetch::LOCAL_PER_CALL);
         let r = self.refetch.as_mut()?;
         if r.has_local_next() {
             return None; // more blocks are held locally: take them on the next call instead of asking the peer
@@ -264,16 +264,37 @@ impl LightNode {
     }
 
     /// Feed the executor from the local raw store (at most `LOCAL_PER_CALL` blocks per call).
-    fn refetch_use_local(&mut self) {
-        let Some(r) = self.refetch.as_mut() else { return };
-        let blocks = r.take_local();
+    fn refetch_use_local(&mut self, max: usize) -> usize {
+        let Some(r) = self.refetch.as_mut() else { return 0 };
+        let blocks = r.take_local(max);
         if blocks.is_empty() {
-            return;
+            return 0;
         }
+        let n = blocks.len();
         if self.feed_exec(&blocks) {
-            return;
+            return n;
         }
         self.refetch_progress();
+        n
+    }
+
+    /// Run up to `max` blocks of the executor's catch-up that are already on disk (the local raw store), with no peer involved at all. Returns how many were run.
+    /// The follower calls this while it is dialing, backing off or idle, so a bad Tor connection never stops the executor.
+    pub fn refetch_pump_local(&mut self, max: usize) -> usize {
+        self.refetch_use_local(max)
+    }
+
+    /// Where the executor's catch-up stands and where its next blocks come from (see `status::ExecCatchup`).
+    pub fn exec_catchup(&self) -> Option<status::ExecCatchup> {
+        let r = self.refetch.as_ref().filter(|r| r.active())?;
+        let source = if r.has_local_next() {
+            "local"
+        } else if r.peer_blocks() > 0 {
+            "peer"
+        } else {
+            "waiting_for_peer"
+        };
+        Some(status::ExecCatchup { source, from: r.from, next: r.next_height(), to: r.to(), local_blocks: r.local_hits, peer_blocks: r.peer_blocks() })
     }
 
     /// Run re-fetched blocks through the executor. True when it stopped (its reason is logged and the episode ended).
@@ -760,6 +781,7 @@ impl LightNode {
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
             verification_summary: self.verification_summary(),
+            exec_catchup: self.exec_catchup(),
             unsupported: self.v.compat.headline(),
             compat: self.v.compat.clone(),
         }

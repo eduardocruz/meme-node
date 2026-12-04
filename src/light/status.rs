@@ -6,6 +6,17 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ExecCatchup {
+    pub source: &'static str,
+    /// The block the executor started catching up from, the next height it needs, and the tip it is heading for.
+    pub from: u64,
+    pub next: u64,
+    pub to: u64,
+    pub local_blocks: u64,
+    pub peer_blocks: u64,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Status {
     pub product: &'static str,
@@ -46,6 +57,10 @@ pub struct Status {
     pub needs_update: bool,
     /// Plain language: how many blocks are fully verified (state recomputed) and how many only partly, and why. Always present.
     pub verification_summary: String,
+    /// While the executor is catching up to the tip: where it is and where its next blocks come from (`local` = already on disk and being run now,
+    /// `waiting_for_peer` = the next block is not on disk and no request was answered yet, `peer` = being fetched from the peer). None when it is at the tip or off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_catchup: Option<ExecCatchup>,
     /// One line for people (menu, log) when `needs_update`.
     pub unsupported: Option<String>,
     pub compat: super::compat::Compat,
