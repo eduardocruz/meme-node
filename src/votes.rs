@@ -184,7 +184,7 @@ mod apply_tests {
     /// rule, only on the roster size of the vote's day (319 keys on day 20786, 330 on day 20787, `roster-current-2078x.json`).
     #[test]
     fn rule6_committees_of_40_to_42_seats() {
-        let rn = |s: u64| Some(if s / 8 < 47520 / 8 { 319 } else { 330 });
+        let rn = |s: u64| Some(if s / 8 < crate::fork_table::SLOT_R6 / 8 { 319 } else { 330 });
         let mut seen = std::collections::BTreeSet::new();
         // vote slots 47519 (day 20786, last slot) and 47520..=47590 (day 20787), included in a rule-6 block one epoch later
         for vs in std::iter::once(47519u64).chain(47520..=47590) {

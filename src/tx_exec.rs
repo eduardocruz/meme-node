@@ -220,6 +220,8 @@ pub struct Guess {
     /// day roll (`day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET` flipped): `items::run_queue` refuses its first item on a zero budget, so a daily apply that finds nothing left
     /// after `attest::clean` slips by one block (V74.5 open).
     pub roll_apply_slips: bool,
+    /// the block's EntryOrdinal when the transactions start: the vote scan's job steps run in the system step before the txs and each `entry::change` there takes one (V95 8.4, V96 2); set by `state_predict` from `RollOut::entry_changes`
+    pub ordinal_start: u32,
 }
 impl Guess {
     pub fn parse(s: &str) -> Option<Guess> {
@@ -230,7 +232,7 @@ impl Guess {
                 "spend-grant" => g.spend_grant = true,
                 "roll-no-jobs" => g.roll_no_jobs = true,
                 "roll-apply-slips" => g.roll_apply_slips = true,
-                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false },
+                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false, ordinal_start: 0 },
                 _ => return None,
             }
         }
@@ -296,7 +298,7 @@ fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
 /// a grant to a principal, a RATING_SET of targetKind 2, `check_scope`, the undecoded `spend_grant` and (without `Guess`) the `lanesUsed` bump; the ed25519
 /// message is taken to be the txId digest [INF: `envelope::resolve` 0x103340560 is not decoded]; a signature that does not verify is `unsupported`, not invalid.
 #[allow(clippy::too_many_arguments)]
-fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
+fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>, ordinal: &mut u32) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
     use crate::exec::rec::{addr_word, key as ekey, Binding, Capability, Principal, SessionKey};
     use crate::exec::run::{apply, hdr_of};
     use crate::exec::{Body, Ctx as ECtx, Rules as ERules, Status};
@@ -459,6 +461,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 let g = (dv.len() - 355) / 8;
                 let co = DEC_OFF_COUNT_BASE + 8 * g;
                 want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
+                // the decision's wave (`wave_open`, check 2)
+                want.push(ekey(0x0501, &[&dv[4..36]]));
                 // both GroupRefs (submit, vote): 0401 / 0402 at the resolved version (ref version 0 = current) and every 0404 row of the group (diagnostics)
                 for off in [DEC_OFF_SUBMIT_GROUP, DEC_OFF_SUBMIT_GROUP + 36] {
                     let grp: [u8; 32] = dv[off..off + 32].try_into().unwrap();
@@ -495,7 +499,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
+        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x606 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
             // rule-7 handlers of `exec::{polls, decisions, waves, groups}`: each `want_*` lists every key its handler reads (a missed key reads as absent)
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             want.extend(crate::exec::r7::wants(op, &get, &scan, &e.principal, &b, slot_ms));
@@ -612,8 +616,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.grant_scopes = c.scopes.clone();
     }
     ctx.hooks.cap_unchecked = true;
+    // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
+    ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
     let (out, store) = apply(&mini, ctx, &hdr_of(e), op, &d.body);
+    if op == 0x606 && out.status == Status::Ok && out.writes.iter().any(|w| w.tag == 0x0603) { *ordinal = ordinal.wrapping_add(1); }
     notes.extend(out.notes.iter().map(|n| n.to_string()));
     // A user failure (docs/EXECUTOR.md, blocks 47814..49286, the first one on chain: 49286, DELEGATION_REVOKE 0x2120): the handler overlay is dropped, the envelope overlay (nonce, marker) stays, the fee
     // is paid and the leaf carries (code, detail) with computation = sigWork + opWork + envelope bytes. Taken only when the handler metered nothing but the base work and wrote
@@ -629,7 +636,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
         Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
-        Status::Gap(m) => return unsupported(format!("{opname}: {m}{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
+        Status::Gap(m) => return unsupported(format!("gap in {opname}: {m}{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
         st => return unsupported(format!("{opname} handler stopped: {st:?}")),
     }
     if leaf == (0, 0) {
@@ -717,10 +724,11 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let native = native_asset();
     let (Some(p1), Some(p2)) = (price(ov, 1), price(ov, 2)) else { return unsupported("no 0a05 fee market record in the pre-state") };
     let mut rep = TxReport::default();
+    let mut ordinal = guess.ordinal_start;
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
-            let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
+        if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+            let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
             rep.fee_total += fee;
