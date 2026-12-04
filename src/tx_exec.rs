@@ -521,6 +521,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let km = crate::exec::money::totals_axis(tk, matter);
             want.push(ekey(0x0703, &[&e.principal, &[km]]));
             want.push(ekey(0x0701, &[&e.principal, &[km], &[tk], &target, &cat]));
+            // the rating's 0702 link: a removal deletes it, and a delete of a key that was never loaded is not seen by the executor (block 50,604 lost this write)
+            want.push(ekey(0x0702, &[&[tk], &target, &[km], &cat, &e.principal]));
             for c in [cat, [0xffu8; 32]] {
                 want.push(ekey(0x0704, &[&[tk], &target, &[crate::exec::money::totals_axis(tk, matter)], &c]));
             }
