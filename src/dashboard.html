@@ -96,11 +96,12 @@ function drawGrid(){
   for(let i=0;i<G.slots;i++){const k=cellState(G,i,tip);c[k]++;cells+=`<i class="${k}${selCell===i?' sel':''}" data-i="${i}"></i>`}
   const name=dayFmt.format(new Date(selDay*86400000));
   let h=`<h2>Blocks on ${esc(name)}</h2><p class="sub">Each square is one 30-second slot of the day, left to right and top to bottom, starting at 00:00 UTC (21:00 the evening before, your time). Click a square for its block.</p>`;
-  h+=`<div class="gleg sub"><i style="background:#3fb97a"></i>${nf(c.g)} checked fully<i style="background:#e3a83c"></i>${nf(c.a)} checked, new-rule state checks still to come<i style="background:#e5534b"></i>${nf(c.r)} failed<i style="background:transparent;outline:1px solid var(--line)"></i>${nf(c.n)} slots with no block<i style="background:var(--line);opacity:.4"></i>${nf(c.t)} not reached yet</div>`;
+  h+=`<div class="gleg sub"><i style="background:#3fb97a"></i>${nf(c.g)} checked fully<i style="background:#e3a83c"></i>${nf(c.a)} checked, state check not available yet<i style="background:#e5534b"></i>${nf(c.r)} failed<i style="background:transparent;outline:1px solid var(--line)"></i>${nf(c.n)} slots with no block<i style="background:var(--line);opacity:.4"></i>${nf(c.t)} not reached yet</div>`;
   h+=`<div class="bgrid" id="bgrid">${cells}</div><div class="daybox" id="cellinfo">${cellInfo(G,selCell,tip)}</div>`;
   e.innerHTML=h;
   document.getElementById('bgrid').onclick=ev=>{const t=ev.target;if(t.dataset&&t.dataset.i!=null){selCell=+t.dataset.i;drawGrid()}};
 }
+let SUM='';
 function cellInfo(G,i,tip){
   if(i==null)return 'Click a square to see which block it is.';
   const abs=G.start_slot+i,when=esc(tfmt.format(new Date(slotMs(abs)))),k=cellState(G,i,tip);
@@ -108,7 +109,7 @@ function cellInfo(G,i,tip){
   if(k==='n')return `Slot ${nf(abs)} at ${when} (your time): no block was made in this slot.`;
   const ht=G.h[i];
   if(k==='g')return `Block ${nf(ht)} at ${when} (your time): checked fully. The signature, the block maker, the votes and the rules all passed.`;
-  if(k==='a')return `Block ${nf(ht)} at ${when} (your time): checked. The signature, the block maker and the votes passed; the full state check for the new rules is not done yet (it will be in an update).`;
+  if(k==='a')return `Block ${nf(ht)} at ${when} (your time): checked. The signature, the block maker and the votes passed; the ledger (state) check is not available for this block yet.${SUM?' '+esc(SUM):' It needs a saved starting state, or this version does not know the rule yet.'}`;
   return `Block ${nf(ht)} at ${when} (your time): failed our checks. Details are in the engineer view below.`;
 }
 function calendar(st){
@@ -132,7 +133,7 @@ function calendar(st){
   return h;
 }
 function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}
-function renderWatcher(st){
+function renderWatcher(st){SUM=st.verification_summary||'';
   window._st=st;
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
   const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),vh=st.verified_height,net=st.network_height;
@@ -148,7 +149,7 @@ function renderWatcher(st){
   else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
   else if(net==null){head='Checking the chain: '+nf(checked)+' blocks checked so far. Measuring how long the full chain is.'}
   else if(behind){const t=eta(vh,net);head='Catching up: checked '+nf(vh)+' of about '+nf(net)+' blocks ('+pct+'%)'+(t?', '+t+' left':'')+'.'}
-  else if(partialOnly(st)){head='Up to date. The network adopted new rules recently. Signatures and votes are still checked; full state checks for the new rules are coming in an update.';cls='warn'}
+  else if(partialOnly(st)){head='Up to date. Signatures, block makers and votes are checked. The state (ledger) check is not available for the newest rules yet'+(st.verification_summary?': '+st.verification_summary:'.');cls='warn'}
   else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
   let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
   if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked (block ${nf(vh)} of about ${nf(net)}).</div>`;
