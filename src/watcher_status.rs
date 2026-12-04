@@ -315,15 +315,16 @@ pub fn day_json(day: u32) -> Value {
         Some(e) => {
             // a block accepted under a newer rule (`a`) whose state root the executor re-executed and matched is fully verified: shown `g`
             let st: Vec<u8> = e.st.iter().zip(&e.h).map(|(&c, &h)| if c == b'a' && in_green(&green, h as u64) { b'g' } else { c }).collect();
-            let (mut full, mut partial) = (0u32, 0u32);
+            let (mut full, mut partial, mut failed) = (0u32, 0u32, 0u32);
             for &c in &st {
                 match c {
                     b'g' => full += 1,
                     b'a' => partial += 1,
+                    b'r' => failed += 1,
                     _ => {}
                 }
             }
-            json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&st), "h": e.h, "full": full, "partial": partial})
+            json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": String::from_utf8_lossy(&st), "h": e.h, "full": full, "partial": partial, "failed": failed})
         }
         None => json!({"day": day, "start_slot": day_start(day), "slots": if day == 20770 { 1440 } else { 2880 }, "st": "", "h": []}),
     }
@@ -362,16 +363,30 @@ fn load_days(dir: &Path) {
 }
 
 fn days_json() -> Vec<Value> {
-    DAYS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, a)| {
-        let (full, partial) = day_counts(*d);
-        json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs, "full": full, "partial": partial})
-    }).collect()
+    let days = DAYS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let grid_days: Vec<u32> = GRID.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    let mut out: BTreeMap<u32, Value> = BTreeMap::new();
+    for (d, a) in &days {
+        let (full, partial, failed) = day_counts(*d);
+        out.insert(*d, json!({"day": d, "first": a.first, "last": a.last, "blocks": a.blocks, "txs": a.txs, "full": full, "partial": partial, "failed": failed}));
+    }
+    // days known only from the per-block picture (rebuilt from headers.log): no transaction count, but the honest block counts
+    for d in grid_days {
+        if out.contains_key(&d) {
+            continue;
+        }
+        let v = day_json(d);
+        let hs: Vec<u64> = v["h"].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).filter(|&h| h > 0).collect();
+        let (full, partial, failed) = (v["full"].as_u64().unwrap_or(0), v["partial"].as_u64().unwrap_or(0), v["failed"].as_u64().unwrap_or(0));
+        out.insert(d, json!({"day": d, "first": hs.iter().min(), "last": hs.iter().max(), "blocks": full + partial + failed, "txs": Value::Null, "full": full, "partial": partial, "failed": failed}));
+    }
+    out.into_values().collect()
 }
 
 /// Blocks of a chain day seen in the day grid: fully verified (`g`, including `a` cells the executor matched) and only partly verified (`a`).
-fn day_counts(day: u32) -> (u32, u32) {
+fn day_counts(day: u32) -> (u32, u32, u32) {
     let v = day_json(day);
-    (v["full"].as_u64().unwrap_or(0) as u32, v["partial"].as_u64().unwrap_or(0) as u32)
+    (v["full"].as_u64().unwrap_or(0) as u32, v["partial"].as_u64().unwrap_or(0) as u32, v["failed"].as_u64().unwrap_or(0) as u32)
 }
 
 fn save_days() {
@@ -542,6 +557,36 @@ mod tests {
         let d = days_json();
         let x = d.iter().find(|x| x["day"] == 20791).unwrap();
         assert_eq!((x["full"].as_u64(), x["partial"].as_u64()), (Some(3), Some(3)));
+    }
+
+    #[test]
+    fn day_counts_are_honest_per_day() {
+        let start = |d: u32| 2880 * (d as u64 - 20770) - 1440;
+        // 20800: every block fully verified (rule <= 5 style `g`); 20801: ledger-unchecked `a`; 20802: one refusal among `g`; 20803: only a refusal
+        for i in 0..5u64 {
+            grid_set(start(20800) + i, 90_000 + i, b'g');
+            grid_set(start(20801) + i, 91_000 + i, b'a');
+            grid_set(start(20802) + i, 92_000 + i, b'g');
+        }
+        grid_set(start(20802) + 5, 92_005, b'r');
+        grid_set(start(20803), 93_000, b'r');
+        let c = |d| {
+            let v = day_json(d);
+            (v["full"].as_u64().unwrap(), v["partial"].as_u64().unwrap(), v["failed"].as_u64().unwrap())
+        };
+        assert_eq!(c(20800), (5, 0, 0), "a day of all g cells has nothing partial or failed");
+        assert_eq!(c(20801), (0, 5, 0), "ledger-unchecked cells count as partial, never as full");
+        assert_eq!(c(20802), (5, 0, 1));
+        assert_eq!(c(20803), (0, 0, 1));
+        // days known only from the grid (no live aggregate) still appear in /api/status with the same counts and no transaction count
+        let d = days_json();
+        let x = d.iter().find(|x| x["day"] == 20801).expect("grid-only day listed");
+        assert_eq!((x["full"].as_u64(), x["partial"].as_u64(), x["failed"].as_u64(), x["blocks"].as_u64()), (Some(0), Some(5), Some(0), Some(5)));
+        assert!(x["txs"].is_null());
+        assert_eq!((x["first"].as_u64(), x["last"].as_u64()), (Some(91_000), Some(91_004)));
+        // a matched executor range turns only the cells inside it green
+        note_exec_range(91_001, 91_002);
+        assert_eq!(c(20801), (2, 3, 0));
     }
 
     #[test]

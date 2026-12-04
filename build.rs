@@ -20,6 +20,9 @@ fn main() {
     println!("cargo:rustc-env=MEME_BUILD_DATE={}", ymd(secs));
     println!("cargo:rustc-env=MEME_TARGET={}", std::env::var("TARGET").unwrap_or_else(|_| "unknown".into()));
     println!("cargo:rerun-if-changed=build.rs");
+    // the short sha must follow the checkout: every commit or checkout touches these (without them a rebuild kept the old sha)
+    println!("cargo:rerun-if-changed=.git/HEAD");
+    println!("cargo:rerun-if-changed=.git/logs/HEAD");
     println!("cargo:rerun-if-changed=src/civil.rs");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     // Re-run when HEAD moves (works for normal checkouts and worktrees).
