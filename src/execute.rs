@@ -629,6 +629,8 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         bail!("tdh-account-weights-20785.json not found");
     }
     rep.tdh_days = tdh.days();
+    // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, none is committed yet
+    let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
     let mut derived: BTreeMap<u32, Option<Vec<u8>>> = BTreeMap::new();
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
@@ -647,7 +649,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let hdr: Header = parse_header(&c.header)?;
         let body = parse_body(&c.body)?;
         if let Some(day) = missing_tdh_day(&body, &tdh) {
-            rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: TDH weights of day {day}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h} applies the day-{day} TDH item and spec/data has no tdh-account-weights[-all]-{day}.json (tables loaded: {:?})", tdh.days()) });
+            rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: TDH weights of day {day}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h} applies the day-{day} TDH item; {} (tables loaded: {:?})", crate::day_roll::weights_need(day), tdh.days()) });
             break;
         }
         for (day, item) in daily_items(&body) {
@@ -657,7 +659,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         }
         let predicted = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
             predict_tx(&c.body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {

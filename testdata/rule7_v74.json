@@ -1,0 +1,363 @@
+{
+ "area": "rule7-v74",
+ "doc": "STATE-TRANSITION.md V74, tools/rule7_v74.py",
+ "regenerate": "python3 conformance/gen_rule7_v74.py",
+ "source_tools": [
+  "tools/rule7_v74.py"
+ ],
+ "count": 14,
+ "evidence_legend": {
+  "bin": "read from the 0.29.0 binary, no tx of these kinds on chain yet",
+  "data": "committed census rows of 46328..46426",
+  "model": "worked arithmetic of the decoded rules"
+ },
+ "vectors": [
+  {
+   "name": "V74.1 [BIN] cap::cap with no bound wallet that has a leaf: Ok(0)",
+   "kind": "r7.cap_of",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "leaves": []
+   },
+   "expected": {
+    "cap": 0,
+    "check5": 0
+   }
+  },
+  {
+   "name": "V74.1 [BIN] two clusters 5 + 7 = 12; the same cluster twice counts once",
+   "kind": "r7.cap_of",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "leaves": [
+     [
+      1,
+      5
+     ],
+     [
+      2,
+      7
+     ],
+     [
+      2,
+      7
+     ]
+    ]
+   },
+   "expected": {
+    "cap": 12,
+    "check5": 12
+   }
+  },
+  {
+   "name": "V74.1 [BIN] the 2^59 clamp is check_5 only: a cap of 2^60 stays 2^60 in the scan, 2^59 in check_5",
+   "kind": "r7.cap_of",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "leaves": [
+     [
+      1,
+      1152921504606846976
+     ]
+    ]
+   },
+   "expected": {
+    "cap": 1152921504606846976,
+    "check5": 576460752303423488
+   }
+  },
+  {
+   "name": "V74.2 [BIN] vote item price: unchanged vote 11,100 + 11,600 = 22,700",
+   "kind": "r7.vote_price",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "old": 50,
+    "limit": 80
+   },
+   "expected": {
+    "new": 50,
+    "price": 22700
+   }
+  },
+  {
+   "name": "V74.2 [BIN] vote item price: rewritten smaller, non-zero 11,100 + 23,500 = 34,600",
+   "kind": "r7.vote_price",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "old": 50,
+    "limit": 20
+   },
+   "expected": {
+    "new": 20,
+    "price": 34600
+   }
+  },
+  {
+   "name": "V74.2 [BIN] vote item price: scaled to zero 11,100 + 30,900 = 42,000",
+   "kind": "r7.vote_price",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "old": 50,
+    "limit": 0
+   },
+   "expected": {
+    "new": 0,
+    "price": 42000
+   }
+  },
+  {
+   "name": "V74.2 [BIN] negative vote -50 under limit 20 -> -20 (34,600)",
+   "kind": "r7.vote_price",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "old": -50,
+    "limit": 20
+   },
+   "expected": {
+    "new": -20,
+    "price": 34600
+   }
+  },
+  {
+   "name": "V74.3 [BIN] three budget_create calls on an absent 0612: voters 3, voter list a, b, c, scan start row (3, day, 1, 3, 0)",
+   "kind": "r7.voter_list",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "rec": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "list": [],
+    "ops": [
+     [
+      "add",
+      "a"
+     ],
+     [
+      "add",
+      "b"
+     ],
+     [
+      "add",
+      "c"
+     ]
+    ],
+    "day": 20788
+   },
+   "expected": {
+    "rec": [
+     3,
+     0,
+     0,
+     0,
+     0
+    ],
+    "list": [
+     "a",
+     "b",
+     "c"
+    ],
+    "start": [
+     3,
+     20788,
+     1,
+     3,
+     0
+    ]
+   }
+  },
+  {
+   "name": "V74.3 [BIN] leave_list swap-remove of slot 0 from [a, b, c] -> [c, b], voters 2",
+   "kind": "r7.voter_list",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "rec": [
+     3,
+     20787,
+     0,
+     0,
+     20787
+    ],
+    "list": [
+     "a",
+     "b",
+     "c"
+    ],
+    "ops": [
+     [
+      "leave",
+      0
+     ]
+    ],
+    "day": 20788
+   },
+   "expected": {
+    "rec": [
+     2,
+     20787,
+     0,
+     0,
+     20787
+    ],
+    "list": [
+     "c",
+     "b"
+    ],
+    "start": [
+     2,
+     20788,
+     1,
+     2,
+     20787
+    ]
+   }
+  },
+  {
+   "name": "V74.4 [BIN] lists::remove fix-up: the moved rating keeps value and updatedHeight, only the index changes",
+   "kind": "r7.rating_move",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "row": {
+     "value": -5,
+     "updated_height": 46400,
+     "index": 9
+    },
+    "index": 3
+   },
+   "expected": {
+    "value": -5,
+    "updated_height": 46400,
+    "index": 3
+   }
+  },
+  {
+   "name": "V74.5 [BIN] rule 6 / 7 block order (native_membership true, ptdh false, attest rules on): run_queue after the roster scan and attest::clean",
+   "kind": "r7.block_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "native": true,
+    "ptdh": false,
+    "votes_first": false,
+    "agree": true
+   },
+   "expected": {
+    "order": [
+     "lapse::sweep",
+     "deletion_then_settle",
+     "faults::raise",
+     "bindings::step",
+     "bindings::merge::step",
+     "ratings::scan::run_priced",
+     "grant_scan",
+     "vote_scan",
+     "hook",
+     "roster::scan_step",
+     "attest::clean",
+     "items::run_queue",
+     "import::step"
+    ],
+    "apply_seen_by_scans": false
+   }
+  },
+  {
+   "name": "V74.5 [BIN] pre-native order: run_queue before the binding step",
+   "kind": "r7.block_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "native": false,
+    "ptdh": false,
+    "votes_first": false,
+    "agree": false
+   },
+   "expected": {
+    "order": [
+     "lapse::sweep",
+     "deletion_then_settle",
+     "faults::raise",
+     "items::run_queue",
+     "bindings::step",
+     "bindings::merge::step",
+     "ratings::scan::run_priced",
+     "grant_scan",
+     "vote_scan",
+     "hook",
+     "roster::scan_step",
+     "import::step"
+    ],
+    "apply_seen_by_scans": true
+   }
+  },
+  {
+   "name": "V74.5 [BIN] ptdh on and a vote scan newer than the grant scan (votes_first): vote_scan before grant_scan",
+   "kind": "r7.block_order",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "native": true,
+    "ptdh": true,
+    "votes_first": true,
+    "agree": true
+   },
+   "expected": {
+    "order": [
+     "lapse::sweep",
+     "deletion_then_settle",
+     "faults::raise",
+     "bindings::step",
+     "bindings::merge::step",
+     "ratings::scan::run_priced",
+     "vote_scan",
+     "grant_scan",
+     "hook",
+     "roster::scan_step",
+     "attest::clean",
+     "items::run_queue",
+     "ptdh::settle::run",
+     "import::step"
+    ],
+    "apply_seen_by_scans": false
+   }
+  },
+  {
+   "name": "V74 [data] replay: 163 voters at 46337 (0609 = 060f = 163), the apply at 46363 with no scan family, the scans at 46364, no 10xx family in 46328..46426",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V74",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/rule7_v74.py",
+     "--check"
+    ]
+   },
+   "expected": {
+    "rc": 0,
+    "stdout_contains": [
+     "rule7_v74 selftest ok",
+     "rule7_v74 --check ok",
+     "46363 apply with no scan"
+    ],
+    "stdout_absent": [
+     "Traceback",
+     "AssertionError"
+    ]
+   }
+  }
+ ]
+}

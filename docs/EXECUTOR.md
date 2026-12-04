@@ -563,12 +563,97 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
 * **fixed_items** (`result::fixed_items`, V71.4): DecisionConfig item n counted from `kind` = 0; with entries {1, 25}, draft without entries {22}, published or later without entries {14, 15, 16, 17, 22}; the three vectors
   run. It is not called by any executed op yet (0x610 / 0x611 / 0x502-with-decisionId are not in this branch's scope, so item replacement is not evaluated).
 * **0612 vote scan start** (V71.5): at the day roll `scan::start` writes 0612 = (voters, scanDay = D, scanMatter = 1, scanNext = voters, finishedDay unchanged) (17 value bytes) when the waves import is completed, the
-  Meta second u32 is >= D, D > finishedDay and scanMatter == 0. **Not implemented**: the forward executor has no daily-roll apply hook (only `predict_sys::day_roll_cursor` prediction), and the identity of the Meta word and
-  the `scan::run` step transitions are open. The roll executor (day 20789, expected apply 49,177..49,203) must write that 0612 row after the kind-1 apply; the gate table is in the `r7.scan_gate` vectors (not wired).
+  Meta second u32 is >= D, D > finishedDay and scanMatter == 0. **Implemented by the day-roll hook (see "Day roll" below)**: `day_roll::vote_scan_gate` runs the three `r7.scan_gate` vectors and writes the row in the commit after the kind-1 apply; the identity of the Meta word
+  ([INF]: the applied day) and the `scan::run` step transitions stay open there.
 * **0609 key order**: V71 does not touch it; the data-derived (voter, decision) order stays against V66.2's (decision, voter) (`VOTER_BUDGET_VOTER_FIRST`). 060b layout and 0613 size: no V71 correction (V70.4's u16 count and
   status 2 at close are already used).
 * **Still gapped**: 0x609 (`settle_step`: outcomeHash, per-entry Work word, which config words are score X / Y, tie order, pauses::opening layout, the 0x1009 stop limit), 0x60a (walk constants, 0609 fields), 0x502 with a
   decisionId, the 0x608 wire (tx refused as unsupported), poll-close queue kind / prepay placeholders, 0x605 entry offsets, `outcome_hash`.
+
+## Day roll (rule 7: `src/day_roll.rs`, hooked into `state_predict::sys_items`; spec V39.3, V40, V53, V54, V71.5)
+
+The forward executor had no hook for what a chain day does besides the settlement walk and the roster scan, so the first roll past the Mac snapshot (**day 20789: kind-1 apply expected at blocks 49,177..49,203,
+slot 53,280, day = 20770 + (slot + 1440) / 2880**) would have stopped as an unexplained root mismatch. Now it either executes the passes or stops with `unsupported: day roll [name]: <what is needed>`.
+Everything runs on the overlay of the block (`Ov`), identically with and without `--no-borrowed` (no commit input is used).
+
+**Order of one system call** (`sys_items`): grants / Rejoin, settlement walk, binding scan `010d`, **day roll (rating scan + reduction, then vote scan)**, roster scan `0c16` (its pace takes what is left: 46377 shows the floor of one
+candidate), `attest::clean`, import. The roll is entered with `used = walk + binding scan` and returns what it spent; `scan_pass` and `tdh_clean` get it added. A block without a pending roll spends 0 and writes nothing
+(`pending` = a scan or job under way, or the applied day above a `finishedDay`), so every archived block (all rule 5/6, and rule-7 blocks outside a roll) is untouched. The hook is off before slot 50,400.
+
+### What is executed
+1. **Trigger.** The kind-1 apply of day D is `tdh_items` (0001, 0d03, 0d08, 0d09, deletes), as before. The system steps of that block still see the old applied day (`prior`), so the passes start in the **next** block, as the real
+   chain does (apply 46363, scans from 46364). Start tests: rating scan `scanMatter == 0 && applied > finishedDay && 010d idle for the applied day`; vote scan `day_roll::vote_scan_gate` (V72.8 [BIN], corrects V71.5) = waves import completed
+   (`050b` doneHeight != 0) && `010d.doneDay >= applied day` && applied > `0612.finishedDay` && scanMatter == 0 (the `r7.scan_gate2` vectors of `testdata/rule7_v72.json` are asserted), so the vote scan waits for the binding scan of the day.
+2. **0708 rating scan** (25-byte value: raters1, raters2, scanDay, scanMatter, scanNext, finishedDay). Start writes (scanDay = D, scanMatter = 1, scanNext = raters1). Per step: rater = `0707[matter, next - 1]`, price
+   `14,100 + 3,700 x wallets(rater)` (`rule7_meter`), the first step of a call is always taken (one step per commit while the walk spends the budget: 868 -> 855 over 46364..46376), later steps only while `used + price <= 2,000,000`.
+   `scanNext == 0`: matter 1 -> 2 (`scanNext := raters2`), 2 -> 3 (`scanNext := 070a[3]`), 3 -> end: `0708 := (scanDay 0, scanMatter 0, scanNext 0, finishedDay := scanDay)` (V40.4).
+   A rater with `cap < 0703.spent` (matters 1 and 2) gets the **0709 job** (57 bytes: rater, matter, next = `0703.count`, num = low u64 of the cap, den = spent) and the loop goes on into the reduction.
+3. **0709 reduction** (`reduce_one`, V39.3): one rating per step at 40,500 (49 per full block, 15,500 left: asserted), idx = next - 1, `v' = sign(v) floor(|v| num / den)`; `v' != 0` rewrites 0701, 0704 (both keys at matter 1) and
+   `0703.spent`; `v' = 0` is `lists::remove` (swap with the last 0706 slot, 0701.index / 0702 / 0704 fix-ups, `0703.count`; at count 0 the rater leaves the 0707 list with the swap and the `0708` counter falls). `next - 1 == 0` deletes 0709.
+   The real 46377 -> 46378 job (next 71 -> 22) is reproduced (`real_0709_job_of_46377_...`).
+4. **0612 vote scan** (21-byte value: voters, scanDay, scanMatter, scanNext, finishedDay). Start (V71.5) writes `(voters, D, 1, voters, old finishedDay)`; one voter per step at `14,100 + 3,700 k`, **its own first step is always taken**
+   (V54.3 b: one voter after a 49-step reduction block), later steps while they fit; a step that finds `scanNext == 0` is the closing step and writes `(voters, 0, 0, 0, finishedDay := scanDay)` (46453 = 71 voters + the closing step = 72 steps; the closing step is priced like a step [INF]). All adjacent-commit pairs of the 75 real rows of `0612` (46364..46522,
+   `testdata/rule7_0612_46364_tip.tsv`, plus the V72 `r7.scan_steps` vectors) are reproduced. A running `0611` job holds the scan (as 0709 holds the rating scan: 19 of the
+   36 full-reduction commits show no 0612 change).
+5. **TDH weights of the applied day.** Tables stay keyed by the applied day (`TdhTables`). Rule 7 adds three stops that replace silent fallbacks: (a) the apply block of a day without a table (`execute.rs`, `no data:` with the file names),
+   (b) a pending roll whose applied day has no table (`day_roll [tdh-weights]`), (c) a grant or Rejoin in a block whose applied day has no table (before this change `grants` / `rejoin` kept the old weight). The Rejoin rule itself is
+   unchanged (`predict_sys::rejoin`: removed account, `authDay`, number = 0c16 count + 1, weight and `weightDay` of the applied day, V11.7; 46671 reproduces weight 1,233 with the day-20788 table).
+6. **Consolidation / binding scan** `010d` is the existing `bind_scan`; the roll only reads it (idle for the applied day).
+
+### Inferred constants (named in `day_roll.rs`, each to be replaced by the first on-chain observation)
+| name | value | why |
+|---|---|---|
+| `VOTE_SCAN_K` | 1 (17,800 per voter) | V54.5: the `scan::unit_price` branch is open; V54.3 b uses 17,800 |
+| `MATTER3_HAS_JOBS` | false | V40.4: no 0709 job was ever for matter 3; its price is taken as the rating step price (rater's wallets) |
+| matter 2 -> 3 count `070a[3]` | `scanNext := 070a[3]` | V40.4 / V41: 0708 has no raters3 word |
+| `ROLL_BEFORE_ROSTER_SCAN` | true | now [BIN] (V74.5), no longer inferred: see the block order below |
+| `RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET` | true | V74.5 open: does `items::run_queue` (last system step) take its first item with 0 budget left? true = the apply lands in its block; `--guess roll-apply-slips` = refuses, the apply slips one block |
+| `VOTE_JOB_TRIGGER_DECODED` | false | V74.2c [INF]: a voter gets a `0611` job when its live vote weight (0609 f0) is above its budget (TDH cap of the applied day scaled by the credit rule); predicate and the `___divti3` limit are undecoded, so the vote step stops with `vote-job` |
+| (decoded, no longer a constant) | | `reduce_one` / `lists::remove` never touch `updatedHeight` (V74.4 [BIN]); `cap::cap` with no leaf is `Ok(0)`, the 2^59 clamp is `check_5` only (V74.1 [BIN]) |
+| 0612 `voters` | the stored word | the start copies it; the vote handler that grows it (164 at 46522) is not part of the roll |
+| "second u32" of `scan::start` | `010d.doneDay` (A = the 0001 day) | V72.8 [BIN], no longer inferred |
+| waves import complete | `050b` doneHeight != 0 | 0115 shape, V37 / V53.5 |
+
+### Named Gaps (executor stops; each is `unsupported: day roll [name]: ...`)
+| name | stops when | what is needed (the spec question) |
+|---|---|---|
+| `tdh-weights` | a roll is pending / a grant or Rejoin comes and the applied day has no table | **`spec/data/tdh-account-weights-all-20789.json`** (or `tdh-account-weights-20789.json`): `{day: 20789, total_tdh, weights: {address: identity_final}}` from `tools/tdh_derive_days.py --write-data 20789` over the public Ethereum logs to the day-20789 cutoff (`eth-boundaries-20789-20789.json` and the other 20789 inputs). The 20788 table is not a substitute (applied day 20789 is priced by its own table) |
+| `wallet-leaves` | the first rating-scan step (the rater's `cap::cap`) | **`spec/data/tdh-wallet-leaves-20789.json`**: `{day, leaves: [{wallet, cid, identity_final, wallet_final, n_wallets}]}`, the 72-byte leaves under `wallet_root` of cycle-20789. Question for the spec thread: write that file from the derivation (the weights file holds only `identity_final` per wallet). `day_roll::WalletLeaves::cap` is `cap_wallets_on` (OPS-HANDLERS 12.1: > 16 wallets add `wallet_final`; else per identity `min(A, A x M / B)`, M = identity_final of the first leaf, [INF] name) and is unit-tested, but never checked against a real 0709 `num`: please also give the 20788 leaves so the executor can be tested against the real jobs of 46377..46452 (`derived-0709-46377-tip.run10.tsv`: next, num, den) |
+| (`cap-none` removed) | V74.1 [BIN]: no leaf = `Ok(0)`: a rater with spent > 0 gets a job with num 0 (every rating reduced away); `cap-overflow` stops only if a cap exceeds u64 | |
+| `vote-job` | the first vote-scan step that reaches a voter | the 0611 predicate and the `___divti3` per-vote limit (V74.2c open). Priced and tested already (`vote_item_price`): unchanged 22,700 (w3 + w7) / shrunk 34,600 (w3 + w6: put 0607, `entry::change` + 0603 put, 0609 lowered by abs(old) - abs(new), put 0611) / removed 42,000 (w3 + w8: `votes::remove`, ...); a finished job removes 0611 |
+| `vote-job-step` | a `0611` job exists | the choice of the item outcome needs the same limit, and the 0607 / 0603 / 0609 / 060e rows of the voter's votes; the prices are known, the write sets are not coded |
+| `0707-absent`, `rater-principal`, `0703-absent`, `0709-next`, `0708-layout`, `0612-layout`, `0709-layout`, `050b-absent`, `0708-absent`, `reduce_one` | the state does not have the shape the spec gives | a state defect, not a spec question |
+
+`--guess roll-no-jobs` (diagnostic only, off by default) skips the two job decisions (`wallet-leaves` / `vote-job`): the scans then walk the whole list with their real prices and open no job, so the cursors, prices and the start / end rows
+can be compared with the Mac commit by commit; the first rater over its cap on the real chain makes the root differ (on day 20788 that was nearly every commit with a 0709 write).
+
+### Open spec questions (for the spec thread; V74 closed the order, cap-none, the clamp, updatedHeight and the 0612 source)
+1. Which table / leaves files will exist for day 20789 and when (the apply is at 49,177..49,203; the table is needed at the apply block, the leaves one block later).
+2. (closed by V74.4) `reduce_one` / `lists::remove` do not write `updatedHeight`.
+3. (closed by V74.5) order: `attest::clean` runs before `run_queue`; rating scan, grant_scan, vote scan, hook, roster scan precede them. Open: what the step-9 hook does.
+4. (closed by V74.1) the 2^59 clamp is `check_5` only; the scan uses the raw cap.
+5. (V72.8, V74.3 closed) 0612 `voters` comes from `budget_create` / `leave_list`; absent = 0. Still open: the 0611 predicate and the `___divti3` limit of `scan::step`.
+6. What `scan::reducing` / `merging` / `vote::reducing` refuse while a scan runs (0x2705, 0x261c): `rating_set` stops with a Gap on an open 0709 job, `vote_set` / `vote_release` do not evaluate it.
+7. Does `items::run_queue` take its first item with a zero budget left (the day-20789 apply after a full 0709 reduction block)? Switch `RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`.
+
+### What the Mac should print and check when block ~49,177 is reached
+Run from the 46,635 snapshot (or any later one) with the export through at least 49,230: `meme-node execute --data <spec/data + export> --snapshot <snap> --state-dir <new dir> --from <snap height> --to 49230 -v` (add `--guess roll-no-jobs` for the diagnostic walk).
+* Before the apply the run stays green block by block (`ok`) with no `[day-roll]` line.
+* **Apply block (49,177..49,203):** if the run stops with `no data: TDH weights of day 20789` the table above is missing (named, by design); with the table it matches and prints no `[day-roll]` line (the passes start one block later). Check the kind-1 item in `derived_item_checks` and `0001` = 20789.
+* **Apply + 1:** `[day-roll] block H: rating scan 0708 starts for day 20789: raters1 .. raters2 ..` and (if the waves import is complete and 010d idle) `vote scan 0612 starts for day 20789: voters 16x`, then either
+  `unsupported: day roll [wallet-leaves]: ...` (default) or, with `--guess roll-no-jobs`, `[day-roll] block H: applied day 20789, scan steps n, reduce steps 0, vote steps m, compute c (walk + bindings w)`.
+  Compare per commit with the Mac: `0708.scanNext` falls by `scan steps` (1 per commit while the walk runs), `0612.scanNext` by `vote steps`, the written `0612` = (voters, 20789, 1, voters - steps, 20788).
+  If `0612` does not appear in that commit, the gate differs: say which of `050b` doneHeight, `010d` idle, `0612.finishedDay` (20788) is not as assumed.
+* **Walk finish (49,191..49,217, `0911` twice):** the line shows the roll's compute in that block; `0c16.next` should fall by exactly 1 per commit (the floor) while the roll spends the budget, and by more only when the roll leaves 20,000+ (the only X signal, V43).
+* **If a root differs:** the diagnosis lists the first differing write against the Mac commit (`writes_equal`), `0708`, `0709`, `0612`, `0611`, `0c16` first. Candidates in order: a 0709 job the diagnostic walk did not open; the order constant `ROLL_BEFORE_ROSTER_SCAN`; `VOTE_SCAN_K`; a vote job (`0611`).
+
+### Tests
+`day_roll::tests` (20 tests: day arithmetic against `consensus::model::day_of_slot`, record sizes 25 / 21 / 57, the three V71 `r7.scan_gate` vectors from `testdata/rule7_v71.json`, 8 `reduce_value` vectors in `testdata/rule7_roll.json`,
+49-step block and 15,500 left, the real 46377 -> 46378 job, the 75 real 0612 rows, 0709 removal with swap, matter 3, the cap formula, the named stops with their file names) and `tests/day_roll_hook.rs` (4 tests through `predict_tx`: the stops arrive as `unsupported:`, the Rejoin guard, the `roll-no-jobs` run, a rule-6 slot is untouched).
+
+### V72 (spec PR #152) folded into the roll
+* Gate and closing step as above. `0911`: V72.9 says every commit has one put (`0911[day of the block]`, existing code) and the walk's finish adds one delete of `0911[settled day]` (existing `predict_settle`, which deletes `0911[d_t]`). For day 20789 the finish commit therefore holds `put 0911[20789]` and `del 0911[20788]` [INF, V72.9]; nothing new is needed in the roll, the Mac should confirm both keys in the finishing commit (49,191..49,217).
+* Not roll-relevant here (all in the 0x609 / `settle_step` Gap, unchanged): outcomeHash = the config's `outcome_template_hash` (V72.1), score X = nextResultTime / Y = time_lock, keep tie key, 060a header `060a0001` and three shapes (a 060a written by `result.rs` still uses stage 3 for a fresh pass; V72.5 says fresh = status 0 / stage 1), Work word per entry 12,600 and 18,500 once [INF, V72.7]. The per-voter arithmetic of `scan::step` and the 0611 fields stay the `vote-job` / `vote-job-step` gaps.
 
 ### V72 (spec PR #152) folded in (`exec/result.rs`, vectors `testdata/rule7_v72.json`, 23 copied unchanged; the 22 non-replay ones run in `result::tests::v72_vectors`)
 * outcomeHash: `settle_step` copies Decision `+0xa8` (config `outcome_template_hash`) into the 060a; only `polls::close` hashes (`settle_decided`).
@@ -605,6 +690,15 @@ of a replace add a new 0402 row and rewrite 0401 at the same size. 0x402 also an
 * **Still gapped**: 0x609 (`series::next_time` / schedule_step, mapping of the in-memory config offsets to the 0601 wire layout, per-call entry cap), 0x60a removal, 0x608 first ballot (voter counter slot) and TDH
   hook filling, 0x502 with a decisionId, the policy hash, the 0612 / 0911 roll items (day-roll PR).
 
+### V74 (spec PR #154) folded into the roll (`testdata/rule7_v74.json`, 14 vectors; 13 run in `day_roll::tests::v74_vectors_...`, the 14th is the spec tool's replay command)
+* **Block order [BIN, corrects V44.2 / V47.6]** (`day_roll::block_order`, tested against the three `r7.block_order` vectors): 1 lapse sweep, 2 settle walk, 3 faults, 4 `010d` bindings, 5 merge, 6 rating scan (0708 / 0709), 7 grant_scan, 8 vote_scan (0612 / 0611), 9 hook, 10 roster scan (`0c16`), 11 `attest::clean`, 12 `run_queue` (the daily apply), 13 imports. `sys_items` runs walk, bindings, `day_roll::run` (rating + reduction, then vote scan), roster scan, `tdh_clean`, then the apply check, then the import: the same order (the apply's own writes are computed up front but every scan reads the prior `0001`, so none of them sees the new day). Hence **the apply block writes no new-day `010d`, `0708`, `0612` or `0910` entry; they start in the next block** (the unit test `the_executor_order_is_the_rule_7_block_order_...`; the state-level case is `day_20789_start_then_scan_needs_the_wallet_leaves`). The step-9 hook is not decoded (V74 open).
+* **`cap::cap`** is `Ok(0)` with no bound wallet that has a leaf (the `cap-none` gap is gone); the table of the applied day must still be loaded (`wallet-leaves`). No 2^59 clamp in the scan (`check5_clamp` is `check_5` only; `cap_of` takes one value per cluster).
+* **0611 item prices**: `vote_new` / `vote_item` / `vote_item_price` = 22,700 / 34,600 / 42,000; the trigger and the limit arithmetic stay open (`VOTE_JOB_TRIGGER_DECODED = false`), so no vote step is executed without `--guess roll-no-jobs`.
+* **`reduce_one` keeps `updatedHeight`** (rating reduced and rating moved by the swap-remove; test `reduce_one_never_touches_updated_height`).
+* **0612 absent = 0 voters** (start writes `(0, A, 1, 0, 0)`, the next step closes it as `(0, 0, 0, 0, A)`; test `absent_0612_is_zero_voters_start_then_close`). Voters come from `budget_create` (`060f[voters]`, `voters + 1`) and `leave_list` (swap-remove); a scan covers only the voters present when it starts (`voter_add`, `voter_leave`, `vote_scan_start_row`, vectors `r7.voter_list`).
+* **run_queue switch at the day-20789 apply.** `run_queue` is last and takes what is left of the block's 2,000,000 (15,500 in a block still reducing 0709: 49 x 40,500 = 1,984,500). The binary does not say whether it takes its first item on a zero budget. `RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET = true` (default, no slip) keeps the apply in its block; `--guess roll-apply-slips` models the refusal: only when nothing is left after `attest::clean` the apply's writes (`0001`, `0d03`, `0d08`, `0d09` and the day-2 deletes) are dropped from that block. Each block with an apply prints `[day-roll] block H: daily apply (run_queue) with N compute left after attest::clean; first item on zero budget: taken|refused`.
+  * **How the Mac tells which happened:** in the real commit of the expected apply block (49,177..49,203) look at the `0001` put. Present with the new day 20789, in the block the executor predicted: the default was right (also if the printed N was 0: the zero-budget item was taken). `0001` still 20788 in that block, and the put arrives one block later (the first `0708` start for day 20789, the new-day `010d` and `0612` rows then move one block later too): the apply slipped; rerun with `--guess roll-apply-slips` and set the constant. If N was > 0 and the apply still slipped, the open question is a per-item price, not the zero-budget rule: send N and the block heights.
+
 ### V75 (spec PR #155) folded in (`exec/series.rs`, vectors `testdata/rule7_v75.json` (37) and the corrected `rule7_v72.json`)
 * **series::next_time / schedule_step** (`series::next_time`, `View::schedule_step`): the V75.1 algorithm in 128-bit arithmetic (13 vectors, 3 schedule_step, 3 open); None sets status 3 and endedHeight (+347 + s) := the block height,
   Some rewrites the occurrence (+292 + s) and the due time (+296 + s); archived only sets phase := 1; time_lock is not an input. `open_times` is the 0x260f / due := first_result rule (the 0x611 open op is not in this branch).
@@ -636,3 +730,6 @@ Supersedes these earlier statements: the 0x608 first-ballot Gap and `voter` fiel
   is not modelled; the bound is kept as the named open constant.
 * **Still gapped**: 0x609 with entries (0604 row-range slot +0xc8, final-score write into 0603, the `entry::leave` set, the partial-pass 060a with `next`); `vote::reducing` 0x261c; the 060f slot key (inferred);
   the admission bound; 0x502 with a decisionId; the 0612 / 0911 roll items (day-roll PR #130).
+
+### V75 / V76 merged into the roll branch
+* `exec::decisions::leave_list` (V76.2, on `Exec`) is the real voter swap-remove: 060f row moves, the moved voter's 0609 f3 becomes the slot, `voters := n - 1`, `scanNext := min(n - 1, scanNext)`. The roll runs on `Ov`, not `Exec`, and never adds or removes voters (it only walks the existing list), so `day_roll::voter_leave` / `voter_add` stay pure mirrors for the vectors; `voter_leave` now also clamps `next` like V76.2. Nothing else the roll uses (0708/0709/0612/0611 codecs, prices, order) changed in V75/V76.
