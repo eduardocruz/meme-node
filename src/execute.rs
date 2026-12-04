@@ -874,6 +874,26 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 eprintln!("[execute] ROOT MISMATCH at block {h}: words: {} header_state_root {} computed {}", now.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), hex::encode(hdr.state_root), hex::encode(commitment(&words)));
                 eprintln!("[execute] words changed since the previous executed block: {}", if prev_words.is_some() { moved.join(",") } else { "(no previous block)".into() });
             }
+            // predicted put / delete counts per family in the census format (`0701:p0/d1`), next to the spec census line of this height when MEME_SPEC_DATA holds it: a family whose counts differ is the cause
+            {
+                let mut fam: BTreeMap<u16, (u32, u32)> = BTreeMap::new();
+                for (k, v) in &ops {
+                    let e = fam.entry(u16::from_be_bytes([k[0], k[1]])).or_default();
+                    if v.is_some() { e.0 += 1 } else { e.1 += 1 }
+                }
+                let pred: Vec<String> = fam.iter().map(|(f, (p, d))| format!("{f:04x}:p{p}/d{d}")).collect();
+                eprintln!("[execute] {h} predicted writes by family: {}", pred.join(" "));
+                if let Ok(dir) = std::env::var("MEME_SPEC_DATA") {
+                    let f = std::path::Path::new(&dir).join("state-full/derived-census-family-counts-47660-47672-49503-51390.run20.tsv");
+                    if let Ok(t) = std::fs::read_to_string(f) {
+                        if let Some(l) = t.lines().find(|l| l.split('\t').next() == Some(&h.to_string())) {
+                            let cen: Vec<&str> = l.split('\t').nth(2).unwrap_or("").split(' ').collect();
+                            let diff: Vec<String> = cen.iter().filter(|c| !pred.contains(&c.to_string())).map(|c| format!("census {c}")).chain(pred.iter().filter(|c| !cen.contains(&c.as_str())).map(|c| format!("predicted {c}"))).collect();
+                            eprintln!("[execute] {h} census family counts {}: {}", if diff.is_empty() { "EQUAL".to_string() } else { "DIFFER".into() }, diff.join(", "));
+                        }
+                    }
+                }
+            }
             // diagnose: the first write that differs from the real commit; none means the state is right and a root word is wrong
             let d = real.get(&h).and_then(|r| diff_writes(h, &ops, r)).unwrap_or_else(|| Divergence {
                 height: h,
