@@ -233,10 +233,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
 fn kept_snapshots_are_picked_pruned_and_seed_the_executor() {
     let kp = keys();
     let kept = tmp("kept");
-    // pure choice: the highest height at or below the tip; none below the lowest
+    // pure choice: the lowest height at or below the tip; none below the lowest
     let l: Vec<Kept> = [100u64, 3000, 5900].iter().map(|h| Kept { height: *h, dir: kept.join(h.to_string()) }).collect();
-    assert_eq!(pick_kept(&l, 6000).map(|k| k.height), Some(5900));
-    assert_eq!(pick_kept(&l, 5899).map(|k| k.height), Some(3000));
+    assert_eq!(pick_kept(&l, 6000).map(|k| k.height), Some(100));
+    assert_eq!(pick_kept(&l, 5899).map(|k| k.height), Some(100));
     assert_eq!(pick_kept(&l, 99), None);
     // write a kept snapshot from a running executor, then seed a fresh work dir from it and execute the next block
     let (slot, height) = (53_285u64, 49_159u64);
@@ -285,4 +285,38 @@ fn the_shared_schedule_has_the_real_rule_8_entry() {
     assert_ne!(schedule_root(&s, 53_280), schedule_root(&s[..7], 53_280));
     assert_eq!(schedule_root(&s, 56_159), schedule_root(&s[..8], 56_159));
     assert_ne!(schedule_root(&s, 56_160), schedule_root(&s[..8], 56_160));
+}
+
+/// Three kept snapshots: the first seed is the lowest one (so the whole run from it is checked), and after a failure the re-anchor goes to the next one up.
+/// The snapshots have no `.log` files: nothing here needs them.
+#[test]
+fn the_first_seed_is_the_oldest_kept_snapshot_and_a_re_anchor_goes_one_up() {
+    use meme_node::light::exec_check::DIVERGED_FILE;
+    let kept = tmp("three-kept");
+    for h in [10u64, 20, 30] {
+        let (sd, w) = (tmp(&format!("three-seed-{h}")), tmp(&format!("three-work-{h}")));
+        seed(&sd, h, 53_285);
+        let mut ex = ExecCheck::open(&w.join("exec"), Some(&sd), vec![]).unwrap();
+        assert_eq!(ex.keep_snapshot(&kept).unwrap(), h);
+        let _ = std::fs::remove_dir_all(sd);
+        let _ = std::fs::remove_dir_all(w);
+    }
+    assert_eq!(list_kept(&kept).iter().map(|k| k.height).collect::<Vec<_>>(), vec![10, 20, 30]);
+    let w = tmp("three-first");
+    let ex = ExecCheck::open_from_kept(&w.join("exec"), &kept, 1000, vec![]).unwrap();
+    assert_eq!(ex.height(), 10, "the first seed is the lowest kept snapshot, not the newest");
+    drop(ex);
+    // a store that stopped matching at 10 restarts from the next one up (20); one that stopped at 20 from 30; at 30 there is none
+    for (failed, want) in [(10u64, Some(20u64)), (15, Some(20)), (20, Some(30))] {
+        let w = tmp(&format!("three-re-{failed}")).join("exec");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join(DIVERGED_FILE), format!("height {failed} test\n")).unwrap();
+        let ex = ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).unwrap();
+        assert_eq!(Some(ex.height()), want, "failed at {failed}");
+    }
+    let w = tmp("three-re-30").join("exec");
+    std::fs::create_dir_all(&w).unwrap();
+    std::fs::write(w.join(DIVERGED_FILE), "height 30 test\n").unwrap();
+    assert!(ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).is_err());
+    let _ = std::fs::remove_dir_all(kept);
 }
