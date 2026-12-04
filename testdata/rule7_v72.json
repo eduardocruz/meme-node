@@ -1,0 +1,627 @@
+{
+ "area": "rule7-v72",
+ "doc": "STATE-TRANSITION.md V72, tools/rule7_v72.py",
+ "regenerate": "python3 conformance/gen_rule7_v72.py",
+ "source_tools": [
+  "tools/rule7_v72.py"
+ ],
+ "count": 24,
+ "evidence_legend": {
+  "bin": "read from the 0.29.0 binary, no tx of these kinds on chain yet",
+  "data": "committed 0612 / 0911 rows of commits 46364..46522",
+  "model": "worked arithmetic of the decoded rules"
+ },
+ "vectors": [
+  {
+   "name": "V72.1 [BIN] settle_step passes X = nextResultTime (+0x108) and Y = time_lock (+0xa0); hold_ms is not an argument",
+   "kind": "r7.score_xy",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "next_result_time": 1000,
+    "time_lock": 300
+   },
+   "expected": {
+    "X": 1000,
+    "Y": 300
+   }
+  },
+  {
+   "name": "V72.1 [BIN] leaderboard (live view) clamps X to now while a kind-1 decision with first_result != 0 is published",
+   "kind": "r7.score_xy",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "next_result_time": 1000,
+    "time_lock": 300,
+    "now": 700,
+    "live": true
+   },
+   "expected": {
+    "X": 700,
+    "Y": 300
+   }
+  },
+  {
+   "name": "V72.1 [BIN] leaderboard: a finished decision (status 3) is not clamped",
+   "kind": "r7.score_xy",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "next_result_time": 1000,
+    "time_lock": 300,
+    "now": 700,
+    "live": true,
+    "status": 3
+   },
+   "expected": {
+    "X": 1000,
+    "Y": 300
+   }
+  },
+  {
+   "name": "V72.2 [BIN] keep, equal scores: the entry whose vote total rose last (+0x88 = 9) sorts before the earlier one (5)",
+   "kind": "r7.keep_tie",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      50,
+      5,
+      0,
+      0
+     ]
+    ],
+    "new": [
+     "0202020202020202020202020202020202020202020202020202020202020202",
+     50,
+     9,
+     0,
+     0
+    ],
+    "k": 3
+   },
+   "expected": {
+    "order": [
+     "02",
+     "01"
+    ]
+   }
+  },
+  {
+   "name": "V72.2 [BIN] keep, equal score and +0x88: the larger +0x90 first",
+   "kind": "r7.keep_tie",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      50,
+      9,
+      1,
+      0
+     ]
+    ],
+    "new": [
+     "0202020202020202020202020202020202020202020202020202020202020202",
+     50,
+     9,
+     2,
+     0
+    ],
+    "k": 3
+   },
+   "expected": {
+    "order": [
+     "02",
+     "01"
+    ]
+   }
+  },
+  {
+   "name": "V72.2 [BIN] keep, equal score, +0x88, +0x90: the larger +0xc4 (ordinal counter) first",
+   "kind": "r7.keep_tie",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      50,
+      9,
+      2,
+      1
+     ]
+    ],
+    "new": [
+     "0202020202020202020202020202020202020202020202020202020202020202",
+     50,
+     9,
+     2,
+     2
+    ],
+    "k": 3
+   },
+   "expected": {
+    "order": [
+     "02",
+     "01"
+    ]
+   }
+  },
+  {
+   "name": "V72.2 [BIN] keep, every word equal (imported entries, all 0): the larger entryId bytes first (memcmp, descending)",
+   "kind": "r7.keep_tie",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      "0101010101010101010101010101010101010101010101010101010101010101",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      50,
+      0,
+      0,
+      0
+     ]
+    ],
+    "new": [
+     "0202020202020202020202020202020202020202020202020202020202020202",
+     50,
+     0,
+     0,
+     0
+    ],
+    "k": 3
+   },
+   "expected": {
+    "order": [
+     "01",
+     "02",
+     "03"
+    ]
+   }
+  },
+  {
+   "name": "V72.2 [BIN] keep, k = 2: a tied new entry that sorts last is dropped from a full list",
+   "kind": "r7.keep_tie",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      "0303030303030303030303030303030303030303030303030303030303030303",
+      50,
+      0,
+      0,
+      0
+     ],
+     [
+      "0202020202020202020202020202020202020202020202020202020202020202",
+      50,
+      0,
+      0,
+      0
+     ]
+    ],
+    "new": [
+     "0101010101010101010101010101010101010101010101010101010101010101",
+     50,
+     0,
+     0,
+     0
+    ],
+    "k": 2
+   },
+   "expected": {
+    "order": [
+     "03",
+     "02"
+    ]
+   }
+  },
+  {
+   "name": "V72.3 [BIN] pauses::opening: (0,100) ended before time 150 -> removed by swap-remove (the last row 9 moves to index 0: kept order 9, 4); (50, open) is open; (200,300) not yet; opened = 1, pauseId 4, livePauses before = 3",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      0,
+      100,
+      7
+     ],
+     [
+      50,
+      0,
+      4
+     ],
+     [
+      200,
+      300,
+      9
+     ]
+    ],
+    "time": 150
+   },
+   "expected": {
+    "opened": 1,
+    "pause_id": 4,
+    "live_before": 3,
+    "removed_ids": [
+     7
+    ],
+    "kept_ids": [
+     9,
+     4
+    ]
+   }
+  },
+  {
+   "name": "V72.3 [BIN] pauses::opening: two open windows give the smallest pauseId",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      0,
+      0,
+      8
+     ],
+     [
+      10,
+      400,
+      3
+     ]
+    ],
+    "time": 100
+   },
+   "expected": {
+    "opened": 1,
+    "pause_id": 3,
+    "live_before": 2,
+    "removed_ids": [],
+    "kept_ids": [
+     8,
+     3
+    ]
+   }
+  },
+  {
+   "name": "V72.3 [BIN] pauses::opening: a window that ends exactly at time is still open (until < time removes)",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      10,
+      20,
+      1
+     ]
+    ],
+    "time": 20
+   },
+   "expected": {
+    "opened": 1,
+    "pause_id": 1,
+    "live_before": 1,
+    "removed_ids": [],
+    "kept_ids": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "V75.5 [BIN] pauses::remove is a swap-remove: row 1 ended, rows 2, 3, 4 open-ended -> row 4 moves into index 0, kept order [4, 2, 3], pauseId 2",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [
+     [
+      0,
+      5,
+      1
+     ],
+     [
+      0,
+      0,
+      2
+     ],
+     [
+      0,
+      0,
+      3
+     ],
+     [
+      0,
+      0,
+      4
+     ]
+    ],
+    "time": 10
+   },
+   "expected": {
+    "opened": 1,
+    "pause_id": 2,
+    "live_before": 4,
+    "removed_ids": [
+     1
+    ],
+    "kept_ids": [
+     4,
+     2,
+     3
+    ]
+   }
+  },
+  {
+   "name": "V72.3 [BIN] pauses::opening: no pause rows -> opened 0",
+   "kind": "r7.pause_open",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rows": [],
+    "time": 5
+   },
+   "expected": {
+    "opened": 0,
+    "pause_id": null,
+    "live_before": 0,
+    "removed_ids": [],
+    "kept_ids": []
+   }
+  },
+  {
+   "name": "V72.4 [BIN] settle_step, pause open at the result time: 060a status 1 (skipped), stage 3, origin 1, pauseId, no rows, hash 0, settledHeight = time",
+   "kind": "r7.settle_record",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "case": "skipped",
+    "occurrence": 2,
+    "time": 9000,
+    "pause_id": 4
+   },
+   "expected": {
+    "value": "060a00010000000201000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000002328030000000001",
+    "value_len": 63,
+    "header": "060a0001"
+   }
+  },
+  {
+   "name": "V72.4 [BIN] settle_step, a fresh or partial pass: 060a status 0 (counting), stage 1 (scoring), origin 1, settledHeight 0",
+   "kind": "r7.settle_record",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "case": "counting",
+    "occurrence": 1,
+    "time": 0
+   },
+   "expected": {
+    "value": "060a00010000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000001",
+    "value_len": 63,
+    "header": "060a0001"
+   }
+  },
+  {
+   "name": "V72.4 [BIN] settle_step, end of the pass: status 2 (decided), stage 3 (final), outcomeHash = config.outcome_template_hash copied, two winner rows",
+   "kind": "r7.settle_record",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "case": "decided",
+    "occurrence": 1,
+    "time": 9100,
+    "hash": "abababababababababababababababababababababababababababababababab",
+    "rows": [
+     "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+     "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+    ]
+   },
+   "expected": {
+    "value": "060a000100000001020000000000000002111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222abababababababababababababababababababababababababababababababab000000000000238c030000000001",
+    "value_len": 201,
+    "header": "060a0001"
+   }
+  },
+  {
+   "name": "V72.5 [BIN] 0612 start gate, day 20789: Meta day 20789, 010d.doneDay 20789 (binding scan caught up), finishedDay 20788, scanMatter 0 -> starts",
+   "kind": "r7.scan_gate2",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "may_start": true,
+    "import_completed": true,
+    "meta_day": 20789,
+    "binding_done_day": 20789,
+    "finished_day": 20788,
+    "scan_matter": 0
+   },
+   "expected": {
+    "start": true
+   }
+  },
+  {
+   "name": "V72.5 [BIN] 0612 start gate: Meta day applied (20789) but the 010d binding scan has not finished the day (doneDay 20788) -> waits",
+   "kind": "r7.scan_gate2",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "may_start": true,
+    "import_completed": true,
+    "meta_day": 20789,
+    "binding_done_day": 20788,
+    "finished_day": 20788,
+    "scan_matter": 0
+   },
+   "expected": {
+    "start": false
+   }
+  },
+  {
+   "name": "V72.5 [data] 0612 at commit 46364: start (163, 20788, 1, 163, 20787) and the first step in the same commit -> (163, 20788, 1, 162, 20787)",
+   "kind": "r7.scan_steps",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rec": [
+     163,
+     20788,
+     1,
+     163,
+     20787
+    ],
+    "steps": 1
+   },
+   "expected": {
+    "rec": [
+     163,
+     20788,
+     1,
+     162,
+     20787
+    ]
+   }
+  },
+  {
+   "name": "V72.5 [data] 0612 at 46380: two steps in one commit, 149 -> 147",
+   "kind": "r7.scan_steps",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rec": [
+     163,
+     20788,
+     1,
+     149,
+     20787
+    ],
+    "steps": 2
+   },
+   "expected": {
+    "rec": [
+     163,
+     20788,
+     1,
+     147,
+     20787
+    ]
+   }
+  },
+  {
+   "name": "V72.5 [data] 0612 at 46452: 18 steps, 89 -> 71",
+   "kind": "r7.scan_steps",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rec": [
+     163,
+     20788,
+     1,
+     89,
+     20787
+    ],
+    "steps": 18
+   },
+   "expected": {
+    "rec": [
+     163,
+     20788,
+     1,
+     71,
+     20787
+    ]
+   }
+  },
+  {
+   "name": "V72.5 [data] 0612 at 46453: the last 71 voters and the closing step in one commit -> (163, 0, 0, 0, finishedDay 20788)",
+   "kind": "r7.scan_steps",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rec": [
+     163,
+     20788,
+     1,
+     71,
+     20787
+    ],
+    "steps": 72
+   },
+   "expected": {
+    "rec": [
+     163,
+     0,
+     0,
+     0,
+     20788
+    ]
+   }
+  },
+  {
+   "name": "V72.5 [BIN] a scan step with scanMatter 0 changes nothing",
+   "kind": "r7.scan_steps",
+   "evidence": "bin",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "rec": [
+     163,
+     0,
+     0,
+     0,
+     20788
+    ],
+    "steps": 5
+   },
+   "expected": {
+    "rec": [
+     163,
+     0,
+     0,
+     0,
+     20788
+    ]
+   }
+  },
+  {
+   "name": "V72.5 [data] replay: the 75 0612 rows of 46364..46522 and the 16 per-commit 0911 counts (one put each, one delete at 46377 only) against the step model",
+   "kind": "replay.cmd",
+   "evidence": "data",
+   "doc": "STATE-TRANSITION V72",
+   "input": {
+    "cmd": [
+     "python3",
+     "-I",
+     "tools/rule7_v72.py",
+     "--check"
+    ]
+   },
+   "expected": {
+    "rc": 0,
+    "stdout_contains": [
+     "rule7_v72 selftest ok",
+     "rule7_v72 --check ok",
+     "0911 put x16, delete at 46377 only"
+    ],
+    "stdout_absent": [
+     "Traceback",
+     "AssertionError"
+    ]
+   }
+  }
+ ]
+}

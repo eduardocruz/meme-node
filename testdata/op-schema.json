@@ -1957,6 +1957,155 @@
    ]
   },
   {
+   "id": 1543,
+   "name": "POLL_CREATE",
+   "primary": "PollCreate",
+   "flag": 0,
+   "fields": [
+    [
+     "waveId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "optionsHash",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "optionCount",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "maxChoices",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "closeTime",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "minTdh",
+     [
+      "uint",
+      64
+     ]
+    ],
+    [
+     "onlyPosters",
+     [
+      "bool"
+     ]
+    ],
+    [
+     "snapshotDay",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1544,
+   "name": "POLL_BALLOT_SET",
+   "primary": "PollBallotSet",
+   "flag": 0,
+   "fields": [
+    [
+     "pollId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "selection",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "priorVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "wallet",
+     [
+      "address"
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1545,
+   "name": "SETTLEMENT_REQUEST",
+   "primary": "SettlementRequest",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "occurrence",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "maxEntries",
+     [
+      "uint",
+      16
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 1546,
+   "name": "VOTE_RELEASE",
+   "primary": "VoteRelease",
+   "flag": 0,
+   "fields": [
+    [
+     "decisionId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "voter",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 1552,
    "name": "DECISION_CREATE",
    "primary": "DecisionCreate",

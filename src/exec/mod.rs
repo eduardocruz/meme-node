@@ -9,17 +9,28 @@
 //! (listed in docs/OPS-GAPS.md; the handler records a `note` in the outcome when it takes such a path).
 //! No non-transfer op exists on the archived chain, so only 0x901 (the 496 chain txs, in the verifier) is data-verified.
 pub mod check;
+pub mod decisions;
 pub mod grant;
+pub mod groups;
 pub mod h1xx;
 pub mod ids;
 pub mod member;
 pub mod money;
 pub mod policy;
+pub mod polls;
 pub mod proposal;
+pub mod r7;
+pub mod result;
+pub mod series;
+#[cfg(test)]
+mod v73;
+#[cfg(test)]
+mod v76;
 pub mod rec;
 pub mod rules;
 pub mod run;
 pub mod submission;
+pub mod waves;
 
 use crate::hash::B32;
 use crate::opschema::Val;
@@ -73,6 +84,8 @@ pub struct Ctx {
 pub struct Hooks {
     /// TDH weight of an address for `tdh::as_read` (proposal approvals); None = 0.
     pub tdh_weight: BTreeMap<Addr, u64>,
+    /// 0x608 `TdhInputs::leaf_under` (V76.4): the node holds the TDH day lists of the poll's snapshot day (and the root matches). false = the node cannot answer, which is never a tx result.
+    pub tdh_held: bool,
     /// `cap::cap` result for the rater (0x701); None = the cap cannot be computed (Gap).
     pub rating_cap: Option<u128>,
     /// `Credits::left` for 0x905.
@@ -170,6 +183,7 @@ impl<'a> Body<'a> {
     pub fn b32(&self, name: &str) -> B32 { match self.f(name) { Val::BytesN(b) => b.clone().try_into().expect("32 bytes"), v => panic!("{name}: {v:?}") } }
     pub fn addr(&self, name: &str) -> Addr { match self.f(name) { Val::Addr(a) => *a, v => panic!("{name}: {v:?}") } }
     pub fn bytes(&self, name: &str) -> Vec<u8> { match self.f(name) { Val::Bytes(b) | Val::BytesN(b) => b.clone(), v => panic!("{name}: {v:?}") } }
+    pub fn bool(&self, name: &str) -> bool { match self.f(name) { Val::Bool(x) => *x, v => panic!("{name}: not bool {v:?}") } }
     pub fn s(&self, name: &str) -> String { match self.f(name) { Val::Str(s) => s.clone(), v => panic!("{name}: {v:?}") } }
     pub fn arr(&self, name: &str) -> Vec<Body<'a>> { match self.f(name) { Val::Arr(a) => a.iter().map(Body).collect(), v => panic!("{name}: {v:?}") } }
     pub fn raw_arr(&self, name: &str) -> &'a [Val] { match self.f(name) { Val::Arr(a) => a, v => panic!("{name}: {v:?}") } }
@@ -204,7 +218,21 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x201 => if r6 { 37300 } else { 10300 },
         0x301 => if r6 { 57000 } else { 18200 },
         0x303 => if r6 { 46400 } else { 15700 },
+        // V50.1 base opWork of the other rule-7 ops (executed by `exec::{groups, waves, polls, decisions}`)
+        0x401 if rule >= 7 => 45700,
+        0x402 if rule >= 7 => 53100,
+        0x403 if rule >= 7 => 50800,
+        0x404 if rule >= 7 => 48800,
+        0x501 if rule >= 7 => 53800,
+        0x502 if rule >= 7 => 57100,
+        0x503 if rule >= 7 => 40400,
+        0x504 if rule >= 7 => 41400,
         0x604 if rule >= 7 => 62900,
+        0x605 if rule >= 7 => 58200,
+        0x609 if rule >= 7 => 48100,
+        0x60a if rule >= 7 => 59900,
+        0x607 if rule >= 7 => 63900,
+        0x608 if rule >= 7 => 55800,
         0x701 => if r6 { 71600 } else { 21500 },
         0x901 => 55300,
         0x902 => 12800,

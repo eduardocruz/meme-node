@@ -1,0 +1,9 @@
+{
+ "area": "rule7-ops",
+ "doc": "STATE-TRANSITION.md V50.1, V65..V69 (spec PR #149, 6529-validator-binary spec/). No tx of these ops is on chain yet: every number is [BIN]/[INF] from the 0.29.0 static read, none is data.",
+ "base_work": {"0x401": 45700, "0x402": 53100, "0x403": 50800, "0x404": 48800, "0x501": 53800, "0x502": 57100, "0x503": 40400, "0x504": 41400, "0x604": 62900, "0x605": 58200, "0x607": 63900, "0x608": 55800, "0x609": 48100, "0x60a": 59900},
+ "record_sizes": {
+  "note": "record = 64 + key bytes + value bytes (value incl. the 4-byte tag). 060b is 133 + 4n (V76.3, data 141..197); 0501 231 and 0502 120 are the V42.3 data sizes (V69.1: 329 / 222); 0506 215 (V69.4).",
+  "060b_n4": 247, "0613_new": 104, "0501": 329, "0502": 222, "0403": 179, "0401": 148, "0402_empty": 167, "0506": 215
+ }
+}

@@ -89,14 +89,16 @@ impl GroupDef {
         let excl = lists.pop()?;
         Some(GroupDef { mode, clauses, incl: lists.pop()?, excl, incl_refs, excl_refs })
     }
-    pub fn enc(&self, id: &B32) -> Vec<u8> {
+    pub fn enc(&self, id: &B32) -> Vec<u8> { self.enc_h(id, 0) }
+    /// `enc` with the trailing u64 = the creation height (the real 47059 group ends in 0xb4fe = 46,334, the import block).
+    pub fn enc_h(&self, id: &B32, height: u64) -> Vec<u8> {
         let mut w = W::rec(0x0402).raw(id).u8(self.mode).u32(self.clauses.len() as u32);
         for c in &self.clauses { w = w.u8(c.metric).raw(&c.category).raw(&c.rater).u64(c.min as u64).u64(c.max as u64); }
         w = w.u32(self.incl.len() as u32);
         for (k, m) in &self.incl { w = w.u8(*k).raw(m); }
         w = w.u32(self.excl.len() as u32);
         for (k, m) in &self.excl { w = w.u8(*k).raw(m); }
-        w.u32(self.incl_refs).u32(self.excl_refs).u64(0).done()
+        w.u32(self.incl_refs).u32(self.excl_refs).u64(height).done()
     }
 }
 /// Rating matter byte of metric 2 (key `0701 | rater | matter | targetKind 1 | member | category`, 100 bytes): 1 [Mac snapshot 46635: this rater has 334 0701 rows, all matter 1 / tk 1, one on the author in this category; V63 "probably 2" was wrong].
@@ -133,7 +135,7 @@ fn rating_evidence(ex: &Exec, member: &B32, rater: &B32, cat: &B32) -> String {
 /// `waves::membership::Reader::is_member` 0x103394db0 in the order of V63.4. Every `present`, `wallets` and metered `clause_value` is one `Meter::add` of 3,700; the
 /// group-definition read is the first. A zero group id is open (0 reads); an absent definition is charged and false. A clause metric that is not decoded
 /// (metric 1 `Reader::cap` without the `rating_cap` hook, metric 4 precomputed, metric 2 with a zero rater) is a `Res::Gap` carrying the evidence dump.
-fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn Fn(&Exec) -> String) -> Result<bool, Res> {
+pub fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn Fn(&Exec) -> String) -> Result<bool, Res> {
     if *g == Z32 { return Ok(true) }
     // a GroupRef of version 0 reads the group record 0401 first (`keys::group` read, 0x103394db0 `edx == 0` branch): one metered read [INF: metered; with it the
     // Mac's 47059 is 3 reads = 0401 + 0402 + the one metric-2 clause]
