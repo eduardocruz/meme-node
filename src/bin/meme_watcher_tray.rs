@@ -7,7 +7,7 @@
 //! All logic that does not need AppKit is in `meme_node::watcher_tray` and unit-tested there.
 //!
 //! Environment: `MEME_WATCHER_PORT` (default 6540), `MEME_WATCHER_BIN` (path of the core binary),
-//! `MEME_WATCHER_ARGS` (arguments after `run`, default `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it, never installs), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`). The core is a child process, so `MEME_WATCHER_RELEASE_REPO` (owner/name) in this environment reaches its update checks.
+//! `MEME_WATCHER_ARGS` (arguments after `run`; overrides `~/.meme-watcher/config.json`, which holds the socks address, peers file and update-check hours and is read on every start; without either the default is `--auto-check-hours 6`: the core checks for a signed update every 6 h and only records it, never installs), `MEME_WATCHER_UPDATE_ARGS` (default `update --check`), `MEME_WATCHER_INSTALL_ARGS` (default `update`). The core is a child process, so `MEME_WATCHER_RELEASE_REPO` (owner/name) in this environment reaches its update checks.
 
 #[cfg(all(feature = "tray", target_os = "macos"))]
 mod mac {
@@ -51,7 +51,7 @@ mod mac {
         let _ = std::fs::create_dir_all(&log_dir);
         let log = std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("meme-watcher.log")).ok()?;
         let err = log.try_clone().ok()?;
-        Command::new(core_bin()).arg("run").args(words("MEME_WATCHER_ARGS", "--auto-check-hours 6")).stdin(Stdio::null()).stdout(log).stderr(err).spawn().ok()
+        Command::new(core_bin()).arg("run").args(meme_node::watcher_config::tray_args(std::env::var("MEME_WATCHER_ARGS").ok().as_deref(), &meme_node::watcher_config::WatcherConfig::load(&home().join(".meme-watcher")))).stdin(Stdio::null()).stdout(log).stderr(err).spawn().ok()
     }
 
     fn icon(kind: IconKind) -> Icon {

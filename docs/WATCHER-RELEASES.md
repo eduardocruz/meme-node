@@ -105,9 +105,9 @@ Order of operations, and the guarantees:
    unless `--force`.
 4. The artifact is downloaded to `~/.meme-watcher/update/*.part`, streamed through sha256; length must equal the signed size and the
    hash must equal the signed sha256. Interrupted, short, long or altered downloads delete the partial file and change nothing.
-5. Only then is anything written next to the running binary: the new binary is unpacked to `meme-watcher.new` (0755, fsync),
+5. Only then is anything written next to the running binary (all of it on the same filesystem so the rename is atomic): the new binary is unpacked to `meme-watcher.new` (0755, fsync),
    the running binary is kept as `meme-watcher.prev` (hard link, or a copy), and `meme-watcher.new` is renamed over `meme-watcher`
-   (one atomic rename, then the directory is synced). Its sha256 and version go to `update/state.json`; `rollback` refuses a
+   (one atomic rename, then the directory is synced). **Health check**: the new core is started with `--version` (10 s limit) and must report the new version; if it does not start, exits with an error, times out or reports another version, every swapped binary is put back from its `.prev` and the update fails with "the old version was put back" (status `update-failed`: "Update failed, kept the old version"). Its sha256 and version go to `update/state.json`; `rollback` refuses a
    `.prev` whose hash differs from that record.
 6. It only replaces its own executable (it refuses to run an update unless the binary is called `meme-watcher`) and writes only
    in its own home (section 1; `--data-dir` to change it; the follower's path rules refuse any validator folder).
@@ -211,3 +211,18 @@ test keys: good update, rollback and toggle, bad signature, tampered manifest, u
 wrong length, downgrade refused (and `--force`), `min_version`, interrupted download, download host outside GitHub, tampered
 `.prev`, `--version` format, `release keygen`/`sign` round trip (0600, no overwrite, refuses a git work tree, refuses an open key
 file). It opens no connection other than loopback.
+
+## 7. What people read (plain language)
+
+`update/status.json` carries a `plain` sentence for the menu and the dashboard: "You have the newest version (X).", "A newer version is available: X.", "Updating...", "Updated to version X. Restart Meme Watcher to use it.", "Went back to the previous version. Restart Meme Watcher to use it.", "Update failed, kept the old version (reason).", "Could not check for a newer version just now (reason). Nothing was changed." The states are `up-to-date`, `available`, `updating`, `installed`, `rolled-back`, `update-failed`, `check-failed`.
+
+## 8. Audit of the requirements (0.2.0)
+
+| Requirement | Where |
+|---|---|
+| signature and sha256 verified before the install is touched | manifest signature (Ed25519, embedded keys) in `check`, size and sha256 of the download in `apply_inner`, before any file beside the binary is written |
+| temp download, atomic swap, previous kept | `update/*.part`, then `<bin>.new` renamed over the binary, previous kept as `<bin>.prev` (same directory: the rename is atomic; `rollback` restores it) |
+| post-swap health check, automatic rollback | `health_check` after the swap (section 2) |
+| interrupted or failed update leaves the old version | interrupted download, wrong sha, wrong size, bad signature, unknown key, failed swap and failed health check all leave the old binary byte for byte (tests) |
+| no downgrade, no other platform | anti-downgrade and `min_version` in `check`; manifest `product` and `target` must equal this binary's |
+| package size under 500 MB | updater cap `MAX_ARTIFACT` is 300 MB; measured: linux-x86_64 0.2.0 archive 2.6 MB (built here with `package_linux.sh --no-build`), published 0.1.0 archives 4.0 to 4.9 MB; the macOS archive can only be built on a Mac |
