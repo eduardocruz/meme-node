@@ -347,12 +347,30 @@ impl WalletLeaves {
                 }
             }
         }
+        // the validator's OWN day lists (`tdh-wallet-leaves-own-<day>.json`, spec run 29: days/<day>.bin of the node, their wallet_root recomputes to the chain's) replace the Ethereum-derived list of
+        // the same day and are never "unverified" (no derived_not_checked_against_chain note)
+        let mut own: BTreeMap<u32, std::path::PathBuf> = BTreeMap::new();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.filter_map(|e| e.ok()) {
+                let n = e.file_name().to_string_lossy().to_string();
+                if let Some(day) = n.strip_prefix("tdh-wallet-leaves-own-").and_then(|r| r.strip_suffix(".json")).and_then(|r| r.parse::<u32>().ok()) {
+                    own.entry(day).or_insert_with(|| e.path());
+                }
+            }
+        }
         let mut t = WalletLeaves::default();
         for (n, p) in seen {
             let (day, m, ver) = WalletLeaves::parse_meta(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
             if ver == Some(false) {
                 t.unverified.insert(day);
             }
+            t.insert_day(day, m);
+        }
+        for (day, p) in own {
+            let (d, m, _) = WalletLeaves::parse_meta(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+            anyhow::ensure!(d == day, "{}: file of day {d} under the name of day {day}", p.display());
+            t.unverified.remove(&day);
             t.insert_day(day, m);
         }
         Ok(t)
