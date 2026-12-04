@@ -173,6 +173,36 @@ impl TdhTables {
     }
 }
 
+
+/// DERIVED WORKAROUND, remove when the Mac's own day-20789 leaf list replaces it (one function, one env switch `MEME_NO_RESIDUAL=1`, one doc line in docs/EXECUTOR.md Update 13).
+/// V96.1 `tdh-residual-20789.json`: the chain's weight of ONE account differs from the Ethereum-derived one on day 20789. Applied ONLY for day [`RESIDUAL_DAY`] and ONLY for the account
+/// [`RESIDUAL_ACCOUNT`] when the file's derived value equals the loaded table's (anything else in the file, any other day or account, is ignored). Sets that account's weight to the chain value
+/// and moves `total_tdh` by the same delta. Returns the note to report (`residual_applied: derived_not_checked_against_chain ...`).
+pub const RESIDUAL_DAY: u32 = 20789;
+pub const RESIDUAL_ACCOUNT: [u8; 20] = [0x43, 0x71, 0x6e, 0x58, 0x82, 0x7d, 0x9f, 0x24, 0x9f, 0xdd, 0xe1, 0x53, 0xa0, 0xa4, 0x82, 0x7d, 0x0c, 0xe0, 0xa7, 0x25];
+impl TdhTables {
+    pub fn apply_residual(&mut self, json: &str) -> anyhow::Result<Option<String>> {
+        if std::env::var("MEME_NO_RESIDUAL").is_ok_and(|v| v == "1") {
+            return Ok(None);
+        }
+        let v: serde_json::Value = serde_json::from_str(json)?;
+        let day = v["day"].as_str().and_then(|d| d.parse::<u32>().ok()).or(v["day"].as_u64().map(|d| d as u32));
+        if day != Some(RESIDUAL_DAY) {
+            return Ok(None);
+        }
+        let Some(t) = self.days.get_mut(&RESIDUAL_DAY) else { return Ok(None) };
+        let acct = format!("0x{}", hex::encode(RESIDUAL_ACCOUNT));
+        let Some(e) = v["weights"].get(&acct) else { return Ok(None) };
+        let (Some(derived), Some(chain)) = (e["derived"].as_u64(), e["chain"].as_u64()) else { return Ok(None) };
+        if t.by_addr.get(&RESIDUAL_ACCOUNT) != Some(&derived) {
+            return Ok(None);
+        }
+        t.by_addr.insert(RESIDUAL_ACCOUNT, chain);
+        t.total_tdh = t.total_tdh.saturating_sub(derived).saturating_add(chain);
+        Ok(Some(format!("residual_applied: derived_not_checked_against_chain (day {RESIDUAL_DAY}, account {acct}: weight {derived} -> {chain}; a workaround until the Mac's own leaf list replaces it)")))
+    }
+}
+
 fn check_subset(narrow: &TdhWeights, all: &TdhWeights) -> anyhow::Result<()> {
     if narrow.day != all.day || narrow.total_tdh != all.total_tdh {
         anyhow::bail!("tdh tables of day {}: narrow and all-wallets tables disagree on day or total_tdh", narrow.day);
@@ -980,7 +1010,7 @@ pub fn walk_begin(rec: &mut [u8], d: u64, last: u64, cd: u64) -> Result<u64, u8>
 pub fn membership_day(ov: &mut Ov, height: u64, slot: u64, parent_slot: Option<u64>) {
     let Some(ps) = parent_slot else { return };
     let (d, pd) = (crate::consensus::model::day_of_slot(slot) as u32, crate::consensus::model::day_of_slot(ps) as u32);
-    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || d <= 20_788 {
+    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || u64::from(d) <= crate::fork_table::day_of_slot(crate::fork_table::SLOT_R7) {
         return;
     }
     let l = ov.get(&key(0x0117, &[])).and_then(|v| crate::exec::rec::Log::dec(&v)).unwrap_or_default();
@@ -1071,5 +1101,36 @@ mod day_roll_queue_tests {
         membership_day(&mut ov, 49_158, slot - 1, Some(slot - 2));
         queue_drain(&mut ov, crate::state::GENESIS_MS + (slot - 1) * crate::state::SLOT_MS).unwrap();
         assert!(ov.m.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod residual_tests {
+    use super::*;
+    fn tables(day: u32, acct: [u8; 20], w: u64) -> TdhTables {
+        let mut t = TdhTables::default();
+        t.insert(TdhWeights { day, total_tdh: 100_000, by_addr: [(acct, w)].into_iter().collect() }, true).unwrap();
+        t
+    }
+    fn file(day: u32, acct: &str, derived: u64) -> String {
+        format!("{{\"format\":\"1\",\"day\":\"{day}\",\"weights\":{{\"{acct}\":{{\"derived\":{derived},\"chain\":95013,\"delta\":-1957}}}}}}")
+    }
+    /// V96.1 workaround: applied for day 20789 and exactly that account (and only when the derived value matches); ignored for any other day or account; reported as derived_not_checked_against_chain.
+    #[test]
+    fn the_residual_applies_to_one_account_of_one_day_only() {
+        let acct = format!("0x{}", hex::encode(RESIDUAL_ACCOUNT));
+        let mut t = tables(20789, RESIDUAL_ACCOUNT, 96970);
+        let n = t.apply_residual(&file(20789, &acct, 96970)).unwrap().expect("applied");
+        assert!(n.contains("residual_applied: derived_not_checked_against_chain"), "{n}");
+        assert_eq!(t.day_table(20789).unwrap().by_addr[&RESIDUAL_ACCOUNT], 95013);
+        assert_eq!(t.day_table(20789).unwrap().total_tdh, 100_000 - 1957);
+        // another day's file, another day's table, another account, a derived value that does not match: nothing
+        let mut t = tables(20789, RESIDUAL_ACCOUNT, 96970);
+        assert!(t.apply_residual(&file(20788, &acct, 96970)).unwrap().is_none());
+        assert!(t.apply_residual(&file(20789, "0x0000000000000000000000000000000000000001", 96970)).unwrap().is_none());
+        assert!(t.apply_residual(&file(20789, &acct, 5)).unwrap().is_none());
+        let mut t = tables(20788, RESIDUAL_ACCOUNT, 96970);
+        assert!(t.apply_residual(&file(20789, &acct, 96970)).unwrap().is_none());
+        assert_eq!(t.day_table(20788).unwrap().by_addr[&RESIDUAL_ACCOUNT], 96970);
     }
 }
