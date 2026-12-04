@@ -406,3 +406,97 @@ fn real_chain_from_the_kept_snapshot_46635() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The local raw store (`<home>/chain/raw/<ms>-blocks-<start>-<count>.bin`, every `chain-blocks` answer the watcher ever received) is read first.
+
+/// A node whose executor is behind its tip, with nothing in `recent/`; the raw store is `<dir>/chain/raw`.
+fn behind_node(tag: &str, n: u64) -> (meme_node::light::LightNode, Vec<(BlockMessage, Vec<u8>)>, Vec<std::path::PathBuf>, u64, u64) {
+    let kp = keys();
+    let (h0, slot0) = (49_160u64, 53_290u64);
+    let (dir, sd, kept, ow) = (tmp(&format!("{tag}-node")), tmp(&format!("{tag}-seed")), tmp(&format!("{tag}-kept")), tmp(&format!("{tag}-o")));
+    seed(&sd, h0, slot0);
+    let blocks = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+    let mut ex = ExecCheck::open(&tmp(&format!("{tag}-w0")).join("exec"), Some(&sd), vec![]).unwrap();
+    ex.keep_snapshot(&kept).unwrap();
+    drop(ex);
+    let mut a = open_node(&dir, NodeCfg { exec_dir: Some(sd.clone()), ..Default::default() }, &kp, Some((h0, slot0)));
+    for (m, raw) in &blocks {
+        assert!(a.on_chain_block(m, raw).accepted);
+    }
+    a.checkpoint().unwrap();
+    drop(a);
+    let _ = std::fs::remove_dir_all(dir.join("light/exec"));
+    let _ = std::fs::remove_dir_all(dir.join("light/recent"));
+    std::fs::create_dir_all(dir.join("light/recent")).unwrap();
+    // the local raw store is written before the node reopens (the watcher keeps it between runs)
+    std::fs::create_dir_all(dir.join("chain/raw")).unwrap();
+    (open_after(&dir, &kept, &kp), blocks, vec![dir, sd, kept, ow], h0, slot0)
+}
+
+fn open_after(dir: &std::path::Path, kept: &std::path::Path, kp: &(blst::min_pk::SecretKey, Vec<u8>)) -> meme_node::light::LightNode {
+    open_node(dir, NodeCfg { kept_dir: Some(kept.to_path_buf()), ..Default::default() }, kp, None)
+}
+
+fn put_raw_file(dir: &std::path::Path, name: &str, items: Vec<Vec<u8>>) {
+    let bytes = meme_node::follower::blocks::BlocksResponse(items).encode_frame().unwrap();
+    std::fs::write(dir.join("chain/raw").join(name), bytes).unwrap();
+}
+
+#[test]
+fn blocks_in_the_local_raw_store_are_used_without_asking_the_peer() {
+    // two-phase: the node is opened once to write the checkpoint, so the raw file must exist before the second open: rebuild with the file in place
+    let kp = keys();
+    let n = 6u64;
+    let (node0, blocks, dirs, h0, _slot0) = behind_node("lr-hit", n);
+    drop(node0);
+    put_raw_file(&dirs[0], &format!("1796000000000-blocks-{}-16.bin", h0 + 1), blocks.iter().map(|(_, r)| r.clone()).collect());
+    put_raw_file(&dirs[0], "1796000000001-chain-status.bin", vec![]); // a status capture is ignored
+    std::fs::write(dirs[0].join("chain/raw/1796000000002-blocks-49161-16.bin"), b"garbage, not a frame").unwrap(); // a corrupt file is ignored
+    let mut b = open_after(&dirs[0], &dirs[2], &kp);
+    let log = b.drain_log().join("\n");
+    assert!(log.contains("already in the local raw store"), "{log}");
+    assert!(b.refetch_next().is_none(), "nothing is requested from the peer: every block was local");
+    assert!(!b.refetch_active(), "{}", b.drain_log().join("\n"));
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted()), (h0 + n, None));
+    assert_eq!(ex.status().matched, n, "every locally read block was re-executed and equal to its header");
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn a_corrupt_local_block_and_a_gap_fall_back_to_the_peer() {
+    let kp = keys();
+    let n = 6u64;
+    for case in ["corrupt", "gap"] {
+        let (node0, blocks, dirs, h0, slot0) = behind_node(&format!("lr-{case}"), n);
+        drop(node0);
+        let mut items: Vec<Vec<u8>> = blocks.iter().map(|(_, r)| r.clone()).collect();
+        // blocks 1, 2 are fine; "corrupt": block 3 has a flipped body byte (a different root than the verified header's); "gap": block 3 and 4 are missing
+        let first_missing = h0 + 3;
+        if case == "corrupt" {
+            let l = items[2].len();
+            items[2][l - 100] ^= 1;
+        } else {
+            items.drain(2..4);
+        }
+        put_raw_file(&dirs[0], &format!("1796000000000-blocks-{}-16.bin", h0 + 1), items);
+        let mut b = open_after(&dirs[0], &dirs[2], &kp);
+        let _ = slot0;
+        assert!(b.refetch_active(), "{case}: the local blocks 1 and 2 were used, the rest is still wanted: {}", b.drain_log().join("\n"));
+        let (start, count) = b.refetch_next().expect("the peer is asked for the missing heights (after the local blocks were taken)");
+        assert_eq!(b.refetch_next_height(), Some(first_missing), "{case}");
+        assert!(count as u64 >= n - 2, "{case}: asks for at least the missing blocks");
+        let ans = peer_answer(&blocks, start, count);
+        b.refetch_deliver(&ans);
+        assert!(!b.refetch_active(), "{case}: {}", b.drain_log().join("\n"));
+        let ex = b.v.exec.as_ref().unwrap();
+        assert_eq!((ex.height(), ex.halted()), (h0 + n, None), "{case}");
+        assert_eq!(ex.status().matched, n, "{case}");
+        for d in dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}

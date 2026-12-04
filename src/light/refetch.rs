@@ -10,7 +10,7 @@
 //!
 //! Bounds: at most `PER_REQUEST` blocks per request, one request per `MIN_INTERVAL`, `MAX_REQUESTS` per episode, a gap of at most `MAX_BLOCKS` blocks
 //! (a bigger gap is refused with the reason: import a newer snapshot), `MAX_EMPTY` unusable answers in a row end the episode. Memory is the root map of the gap.
-use crate::follower::blocks::BlockMessage;
+use crate::follower::blocks::{BlockMessage, BlocksResponse};
 use crate::hash::B32;
 use anyhow::{anyhow, bail, ensure, Result};
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(2);
 pub const MAX_REQUESTS: u32 = 1_500;
 pub const MAX_BLOCKS: u64 = 20_000;
 pub const MAX_EMPTY: u32 = 3;
+/// Blocks taken from the local raw store per call (the executor runs them in the caller's thread).
+pub const LOCAL_PER_CALL: usize = 128;
 
 /// The block roots of the verified headers of `headers.log` (u32 length, header bytes, repeated) for heights in `(lo, hi]`, read from the first `len` bytes.
 pub fn verified_roots(headers_log: &Path, len: u64, lo: u64, hi: u64) -> Result<HashMap<u64, B32>> {
@@ -44,6 +46,33 @@ pub fn verified_roots(headers_log: &Path, len: u64, lo: u64, hi: u64) -> Result<
     Ok(m)
 }
 
+/// Raw block records already on disk: the watcher keeps every `chain-blocks` answer it ever received as `<chain>/raw/<ms>-blocks-<start>-<count>.bin`
+/// (the response frame as it came). Returns height -> raw block record for heights in `(lo, hi]` from every readable file whose start is near the range.
+/// An unreadable or truncated file is skipped, never an error; nothing here is trusted: `Refetch::take_local` authenticates each block against the verified header log.
+pub fn index_local(raw_dir: &Path, lo: u64, hi: u64) -> HashMap<u64, Vec<u8>> {
+    let mut out = HashMap::new();
+    let Ok(rd) = std::fs::read_dir(raw_dir) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        // <ms>-blocks-<start>-<count>.bin ; the answer may start below `start` (the peer's batch boundary)
+        let mut it = name.trim_end_matches(".bin").split('-');
+        let (Some(_), Some("blocks"), Some(start)) = (it.next(), it.next(), it.next().and_then(|x| x.parse::<u64>().ok())) else { continue };
+        if start + 64 < lo || start > hi {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        let Ok(items) = BlocksResponse::decode_frame(&bytes) else { continue };
+        for raw in items.0 {
+            if let Ok(m) = BlockMessage::parse(&raw) {
+                if m.header.height > lo && m.header.height <= hi {
+                    out.entry(m.header.height).or_insert(raw);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 pub struct Refetch {
     /// Next height wanted, the root its parent must have, and the slot to ask the peer from (it answers from the first block whose slot is >= it).
@@ -57,6 +86,11 @@ pub struct Refetch {
     last: Option<Instant>,
     pub fetched: u64,
     pub failed: Option<String>,
+    /// Raw block records found in the local store (`index_local`), by height; consumed in order by `take_local`.
+    local: HashMap<u64, Vec<u8>>,
+    /// Blocks that came from the local store (not from the peer).
+    pub local_hits: u64,
+    pub from: u64,
 }
 
 impl Refetch {
@@ -68,7 +102,40 @@ impl Refetch {
         if let Some(missing) = (from_height + 1..=to).find(|h| !roots.contains_key(h)) {
             bail!("height {missing} is not in the verified header log, so a re-fetched block could not be authenticated");
         }
-        Ok(Self { next: from_height + 1, anchor: from_root, next_slot: from_slot + 1, to, roots, requests: 0, empty: 0, last: None, fetched: 0, failed: None })
+        Ok(Self { next: from_height + 1, anchor: from_root, next_slot: from_slot + 1, to, roots, requests: 0, empty: 0, last: None, fetched: 0, failed: None, local: HashMap::new(), local_hits: 0, from: from_height })
+    }
+
+    pub fn set_local(&mut self, m: HashMap<u64, Vec<u8>>) {
+        self.local = m;
+    }
+    /// True while the next wanted height is held locally (the caller should take it before asking the peer).
+    pub fn has_local_next(&self) -> bool {
+        self.active() && self.local.contains_key(&self.next)
+    }
+
+    /// Up to `LOCAL_PER_CALL` consecutive blocks from the local store, authenticated like a peer's answer (parse, links to the previous block, root equal to
+    /// the verified header's). The first block that fails (corrupt file, a fork's sibling, a wrong block) is dropped from the local map and ends this call
+    /// without failing the episode: the peer is asked for that height instead.
+    pub fn take_local(&mut self) -> Vec<BlockMessage> {
+        let mut out = vec![];
+        while !self.done() && out.len() < LOCAL_PER_CALL {
+            let Some(raw) = self.local.get(&self.next) else { break };
+            let ok = BlockMessage::parse(raw).ok().filter(|m| m.header.height == self.next && m.header.parent == self.anchor && self.roots.get(&m.header.height) == Some(&m.root))
+                // the block root covers the header only: the body must also hash to the header's body root (a flipped byte on disk must not reach the executor)
+                .filter(|m| m.body_root_matches().unwrap_or(false));
+            let Some(m) = ok else {
+                self.local.remove(&self.next);
+                break;
+            };
+            self.local.remove(&self.next);
+            self.anchor = m.root;
+            self.next_slot = m.header.slot + 1;
+            self.next += 1;
+            self.fetched += 1;
+            self.local_hits += 1;
+            out.push(m);
+        }
+        out
     }
 
     pub fn done(&self) -> bool {
@@ -152,6 +219,10 @@ impl Refetch {
             }
             if self.roots.get(&m.header.height) != Some(&m.root) {
                 self.fail(format!("block {} from the peer is not the block this node verified (its root differs from the logged header)", m.header.height));
+                bail!("{}", self.failed.clone().unwrap_or_default());
+            }
+            if !m.body_root_matches().unwrap_or(false) {
+                self.fail(format!("block {} from the peer has a body that does not match its header's body root", m.header.height));
                 bail!("{}", self.failed.clone().unwrap_or_default());
             }
             self.anchor = m.root;
