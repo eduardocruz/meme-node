@@ -592,7 +592,14 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     if roll.spent > 0 {
         eprintln!("[day-roll] block {}: applied day {applied}, scan steps {}, reduce steps {}, vote steps {}, compute {} (walk + bindings {})", cx.seq.unwrap_or(0), roll.scan_steps, roll.reduce_steps, roll.vote_steps, roll.spent, walk_work.unwrap_or(0).saturating_add(bind_spent));
     }
-    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_work.unwrap_or(0) + bind_spent + roll.spent));
+    // Diagnostic probe knobs (docs/EXECUTOR.md 14n; no effect unless EXEC_SCAN_PACE_H names this block): EXEC_ROLL_SPENT_DELTA / EXEC_BIND_SPENT_DELTA add a signed number to the day-roll /
+    // bindings work the scan pace and the later budgets see, EXEC_WALK_DONE=1 takes the walk's work out of the scan's budget (the walk ended in this block).
+    let probe_here = std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()) == cx.seq && cx.seq.is_some();
+    let knob = |n: &str| -> i64 { if probe_here { std::env::var(n).ok().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) } else { 0 } };
+    let adj = |v: u32, d: i64| -> u32 { (v as i64 + d).clamp(0, u32::MAX as i64) as u32 };
+    let (bind_spent, roll_spent) = (adj(bind_spent, knob("EXEC_BIND_SPENT_DELTA")), adj(roll.spent, knob("EXEC_ROLL_SPENT_DELTA")));
+    let walk_for_scan = if probe_here && std::env::var("EXEC_WALK_DONE").as_deref() == Ok("1") { 0 } else { walk_work.unwrap_or(0) };
+    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_for_scan + bind_spent + roll_spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
         for x in f16 {
@@ -604,14 +611,17 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     let walk = walk_work.is_some();
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
-    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll.spent).saturating_add(scanned * SCAN_COST);
+    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll_spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
     // V74.5 [BIN]: `items::run_queue` (the daily apply) is the step after `attest::clean`, on what is left; the scans above read the prior day. Whether it takes its first item on a
     // zero budget is open (`RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`): if not, the apply slips and its writes are dropped from this block.
     if slot >= crate::day_roll::RULE7_FIRST_SLOT && tdh.iter().any(|(k, v)| k.as_slice() == [0x00, 0x01] && v.is_some()) {
         let left = SYSTEM_BUDGET.saturating_sub(before_clean.saturating_add(clean_used));
         let takes = crate::day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET && !cx.guess.roll_apply_slips;
-        let slips = crate::day_roll::apply_slips(takes, left);
+        let mut slips = crate::day_roll::apply_slips(takes, left);
+        if probe_here {
+            match std::env::var("EXEC_APPLY_SLIP").as_deref() { Ok("1") => slips = true, Ok("0") => slips = false, _ => {} }
+        }
         eprintln!("[day-roll] block {}: daily apply (run_queue) with {left} compute left after attest::clean; first item on zero budget: {}{}", cx.seq.unwrap_or(0), if takes { "taken" } else { "refused" }, if slips { "; the apply slips one block" } else { "" });
         if slips {
             for (k, _) in tdh {
