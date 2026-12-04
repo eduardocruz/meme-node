@@ -18,7 +18,7 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);verti
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:var(--blue)}
 button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .verbadge{font-size:13px;font-weight:500;color:var(--mut)}#upd:empty{display:none}#upd.avail{color:var(--warn);font-weight:600}
-#detail{margin-top:10px}.bgrid{display:grid;grid-template-columns:repeat(96,1fr);gap:2px;max-width:1000px;margin:8px 0}.bgrid i{aspect-ratio:1;border-radius:2px;background:var(--line);cursor:pointer}.bgrid i.g{background:#3fb97a}.bgrid i.a{background:#e3a83c}.bgrid i.r{background:#e5534b}.bgrid i.n{background:transparent;outline:1px solid var(--line);outline-offset:-1px;opacity:.7}.bgrid i.t{background:var(--line);opacity:.35}.bgrid i.sel{outline:2px solid #fff;outline-offset:1px}.gleg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:middle}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
+#detail{margin-top:10px}.bgrid{display:grid;grid-template-columns:repeat(96,1fr);gap:2px;max-width:1000px;margin:8px 0}.bgrid i{aspect-ratio:1;border-radius:2px;background:var(--line);cursor:pointer}.bgrid i.g{background:#3fb97a}.bgrid i.a{background:#e3a83c}.bgrid i.r{background:#e5534b}.bgrid i.n{background:transparent;outline:1px solid var(--line);outline-offset:-1px;opacity:.7}.bgrid i.t{background:var(--line);opacity:.35}.bgrid i.sel{outline:2px solid #fff;outline-offset:1px}.gleg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:middle}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.amber{background:#e3a83c}.dc.mixed{background:linear-gradient(135deg,var(--ok) 50%,#e3a83c 50%)}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.amber{background:#e3a83c}.sw.mixed{background:linear-gradient(135deg,var(--ok) 50%,#e3a83c 50%)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
 <div id="upd" class="sub"></div>
@@ -78,7 +78,7 @@ const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Recife',month:'shor
 const dayFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long',month:'long',day:'numeric',year:'numeric'});
 const monFmt=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'long',year:'numeric'});
 let selDay=null,DAYS={};
-function dayState(d,tip){const a=dayStart(d),b=dayStart(d+1);if(tip>=b-1)return 'done';if(tip>=a)return 'part';return 'todo'}
+function dayState(d,tip){const a=dayStart(d),b=dayStart(d+1);if(tip>=b-1){const x=DAYS[d];if(x&&x.partial>0)return x.full>0?'mixed':'amber';return 'done'}if(tip>=a)return 'part';return 'todo'}
 function pickDay(d){selDay=d;selCell=null;window._grid=null;const st=window._st;if(st)document.getElementById('calapp').innerHTML=calendar(st);loadGrid()}
 let selCell=null;
 const tfmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Recife',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -116,7 +116,7 @@ function calendar(st){
   const tip=st.head_slot,peer=st.peer_head_slot||tip;if(tip==null)return '';
   const first=20770,last=dayOf(Math.max(tip,peer));
   DAYS={};for(const x of st.days||[])DAYS[x.day]=x;
-  let h='<div class="legend"><i class="sw done"></i>checked <i class="sw part"></i>in progress <i class="sw todo"></i>not yet</div>';
+  let h='<div class="legend"><i class="sw done"></i>fully checked <i class="sw mixed"></i>part fully checked <i class="sw amber"></i>checked, state check not available yet <i class="sw part"></i>in progress <i class="sw todo"></i>not yet</div>';
   const firstMs=first*86400000,months=[];
   for(let d=first;d<=last;d++){const dt=new Date(d*86400000),k=dt.getUTCFullYear()*12+dt.getUTCMonth();if(!months.length||months[months.length-1].k!==k)months.push({k,dt,days:[]});months[months.length-1].days.push(d)}
   h+='<div class="months">';
@@ -127,10 +127,22 @@ function calendar(st){
   h+='</div>';
   if(selDay!=null){
     const a=DAYS[selDay],s=dayState(selDay,tip),name=dayFmt.format(new Date(selDay*86400000));
-    const lab={done:'Fully checked',part:'Being checked now',todo:'Not checked yet'}[s];
-    h+=`<div class="daybox"><b>${esc(name)}</b>: ${lab}. `+(a?`Blocks ${nf(a.first)} to ${nf(a.last)} (${nf(a.blocks)} blocks), ${nf(a.txs)} transactions checked.`:(s==='todo'?'':'The block and transaction counts for this day were not recorded (checked before this view existed).'))+'</div>';
+    const lab={done:'Fully checked',mixed:'Checked; the ledger (state) check is done for part of it',amber:'Checked; the ledger (state) check is not available for it yet',part:'Being checked now',todo:'Not checked yet'}[s];
+    const mix=(a&&a.partial>0)?` ${nf(a.full)} of ${nf(a.full+a.partial)} blocks are fully checked (signature, block maker, votes and the ledger recomputed); ${nf(a.partial)} are checked except the ledger, which is not available for them yet.`:'';
+    h+=`<div class="daybox"><b>${esc(name)}</b>: ${lab}. `+(a?`Blocks ${nf(a.first)} to ${nf(a.last)} (${nf(a.blocks)} blocks), ${nf(a.txs)} transactions checked.${mix}`:(s==='todo'?'':'The block and transaction counts for this day were not recorded (checked before this view existed).'))+'</div>';
   }
   return h;
+}
+function execCard(st){
+  const c=st.state_root_check||'off',n=st.state_root_reexecuted_blocks||0,hh=st.state_root_reexecuted_height;
+  let t;
+  if(c==='off')t='The ledger (state) check is off: this app has no saved starting state yet, so blocks under the newest rules are checked for signatures, block makers and votes only.';
+  else if(c==='tracking')t=`The ledger (state) check is running: ${nf(n)} block(s) were recomputed and matched the network exactly, up to block ${nf(hh)}.`;
+  else if(c==='waiting')t='The ledger (state) check is ready and waiting for the first block after its saved starting state.';
+  else if(c==='mismatch')t=`The ledger (state) check found a block whose recomputed ledger differs from the network's. ${nf(n)} block(s) before it matched (up to block ${nf(hh)}). Later blocks stay marked as not fully checked.`;
+  else t=`The ledger (state) check stopped after ${nf(n)} matching block(s)${hh!=null?' (up to block '+nf(hh)+')':''}; later blocks are checked for signatures and votes only.`;
+  const cls=c==='tracking'?'pass':c==='mismatch'?'fail':'';
+  return `<div class="cards"><div class="card" style="grid-column:1/-1"><b class="${cls}">Ledger check</b><span>${esc(t)}${st.verification_summary?'<br>'+esc(st.verification_summary):''}</span></div></div>`;
 }
 function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}
 function renderWatcher(st){SUM=st.verification_summary||'';
@@ -165,6 +177,7 @@ function renderWatcher(st){SUM=st.verification_summary||'';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
   else h+='<p class="sub">No blocks with transactions seen since this app was last started. Most blocks are empty. Per-day transaction counts are in the day view above; entries appear here as blocks with transfers, ratings or profile changes arrive.</p>';
+  h+=execCard(st);
   h+=`<details><summary>Details for engineers</summary><div class="cards">
    <div class="card"><b>${esc(st.state)}</b><span>follower state</span></div>
    <div class="card"><b>${nf(st.head_height)}</b><span>head height (our verified tip)</span></div>
