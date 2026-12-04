@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::path::Path;
 
-pub const FIRST_CALL: u64 = 43_511;
+pub const FIRST_CALL: u64 = crate::fork_table::HEIGHT_R6;
 pub const LAST_CALL: u64 = 43_647;
 /// Units of the whole import (`0115` count); the oracle's own unit count is checked against it.
 pub const COUNT: u64 = 194_353;
@@ -473,7 +473,7 @@ pub fn step(o: &ImportOracle, get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, height: u6
 /// `rule-param-table.md`, the import hash in 0x061b, zero word, activation slot 47520 (first slot of day 20787). The real entry is in the 0.28.0
 /// release file (not archived); this reconstruction reproduces the header `state_root` of 43511..43543 (the schedule root commits it).
 pub fn rule6_schedule_entry() -> crate::state::SchedEntry {
-    let a = 47_520u64;
+    let a = crate::fork_table::SLOT_R6;
     let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
     let params = vec![
         (0x0605u16, be(31_536_000_000, 8)),

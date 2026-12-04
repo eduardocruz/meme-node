@@ -53,6 +53,7 @@ fn pre(c: &Case, profile: Option<Profile>) -> M {
     m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &43548u64.to_be_bytes(), &0u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
     m.insert(key(0x0901, &[&[2], &word(&c.signer), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
+    m.insert(key(0x0904, &[&c.signer]), val(0x0904, &[]));
     let mut p = Principal::new(1, 1000, c.signer, "");
     p.wallets = 1;
     m.insert(key(0x0101, &[&c.principal]), p.enc());
@@ -119,15 +120,17 @@ fn block_47396_write_set_shape() {
 #[test]
 fn a_stored_profile_is_read_through_the_prefetch_path() {
     let c = case();
-    // version 0 stored with the same cid -> NO_CHANGE (0x100c): refused as unsupported like every failed handler
+    // version 0 stored with the same cid -> NO_CHANGE (0x100c): a failed tx that metered and wrote nothing, so a failure leaf (code, detail), nonce kept, fee paid, RU = sig + opWork + the new nonce record
+    // (the shape of the first failure on chain, 49286)
     let m = pre(&c, Some(Profile { version: 0, doc: cid(), updated: 5 }));
     let (r, _) = run(&m, &c, FeeCover::ByRule);
-    let er = r.unwrap_err();
-    assert!(er.downcast_ref::<Unsupported>().is_some(), "{er}");
+    let rep = r.unwrap();
+    assert_eq!((rep.results[0].1, rep.results[0].2, rep.results[0].4), (0x100c, 0x20000, 90_000 + 37_300 + 50 * 146));
     // version 1 stored: STALE_VERSION (the tx says 0)
     let m = pre(&c, Some(Profile { version: 1, doc: vec![1; 36], updated: 5 }));
     let (r, _) = run(&m, &c, FeeCover::ByRule);
-    assert!(r.unwrap_err().downcast_ref::<Unsupported>().is_some());
+    let rep = r.unwrap();
+    assert_eq!((rep.results[0].1, rep.results[0].2), (0x1001, 0x10000));
     // version 0 stored with another cid of the same length: a rewrite, growth 0, RU = 90,000 + 37,300 + 50 x 146, version 1
     let m = pre(&c, Some(Profile { version: 0, doc: vec![1; 36], updated: 5 }));
     let (r, ov) = run(&m, &c, FeeCover::ByRule);

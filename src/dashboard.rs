@@ -30,6 +30,38 @@ fn version_json(c: &Config) -> Value {
     json!({"version": v["version"], "git_sha": v["git_sha"], "build_date": v["build_date"], "target": v["target"], "product": v["product"], "update": update})
 }
 
+/// The forward-replay summary (`summary.json`, docs/EXECUTOR.md Update 7) read from `<watcher home>/dashboard-data/`, with plain-language lines. `{"available": false, "why": ...}` when the file is absent or unreadable.
+pub fn replay_json(dir: &std::path::Path) -> Value {
+    let none = |why: &str| json!({"available": false, "why": why});
+    let Ok(text) = std::fs::read_to_string(dir.join("summary.json")) else { return none("No replay result has been saved here yet.") };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return none("The saved replay result could not be read.") };
+    let (Some(from), Some(to)) = (v["from"].as_u64(), v["to"].as_u64()) else { return none("The saved replay result is not in the expected format.") };
+    let matched = v["blocks_matched"].as_u64().unwrap_or(0);
+    let last = v["last_matched_block"].as_u64();
+    let stop = v["first_stop_block"].as_u64();
+    let kind = v["first_stop_kind"].as_str().unwrap_or("");
+    let what = match kind {
+        "match" => "Every block in the range was rebuilt and matched the chain.",
+        "gap" => "Stopped because one rule of the chain is not worked out yet.",
+        "no_data" => "Stopped because some data needed for the next block is not available here.",
+        "unsupported" => "Stopped at something the written spec does not cover yet.",
+        "root_mismatch" => "Stopped because our result for this block differs from the chain's.",
+        _ => "Stopped for a reason this page does not recognise.",
+    };
+    json!({
+        "available": true, "from": from, "to": to,
+        "headline": what, "stopped": kind != "match",
+        "stop_block": stop, "last_matched_block": last, "blocks_matched": matched,
+        "reason": v["reason"].as_str().unwrap_or(""),
+        "generated_at": v["generated_at"].as_str().unwrap_or(""),
+    })
+}
+
+fn replay_dir(c: &Config) -> PathBuf {
+    let home = c.home.clone().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".meme-watcher"))).unwrap_or_default();
+    home.join("dashboard-data")
+}
+
 fn build(c: &Config) -> Result<Value> {
     let api = if c.api.exists() { Some(data::Api::load(&c.api)?) } else { None };
     let pk = data::load_pubkeys(&c.pubkeys)?;
@@ -39,6 +71,7 @@ fn build(c: &Config) -> Result<Value> {
     let consensus = crate::consensus::report::run(&c.consensus).unwrap_or_else(|e| json!({"available": false, "error": e.to_string()}));
     Ok(json!({
         "version": version_json(c),
+        "replay": replay_json(&replay_dir(c)),
         "passed": rep.passed(), "failed": rep.failed(), "checks": rep.checks, "blocks": blocks,
         "gaps": std::fs::read_to_string("testdata/gaps.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null), "consensus": consensus,
         "progress": std::fs::read_to_string("testdata/progress.json").ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null),
@@ -83,4 +116,26 @@ pub fn serve(c: Config) -> Result<()> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_replay_panel_data_reads_summary_json_and_degrades_when_it_is_absent() {
+        let d = std::env::temp_dir().join(format!("replay-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(replay_json(&d)["available"], false);
+        std::fs::write(d.join("summary.json"), "not json").unwrap();
+        assert_eq!(replay_json(&d)["available"], false);
+        std::fs::write(d.join("summary.json"), r#"{"schema":1,"from":46636,"to":49300,"first_stop_block":49177,"first_stop_kind":"no_data","reason":"no data: TDH weights of day 20789","last_matched_block":49176,"blocks_matched":2541,"rule":9,"generated_at":"2026-12-03T10:00:00Z"}"#).unwrap();
+        let v = replay_json(&d);
+        assert_eq!((v["available"].clone(), v["stop_block"].clone(), v["last_matched_block"].clone(), v["blocks_matched"].clone(), v["stopped"].clone()), (true.into(), 49177.into(), 49176.into(), 2541.into(), true.into()));
+        assert!(v["headline"].as_str().unwrap().contains("data needed"));
+        std::fs::write(d.join("summary.json"), r#"{"schema":1,"from":1,"to":3,"first_stop_block":null,"first_stop_kind":"match","reason":"","last_matched_block":3,"blocks_matched":3,"rule":9,"generated_at":"x"}"#).unwrap();
+        let v = replay_json(&d);
+        assert_eq!((v["stopped"].clone(), v["stop_block"].clone()), (false.into(), serde_json::Value::Null));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

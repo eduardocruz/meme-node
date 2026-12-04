@@ -128,8 +128,28 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0x905 | 0x10d | 0x10e => Ok(()),
         0x10f | 0x110 => if nz(&b.addr("wallet")) { Ok(()) } else { e(FIELD, 1, 0) },
         // rule-7 ops with no stateless check modelled (V65..V69: `wave_ops::check_*` field limits only reject, and a rejected tx never reaches a block)
-        0x401..=0x404 | 0x501..=0x504 | 0x605 | 0x607..=0x60a => Ok(()),
-        0x604 => if b.bytes("contentCid").len() <= 64 { Ok(()) } else { e(BOUND, 4, 0) },
+        0x401..=0x404 | 0x501..=0x504 | 0x607..=0x60a => Ok(()),
+        // 0x604 / 0x605 / 0x606 (EXECUTOR-0604-0605-0606 1.1 [BIN `check_op`]): the zero ids and the version / amount / scope bounds. The `contentCid` CID test (0x111 d 0x40000) is not re-run here: only
+        // its length bound is (a tx the chain admitted passed the full test).
+        0x604 => {
+            if b.b32("decisionId") == Z32 { return e(FIELD, 1, 0); }
+            if b.u("expectedConfigVersion") == 0 { return e(BOUND, 2, 0); }
+            if b.b32("manifestHash") == Z32 { return e(FIELD, 3, 0); }
+            if b.bytes("contentCid").len() <= 64 { Ok(()) } else { e(BOUND, 4, 0) }
+        }
+        0x605 => {
+            if b.b32("entryId") == Z32 { return e(FIELD, 1, 0); }
+            if b.u("expectedVersion") == 0 { return e(BOUND, 2, 0); }
+            Ok(())
+        }
+        0x606 => {
+            if b.b32("decisionId") == Z32 { return e(FIELD, 1, 0); }
+            if b.u("expectedConfigVersion") == 0 { return e(BOUND, 2, 0); }
+            if b.b32("entryId") == Z32 { return e(FIELD, 3, 0); }
+            if b.i("amount").unsigned_abs() > u128::from(r.max_rating) { return e(BOUND, 4, 0); }
+            if !matches!(b.u("budgetScope"), 1 | 2) { return e(ENUM, 6, 0); }
+            Ok(())
+        }
         0x701 => check_rating(h, b, r),
         0x120 | 0x121 => check_delegation(h, op, b),
         0x301 => check_grant(h, b, r),
@@ -160,7 +180,8 @@ fn check_rating(h: &Hdr, b: &Body, r: &Rules) -> Chk {
     let t = b.b32("target");
     if t == Z32 || (tk == 1 && t == h.principal) { return e(FIELD, 3, 0); }
     let (cat, name) = (b.b32("category"), b.s("categoryName"));
-    if m == 1 && tk == 1 {
+    // real 48305 (targetKind 2, matter 1, category + name `quality`) is accepted: a wave target follows the matter-1 category rules (V55.4's "wave targets: category zero" is wrong)
+    if m == 1 {
         if cat == Z32 || cat == [0xff; 32] { return e(FIELD, 4, 0); }
         if !name.is_empty() {
             if !is_category_name(&name) { return e(TEXT, 5, 0); }

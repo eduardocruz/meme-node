@@ -220,6 +220,8 @@ pub struct Guess {
     /// day roll (`day_roll::RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET` flipped): `items::run_queue` refuses its first item on a zero budget, so a daily apply that finds nothing left
     /// after `attest::clean` slips by one block (V74.5 open).
     pub roll_apply_slips: bool,
+    /// the block's EntryOrdinal when the transactions start: the vote scan's job steps run in the system step before the txs and each `entry::change` there takes one (V95 8.4, V96 2); set by `state_predict` from `RollOut::entry_changes`
+    pub ordinal_start: u32,
 }
 impl Guess {
     pub fn parse(s: &str) -> Option<Guess> {
@@ -230,7 +232,7 @@ impl Guess {
                 "spend-grant" => g.spend_grant = true,
                 "roll-no-jobs" => g.roll_no_jobs = true,
                 "roll-apply-slips" => g.roll_apply_slips = true,
-                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false },
+                "all" => g = Guess { lanes_used: true, spend_grant: true, roll_no_jobs: true, roll_apply_slips: false, ordinal_start: 0 },
                 _ => return None,
             }
         }
@@ -278,6 +280,8 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// Ops of 0.29.0 whose body wire is taken from the registry strings of V65.1 (field names and widths; the order is the order listed there): a signer that does not
 /// recover is `unsupported`, never `invalid`.
 const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
+/// Ops a bare wallet (principal 0) may carry besides the BalanceTransfer: IDENTITY_CREATE, DELEGATION_SET, DELEGATION_REVOKE (actor tag 0).
+const BARE_OPS: [u16; 3] = [0x101, 0x120, 0x121];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -294,7 +298,7 @@ fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
 /// a grant to a principal, a RATING_SET of targetKind 2, `check_scope`, the undecoded `spend_grant` and (without `Guess`) the `lanesUsed` bump; the ed25519
 /// message is taken to be the txId digest [INF: `envelope::resolve` 0x103340560 is not decoded]; a signature that does not verify is `unsupported`, not invalid.
 #[allow(clippy::too_many_arguments)]
-fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>) -> anyhow::Result<(B32, u64, u128, FeeHint)> {
+fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>, ordinal: &mut u32) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
     use crate::exec::rec::{addr_word, key as ekey, Binding, Capability, Principal, SessionKey};
     use crate::exec::run::{apply, hdr_of};
     use crate::exec::{Body, Ctx as ECtx, Rules as ERules, Status};
@@ -302,11 +306,20 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let e = &x.env;
     let op = x.op_type;
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
-    if !(6..=7).contains(&e.rule_version) {
-        return unsupported(format!("{opname} at rule version {} (only 6 and 7 are modelled)", e.rule_version));
+    if !(6..=9).contains(&e.rule_version) {
+        return unsupported(format!("{opname} at rule version {} (only 6 to 9 are modelled)", e.rule_version));
     }
-    if e.principal == [0u8; 32] {
+    if e.rule_version >= 8 {
+        // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
+        notes.push("rule 8 is modelled as rule 7 (no rule-8 entry in the spec)".into());
+    }
+    // a bare wallet (principal 0, actor tag 0): IDENTITY_CREATE and the two delegation ops (docs/EXECUTOR.md, blocks 47814..49286); every other op needs a principal
+    let bare = e.principal == [0u8; 32];
+    if bare && !BARE_OPS.contains(&op) {
         return unsupported(format!("{opname} of a bare key (no principal)"));
+    }
+    if !bare && op == 0x101 {
+        return unsupported("IDENTITY_CREATE signed with a principal (the handler refuses it: internal error)");
     }
     let session = match e.key_type {
         1 => false,
@@ -341,9 +354,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             return invalid(format!("signer {signer} is not the key id"));
         }
         let s20: [u8; 20] = e.key_id[12..].try_into().unwrap();
-        match ov.get(&ekey(0x0102, &[&s20])).and_then(|v| Binding::dec(&v)) {
-            Some(b) if b.principal == e.principal => {}
-            _ => return unsupported("signer wallet is not bound to the principal (an unbound wallet: not specified)"),
+        if !bare {
+            match ov.get(&ekey(0x0102, &[&s20])).and_then(|v| Binding::dec(&v)) {
+                Some(b) if b.principal == e.principal => {}
+                _ => return unsupported("signer wallet is not bound to the principal (an unbound wallet: not specified)"),
+            }
         }
         (s20, None, None)
     } else {
@@ -373,8 +388,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
         ([0u8; 20], Some(sk), Some(c))
     };
-    let Some(pr) = ov.get(&ekey(0x0101, &[&e.principal])).and_then(|v| Principal::dec(&v)) else { return unsupported("no 0101 principal record in the pre-state") };
-    if ov.get(&ekey(0x0109, &[&e.principal])).is_some() && !session {
+    let pr = if bare {
+        // no principal: the "anchor" of the report is the signer itself
+        Principal::new(1, 0, signer20, "")
+    } else {
+        let Some(pr) = ov.get(&ekey(0x0101, &[&e.principal])).and_then(|v| Principal::dec(&v)) else { return unsupported("no 0101 principal record in the pre-state") };
+        pr
+    };
+    if !bare && ov.get(&ekey(0x0109, &[&e.principal])).is_some() && !session {
         // a policy account: the signers must satisfy its direct rule (check_signers); not modelled for a co-signed policy
         notes.push("principal has a 0109 policy: Policy::check_direct_signers for the single signer is not evaluated".into());
     }
@@ -396,12 +417,36 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.extend(queue1_keys(ov, slot_ms, b.u("expiresAt") as u64));
             }
         }
+        0x101 => {
+            // the new principal id, the signer's binding and LeftAt row, the handle row, the kind-1 and kind-5 counters and the membership log head
+            let pid = crate::exec::member::object_id(&d.tx_id, 0, 0x101);
+            let signer: [u8; 20] = e.key_id[12..].try_into().unwrap();
+            want.extend([ekey(0x0101, &[&pid]), ekey(0x0102, &[&signer]), ekey(0x0114, &[&signer]), ekey(0x0003, &[&[1], &[0u8; 32]]), ekey(0x0003, &[&[5], &pid]), ekey(0x0117, &[]), ekey(0x0104, &[&pid])]);
+            let h = b.s("handle");
+            if !h.is_empty() {
+                want.push(crate::exec::h1xx::handle_key(&h));
+            }
+        }
+        0x120 | 0x121 => {
+            // the three delegation rows (0120 / 0121 / 0122) of the body; a delegation of a principal-bound wallet (scope 2) also reads the holder's binding
+            let (scope, holder) = if op == 0x120 {
+                if bare { (2u8, addr_word(&e.key_id[12..].try_into().unwrap())) } else { (1u8, e.principal) }
+            } else {
+                (b.u("scope") as u8, b.b32("holder"))
+            };
+            let (k0, k1, k2) = crate::exec::h1xx::deleg_keys(scope, &holder, &b.addr("collection"), &b.addr("delegate"), b.u("useCase") as u16, b.u("allTokens") as u8, &b.b32("tokenId"));
+            want.extend([k0, k1, k2]);
+            if holder[..12] == [0u8; 12] {
+                want.push(ekey(0x0102, &[&holder[12..]]));
+            }
+        }
         // the principal's profile row (absent = version 0, the first replace of a native identity created without a profile)
         0x102 => want.push(ekey(0x0104, &[&e.principal])),
         0x103 => {
             // the new handle's 0105 row, the old one's (it becomes a status-2 reservation) and the cooldown-end queue item of the old one
             let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
             want.push(crate::exec::h1xx::handle_key(&new));
+            want.push(ekey(0x0132, &[&e.principal]));
             if !cur.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&cur));
                 want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(e.rule_version).handle_cooldown_ms)));
@@ -416,6 +461,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 let g = (dv.len() - 355) / 8;
                 let co = DEC_OFF_COUNT_BASE + 8 * g;
                 want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
+                // the decision's wave (`wave_open`, check 2)
+                want.push(ekey(0x0501, &[&dv[4..36]]));
                 // both GroupRefs (submit, vote): 0401 / 0402 at the resolved version (ref version 0 = current) and every 0404 row of the group (diagnostics)
                 for off in [DEC_OFF_SUBMIT_GROUP, DEC_OFF_SUBMIT_GROUP + 36] {
                     let grp: [u8; 32] = dv[off..off + 32].try_into().unwrap();
@@ -452,7 +499,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
+        0x607 | 0x608 | 0x609 | 0x60a | 0x605 | 0x606 | 0x504 | 0x501 | 0x502 | 0x503 | 0x401 | 0x402 | 0x403 | 0x404 => {
             // rule-7 handlers of `exec::{polls, decisions, waves, groups}`: each `want_*` lists every key its handler reads (a missed key reads as absent)
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             want.extend(crate::exec::r7::wants(op, &get, &scan, &e.principal, &b, slot_ms));
@@ -461,15 +508,26 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
             let (target, cat) = (b.b32("target"), b.b32("category"));
             want.extend([ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
-            want.push(ekey(0x0703, &[&e.principal, &[matter]]));
-            want.push(ekey(0x0701, &[&e.principal, &[matter], &[tk], &target, &cat]));
+            if tk == 2 {
+                // wave target (V56.1): the wave record and the read group's membership reads
+                want.push(ekey(0x0501, &[&target]));
+                if let Some(w) = ov.get(&ekey(0x0501, &[&target])).and_then(|v| crate::exec::r7::Wave::dec(&v)) {
+                    let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
+                    crate::exec::r7::want_member(&get, &scan, &mut want, &w.read, &e.principal);
+                    crate::exec::r7::want_member(&get, &scan, &mut want, &w.admin, &e.principal);
+                }
+            }
+            want.push(ekey(0x0109, &[&e.principal]));
+            let km = crate::exec::money::totals_axis(tk, matter);
+            want.push(ekey(0x0703, &[&e.principal, &[km]]));
+            want.push(ekey(0x0701, &[&e.principal, &[km], &[tk], &target, &cat]));
             for c in [cat, [0xffu8; 32]] {
-                want.push(ekey(0x0704, &[&[tk], &target, &[matter], &c]));
+                want.push(ekey(0x0704, &[&[tk], &target, &[crate::exec::money::totals_axis(tk, matter)], &c]));
             }
             // removal / swap-remove keys: the rater's 0706 slots and the rating moved into a freed slot, the last 0707 rater and its 0703
-            for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[matter]])) {
+            for (k, v) in ov.scan(&ekey(0x0706, &[&e.principal, &[km]])) {
                 if v.len() == 69 {
-                    want.push(ekey(0x0701, &[&e.principal, &[matter], &v[4..5], &v[5..37], &v[37..69]]));
+                    want.push(ekey(0x0701, &[&e.principal, &[km], &v[4..5], &v[5..37], &v[37..69]]));
                 }
                 want.push(k);
             }
@@ -525,6 +583,15 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // envelope: 0202 + 1 (+ the session key's lane counter)
     let mut env_grow = 0u64;
     put_grow(ov, nk, val(0x0202, &[&(e.nonce + 1).to_be_bytes()]), &mut env_grow);
+    if !session {
+        // `tx::prove` (V17.4): the 90-byte 0904 marker of a signing wallet that has none, written once per signer address whether or not the tx is principal-bound
+        // (real commits of 48011 and 48273: a principal-bound wallet's first tx writes `0904 || addr`, +4,500 RU; 47396 and 48251 had one already). The earlier reading
+        // that `envelope_writes` skips `prove` for a principal-bound tx (FEE-MARKET 5.4) is wrong for an address with no marker.
+        let mk = key(0x0904, &[&signer20]);
+        if ov.get(&mk).is_none() {
+            put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+        }
+    }
     if let (Some(sk), None) = (skey.as_mut(), stored_rec.as_ref()) {
         if !guess.lanes_used {
             return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
@@ -539,7 +606,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     ctx.now_ms = slot_ms;
     ctx.tx_id = d.tx_id;
     ctx.principal = e.principal;
-    ctx.actor_tag = if session { 3 } else { 1 };
+    ctx.actor_tag = if session { 3 } else if bare { 0 } else { 1 };
     ctx.actor = signer20;
     ctx.key_id = e.key_id;
     ctx.auth_ref = e.auth_ref;
@@ -549,23 +616,38 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.grant_scopes = c.scopes.clone();
     }
     ctx.hooks.cap_unchecked = true;
+    // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
+    ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
     let (out, store) = apply(&mini, ctx, &hdr_of(e), op, &d.body);
+    if op == 0x606 && out.status == Status::Ok && out.writes.iter().any(|w| w.tag == 0x0603) { *ordinal = ordinal.wrapping_add(1); }
     notes.extend(out.notes.iter().map(|n| n.to_string()));
+    // A user failure (docs/EXECUTOR.md, blocks 47814..49286, the first one on chain: 49286, DELEGATION_REVOKE 0x2120): the handler overlay is dropped, the envelope overlay (nonce, marker) stays, the fee
+    // is paid and the leaf carries (code, detail) with computation = sigWork + opWork + envelope bytes. Taken only when the handler metered nothing but the base work and wrote
+    // nothing; a failure after a `Meter::add` or a write is refused (whether the binary keeps that work and growth in the charge is not known).
+    let policy_term = if bare { 0 } else { ov.get(&ekey(0x0109, &[&e.principal])).map_or(0, |v| 12 * v.len() as u64) };
+    let base_only = crate::exec::base_op_work(op, e.rule_version).map(|b| b + policy_term) == Some(out.work) && out.growth == 0;
+    let mut leaf = (0u128, 0u128);
     match out.status {
         Status::Ok => {}
+        Status::Fail(c, dt) if base_only => {
+            leaf = (c as u128, dt as u128);
+            notes.push(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: leaf with the failure code, handler overlay dropped, nonce kept, fee paid (docs/EXECUTOR.md, blocks 47814..49286)"));
+        }
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
         Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
-        Status::Gap(m) => return unsupported(format!("{opname}: {m}{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
+        Status::Gap(m) => return unsupported(format!("gap in {opname}: {m}{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
         st => return unsupported(format!("{opname} handler stopped: {st:?}")),
     }
-    let store = store.expect("Ok has a store");
-    let mut seen = std::collections::BTreeSet::new();
-    for w in &out.writes {
-        if seen.insert(w.key.clone()) {
-            match store.get(&w.key) {
-                Some(v) => ov.put(w.key.clone(), v.clone()),
-                None => ov.del(w.key.clone()),
+    if leaf == (0, 0) {
+        let store = store.expect("Ok has a store");
+        let mut seen = std::collections::BTreeSet::new();
+        for w in &out.writes {
+            if seen.insert(w.key.clone()) {
+                match store.get(&w.key) {
+                    Some(v) => ov.put(w.key.clone(), v.clone()),
+                    None => ov.del(w.key.clone()),
+                }
             }
         }
     }
@@ -582,6 +664,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         let ch = crate::fee_cover::charge(&cov.fee, prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, ru, 0).map_err(|er| InvalidTx(format!("Fee::charge {er:?}")))?;
         let (pk, payer20) = match cov.class {
             4 => (key(0x0901, &[&[1], &e.principal, &native]), signer20),
+            // a bare wallet: class 1 (IDENTITY_CREATE) and class 2 pay from the signer's kind-2 balance (V52.2)
+            1 => (key(0x0901, &[&[2], &addr_word(&signer20), &native]), signer20),
             2 => {
                 let a = cov.anchor.unwrap_or(signer20);
                 (key(0x0901, &[&[2], &addr_word(&a), &native]), a)
@@ -606,7 +690,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
         let _ = &cap;
         notes.push("fees::check (0130 fee_spend): the tracking flag +0xe5 is taken as off (source not decoded); no 0130 write".into());
-        return Ok((d.tx_id, ru, ch.fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: Some(cov.class), signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee: ch.fee }));
+        return Ok((d.tx_id, ru, ch.fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: Some(cov.class), signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee: ch.fee }, leaf));
     }
     if session {
         return unsupported("session-key fee payer under a legacy --fee-cover mode (use by-rule / v52)");
@@ -619,7 +703,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let pk = key(0x0901, &[&[2], &addr_word(&payer20), &native]);
     let Some(pbal) = bal(ov, &pk) else { return unsupported("fee payer has no kind-2 balance (failure 0x1007)") };
     let fee = charge_fee(ov, pk, pbal, e, tx.len(), ru, prices)?;
-    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: None, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }))
+    Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: None, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }, leaf))
 }
 
 /// Execute the block's transactions over the overlay `ov` (which already holds the block's system writes). `height` is the assignedHeight of new numbers, `slot_ms` = slot start time,
@@ -640,14 +724,15 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let native = native_asset();
     let (Some(p1), Some(p2)) = (price(ov, 1), price(ov, 2)) else { return unsupported("no 0a05 fee market record in the pre-state") };
     let mut rep = TxReport::default();
+    let mut ordinal = guess.ordinal_start;
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        if matches!(x.op_type, 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x607 | 0x608 | 0x609 | 0x60a) {
-            let (id, ru, fee, hint) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes)?;
+        if matches!(x.op_type, 0x101 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+            let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
             rep.fee_total += fee;
-            rep.results.push((id, 0, 0, fee, ru as u128));
+            rep.results.push((id, code, detail, fee, ru as u128));
             rep.fee_hints.push(hint);
             continue;
         }
@@ -703,13 +788,12 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if sender == t.recipient {
             return unsupported("self transfer (failure 0x2901)");
         }
-        if ov.get(&key(0x0102, &[&t.recipient[12..]])).is_some() {
-            return unsupported("recipient address bound to a principal (credit goes to the kind-1 balance)");
-        }
         let Some(sb) = bal(ov, &sk) else { return unsupported("sender has no kind-2 balance (failure 0x1007)") };
         if sb < t.amount {
             return unsupported("insufficient balance (failure 0x1007)");
         }
+        // A recipient address bound to a principal is credited like any address: `from_address` reads no 0102 (0.27.1 skeleton) and the real 47814 credits the bound
+        // address's own kind-2 row (existing record, so no number and no new bytes); a bound address with no kind-2 row would get a new row and a number like any other.
         let new_recipient = ov.get(&rk).is_none();
         let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
         put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
@@ -940,6 +1024,153 @@ mod tests {
         assert_eq!(crate::fee_payout::parse_share(&r6), Some(((3_234_400_000_000_002u128, 90_000_000, 0), 0)));
     }
 
+
+    /// Block 47814 (rule 7, the first BalanceTransfer to a recipient address bound to a principal): 342 bytes, header RU 145,300 (= 90,000 + 55,300, no new record),
+    /// results root of the header. The credit goes to the principal's kind-1 balance (docs/EXECUTOR.md, blocks 47814..49286); no number is assigned and no 0905 parked credit is written.
+    pub const TX_47814: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf00000007000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000a96d4549729c2a826237d91b3a3700cad7dfec4a00000000000000000000000001000001a23198a4f8000001a231d07dd80003000000000000000000001c12d3bf03e000000000000002d3d40000000000000000000000000000000009010001805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e0000000000000003c7249dc43cf9000002000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c20000000001000100000041d02b0ecb33b4dccd2f45485cb9045a01f86b894b3561fd0df8a033d0949e06eb4605bf6ac64ff2dcd5a822e44c76a8ba49e61868b8eda60169bfdf9281c799f01b00000000";
+    const SLOT_START_47814: u64 = 1_796_128_560_000;
+
+    /// The Mac's real 47814 pre-state of the recipient: the bound address `a5dce742..` holds a kind-2 balance of 273,674,770,680,521,919,155,749 - 69.69e18 before the tx
+    /// (real value after: 0x39f3f06556db1635ce25); the principal it is bound to (here 0x5a..) is NOT written.
+    fn pre_state_47814(kind2: Option<u128>) -> (M, B32) {
+        use crate::exec::rec::{Binding, Principal};
+        let native = native_asset();
+        let sender = hex::decode("000000000000000000000000a96d4549729c2a826237d91b3a3700cad7dfec4a").unwrap();
+        let recip = hex::decode("000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2").unwrap();
+        let pid = [0x5au8; 32];
+        let mut m = pre_state(1, true).0;
+        m.remove(&key(0x0202, &[&[0u8; 32], &hex::decode("000000000000000000000000027a64f22ba0721dac8cbe1e7da40940b3502c4a").unwrap(), &0u32.to_be_bytes()]));
+        m.insert(key(0x0202, &[&[0u8; 32], &sender, &0u32.to_be_bytes()]), val(0x0202, &[&1u64.to_be_bytes()]));
+        m.insert(key(0x0904, &[&sender[12..]]), val(0x0904, &[]));
+        m.insert(key(0x0901, &[&[2], &sender, &native]), val(0x0901, &[&500_000_000_000_000_000_000u128.to_be_bytes()]));
+        m.insert(crate::exec::rec::key(0x0101, &[&pid]), Principal::new(1, 1000, [9; 20], "bound").enc());
+        m.insert(key(0x0102, &[&recip[12..]]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 1, index: 0 }.enc());
+        m.insert(key(0x0901, &[&[1], &pid, &native]), val(0x0901, &[&7u128.to_be_bytes()]));
+        if let Some(b) = kind2 {
+            m.insert(key(0x0901, &[&[2], &recip, &native]), val(0x0901, &[&b.to_be_bytes()]));
+        }
+        (M(m), pid)
+    }
+
+    fn run_47814<'a>(m: &'a M) -> (anyhow::Result<TxReport>, Ov<'a>) {
+        let mut ov = Ov { prior: m, m: BTreeMap::new() };
+        let r = execute_txs(&[hex::decode(TX_47814).unwrap()], &mut ov, 47814, 51912, SLOT_START_47814, Some(51911));
+        (r, ov)
+    }
+
+    #[test]
+    fn transfer_to_a_bound_address_credits_its_kind2_row_47814() {
+        let native = native_asset();
+        let before: u128 = 273_674_770_680_521_919_155_749 - 69_690_000_000_000_000_000;
+        let (m, pid) = pre_state_47814(Some(before));
+        let (r, ov) = run_47814(&m);
+        let rep = r.unwrap();
+        assert_eq!((rep.used_bytes, rep.used_ru, rep.fee_total), (342, 145_300, 342 * 1_600_000_000_000 + 145_300 * 16_000_000_000));
+        assert_eq!(hex::encode(rep.results_root), "5c0d878189b84db720de9eae22e20d69a95f1a05de670e8a2e019494de42c353");
+        let amt = |k: Vec<u8>| u128::from_be_bytes(ov.m[&k].clone().unwrap()[4..20].try_into().unwrap());
+        let recip = hex::decode("000000000000000000000000a5dce742f3775059d9406342d2ecbb0ff8e3a3c2").unwrap();
+        assert_eq!(amt(key(0x0901, &[&[2], &recip, &native])), 273_674_770_680_521_919_155_749);
+        // the principal's kind-1 row is not touched; nothing numbered or parked
+        assert!(!ov.m.contains_key(&key(0x0901, &[&[1], &pid, &native])));
+        assert!(!ov.m.keys().any(|k| k.starts_with(&[0x00, 0x03]) || k.starts_with(&[0x00, 0x04]) || k.starts_with(&[0x00, 0x05]) || k.starts_with(&[0x09, 0x05]) || k.starts_with(&[0x09, 0x06])));
+        assert_eq!(ov.m.len(), 7, "{:?}", ov.m.keys().map(hex::encode).collect::<Vec<_>>());
+    }
+
+    /// A bound address with no kind-2 row is credited like any new address (new row + number, RU 167,950).
+    #[test]
+    fn bound_address_without_kind2_row_is_a_new_recipient() {
+        let (mut m, _) = pre_state_47814(None);
+        m.0.insert(key(0x0003, &[&[3], &[0u8; 32]]), val(0x0003, &[&295u64.to_be_bytes()]));
+        assert_eq!(run_47814(&m).0.unwrap().used_ru, 167_950);
+    }
+
+    /// Block 48305 (rule 7, the first RATING_SET of targetKind 2, a wave target): 353 bytes, matter 1, category `quality` (existing), value 1000, nonce 0, header RU 213,850,
+    /// results root of the header. RU = 90,000 + 11,100 + 2 x 3,700 (admin group 0401 + 0402) + 50 x new bytes; docs/EXECUTOR.md.
+    pub const TX_48305: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf000000070e21edb87522367b60f55a83767b0db5135a53b62ae7bbb2deb00abb142fdaa901000000000000000000000000a454daff2609603b169e6290fe69667705ed11fb00000000000000000000000000000001a2327de260000001a232b5bb400003000000000000000000004f79c2a17bc000000000000008f17400000000000000000000000000000000070100010102a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c000000077175616c69747900000000000003e80000000000000000000000010001000000419ef84a7fa00395280d6b49c96b68203300b57bcf553b30ad504125220ac4a0a90d54d158f0f836eeb14309dbd7efbc1427d8b6ea8e9aababad1d353b34ccfea21c00000000";
+
+    /// Pre-state of 48305: the principal `0e21..` bound to the signer wallet, an existing rater budget (not the rater's first rating), category `quality`, the wave `a946..`
+    /// (controller another principal) whose read group has 0401 (version 1) + 0402 with the rater in its include list: two metered group reads. `totals_old` of the two totals
+    /// rows (all-categories `ff..` and `quality`) of the wave exist.
+    fn pre_state_48305(totals_old: usize, marker: bool) -> M {
+        use crate::exec::r7::{GRef, Group, Wave};
+        use crate::exec::rec::{Binding, Principal, RaterBudget, Total, W};
+        use crate::exec::submission::GroupDef;
+        let native = native_asset();
+        let x = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap();
+        let (pid, wave, cat) = (x.env.principal, hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap());
+        let signer = hex::decode("a454daff2609603b169e6290fe69667705ed11fb").unwrap();
+        let mut sw = [0u8; 32];
+        sw[12..].copy_from_slice(&signer);
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0a05, &[&[1]]), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &52414u64.to_be_bytes(), &0u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[2], &sw, &native]), val(0x0901, &[&500_000_000_000_000_000_000u128.to_be_bytes()]));
+        if marker {
+            m.insert(key(0x0904, &[&signer]), val(0x0904, &[]));
+        }
+        let mut p = Principal::new(1, 1000, signer.clone().try_into().unwrap(), "rater");
+        p.wallets = 1;
+        m.insert(key(0x0101, &[&pid]), p.enc());
+        m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
+        m.insert(key(0x0705, &[&cat]), W::rec(0x0705).bytes(b"quality").u64(1).done());
+        // real row (46635 / 48305 puts): the wave rating budget lives under axis 3, after the tx spent 0x5208 = 21,000 with count 2 and rater index 0x68
+        m.insert(key(0x0703, &[&pid, &[3]]), RaterBudget { spent: 20_000, count: 1, rater_index: 0x68 }.enc());
+        // the REAL wave (Mac snapshot 46635, 231-byte 0501 value): controller 2f76b3b7.., read and post groups zero (public), admin group e48a72ff.. version 0 (0401 version 1,
+        // 0402 = allow-list mode with 3 principals, the rater not among them), policy version 1, cid of 36 bytes, origin 2
+        let h32 = |x: &str| -> [u8; 32] { hex::decode(x).unwrap().try_into().unwrap() };
+        let (ctl, g) = (h32("2f76b3b7a9849612bf5a165b9492d336ab746e5747fe68268bc80de4e793e57e"), h32("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821"));
+        let z = GRef { id: [0; 32], ver: 0 };
+        let w = Wave { version: 1, controller: Some(ctl), wave_type: 1, status: 1, read: z.clone(), post: z.clone(), admin: GRef { id: g, ver: 0 }, policy_version: 1, policy_hash: h32("82efbde4ad889c95f577cc7bf9605502b13c844b0984b6e0a36c28e42e5ac0ac"),
+            cid: hex::decode("0155122000127c2a78f60473474e8961fd1957f4d74d8a52ae21dffe42e35f91ccea79a6").unwrap(), decision_count: 0, origin: 2 };
+        assert_eq!(w.enc().len(), 231);
+        m.insert(key(0x0501, &[&wave]), w.enc());
+        m.insert(key(0x0401, &[&g]), Group { version: 1, controller: ctl, visibility: 1, active_from: 0x19e0dc922d0, origin: 2 }.enc());
+        m.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), GroupDef { mode: 1, clauses: vec![], incl: vec![(1, ctl), (1, [0x8a; 32]), (1, [0x9b; 32])], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        for (i, c) in [[0xffu8; 32].to_vec(), cat.clone()].into_iter().enumerate().take(totals_old) {
+            // real rows (46635): category `quality` sum 0x18b829 / 0x21 raters, all-categories sum 0x1bc99f / 0x32 raters
+            m.insert(key(0x0704, &[&[2], &wave, &[3], &c]), if i == 0 { Total { sum: 0x1bc99f, raters: 0x32 } } else { Total { sum: 0x18b829, raters: 0x21 } }.enc());
+            let _ = i;
+        }
+        M(m)
+    }
+
+    fn run_48305<'a>(m: &'a M) -> (anyhow::Result<TxReport>, Ov<'a>) {
+        let mut ov = Ov { prior: m, m: BTreeMap::new() };
+        let r = execute_txs(&[hex::decode(TX_48305).unwrap()], &mut ov, 48305, 52414, 1_796_143_441_480, Some(52413));
+        (r, ov)
+    }
+
+    #[test]
+    fn wave_rating_of_48305_matches_the_header() {
+        let m = pre_state_48305(2, true);
+        let (r, ov) = run_48305(&m);
+        let rep = r.unwrap();
+        // 90,000 sig + 11,100 inline prefix + 2 x 3,700 group reads (0401 + 0402) + 50 x (353 + 0701 + 0702 + 0706 new bytes) = header resource 2 of 48305
+        assert_eq!((rep.used_bytes, rep.used_ru), (353, 213_850));
+        assert_eq!(hex::encode(rep.results_root), "c8e8ed7bdade5291c2e86451a22e67df6d80e59e208d537e25725ac28a102ffb");
+        let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
+        assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 1") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
+        let t = |c: &[u8]| crate::exec::rec::Total::dec(ov.m[&key(0x0704, &[&[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &[3], c])].as_ref().unwrap()).unwrap();
+        assert_eq!((t(&[0xff; 32]).sum, t(&[0xff; 32]).raters), (0x1bc99f + 1000, 0x33));
+        // the whole rating family sits under axis 3 with the real values
+        let pid2 = pid;
+        let (wv, cv) = (hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap());
+        assert_eq!(hex::encode(ov.m[&key(0x0701, &[&pid2, &[3], &[2], &wv, &cv])].clone().unwrap()), "0701000100000000000003e8000000000000bcb10000000001");
+        assert_eq!(hex::encode(ov.m[&key(0x0702, &[&[2], &wv, &[3], &cv, &pid2])].clone().unwrap()), "07020001");
+        assert_eq!(hex::encode(ov.m[&key(0x0703, &[&pid2, &[3]])].clone().unwrap()), "0703000100000000000052080000000200000068");
+        assert_eq!(hex::encode(ov.m[&key(0x0706, &[&pid2, &[3], &1u32.to_be_bytes()])].clone().unwrap()), format!("0706000102{}{}", hex::encode(&wv), hex::encode(&cv)));
+        // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
+        assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
+        // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
+        let mut m2 = pre_state_48305(2, true);
+        let g: [u8; 32] = hex::decode("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821").unwrap().try_into().unwrap();
+        m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
+        let e = run_48305(&m2).0.unwrap_err();
+        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x2701"));
+    }
+
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
     #[test]
     fn later_block_pays_the_voter_into_the_key_bucket() {
@@ -992,7 +1223,7 @@ mod tests {
         o.extend_from_slice(&tx[263..]);
         let m = pre_state(2, true);
         let e = run(&m, &o).0.unwrap_err();
-        assert_eq!(e.to_string(), "unsupported: op 0x101 IDENTITY_CREATE");
+        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 9 are modelled)");
         // not valid before notBefore: invalid block
         let mut ov = Ov { prior: &m, m: BTreeMap::new() };
         let e = execute_txs(&[tx.clone()], &mut ov, 39596, 43548, 1_795_877_474_552, Some(43547)).unwrap_err();
