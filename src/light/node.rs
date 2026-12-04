@@ -217,6 +217,7 @@ impl LightNode {
 
     /// One pass of the catch-up. True when the pass ended on a failure that has a snapshot above it (the caller goes round again).
     fn exec_catch_up_once(&mut self) -> bool {
+        self.offer_rosters();
         if let Some(ex) = self.v.exec.as_mut() {
             if ex.clear_halt_if_data() {
                 self.log.push(format!("light: the data the executor was waiting for is there now; state recomputation resumes at height {}", ex.height() + 1));
@@ -347,8 +348,23 @@ impl LightNode {
         Some(status::ExecCatchup { source, from: r.from, next: r.next_height(), to: r.to(), local_blocks: r.local_hits, peer_blocks: r.peer_blocks() })
     }
 
+    /// Hand the executor the day rosters the verifier's roster feed has confirmed against the chain (exact key sets and weights), for the days it lacks.
+    fn offer_rosters(&mut self) {
+        let (Some(ex), feed) = (self.v.exec.as_mut(), &self.v.feed) else { return };
+        let mut added = vec![];
+        for (d, r) in feed.confirmed() {
+            if !ex.has_roster(d as u64) && ex.offer_roster(d as u64, r.keys.clone(), crate::state_predict::DayW { w: r.weights.clone(), act: r.active.clone() }) {
+                added.push(d);
+            }
+        }
+        if !added.is_empty() {
+            self.log.push(format!("light: the executor took the confirmed rosters of day(s) {added:?} from the roster feed"));
+        }
+    }
+
     /// Run re-fetched blocks through the executor. True when it stopped (its reason is logged and the episode ended).
     fn feed_exec(&mut self, blocks: &[BlockMessage]) -> bool {
+        self.offer_rosters();
         let Some(ex) = self.v.exec.as_mut() else { return true };
         for m in blocks {
             let o = ex.catch_up_block(&m.header, &m.root, &m.body);
@@ -921,4 +937,50 @@ impl LightNode {
             s.blocks_per_s
         )
     }
+}
+
+/// Offline repair for a node whose only verifier checkpoint is at a tip that lost a fork (nothing at or below the common block to go back to): replay the
+/// canonical blocks `0..=to` of the chain export (`meme-node execute --data`'s folder) through a throw-away light node, with every check the live node runs,
+/// and write the verifier state at `to` as `light/ring/<to>.json` of the watcher's light folder. The next start loads it as a branch-switch point; the node
+/// then goes back to `to`, refetches the blocks above it from the network and verifies them again. No network, nothing of the live node is changed except the
+/// new ring file. Refuses when the replayed header log is not a prefix of the live one (another chain). Returns the number of blocks replayed.
+pub fn rebuild_ring_checkpoint(data: &Path, light: &Path, to: u64) -> Result<u64> {
+    let root = light.parent().ok_or_else(|| anyhow::anyhow!("the light folder has no parent"))?.join("light-ring-tmp");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("light"))?;
+    for f in ["rosters.txt", "pubkeys.txt", super::rosters::SUPPLY_FILE] {
+        if light.join(f).is_file() {
+            fs::copy(light.join(f), root.join("light").join(f))?;
+        }
+    }
+    let result = (|| -> Result<u64> {
+        let mut node = LightNode::open(&root, NodeCfg { checkpoint_every: u64::MAX, ..Default::default() })?;
+        let mut n = 0u64;
+        crate::execute::for_each_canonical(data, to, |h, header, body| {
+            let raw = BlockMessage::encode(&header, &body);
+            let m = BlockMessage::parse(&raw)?;
+            let rep = node.on_chain_block(&m, &raw);
+            if !rep.accepted {
+                anyhow::bail!("block {h} was not accepted by the verifier while rebuilding ({:?}{})", rep.failures.first().map(|f| f.check.clone()), rep.unsupported.as_ref().map(|u| format!(", {u}")).unwrap_or_default());
+            }
+            n += 1;
+            if h % 5000 == 0 {
+                eprintln!("[light-ring] verified up to {h}");
+            }
+            Ok(true)
+        })?;
+        let c = node.v.to_checkpoint(node.hdr_len).ok_or_else(|| anyhow::anyhow!("the verifier cannot checkpoint here"))?;
+        anyhow::ensure!(c.height == to, "rebuilt to height {} not {to}", c.height);
+        // the header log of the replay must be the first bytes of the live one
+        let mine = fs::read(root.join("light/headers.log"))?;
+        let live = fs::read(light.join("headers.log")).unwrap_or_default();
+        let len = c.hdr_log_len as usize;
+        anyhow::ensure!(mine.len() >= len && live.len() >= len && mine[..len] == live[..len], "the replayed header log is not the beginning of the live node's headers.log (another chain, or an incomplete log): not writing a ring file");
+        let d = light.join("ring");
+        fs::create_dir_all(&d)?;
+        write_atomic(&d.join(format!("{to}.json")), &serde_json::to_vec(&c)?)?;
+        Ok(n)
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
 }
