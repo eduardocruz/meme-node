@@ -1053,6 +1053,82 @@ pub fn rosters_for(data: &Path, sf: &Path, has_roster17: &dyn Fn(u64) -> bool) -
     Ok((rosters, dw))
 }
 
+/// The snapshot's own `0c17[day]` record: root, key count, total weight, active weight X, first-day weight F.
+struct ChainR17 {
+    root: B32,
+    n: usize,
+    w: u64,
+    x: u64,
+    f: u64,
+}
+
+/// Day rosters from the validator's own chain folder (`<chain>/lists/roster/*`, read only): files of the roster-sync format (`5307 0001`, day u32 at 4, roster
+/// root at 8..40, key count u32 at 40, then 152-byte records: key id 0..32, public key 32..80, weight u64 at 112..120). A file is used for a day the snapshot
+/// has a `0c17` record for and nothing else supplied, only when its root equals the record's root and its key count and total weight equal N and W. The file has
+/// no `first` / `active` flags: `first` = the key's account (0c13, from the snapshot) is not an account of the previous day's roster; `active` = not first and
+/// the account's t_last (0c12, as of the snapshot) within 24 h before the 22:00 fix. They are checked against the record's F and X: equal = exact, else the
+/// roster is still used and the note says the active weights are approximate [INF].
+fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BTreeMap<B32, [u8; 20]>, t_last: &BTreeMap<[u8; 20], u64>, rosters: &mut BTreeMap<u64, Vec<B32>>, dw: &mut BTreeMap<u64, DayW>) -> Result<Vec<String>> {
+    let mut notes = vec![];
+    let dir = chain.join("lists").join("roster");
+    let mut files: Vec<PathBuf> = vec![];
+    for e in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+        let p = e?.path();
+        if p.is_file() {
+            files.push(p);
+        }
+    }
+    files.sort();
+    let mut found: BTreeMap<u64, Vec<(B32, u64)>> = BTreeMap::new();
+    for p in &files {
+        let b = std::fs::read(p)?;
+        if b.len() < 44 || b[0..2] != [0x53, 0x07] {
+            continue;
+        }
+        let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
+        let n = u32::from_be_bytes(b[40..44].try_into()?) as usize;
+        let Some(rec) = r17.get(&day) else { continue };
+        if b.len() < 44 + 152 * n || b[8..40] != rec.root {
+            notes.push(format!("day {day}: {} is not the roster of the snapshot's 0c17 (root differs)", p.display()));
+            continue;
+        }
+        let ents: Vec<(B32, u64)> = (0..n).map(|i| { let e = &b[44 + 152 * i..44 + 152 * (i + 1)]; (e[..32].try_into().unwrap(), u64::from_be_bytes(e[112..120].try_into().unwrap())) }).collect();
+        if ents.len() != rec.n || ents.iter().map(|e| e.1).sum::<u64>() != rec.w {
+            notes.push(format!("day {day}: {} has {} keys / weight {} but 0c17 says {} / {}", p.display(), ents.len(), ents.iter().map(|e| e.1).sum::<u64>(), rec.n, rec.w));
+            continue;
+        }
+        found.insert(day, ents);
+    }
+    for (day, ents) in found {
+        if rosters.contains_key(&day) && dw.contains_key(&day) {
+            continue;
+        }
+        let rec = &r17[&day];
+        let prev_accts: std::collections::BTreeSet<[u8; 20]> = rosters.get(&(day - 1)).into_iter().flatten().filter_map(|id| key_acct.get(id).copied()).collect();
+        let fix_ms = day * 86_400_000 - 7_200_000;
+        let (mut w, mut act, mut fsum, mut xsum) = (BTreeMap::new(), BTreeMap::new(), 0u64, 0u64);
+        let mut missing_acct = 0usize;
+        for (id, wt) in &ents {
+            let a = key_acct.get(id);
+            missing_acct += a.is_none() as usize;
+            let first = a.is_none_or(|a| !prev_accts.contains(a));
+            let tl = a.and_then(|a| t_last.get(a)).copied().unwrap_or(0);
+            let active = !first && tl > 0 && fix_ms.saturating_sub(tl) < 86_400_000;
+            w.insert(*id, *wt);
+            act.insert(*id, if active { *wt } else { 0 });
+            fsum += if first { *wt } else { 0 };
+            xsum += if active { *wt } else { 0 };
+        }
+        let exact = fsum == rec.f && xsum == rec.x;
+        notes.push(format!("day {day}: roster of {} keys, weight {} from the chain folder's lists/roster (root equals the snapshot's 0c17); first weight {fsum} (0c17 {}), active weight {xsum} (0c17 {}){}", ents.len(), rec.w, rec.f, rec.x, if exact { ": flags exact".to_string() } else { format!(": flags APPROXIMATE [INF] ({missing_acct} keys without a 0c13 account); the active weights feed the FFG tally and vote credits") }));
+        let mut ids: Vec<B32> = ents.iter().map(|e| e.0).collect();
+        ids.sort();
+        rosters.insert(day, ids);
+        dw.insert(day, DayW { w, act });
+    }
+    Ok(notes)
+}
+
 pub struct SeedReport {
     /// One line per day roster taken from `--rosters-from` files or dropped because its N / W disagree with the snapshot's own 0c17 record.
     pub roster_notes: Vec<String>,
@@ -1068,13 +1144,13 @@ pub struct SeedReport {
 /// root is what block S+1 must name as parent), the day rosters, and the parent slot (from the state). No chain state is invented: the state itself is the
 /// input, and the first block executed after it is compared with its header, so a snapshot that is not the state of block S fails there, visibly.
 pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Result<SeedReport> {
-    seed_kept_with(data, snapshot, kept, &[])
+    seed_kept_with(data, snapshot, kept, &[], None)
 }
 
 /// `seed_kept_from_snapshot` plus `rosters_from`: `exec-resume.json` files of other executor runs (public: key ids and weights). The days the data folder lacks are
 /// taken from them, but only when the roster's key count and total weight equal the snapshot's own `0c17[day]` record (N at 68, W at 76); a day that disagrees is
 /// dropped and named in `roster_notes`. The parent slot is the slot of block S's header (the snapshot's own block), not a guess from the state.
-pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &[PathBuf]) -> Result<SeedReport> {
+pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &[PathBuf], chain_dir: Option<&Path>) -> Result<SeedReport> {
     use std::io::Write;
     let sf = crate_root().join("testdata/state-full");
     let raw_in = std::fs::read(snapshot).with_context(|| format!("reading {}", snapshot.display()))?;
@@ -1083,9 +1159,23 @@ pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &
     let (snap, it) = snapshot_records(&raw)?;
     let mut has17 = std::collections::BTreeSet::new();
     let mut r17: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
+    let mut r17full: BTreeMap<u64, ChainR17> = BTreeMap::new();
+    let mut key_acct: BTreeMap<B32, [u8; 20]> = BTreeMap::new();
+    let mut t_last: BTreeMap<[u8; 20], u64> = BTreeMap::new();
     let mut records = 0u64;
     for (k, v) in it {
         records += 1;
+        if chain_dir.is_some() {
+            if k.len() == 34 && k[0] == 0x0c && k[1] == 0x13 && v.len() == 92 {
+                key_acct.insert(k[2..34].try_into().unwrap(), v[16..36].try_into().unwrap());
+            }
+            if k.len() == 34 && k[0] == 0x0c && k[1] == 0x12 && v.len() == 102 {
+                t_last.insert(k[14..34].try_into().unwrap(), u64::from_be_bytes(v[94..102].try_into().unwrap()));
+            }
+            if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.len() >= 100 {
+                r17full.insert(u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64, ChainR17 { root: v[4..36].try_into().unwrap(), n: u32::from_be_bytes(v[68..72].try_into().unwrap()) as usize, w: u64::from_be_bytes(v[76..84].try_into().unwrap()), x: u64::from_be_bytes(v[84..92].try_into().unwrap()), f: u64::from_be_bytes(v[92..100].try_into().unwrap()) });
+            }
+        }
         if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 {
             let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
             has17.insert(d);
@@ -1121,6 +1211,9 @@ pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &
                 None => roster_notes.push(format!("day {d}: roster in {} not used: the snapshot has no 0c17 record for that day", f.display())),
             }
         }
+    }
+    if let Some(cd) = chain_dir {
+        roster_notes.extend(rosters_from_chain(cd, &r17full, &key_acct, &t_last, &mut rosters, &mut dw)?);
     }
     // the parent slot of the first block after the snapshot is the slot of the snapshot's own block
     let parent_slot = Some(hdr.slot);

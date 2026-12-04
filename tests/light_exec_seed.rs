@@ -804,12 +804,30 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
     let other = out.join("other");
     std::fs::create_dir_all(&other).unwrap();
     Resume { height: 9, block_root: [0; 32], state_root: [0; 32], th: ListAcc::default(), td: ListAcc::default(), b32: [0; 32], rosters: BTreeMap::from([(day, vec![]), (day + 5, vec![[1; 32]])]), dw: BTreeMap::from([(day, DayW::default()), (day + 5, DayW::default())]), parent_slot: None }.save(&other).unwrap();
-    let r = meme_node::execute::seed_kept_with(&data, &bare, &kept, &[other.join("exec-resume.json")]).unwrap();
+    let r = meme_node::execute::seed_kept_with(&data, &bare, &kept, &[other.join("exec-resume.json")], None).unwrap();
     let res = Resume::load(&kept.join("3")).unwrap();
     assert_eq!(res.parent_slot, Some(slot0), "the slot of block 3's header");
     assert!(res.rosters.contains_key(&day) && !res.rosters.contains_key(&(day + 5)));
     assert!(r.roster_notes.iter().any(|n| n.contains(&format!("day {day}")) && n.contains("equals")), "{:?}", r.roster_notes);
     assert!(r.roster_notes.iter().any(|n| n.contains("no 0c17 record")), "{:?}", r.roster_notes);
+    // from the chain folder's lists/roster: the file whose root is the snapshot's 0c17 root is used, another root is refused (nothing of chain/ is written)
+    let chain = out.join("chain");
+    std::fs::create_dir_all(chain.join("lists/roster")).unwrap();
+    let ce = |day: u32, root: u8| {
+        let mut b = vec![0x53, 0x07, 0, 1];
+        b.extend(day.to_be_bytes());
+        b.extend([root; 32]);
+        b.extend(0u32.to_be_bytes());
+        b
+    };
+    std::fs::write(chain.join("lists/roster/good"), ce(day as u32, 0x42)).unwrap();
+    std::fs::write(chain.join("lists/roster/other"), ce(day as u32, 0x43)).unwrap();
+    let kept2 = tmp("sk-kept2");
+    let r2 = meme_node::execute::seed_kept_with(&data, &bare, &kept2, &[], Some(&chain)).unwrap();
+    assert!(Resume::load(&kept2.join("3")).unwrap().rosters.contains_key(&day));
+    assert!(r2.roster_notes.iter().any(|n| n.contains("lists/roster") && n.contains("flags exact")), "{:?}", r2.roster_notes);
+    assert!(r2.roster_notes.iter().any(|n| n.contains("root differs")), "{:?}", r2.roster_notes);
+    let _ = std::fs::remove_dir_all(kept2);
     for d in [data, kept, sd, out] {
         let _ = std::fs::remove_dir_all(d);
     }
