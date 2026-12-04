@@ -1054,6 +1054,8 @@ pub fn rosters_for(data: &Path, sf: &Path, has_roster17: &dyn Fn(u64) -> bool) -
 }
 
 pub struct SeedReport {
+    /// One line per day roster taken from `--rosters-from` files or dropped because its N / W disagree with the snapshot's own 0c17 record.
+    pub roster_notes: Vec<String>,
     pub height: u64,
     pub records: u64,
     pub block_root: B32,
@@ -1066,6 +1068,13 @@ pub struct SeedReport {
 /// root is what block S+1 must name as parent), the day rosters, and the parent slot (from the state). No chain state is invented: the state itself is the
 /// input, and the first block executed after it is compared with its header, so a snapshot that is not the state of block S fails there, visibly.
 pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Result<SeedReport> {
+    seed_kept_with(data, snapshot, kept, &[])
+}
+
+/// `seed_kept_from_snapshot` plus `rosters_from`: `exec-resume.json` files of other executor runs (public: key ids and weights). The days the data folder lacks are
+/// taken from them, but only when the roster's key count and total weight equal the snapshot's own `0c17[day]` record (N at 68, W at 76); a day that disagrees is
+/// dropped and named in `roster_notes`. The parent slot is the slot of block S's header (the snapshot's own block), not a guess from the state.
+pub fn seed_kept_with(data: &Path, snapshot: &Path, kept: &Path, rosters_from: &[PathBuf]) -> Result<SeedReport> {
     use std::io::Write;
     let sf = crate_root().join("testdata/state-full");
     let raw_in = std::fs::read(snapshot).with_context(|| format!("reading {}", snapshot.display()))?;
@@ -1073,16 +1082,16 @@ pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Res
     let raw = if gz { read_gz(snapshot)? } else { raw_in.clone() };
     let (snap, it) = snapshot_records(&raw)?;
     let mut has17 = std::collections::BTreeSet::new();
-    let mut parent_slot: Option<u64> = None;
+    let mut r17: BTreeMap<u64, (usize, u64)> = BTreeMap::new();
     let mut records = 0u64;
-    for (k, _) in it {
+    for (k, v) in it {
         records += 1;
         if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 {
-            has17.insert(u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64);
-        }
-        if k.len() == 10 && k[0] == 0x0a && k[1] == 0x06 {
-            let sl = u64::from_be_bytes(k[2..10].try_into().unwrap());
-            parent_slot = Some(parent_slot.map_or(sl, |p| p.max(sl)));
+            let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
+            has17.insert(d);
+            if v.len() >= 84 {
+                r17.insert(d, (u32::from_be_bytes(v[68..72].try_into().unwrap()) as usize, u64::from_be_bytes(v[76..84].try_into().unwrap())));
+            }
         }
     }
     drop(raw);
@@ -1093,7 +1102,28 @@ pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Res
     if th.count != snap {
         bail!("TxHistory holds {} leaves after folding blocks 1..={snap}", th.count);
     }
-    let (rosters, dw) = rosters_for(data, &sf, &|d| has17.contains(&d))?;
+    let (mut rosters, mut dw) = rosters_for(data, &sf, &|d| has17.contains(&d))?;
+    let mut roster_notes = vec![];
+    for f in rosters_from {
+        let r = Resume::load_file(f).with_context(|| format!("--rosters-from {}", f.display()))?;
+        for (d, ids) in r.rosters {
+            let Some(w) = r.dw.get(&d) else { continue };
+            if rosters.contains_key(&d) && dw.contains_key(&d) {
+                continue;
+            }
+            match r17.get(&d) {
+                Some(&(n, total)) if ids.len() == n && w.w.values().sum::<u64>() == total => {
+                    roster_notes.push(format!("day {d}: roster of {n} keys, weight {total} taken from {} (equals the snapshot's 0c17)", f.display()));
+                    rosters.insert(d, ids);
+                    dw.insert(d, w.clone());
+                }
+                Some(&(n, total)) => roster_notes.push(format!("day {d}: roster in {} dropped: {} keys / weight {} but the snapshot's 0c17 says {n} / {total}", f.display(), ids.len(), w.w.values().sum::<u64>())),
+                None => roster_notes.push(format!("day {d}: roster in {} not used: the snapshot has no 0c17 record for that day", f.display())),
+            }
+        }
+    }
+    // the parent slot of the first block after the snapshot is the slot of the snapshot's own block
+    let parent_slot = Some(hdr.slot);
     let dir = kept.join(snap.to_string());
     if dir.is_file() {
         bail!("{} is a file (a bare snapshot of that name): write the seedable copy to another folder with --kept and move it in, so nothing is overwritten", dir.display());
@@ -1112,7 +1142,7 @@ pub fn seed_kept_from_snapshot(data: &Path, snapshot: &Path, kept: &Path) -> Res
     Resume { height: snap, block_root: root, state_root: hdr.state_root, th, td, b32, rosters, dw, parent_slot }.save(&tmp)?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&tmp, &dir)?;
-    Ok(SeedReport { height: snap, records, block_root: root, dir })
+    Ok(SeedReport { roster_notes, height: snap, records, block_root: root, dir })
 }
 
 /// The named inputs of the state commitment, as printable strings (the `words:` line of a root mismatch).
@@ -1217,6 +1247,11 @@ impl Resume {
         std::fs::write(&tmp, serde_json::to_vec(&self.to_json())?)?;
         std::fs::rename(&tmp, dir.join(RESUME_FILE))?;
         Ok(())
+    }
+
+    /// Read an `exec-resume.json` by its file path.
+    pub fn load_file(f: &Path) -> Result<Resume> {
+        Resume::from_json(&serde_json::from_slice(&std::fs::read(f).with_context(|| format!("reading {}", f.display()))?)?)
     }
 
     pub fn load(dir: &Path) -> Result<Resume> {

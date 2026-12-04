@@ -556,6 +556,10 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
             }
         }
+        // without the slot of the previous block every slot-dependent family (checkpoints, fee shares, FFG, votes) is left out and the root "mismatches"
+        if self.parent_slot.is_none() {
+            return self.cannot(h, "unsupported: no data: the slot of the snapshot's block is unknown (exec-resume.json has no parent_slot); seed it again with `meme-node seed-kept`".into(), "The checker's saved state has no slot for its last block; it needs to be seeded again".into(), false);
+        }
         // a vote of a day whose roster the executor lacks cannot be credited: the prediction would silently leave the vote families out and the root would
         // "mismatch" for a reason that is not the chain's. Say what is missing instead (the verifier's roster feed supplies it, see `offer_roster`).
         if let Some(day) = missing_vote_roster_day(&parsed, &self.rosters, &self.dw) {
