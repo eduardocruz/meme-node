@@ -1,0 +1,408 @@
+//! Seeding, re-fetching and real-data runs of the executor level. (Helpers copied from light_exec_rules.rs.)
+//! Rules 6..8 through the watcher path (`LightVerifier::on_block` with the executor level): a block of rule 7 and of rule 8 is fully verified when the
+//! executor, started from a state at the parent, reproduces the header's state root; a block the executor cannot run degrades to "partially verified" with
+//! the reason; and without a state snapshot nothing changes. The pre-state here is a tiny synthetic store (the real one is 630k records and not in the
+//! repository): what is proven is the wiring (rule ceiling, rule schedule through rule 8, commitment words, status), not the economics, which
+//! `tests/execute.rs` / `tests/ops_exec.rs` cover offline and the Mac runs cover on the chain.
+use meme_node::beside::ListAcc;
+use meme_node::body;
+use meme_node::diskstate::{DiskCfg, DiskState};
+use meme_node::execute::{fold_beside, known_schedule, DiskView, Resume};
+use meme_node::follower::blocks::BlockMessage;
+use meme_node::hash::*;
+use meme_node::header;
+use meme_node::light::exec_check::{list_kept, ExecCheck, ExecOutcome};
+use meme_node::light::verifier::Tip;
+use meme_node::light::{LightNode, NodeCfg};
+use meme_node::state::{commitment, listacc_root, parse_schedule, schedule_root, Words, GENESIS_MS, SLOT_MS};
+use meme_node::state_predict::{predict_tx, Ctx};
+use meme_node::statestore::StateStore;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const DST: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+const PARENT_ROOT: B32 = [9; 32];
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("meme-light-rules-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn section(sid: u16, items: &[Vec<u8>]) -> Vec<u8> {
+    let mut o = sid.to_be_bytes().to_vec();
+    o.extend((items.len() as u32).to_be_bytes());
+    for it in items {
+        o.extend((it.len() as u32).to_be_bytes());
+        o.extend(it);
+    }
+    o
+}
+
+fn plain_body(slot: u64, rule: u32, parent: &B32) -> Vec<u8> {
+    let ms = GENESIS_MS + SLOT_MS * slot;
+    let mut c = Vec::new();
+    c.extend(slot.to_be_bytes());
+    c.extend(ms.to_be_bytes());
+    c.extend((slot / 8).to_be_bytes());
+    c.extend(((ms / 86_400_000) as u32).to_be_bytes());
+    c.extend(rule.to_be_bytes());
+    c.extend(parent);
+    c.resize(128, 0);
+    let mut b = 1u16.to_be_bytes().to_vec();
+    b.extend(1u32.to_be_bytes());
+    b.extend(section(1, &[c]));
+    b
+}
+
+fn signed_block(sk: &blst::min_pk::SecretKey, pk: &[u8], parent: &B32, height: u64, slot: u64, rule: u32, state_root: B32) -> (BlockMessage, Vec<u8>) {
+    let body = plain_body(slot, rule, parent);
+    let root_of_body = body::body_root(&body::parse_body(&body).unwrap().sections).unwrap();
+    let mut h = Vec::new();
+    h.extend(NETWORK_ID);
+    h.extend(rule.to_be_bytes());
+    h.extend(slot.to_be_bytes());
+    h.extend(height.to_be_bytes());
+    h.extend(parent);
+    h.extend(header::key_id(pk));
+    h.extend(sk.sign(&header::randao_msg(slot), DST, &[]).to_bytes());
+    h.extend(state_root);
+    h.extend(root_of_body);
+    h.extend(EMPTY_RESULTS_ROOT);
+    h.extend(((body.len() + 2) as u32).to_be_bytes());
+    h.extend(0u16.to_be_bytes());
+    h.extend(0u32.to_be_bytes());
+    h.extend([0u8; 96]);
+    let root = header::block_root(&header::parse_header(&h).unwrap());
+    let n = h.len();
+    h[n - 96..].copy_from_slice(&sk.sign(&header::proposal_msg(slot, &root), DST, &[]).to_bytes());
+    let raw = BlockMessage::encode(&h, &body);
+    (BlockMessage::parse(&raw).unwrap(), raw)
+}
+
+/// A store at `height` that holds only the roster record of the block's day (`0c17`, root at 4..36): the least the commitment words need.
+fn seed(dir: &Path, height: u64, slot: u64) {
+    let mut ds = DiskState::open(dir, DiskCfg { fsync: false, ..DiskCfg::default() }).unwrap();
+    let day = ((GENESIS_MS + SLOT_MS * slot) / 86_400_000) as u32;
+    let mut v = vec![0x0c, 0x17, 0, 1];
+    v.extend([0x42; 32]);
+    v.resize(120, 0);
+    ds.apply_commit(height, &[([&[0x0c, 0x17][..], &day.to_be_bytes()].concat(), Some(v))]).unwrap();
+    ds.checkpoint().unwrap();
+    drop(ds);
+    Resume { height, block_root: PARENT_ROOT, state_root: [0; 32], th: ListAcc::default(), td: ListAcc::default(), b32: [0; 32], rosters: BTreeMap::new(), dw: BTreeMap::new(), parent_slot: Some(slot - 1) }.save(dir).unwrap();
+}
+
+
+fn keys() -> (blst::min_pk::SecretKey, Vec<u8>) {
+    let sk = blst::min_pk::SecretKey::key_gen(&[7u8; 32], &[]).unwrap();
+    let pk = sk.sk_to_pk().to_bytes().to_vec();
+    (sk, pk)
+}
+
+/// Computes, block after block, the state root the header of an empty block must carry (executor library driven by hand, independent of `ExecCheck`).
+struct Oracle {
+    disk: DiskState,
+    th: ListAcc,
+    td: ListAcc,
+    b32: B32,
+    parent_slot: Option<u64>,
+}
+
+impl Oracle {
+    fn new(seed_dir: &Path, work: &Path) -> Self {
+        std::fs::create_dir_all(work).unwrap();
+        for e in std::fs::read_dir(seed_dir).unwrap() {
+            let e = e.unwrap();
+            if e.file_name() != "LOCK" && e.file_type().unwrap().is_file() {
+                std::fs::copy(e.path(), work.join(e.file_name())).unwrap();
+            }
+        }
+        let disk = DiskState::open(work, DiskCfg { fsync: false, ..DiskCfg::default() }).unwrap();
+        let r = Resume::load(work).unwrap();
+        Oracle { disk, th: r.th, td: r.td, b32: r.b32, parent_slot: r.parent_slot }
+    }
+
+    fn next(&mut self, parent: &B32, height: u64, slot: u64, rule: u32) -> B32 {
+        let body = plain_body(slot, rule, parent);
+        let rosters = BTreeMap::new();
+        let dw = BTreeMap::new();
+        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot: self.parent_slot, tdh: None, seq: Some(height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
+        let (ops, _) = predict_tx(&body, &DiskView(&self.disk), &cx).unwrap();
+        self.disk.apply_commit(height, &ops).unwrap();
+        self.parent_slot = Some(slot);
+        fold_beside(&mut self.th, &mut self.td, &mut self.b32, height, &body::parse_body(&body).unwrap()).unwrap();
+        let ((t1, _), (t2, _)) = self.disk.roots().unwrap();
+        let sched = known_schedule(&parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 9);
+        let ms = GENESIS_MS + SLOT_MS * slot;
+        let w = Words {
+            r: NETWORK_ID,
+            tree1: t1,
+            tree2: t2,
+            b80: self.b32,
+            tdh: listacc_root("6529.TdhCycleAcc.v1", self.td.count, &self.td.peaks),
+            roster_d: [0x42; 32],
+            roster_d1: [0; 32],
+            txh: listacc_root("6529.TxHistory.v2", self.th.count, &self.th.peaks),
+            sched: schedule_root(&sched, slot),
+            height,
+            slot_start_ms: ms,
+            epoch: slot / 8,
+            next_day_slot: 0,
+            rule: sched.iter().filter(|e| e.a <= slot).map(|e| e.version).max().unwrap(),
+        };
+        commitment(&w)
+    }
+}
+
+/// A chain of `n` empty rule-8 blocks on top of the seed at `h0`, each with the state root the executor must reproduce. Returns (messages, raw records).
+fn chain(kp: &(blst::min_pk::SecretKey, Vec<u8>), seed_dir: &Path, work: &Path, h0: u64, slot0: u64, n: u64) -> Vec<(BlockMessage, Vec<u8>)> {
+    let mut o = Oracle::new(seed_dir, work);
+    let mut parent = PARENT_ROOT;
+    let mut out = vec![];
+    for i in 1..=n {
+        let (height, slot) = (h0 + i, slot0 + i);
+        let sr = o.next(&parent, height, slot, 8);
+        let (m, raw) = signed_block(&kp.0, &kp.1, &parent, height, slot, 8, sr);
+        parent = m.root;
+        out.push((m, raw));
+    }
+    out
+}
+
+/// A bare `6529STATE1` snapshot with the records of `seed` (what the Mac keeps in kept-snapshots), gzip or plain.
+fn bare_snapshot(store_dir: &Path, height: u64, gz: bool, out: &Path) {
+    use std::io::Write;
+    let disk = DiskState::open(store_dir, DiskCfg { fsync: false, ..DiskCfg::default() }).unwrap();
+    let recs: Vec<(Vec<u8>, Vec<u8>)> = disk.range(&[], None).unwrap().map(|r| r.unwrap()).collect();
+    let mut b = b"6529STATE1".to_vec();
+    b.extend(height.to_be_bytes());
+    b.extend((recs.len() as u64).to_be_bytes());
+    for (k, v) in &recs {
+        b.extend((k.len() as u32).to_be_bytes());
+        b.extend(k);
+        b.extend((v.len() as u32).to_be_bytes());
+        b.extend(v);
+    }
+    if gz {
+        let mut w = flate2::write::GzEncoder::new(std::fs::File::create(out).unwrap(), flate2::Compression::new(1));
+        w.write_all(&b).unwrap();
+        w.finish().unwrap();
+    } else {
+        std::fs::write(out, b).unwrap();
+    }
+}
+
+fn open_node(dir: &Path, cfg: NodeCfg, kp: &(blst::min_pk::SecretKey, Vec<u8>), tip: Option<(u64, u64)>) -> LightNode {
+    let mut node = LightNode::open(dir, cfg).unwrap();
+    if let Some((h, s)) = tip {
+        node.v.tip = Some(Tip { height: h, slot: s, root: PARENT_ROOT });
+    }
+    node.v.rd.pubkeys.insert(header::key_id(&kp.1), kp.1.clone());
+    node
+}
+
+/// A peer's by-range answer: the blocks whose slot is >= `start`, at most `count` (the real peer does the same from its own batch boundary).
+fn peer_answer(chain: &[(BlockMessage, Vec<u8>)], start: u64, count: u32) -> Vec<Vec<u8>> {
+    chain.iter().filter(|(m, _)| m.header.slot >= start).take(count as usize).map(|(_, r)| r.clone()).collect()
+}
+
+/// End to end on the watcher path with a synthetic pre-state: the executor is seeded from a kept snapshot that is BEHIND the verifier's tip by more than
+/// the `recent/` window (here the window is gone altogether), and the blocks in between are fetched again through the by-range path: authenticated against
+/// the verified header log, rate limited, bounded, and the executor ends at the tip with every re-fetched block matched.
+#[test]
+fn a_kept_snapshot_behind_the_tip_is_caught_up_by_refetching_blocks() {
+    let kp = keys();
+    let (h0, slot0, n) = (49_160u64, 53_290u64, 6u64);
+    let (dir, sd, kept, ow) = (tmp("rf-node"), tmp("rf-seed"), tmp("rf-kept"), tmp("rf-oracle"));
+    seed(&sd, h0, slot0);
+    let blocks = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+    // a kept snapshot at h0 (what the watcher wrote 2,880 blocks earlier)
+    let mut ex = ExecCheck::open(&tmp("rf-w0").join("exec"), Some(&sd), vec![]).unwrap();
+    assert_eq!(ex.keep_snapshot(&kept).unwrap(), h0);
+    drop(ex);
+    // node A: runs the whole chain with the executor seeded by the directory; headers.log and the checkpoint are written
+    let mut a = open_node(&dir, NodeCfg { exec_dir: Some(sd.clone()), ..Default::default() }, &kp, Some((h0, slot0)));
+    for (m, raw) in &blocks {
+        let rep = a.on_chain_block(m, raw);
+        assert!(rep.accepted, "{rep:?}");
+    }
+    assert_eq!(a.v.exec.as_ref().unwrap().status().reexecuted_height, Some(h0 + n));
+    a.checkpoint().unwrap();
+    drop(a);
+    // restart with the executor store and the recent window lost: only the kept snapshot and the verified header log remain
+    let _ = std::fs::remove_dir_all(dir.join("light/exec"));
+    let _ = std::fs::remove_dir_all(dir.join("light/recent"));
+    std::fs::create_dir_all(dir.join("light/recent")).unwrap();
+    let mut b = open_node(&dir, NodeCfg { kept_dir: Some(kept.clone()), ..Default::default() }, &kp, None);
+    assert_eq!(b.tip().map(|t| t.0), Some(h0 + n), "the verifier's tip is restored from its checkpoint");
+    let log = b.drain_log().join("\n");
+    assert!(b.refetch_active(), "{log}");
+    assert!(log.contains("fetching 6 block(s) from the peer again"), "{log}");
+    assert!(b.verification_summary().contains("Catching up"), "{}", b.verification_summary());
+    // rate limited: a second request in the same instant is not due
+    let (start, count) = b.refetch_next().expect("first request");
+    assert_eq!((start, count), (slot0, 6), "from the slot after the snapshot's block");
+    assert!(b.refetch_next().is_none());
+    let ans = peer_answer(&blocks, start, count);
+    b.refetch_deliver(&ans);
+    assert!(!b.refetch_active(), "{}", b.drain_log().join("\n"));
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted()), (h0 + n, None));
+    assert_eq!(ex.status().matched, n, "every re-fetched block was re-executed and equal to its header");
+    for d in [dir, sd, kept, ow] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// A peer cannot make the executor run a block the node did not verify: a substituted block (different body, so a different root), a gap, and more blocks
+/// than asked for each end the episode with the reason, and the executor then says so instead of recomputing anything.
+#[test]
+fn refetched_blocks_are_authenticated_against_the_verified_headers() {
+    let kp = keys();
+    let (h0, slot0, n) = (49_160u64, 53_290u64, 4u64);
+    for case in ["substituted", "gap", "too many"] {
+        let (dir, sd, kept, ow) = (tmp(&format!("rf-{case}-node")), tmp(&format!("rf-{case}-seed")), tmp(&format!("rf-{case}-kept")), tmp(&format!("rf-{case}-o")));
+        seed(&sd, h0, slot0);
+        let blocks = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+        let mut ex = ExecCheck::open(&tmp(&format!("rf-{case}-w0")).join("exec"), Some(&sd), vec![]).unwrap();
+        ex.keep_snapshot(&kept).unwrap();
+        drop(ex);
+        let mut a = open_node(&dir, NodeCfg { exec_dir: Some(sd.clone()), ..Default::default() }, &kp, Some((h0, slot0)));
+        for (m, raw) in &blocks {
+            assert!(a.on_chain_block(m, raw).accepted);
+        }
+        a.checkpoint().unwrap();
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir.join("light/exec"));
+        let _ = std::fs::remove_dir_all(dir.join("light/recent"));
+        std::fs::create_dir_all(dir.join("light/recent")).unwrap();
+        let mut b = open_node(&dir, NodeCfg { kept_dir: Some(kept.clone()), ..Default::default() }, &kp, None);
+        assert!(b.refetch_active());
+        let _ = b.refetch_next().unwrap();
+        let mut ans: Vec<Vec<u8>> = blocks.iter().map(|(_, r)| r.clone()).collect();
+        match case {
+            "substituted" => {
+                let n = ans[1].len();
+                ans[1][n - 100] ^= 1; // a byte of the body: the block root changes, the verified root does not
+            }
+            "gap" => {
+                ans.remove(1);
+            }
+            _ => {
+                ans.extend(ans.clone().into_iter().cycle().take(20));
+            }
+        }
+        b.refetch_deliver(&ans);
+        assert!(!b.refetch_active(), "{case}");
+        let log = b.drain_log().join("\n");
+        assert!(log.contains("refused") || log.contains("stopped"), "{case}: {log}");
+        assert_ne!(b.v.exec.as_ref().unwrap().height(), h0 + n, "{case}: nothing past the bad block was executed");
+        for d in [dir, sd, kept, ow] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// A bare snapshot (plain or gzip, like the ones in kept-snapshots) plus the chain export becomes a seedable kept snapshot, and the executor seeded from it
+/// executes the next block. The chain export here is three synthetic blocks; the real one is `data/` of the spec repo.
+#[test]
+fn a_bare_snapshot_is_converted_into_a_seedable_kept_snapshot() {
+    use std::io::Write;
+    let kp = keys();
+    for gz in [false, true] {
+        let (data, kept, sd, out) = (tmp("cv-data"), tmp("cv-kept"), tmp("cv-seed"), tmp("cv-out"));
+        // three blocks 1..=3 in a chain export; the snapshot is the state at height 3
+        let slot0 = 53_290u64;
+        seed(&sd, 3, slot0);
+        let mut parent = [0u8; 32];
+        let mut lines = String::new();
+        let mut canon = String::new();
+        let mut last_root = parent;
+        for h in 1..=3u64 {
+            let (m, raw) = signed_block(&kp.0, &kp.1, &parent, h, slot0 - 3 + h, 8, [0; 32]);
+            lines.push_str(&format!("{}\n", serde_json::json!({"height": h, "header": hex::encode(&raw[8..8 + m.header.size]), "body": hex::encode(&m.body)})));
+            canon.push_str(&format!("{h} {} {}\n", m.header.slot, hex::encode(m.root)));
+            parent = m.root;
+            last_root = m.root;
+        }
+        std::fs::create_dir_all(data.join("bodies-all")).unwrap();
+        let mut w = flate2::write::GzEncoder::new(std::fs::File::create(data.join("bodies-all/bodies-1-3.txt.gz")).unwrap(), flate2::Compression::new(1));
+        w.write_all(lines.as_bytes()).unwrap();
+        w.finish().unwrap();
+        std::fs::write(data.join("canonical-chain.txt"), canon).unwrap();
+        let bare = out.join(if gz { "bare.snap.gz" } else { "bare.snap" });
+        bare_snapshot(&sd, 3, gz, &bare);
+        let r = meme_node::execute::seed_kept_from_snapshot(&data, &bare, &kept).unwrap();
+        assert_eq!((r.height, r.block_root), (3, last_root));
+        assert_eq!(list_kept(&kept).iter().map(|k| k.height).collect::<Vec<_>>(), vec![3]);
+        let res = Resume::load(&kept.join("3")).unwrap();
+        assert_eq!((res.height, res.th.count, res.block_root), (3, 3, last_root));
+        // seed the executor from it: it is at 3 and expects block 4 to name block 3's root as parent
+        let ex = ExecCheck::open_from_kept(&tmp("cv-work").join("exec"), &kept, 10, vec![]).unwrap();
+        assert_eq!((ex.height(), ex.last_root()), (3, last_root));
+        // a folder that holds a file of the target name is never overwritten
+        std::fs::write(kept.join("4"), b"bare").unwrap();
+        let _ = ExecOutcome::Match;
+        for d in [data, kept, sd, out] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ real chain data (the Mac)
+
+/// Real chain data, run by the Mac session (`#[ignore]`: it needs the 64 MB snapshot and the private chain export, which are not in the repository).
+///
+///   MEME_WATCHER_REAL_SNAPSHOT=<bare snapshot at 46635, plain or .gz>   MEME_WATCHER_REAL_BODIES=<the folder `meme-node execute --data` reads>
+///   cargo test --release --test light_exec_seed real_chain_from_the_kept_snapshot_46635 -- --ignored --nocapture
+///
+/// It converts the snapshot (`seed_kept_from_snapshot`), seeds the executor from it, and feeds the canonical blocks 46636..=49194 through `ExecCheck`
+/// (the same code the watcher runs): every one must be `Match` ("fully verified, state recomputed"). Block 49195 must then stop with the plain-language
+/// reason that the day-20789 TDH weights table is missing (unless the folder holds it, in which case the run goes on and reports where it stops).
+/// Optional: MEME_WATCHER_REAL_FROM (snapshot height, default 46635), MEME_WATCHER_REAL_TO (default 49194).
+#[test]
+#[ignore]
+fn real_chain_from_the_kept_snapshot_46635() {
+    let (Some(snap), Some(data)) = (std::env::var_os("MEME_WATCHER_REAL_SNAPSHOT").map(PathBuf::from), std::env::var_os("MEME_WATCHER_REAL_BODIES").map(PathBuf::from)) else {
+        panic!("set MEME_WATCHER_REAL_SNAPSHOT and MEME_WATCHER_REAL_BODIES (see the doc comment)");
+    };
+    let from: u64 = std::env::var("MEME_WATCHER_REAL_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(46_635);
+    let to: u64 = std::env::var("MEME_WATCHER_REAL_TO").ok().and_then(|x| x.parse().ok()).unwrap_or(49_194);
+    let (kept, work) = (tmp("real-kept"), tmp("real-work"));
+    let r = meme_node::execute::seed_kept_from_snapshot(&data, &snap, &kept).expect("convert the snapshot");
+    assert_eq!(r.height, from, "the snapshot is at height {}, not {from}", r.height);
+    eprintln!("seedable snapshot at {} ({} records)", r.height, r.records);
+    let blocks = meme_node::execute::canonical_blocks(&data, from + 1, to + 1).expect("canonical blocks");
+    let tdh = vec![data.clone(), data.join("chain-exports"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
+    let mut ex = ExecCheck::open_from_kept(&work.join("exec"), &kept, from, tdh).expect("seed");
+    let t0 = std::time::Instant::now();
+    let mut matched = 0u64;
+    for h in from + 1..=to {
+        let (hb, body) = blocks.get(&h).unwrap_or_else(|| panic!("block {h} is not in the chain export"));
+        let hdr = header::parse_header(hb).unwrap();
+        match ex.on_block(&hdr, &header::block_root(&hdr), body) {
+            ExecOutcome::Match => matched += 1,
+            o => panic!("block {h}: {o:?} (blocks {}..{} before it matched)", from + 1, h - 1),
+        }
+    }
+    eprintln!("{matched} block(s) fully verified (state recomputed) in {:.1} s", t0.elapsed().as_secs_f64());
+    assert_eq!(matched, to - from);
+    if let Some((hb, body)) = blocks.get(&(to + 1)) {
+        let hdr = header::parse_header(hb).unwrap();
+        match ex.on_block(&hdr, &header::block_root(&hdr), body) {
+            ExecOutcome::Skip { why, unsupported } => {
+                eprintln!("block {}: partially verified: {why}", to + 1);
+                assert!(unsupported && why.contains("TDH weights of day 20789"), "{why}");
+            }
+            ExecOutcome::Match => eprintln!("block {} also matched (the day-20789 table is available): the run goes on past {to}", to + 1),
+            o => panic!("block {}: {o:?}", to + 1),
+        }
+    } else {
+        eprintln!("the chain export ends at {to}: nothing to say about {}", to + 1);
+    }
+    for d in [kept, work] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

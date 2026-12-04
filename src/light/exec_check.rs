@@ -137,6 +137,9 @@ pub struct ExecCheck {
     leaves: WalletLeaves,
     tdh_dirs: Vec<PathBuf>,
     last_kept: u64,
+    /// While set, live blocks are skipped (not halting) with this reason: the executor is being brought up to the tip with blocks fetched from peers.
+    pause: Option<String>,
+    halt_day: Option<u32>,
     halted: Option<String>,
     st: ExecStatus,
     recent: VecDeque<ExecRecent>,
@@ -199,7 +202,7 @@ impl ExecCheck {
         let tdh = TdhTables::load(&tdh_dirs)?;
         let leaves = WalletLeaves::load(&tdh_dirs).unwrap_or_default();
         let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None };
-        Ok(ExecCheck { dir: work.to_path_buf(), disk, height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, halted: None, st, recent: VecDeque::new() })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk, height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new() })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the highest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -287,6 +290,48 @@ impl ExecCheck {
         self.height
     }
 
+    pub fn last_root(&self) -> B32 {
+        self.last_root
+    }
+
+    pub fn parent_slot(&self) -> Option<u64> {
+        self.parent_slot
+    }
+
+    pub fn set_pause(&mut self, why: Option<String>) {
+        self.pause = why;
+    }
+
+    /// Execute a block that was fetched to catch up, even while live blocks are paused.
+    pub fn catch_up_block(&mut self, h: &Header, root: &B32, body: &[u8]) -> ExecOutcome {
+        let p = self.pause.take();
+        let o = self.on_block(h, root, body);
+        self.pause = p;
+        o
+    }
+
+    /// A halt for missing TDH weights ends when the table is there. Reloads the tables and wallet leaves; true when the executor was un-halted
+    /// (its store is exactly where it stopped: the block that could not run was never applied). Never un-halts a diverged store.
+    pub fn clear_halt_if_data(&mut self) -> bool {
+        let (Some(day), Some(_)) = (self.halt_day, self.halted.as_ref()) else { return false };
+        if self.dir.join(DIVERGED_FILE).exists() {
+            return false;
+        }
+        if let Ok(t) = TdhTables::load(&self.tdh_dirs) {
+            self.tdh = t;
+        }
+        if let Ok(l) = WalletLeaves::load(&self.tdh_dirs) {
+            self.leaves = l;
+        }
+        if self.tdh.has_day(day) {
+            self.halted = None;
+            self.halt_day = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn halted(&self) -> Option<&str> {
         self.halted.as_deref()
     }
@@ -360,6 +405,9 @@ impl ExecCheck {
     }
 
     fn step(&mut self, h: &Header, root: &B32, body: &[u8]) -> ExecOutcome {
+        if let Some(w) = &self.pause {
+            return ExecOutcome::Skip { why: w.clone(), unsupported: false };
+        }
         if let Some(w) = &self.halted {
             return ExecOutcome::Skip { why: format!("executor halted: {w}"), unsupported: false };
         }
@@ -391,7 +439,8 @@ impl ExecCheck {
                 self.leaves = l;
             }
             if missing_tdh_day(&parsed, &self.tdh).is_some() {
-                return self.halt(format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json)"), true);
+                self.halt_day = Some(day);
+                return self.halt(format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), true);
             }
         }
         let predicted = {

@@ -533,6 +533,29 @@ impl Session {
         }
     }
 
+    /// One passive by-range request for the blocks the executor level needs again (`light::refetch`: bounded, rate limited, answers authenticated against
+    /// the verified header log). Nothing is stored in the chain store and nothing is published.
+    async fn refetch_step(&mut self, peer: PeerId) {
+        let Some((start, count)) = self.light.as_mut().and_then(|l| l.refetch_next()) else { return };
+        let req = BlocksRequest::ByRange { start, count: count as u16 };
+        let Ok(id) = net::send_blocks(&mut self.swarm, &peer, &req) else {
+            if let Some(l) = self.light.as_mut() {
+                l.refetch_error("could not send the request");
+            }
+            return;
+        };
+        let resp = self.wait(Some(peer), REQUEST_WAIT, "chain-blocks", |e| if let Ev::Blocks { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await;
+        let Some(l) = self.light.as_mut() else { return };
+        match resp {
+            Ok(Ok(raw)) => match BlocksResponse::decode_frame(&raw) {
+                Ok(items) => l.refetch_deliver(&items.0),
+                Err(e) => l.refetch_error(&format!("{e:#}")),
+            },
+            Ok(Err(e)) => l.refetch_error(&e),
+            Err(e) => l.refetch_error(&format!("{e:#}")),
+        }
+    }
+
     async fn fetch(&mut self, peer: PeerId, start: u64) -> Result<usize> {
         // The peer's by-range `start` is a SLOT, not a height: it answers from the first block whose slot is >= start (slots run ahead of
         // heights, so asking for height+1 made it answer from far below, e.g. 42428 for a request of 46423). With a verified tip, ask for
@@ -665,7 +688,16 @@ impl Session {
                     Some(l) => l.tip_slot().is_none_or(|t| st.head_slot() > t),
                     None => top.is_none_or(|t| st.head_slot() > t),
                 };
+                self.refetch_step(peer).await;
                 if !behind {
+                    if self.light.as_ref().is_some_and(|l| l.refetch_active()) {
+                        let pace = self.cfg.catchup_pace;
+                        self.idle(peer, pace).await?;
+                        if self.stop {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     break;
                 }
                 let start = match top {
