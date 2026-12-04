@@ -363,6 +363,20 @@ enum Mode {
         #[arg(long)]
         kept: PathBuf,
     },
+    /// Offline repair for a Meme Watcher stuck on a fork at its tip with no verifier checkpoint below it (log: "no in-memory checkpoint at or below height"):
+    /// replays the canonical blocks 0..=`to` of the chain export through a throw-away light node and writes `<light>/ring/<to>.json`. Run it with the watcher
+    /// stopped, then restart the watcher: it goes back to `to` and re-verifies the network's branch from there. Needs block 0 and every body up to `to`.
+    LightRing {
+        /// The folder `execute --data` reads (canonical-chain.txt and bodies-all/).
+        #[arg(long)]
+        data: PathBuf,
+        /// The watcher's light folder (~/.meme-watcher/light).
+        #[arg(long)]
+        light: PathBuf,
+        /// Height to rebuild the verifier state at (a block of the export below the stuck tip, for example 55057).
+        #[arg(long)]
+        to: u64,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -712,6 +726,11 @@ fn main() -> Result<ExitCode> {
             println!("bundle (checkable half): {} {}", if s.bundle_checkable_ok { "PASS" } else { "FAIL" }, s.bundle);
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::LightRing { data, light, to } => {
+            let n = meme_node::light::node::rebuild_ring_checkpoint(&data, &light, to)?;
+            println!("verified {n} blocks from genesis; wrote {}/ring/{to}.json. Restart the watcher.", light.display());
+            Ok(ExitCode::SUCCESS)
         }
         Mode::SeedKept { data, snapshot, kept } => {
             let r = meme_node::execute::seed_kept_from_snapshot(&data, &snapshot, &kept)?;
