@@ -799,6 +799,16 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
     std::fs::write(data.join("canonical-chain.txt"), canon).unwrap();
     let bare = out.join("bare.snap");
     bare_snapshot(&sd, 3, false, &bare);
+    {
+        // EXEC_DIFF_FINAL: a store against its own snapshot has no differing family; one extra row is reported by family
+        let mut ds = meme_node::diskstate::DiskState::open(&sd, meme_node::diskstate::DiskCfg { fsync: false, ..Default::default() }).unwrap();
+        let same = meme_node::execute::diff_store_vs_snapshot(&ds, &bare).unwrap();
+        assert_eq!(same.len(), 1, "{same:?}");
+        let seq = ds.seq();
+        ds.apply_commit(seq + 1, &[(vec![0x09, 0x01, 7], Some(vec![9, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5]))]).unwrap();
+        let d = meme_node::execute::diff_store_vs_snapshot(&ds, &bare).unwrap();
+        assert!(d.iter().any(|l| l.contains("family 0901: 1 only ours")), "{d:?}");
+    }
     let day = ((1_794_571_200_000u64 + 30_000 * slot0) / 86_400_000) as u64;
     // another run's resume: a roster for the snapshot's day (0 keys, weight 0: equals the seed's 0c17) and one for a day the snapshot has no record of
     let other = out.join("other");
@@ -837,13 +847,28 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
     for k in 1..=5u32 {
         std::fs::write(bare_chain.join(format!("abc123/lists/roster/d{k}")), ce(day as u32 - k, 0x10 + k as u8)).unwrap();
     }
+    // the validator's own binary roster file (`6529ROST`, run39): day from the name, exact flags from the file
+    let mut rost = b"6529ROST".to_vec();
+    rost.extend([0, 1]);
+    rost.extend(1u32.to_be_bytes());
+    let mut rec = vec![0u8; 122];
+    rec[..32].copy_from_slice(&[5; 32]);
+    rec[92..112].copy_from_slice(&[6; 20]);
+    rec[112..120].copy_from_slice(&77u64.to_be_bytes());
+    rec[121] = 1;
+    rost.extend(rec);
+    rost.extend([0u8; 32]);
+    std::fs::write(bare_chain.join(format!("abc123/lists/roster/{}-{}", day + 4, "ab".repeat(32))), rost).unwrap();
     let kept3 = tmp("sk-kept3");
     let r3 = meme_node::execute::seed_kept_with(&data, &bare, &kept3, &[], Some(&bare_chain)).unwrap();
     let res3 = Resume::load(&kept3.join("3")).unwrap();
     assert!(res3.rosters.contains_key(&day), "{:?}", r3.roster_notes);
     assert!(res3.rosters.contains_key(&(day + 3)), "{:?}", r3.roster_notes);
     assert!(r3.roster_notes.iter().any(|n| n.contains(&format!("day {}", day + 3)) && n.contains("UNVERIFIED")), "{:?}", r3.roster_notes);
-    assert!(r3.roster_notes.iter().any(|n| n.contains("7 file(s)")), "{:?}", r3.roster_notes);
+    let res4 = Resume::load(&kept3.join("3")).unwrap();
+    assert_eq!(res4.dw.get(&(day + 4)).map(|d| (d.w[&[5u8; 32]], d.act[&[5u8; 32]])), Some((77, 77)), "{:?}", r3.roster_notes);
+    assert!(r3.roster_notes.iter().any(|n| n.contains("flags exact (from the file)")), "{:?}", r3.roster_notes);
+    assert!(r3.roster_notes.iter().any(|n| n.contains("8 file(s)")), "{:?}", r3.roster_notes);
     for k in [day - 5, day - 4, day - 3, day - 2, day - 1, day, day + 3] {
         assert!(r3.roster_notes.iter().any(|n| n.starts_with(&format!("day {k}: candidate"))), "day {k}: {:?}", r3.roster_notes);
     }
