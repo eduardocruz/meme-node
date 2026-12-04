@@ -1,0 +1,4189 @@
+{
+ "area": "executor prune, walk retry and removal bypass",
+ "count": 29,
+ "doc": "spec/EXECUTOR-0604-0605-0606.md sections 4.1-16, 4.2, 4.2a, 4.2b, 11; spec/STATE-TRANSITION.md V97",
+ "source": "verified [BIN] against the 0.29.0 x86_64 slice (static, never run); no chain data contains a prune, a walk retry or a bypass",
+ "shape_notes": [
+  "same shape as conformance/vectors/executor_0604_0606.json (kind exec0604.tx); expected.extra_work = vote::charge_walk work on top of 3,700 x reads (also charged when the retry then refuses)",
+  "pre.listed (new): the voter list in slot order, [{entry_id, amount, active}], one row per live vote (f1); replaces pre.listed_active (slot -> active byte; their default row = entry a0+slot x32, amount 1)",
+  "pre.decision.time_lock (new, default 0): the prune limit is due - time_lock",
+  "pre.history_times unchanged (time of 0604 row hist_start + i; absent = never old enough)",
+  "input.hooks.walk_retry is dropped: the retry is always on",
+  "a 0603 put lists the CHANGED fields: total, integral, lastTime, hist_start (only when a prune moved it), hist_count (only when a row was added), w88 / w90 / wc4 (growth)",
+  "the 0612 key is the 2-byte singleton 0612; 0607 / 0609 / 060e keys are voter || decision || ..."
+ ],
+ "vectors": [
+  {
+   "name": "VERIFIED prune: two old rows, both pass",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "code 0, reads 3, new_bytes 806, ru 245,200, the two deletes then the 0604[4] put all hold. Unchanged numbers. Presentation: the 0603 put also carries w88 1000 / w90 100 / wc4 7 (growth, V95.4); 0612 key is the 2-byte singleton `0612`.",
+   "why": "hist_count 4, row times 1,2,3,4 all < due - timeLock (1e15): pass 1 deletes row 0, pass 2 deletes row 1, never a third; hist_start 2; the deletes add no work and no new bytes; then 0604[4] is put and hist_count 5 (BIN entry::prune 0x1033c9150)",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": null,
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 0,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 1,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1000,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 4,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "history_times": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "job": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 2,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "VERIFIED prune: second pass stops at a row that is not old",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "one delete, hist_start 1, all numbers unchanged.",
+   "why": "row times 1,2,1e15,1e15: pass 1 (row 1 t=2 < limit) deletes row 0; pass 2 reads row 2 (t = 1e15 = limit, not <) and stops; hist_start 1",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": null,
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 0,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 1,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1000,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 4,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "history_times": [
+      1,
+      2,
+      1000000000000000,
+      1000000000000000
+     ],
+     "job": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 1,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "VERIFIED prune: row start+1 exactly at the limit is kept",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "strict `<` against due - time_lock (signed 128-bit; here time_lock 0). No delete; hist_start absent from the 0603 field list because it did not move.",
+   "why": "row 1 time == due - timeLock: the test is strictly less, nothing is deleted, hist_start 0",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": null,
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 0,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 1,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1000,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 4,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "history_times": [
+      1,
+      1000000000000000,
+      1000000000000000,
+      1000000000000000
+     ],
+     "job": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "VERIFIED walk retry: 0x260d with endedHeight > f2 releases the inactive entry's vote and casts",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "extra_work 20,500 = 1 x 7,900 + 1 x 12,600, reads 3 (credit read once), new_bytes 356 (0607 186 + 060e 170: the re-put of the deleted 060e[0] is a new record again), ru 243,200, write order unchanged. Conditions the original left out: f2 := height only because the original f1 (1) <= maxVotesPerVoter (1); the walk reads are unmetered.",
+   "why": "maxVotesPerVoter 1, budget f1 1 f2 5, the listed vote's entry has active byte 3, endedHeight 9 >= 5: Room::test refuses 0x260d, votes::walk examines 1 and releases 1 (deletes its 0607 and 060e), sets f2 := height 100 (the whole list was covered), charge_walk = 1 x 7,900 + 1 x 12,600 = 20,500, second Room::test passes; the credit read (3 x 3,700) is paid once (BIN vote::set 0x1033c4993..0x1033c4aaa, votes::walk, charge_walk)",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 9,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 0,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 0,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "job": null,
+     "listed_active": {
+      "0": 3
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 243200,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 20500
+   }
+  },
+  {
+   "name": "VERIFIED walk retry: endedHeight == f2 passes the gate",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "gate is `jae` on endedHeight vs f2: equality retries. Same numbers as above.",
+   "why": "same as above with endedHeight 5 == f2 5: the gate is >=",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 5,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 0,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 0,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "job": null,
+     "listed_active": {
+      "0": 3
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 243200,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 20500
+   }
+  },
+  {
+   "name": "VERIFIED walk retry: endedHeight < f2 does not retry",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice, verified (V97)",
+   "verdict": "confirmed",
+   "verdict_note": "endedHeight 4 < f2 5: no retry, 0x260d (9741) d 0, reads 3, ru 204,900, no writes.",
+   "why": "endedHeight 4 < f2 5: the first Room::test result stands, 0x260d detail 0, the credit reads are paid, no walk, no writes",
+   "input": {
+    "ctx": {
+     "height": 100,
+     "marker_new": false,
+     "number": 5,
+     "time_ms": 1000,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    "op": "0x606",
+    "pre": {
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "credit": 100,
+     "decision": {
+      "budget_scope": 2,
+      "config_version": 1,
+      "credit_source": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "end": 0,
+      "ended_height": 4,
+      "entry_count": 0,
+      "exists": true,
+      "first_result": 0,
+      "kind": 1,
+      "max_active": 1000000,
+      "max_entries_per_author": 100,
+      "max_vote": 9007199254740991,
+      "max_votes_per_voter": 1,
+      "min_vote": -9007199254740992,
+      "per_entry_cap": 0,
+      "start": 0,
+      "status": 2,
+      "voters": 0,
+      "wave_open": true,
+      "time_lock": 0
+     },
+     "entry": {
+      "active": 1,
+      "exists": true,
+      "hist_count": 0,
+      "hist_start": 0,
+      "in_decision": true,
+      "integral": 0,
+      "last_time": 0,
+      "total": 0
+     },
+     "job": null,
+     "listed_active": {
+      "0": 3
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "n_wallets": 3,
+     "ordinal": 7,
+     "stale": false,
+     "vote": null,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    },
+    "tx": {
+     "amount": 10,
+     "budgetScope": 2,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "expectedConfigVersion": 1,
+     "nonce": 1,
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "priorVoteVersion": 0
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "ADDED PW prune: two old rows, both passes run (rows 0 and 1 deleted, hist_start 2, 0604[4] put, hist_count 5; no work and no new bytes)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 4
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      3,
+      4
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 2,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: the second pass stops at a row that is not old (one delete, hist_start 1)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 4
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      1000000000000000,
+      1000000000000000
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 1,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: row start+1 EXACTLY at due - timeLock is kept (the test is strictly below)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 4
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      1000000000000000,
+      1000000000000000,
+      1000000000000000
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: the limit is due - time_lock (row 1 at limit - 1 passes, row 2 at the limit stops)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 10
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 4
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      999999999999989,
+      999999999999990,
+      1000000000000000
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 1,
+       "hist_count": 5,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: never a third pass (rows 0 and 1 deleted, row 2 stays although old)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 5
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000005",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 2,
+       "hist_count": 6,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: hist_start 3 (times indexed from the first live row): rows 3 and 4 deleted, 0604[6] put, hist_start 5",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 3,
+      "hist_count": 6
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      3
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000003",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000004",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000006",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 5,
+       "hist_count": 7,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: one live row (count - start == 1) is never pruned",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 1
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 806,
+    "ru": 245200,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000001",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000a00000000000000000000000000000000",
+      "fields": {},
+      "new": 146
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_count": 2,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune then the same-time overwrite: rows 0 and 1 deleted, then row count - 1 (= 2) is overwritten (+0 bytes, hist_count stays 3)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 1,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 5,
+      "integral": 0,
+      "last_time": 1000,
+      "hist_start": 0,
+      "hist_count": 3
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      3
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0604",
+      "key": "0604020202020202020202020202020202020202020202020202020202020202020200000002",
+      "op": "put",
+      "value": "0604000100000000000003e80000000000000000000000000000000f00000000000000000000000000000000",
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 15,
+       "integral": 0,
+       "lastTime": 1000,
+       "hist_start": 2,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW prune: no history (first_result 0) means no prune and no 0604 row",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 4
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "history_times": [
+      1,
+      2,
+      3,
+      4
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 660,
+    "ru": 237900,
+    "writes": [
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "put",
+      "value": "060f000103030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "fields": {},
+      "new": 138
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": 1
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 166
+     }
+    ]
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: 0x260d with endedHeight > f2 frees the inactive entry's vote and casts (examined 1 x 7,900 + released 1 x 12,600 = 20,500, credit read paid once, f2 := height)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 243200,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 20500
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: endedHeight == f2 passes the gate (>=)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 5,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 243200,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 20500
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: endedHeight < f2 does not retry (0x260d d 0, reads 3, no work, no writes)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 4,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: no budget row means no retry (0x260d after the credit read, reads 3, no work)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 0,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": null,
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: nothing released (the entry is active): charge 1 x 7,900, the second Room::test refuses 0x260d, writes nothing, the charge is paid",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 1,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 9741,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 212800,
+    "writes": [],
+    "extra_work": 7900
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: 0x2603 under scope 1 (spent 95 + 10 > credit 100, credit alone covers 10) retries: the walk frees 95 and the second Room::test passes",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 1
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 1,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 95,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 95
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 95,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 243200,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000000",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000a00000001000000000000006400000000000000000000005f",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 20500
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: 0x2603 with |new| above the credit alone (101 > 100) does not retry",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 101,
+     "priorVoteVersion": 0,
+     "budgetScope": 1
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 1,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 95,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 95
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 95,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 9731,
+    "detail": 262144,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: 0x2603 with endedHeight < f2 does not retry",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 1
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 1,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 4,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 95,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 95
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 95,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 9731,
+    "detail": 262144,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 204900,
+    "writes": []
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: 0x2603 retried, nothing released (active entry): the second test refuses again, charge 1 x 7,900 paid",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 1
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 1,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 95,
+      "f1": 1,
+      "f2": 5,
+      "f3": 0,
+      "f4": 95
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 95,
+       "active": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 9731,
+    "detail": 262144,
+    "reads": 3,
+    "new_bytes": 0,
+    "ru": 212800,
+    "writes": [],
+    "extra_work": 7900
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: f1 3 > max 2: only the last two slots are examined, both released, f2 is NOT updated (list not covered)",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 2,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 3,
+      "f1": 3,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 1
+      },
+      {
+       "entry_id": "hex:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+       "amount": 1,
+       "active": 3
+      },
+      {
+       "entry_id": "hex:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+       "amount": 1,
+       "active": 3
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 263700,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000002",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000001",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000001",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000b00000002000000000000000500000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 41000
+   }
+  },
+  {
+   "name": "ADDED PW walk retry: swap-remove inside the walk (slot 0 released, the last vote moves in), the new vote lands on the freed slot 2",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 10,
+     "priorVoteVersion": 0,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 3,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 9,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": null,
+     "budget": {
+      "f0": 3,
+      "f1": 3,
+      "f2": 5,
+      "f3": 0,
+      "f4": 1
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "listed": [
+      {
+       "entry_id": "hex:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+       "amount": 1,
+       "active": 3
+      },
+      {
+       "entry_id": "hex:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+       "amount": 1,
+       "active": 1
+      },
+      {
+       "entry_id": "hex:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+       "amount": 1,
+       "active": 1
+      }
+     ]
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 3,
+    "new_bytes": 356,
+    "ru": 259000,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e0001a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "060703030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "index": 0
+      },
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000002",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0603",
+      "key": "06030202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "total": 10,
+       "integral": 0,
+       "lastTime": 1000,
+       "w88": 1000,
+       "w90": 100,
+       "wc4": 7
+      },
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "put",
+      "value": "06070001000000000000000a000000000000006400000002",
+      "fields": {},
+      "new": 186
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000002",
+      "op": "put",
+      "value": "060e00010202020202020202020202020202020202020202020202020202020202020202",
+      "fields": {},
+      "new": 170
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000c00000003000000000000006400000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 36300
+   }
+  },
+  {
+   "name": "ADDED PW bypass: removal of a vote on an inactive entry is votes::release + charge_walk(0, 1): 12,600 work, no entry::change (no 0603 / 0604 write, ordinal untouched), 0609 deleted at f1 0",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 0,
+     "priorVoteVersion": 50,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 3,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": {
+      "amount": 10,
+      "version": 50,
+      "index": 0
+     },
+     "budget": {
+      "f0": 10,
+      "f1": 1,
+      "f2": 0,
+      "f3": 4294967295,
+      "f4": 10
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 206400,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 12600
+   }
+  },
+  {
+   "name": "ADDED PW bypass: f1 reaches 0 with a leave slot: leave_list (060f[0] deleted, 0612 voters - 1, scanNext min) then 0609 deleted",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 0,
+     "priorVoteVersion": 50,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 2,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 3,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": {
+      "amount": 10,
+      "version": 50,
+      "index": 0
+     },
+     "budget": {
+      "f0": 10,
+      "f1": 1,
+      "f2": 0,
+      "f3": 0,
+      "f4": 10
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 206400,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060f",
+      "key": "060f00000000",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0612",
+      "key": "0612",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "voters": "-1",
+       "scanNext": "min"
+      },
+      "new": 0
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 12600
+   }
+  },
+  {
+   "name": "ADDED PW bypass: decision status 3 with an active entry, swap-remove (slot 0 < last 1) then 0609 put with f0 5, f1 1",
+   "kind": "exec0604.tx",
+   "doc": "EXECUTOR-0604-0605-0606",
+   "evidence": "BIN",
+   "source": "static, 0.29.0 x86_64 slice (V97)",
+   "verdict": "added",
+   "input": {
+    "op": "0x606",
+    "tx": {
+     "principal": "hex:0303030303030303030303030303030303030303030303030303030303030303",
+     "nonce": 1,
+     "decisionId": "hex:0101010101010101010101010101010101010101010101010101010101010101",
+     "expectedConfigVersion": 1,
+     "entryId": "hex:0202020202020202020202020202020202020202020202020202020202020202",
+     "amount": 0,
+     "priorVoteVersion": 50,
+     "budgetScope": 2
+    },
+    "ctx": {
+     "height": 100,
+     "time_ms": 1000,
+     "marker_new": false,
+     "tx_id": "hex:0909090909090909090909090909090909090909090909090909090909090909",
+     "number": 5
+    },
+    "pre": {
+     "decision": {
+      "exists": true,
+      "wave_open": true,
+      "status": 3,
+      "config_version": 1,
+      "budget_scope": 2,
+      "kind": 1,
+      "first_result": 0,
+      "disposition": 0,
+      "due": 1000000000000000,
+      "start": 0,
+      "end": 0,
+      "min_vote": -9007199254740992,
+      "max_vote": 9007199254740991,
+      "per_entry_cap": 0,
+      "max_votes_per_voter": 1000,
+      "credit_source": 1,
+      "voters": 0,
+      "ended_height": 0,
+      "max_entries_per_author": 100,
+      "max_active": 1000000,
+      "entry_count": 0,
+      "time_lock": 0
+     },
+     "entry": {
+      "exists": true,
+      "in_decision": true,
+      "active": 1,
+      "total": 0,
+      "integral": 0,
+      "last_time": 0,
+      "hist_start": 0,
+      "hist_count": 0
+     },
+     "vote": {
+      "amount": 10,
+      "version": 50,
+      "index": 0
+     },
+     "budget": {
+      "f0": 15,
+      "f1": 2,
+      "f2": 0,
+      "f3": 0,
+      "f4": 10
+     },
+     "member": {
+      "ok": true,
+      "reads": 0
+     },
+     "stale": false,
+     "credit": 100,
+     "n_wallets": 3,
+     "job": null,
+     "ordinal": 7,
+     "last_entry_id": "hex:0707070707070707070707070707070707070707070707070707070707070707"
+    }
+   },
+   "expected": {
+    "code": 0,
+    "detail": 0,
+    "reads": 0,
+    "new_bytes": 0,
+    "ru": 206400,
+    "writes": [
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000000",
+      "op": "put",
+      "value": "060e00010707070707070707070707070707070707070707070707070707070707070707",
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0607",
+      "key": "0607030303030303030303030303030303030303030303030303030303030303030301010101010101010101010101010101010101010101010101010101010101010707070707070707070707070707070707070707070707070707070707070707",
+      "op": "put",
+      "value": null,
+      "fields": {
+       "index": 0
+      },
+      "new": 0
+     },
+     {
+      "fam": "060e",
+      "key": "060e0303030303030303030303030303030303030303030303030303030303030303010101010101010101010101010101010101010101010101010101010101010100000001",
+      "op": "del",
+      "value": null,
+      "fields": {},
+      "new": 0
+     },
+     {
+      "fam": "0609",
+      "key": "060903030303030303030303030303030303030303030303030303030303030303030101010101010101010101010101010101010101010101010101010101010101",
+      "op": "put",
+      "value": "06090001000000000000000500000001000000000000000000000000000000000000000a",
+      "fields": {},
+      "new": 0
+     }
+    ],
+    "extra_work": 12600
+   }
+  }
+ ]
+}

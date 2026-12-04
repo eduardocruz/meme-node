@@ -161,7 +161,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 
 /// The rule schedule through rule 8: the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
 fn schedule_with_rule6() -> Result<Vec<SchedEntry>> {
-    Ok(crate::execute::known_schedule(parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?))
+    Ok(crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?, 9))
 }
 
 impl ExecCheck {

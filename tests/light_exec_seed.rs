@@ -134,7 +134,7 @@ impl Oracle {
         self.parent_slot = Some(slot);
         fold_beside(&mut self.th, &mut self.td, &mut self.b32, height, &body::parse_body(&body).unwrap()).unwrap();
         let ((t1, _), (t2, _)) = self.disk.roots().unwrap();
-        let sched = known_schedule(parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap());
+        let sched = known_schedule(&parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 9);
         let ms = GENESIS_MS + SLOT_MS * slot;
         let w = Words {
             r: NETWORK_ID,

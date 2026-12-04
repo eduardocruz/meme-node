@@ -186,26 +186,35 @@ pub fn is_member(ex: &mut Exec, g: &B32, ref_ver: u32, member: &B32, dump: &dyn 
     Ok(true)
 }
 
-/// 0x604 `submission::create` 0x103264210 (V57.2 checks, V61.6 order). Checks other than the version (0x1001), the member test (0x260a) and the
-/// missing decision (0x1002) are not evaluated: they only reject, and a rejected tx never appears on chain (note).
+/// 0x604 `submission::create` 0x103264210 (spec EXECUTOR-0604-0605-0606 2.1, [BIN V57.2]). Order: (1) decision absent 0x1002 d 0x10000; (2) the wave is not open 0x2501 d 0x10000; (3) status != 2 0x2606 d 0x10000;
+/// (4) config version 0x1001 d 0x20000; (5) kind 1 with a first result and the due time reached 0x2601 d 0x10000; (6) participation window 0x2608 d 0x10000; (7) the submit group's `member` 0x260a d 0x10000 (the only
+/// metered reads; a zero GroupRef is a member with none); (8) the author's 0605 count >= maxEntriesPerAuthor 0x2605 d 0; (9) entryCount >= Rules maxActiveEntries 0x2615 d 0.
 pub fn submission_create(ex: &mut Exec, b: &Body) -> R {
+    use super::vote::DecView;
     let dec = b.b32("decisionId");
     let dk = key(0x0601, &[&dec]);
     let mut dv = ex.get(&dk).cloned().ok_or(Res::Fail(0x1002, 0x10000))?;
-    if dv.len() < 4 + DEC_FIXED + DEC_CONFIG_BASE || (dv.len() - 4 - DEC_FIXED - DEC_CONFIG_BASE) % 8 != 0 { return Err(Res::State("0601 value size is not 351 + 8 g")); }
-    let g = (dv.len() - 4 - DEC_FIXED - DEC_CONFIG_BASE) / 8;
+    let d = DecView::parse(&dv)?;
+    let g = d.s / 8;
     let u32at = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
-    if u128::from(u32at(&dv, DEC_OFF_VERSION)) != b.u("expectedConfigVersion") { return fail(0x1001, 0x20000); }
-    ex.note("0x604: the window/state checks 0x2601 0x2501 0x2606 0x2608 and the limits 0x2605 0x2615 are not evaluated (config fields not decoded; they only reject)");
+    let now = ex.ctx.now_ms;
+    super::r7::open_wave(ex, &d.wave).map_err(|e| match e { Res::Fail(0x1002, _) => Res::State("0501 wave of a decision is absent"), x => x })?;
+    if d.status != 2 { return fail(0x2606, 0x10000); }
+    if u128::from(d.version) != b.u("expectedConfigVersion") { return fail(0x1001, 0x20000); }
+    if d.kind == 1 && d.first_result != 0 && now >= d.due { return fail(0x2601, 0x10000); }
+    if !d.in_participation(now) { return fail(0x2608, 0x10000); }
     let author = ex.ctx.principal;
-    let sg: B32 = dv[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32].try_into().unwrap();
-    let sv = u32at(&dv, DEC_OFF_SUBMIT_GROUP + 32);
+    let (sg, sv) = d.submit_group;
     let dumper = |e: &Exec| diag(e, &dv, &dec, &author, (&sg, sv, resolve_group_version(&|k| e.get(k).cloned(), &sg, sv)));
     if !is_member(ex, &sg, sv, &author, &dumper)? {
         let d = dumper(ex);
         ex.note(leak(d));
         return fail(0x260a, 0x10000);
     }
+    let ak0 = key(0x0605, &[&dec, &author]);
+    let have = ex.get(&ak0).and_then(|v| Rd::val(v)?.u8());
+    if have.unwrap_or(0) >= d.max_per_author { return fail(0x2605, 0); }
+    if u64::from(d.entry_count) >= ex.ctx.rules.max_active_entries { return fail(0x2615, 0); }
     let co = DEC_OFF_COUNT_BASE + 8 * g;
     let index = u32at(&dv, co);
     let eid = super::ids::object_id(&ex.ctx.tx_id, 0, 0x603);
@@ -244,6 +253,7 @@ mod tests {
     const G0401: &str = "04010001000000014ca2726e9ddbe687e3395cccf404fd3075603eeffba2738f2593f0ae04a4a76001000001a1da65286802";
     const G0402: &str = "0402000134087c825adc2b18171a86c17a2dc8c6ec9b28ae0934802c5d6f726f390907a2020000000102c0f9c96930ecfc1f1041e89ca61d665c597f6396f591848b042fbfd9bc5a81392064a5cec21afa69d5e134a5ff453c664edba7e5144c70b16c5f946dbf9447810000000000000001001fffffffffffff00000000000000000000000000000000000000000000b4fe";
     const AUTHOR: B32 = [0xa7; 32];
+    const WAVE_ID: B32 = [0x77; 32];
     fn hexb(s: &str) -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() }
     fn grp() -> B32 { hexb(GRP_HEX).try_into().unwrap() }
     fn rater() -> B32 { hexb(G0402)[4 + 32 + 1 + 4 + 1 + 32..][..32].try_into().unwrap() }
@@ -251,6 +261,10 @@ mod tests {
     fn decision(g: usize, ver: u32, count: u32, ref_ver: u32) -> Vec<u8> {
         let mut v = vec![0u8; 4 + DEC_FIXED + DEC_CONFIG_BASE + 8 * g];
         v[..4].copy_from_slice(&[6, 1, 0, 1]);
+        v[4..36].copy_from_slice(&WAVE_ID);
+        v[40] = 2; // open
+        v[crate::exec::series::DEC_CONFIG_AT + crate::exec::series::CFG_GAPS + 3] = g as u8;
+        v[crate::exec::series::DEC_CONFIG_AT + crate::exec::series::CFG_MAX_ENTRIES_AUTHOR + 8 * g] = 100;
         v[DEC_OFF_VERSION..DEC_OFF_VERSION + 4].copy_from_slice(&ver.to_be_bytes());
         v[DEC_OFF_SUBMIT_GROUP..DEC_OFF_SUBMIT_GROUP + 32].copy_from_slice(&grp());
         v[DEC_OFF_SUBMIT_GROUP + 32..DEC_OFF_SUBMIT_GROUP + 36].copy_from_slice(&ref_ver.to_be_bytes());
@@ -264,6 +278,7 @@ mod tests {
     fn store(g: usize, author_count: Option<u8>, counter: bool) -> BTreeMap<Vec<u8>, Vec<u8>> {
         let mut m = BTreeMap::new();
         m.insert(key(0x0601, &[&DEC]), decision(g, 4, 7, 0));
+        m.insert(key(0x0501, &[&WAVE_ID]), crate::exec::r7::Wave { wave_type: 1, controller: Some([1; 32]), version: 1, status: crate::exec::r7::WAVE_OPEN, read: Default::default(), post: Default::default(), admin: Default::default(), policy_version: 1, policy_hash: [0; 32], cid: vec![0x63; 36], decision_count: 1, origin: 1 }.enc());
         m.insert(key(0x0401, &[&grp()]), hexb(G0401));
         m.insert(key(0x0402, &[&grp(), &1u32.to_be_bytes()]), hexb(G0402));
         m.insert(rating_key(), rating_row(5));

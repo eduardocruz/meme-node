@@ -26,6 +26,7 @@ pub mod execute;
 pub mod fee_payout;
 pub mod follower;
 pub mod fork_schedule;
+pub mod fork_table;
 pub mod fee_cover;
 pub mod forward_tail;
 pub mod hash;
