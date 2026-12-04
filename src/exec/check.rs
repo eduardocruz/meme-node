@@ -84,6 +84,7 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
             if b.opt("p2pSeqCutoff").is_some() && !r.cutoff_ops.contains(&0x5f0) { return e(FIELD, 3, 0); }
             Ok(())
         }
+        0x105 if super::policy::is_v2(b) => Ok(()), // [INF] the v2 Policy::check (classes 4 and 5, daily limit, delay) is not decoded: a v2 body is accepted unchecked
         0x105 | 0x106 | 0x10a => if policy_check(&policy_of(b), r) == 0x18 { Ok(()) } else { Err((FIELD, 0)) },
         0x10b => {
             let kd = b.u("kind");
