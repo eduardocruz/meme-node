@@ -1155,6 +1155,29 @@ fn third_tree_experiment(disk: &DiskState, w: &Words, variants: &[(String, Vec<c
     Ok(())
 }
 
+/// The real rule-7 entry, read from the DEFINITIONS table inside the official 0.29.0 binary: version 7, ten params, a = 50400, word zero.
+pub fn rule7_schedule_entry() -> crate::state::SchedEntry {
+    let be = |v: u64, n: usize| v.to_be_bytes()[8 - n..].to_vec();
+    crate::state::SchedEntry {
+        version: 7,
+        params: vec![
+            (0x061d, be(7600, 4)),
+            (0x0660, hex::decode("b25f07ff61a19b407da6fa7a02587d06dd15438a6dd867ce58d4435e198cd1c9").unwrap()),
+            (0x0661, be(64, 2)),
+            (0x0662, be(255, 1)),
+            (0x0663, be(3_600_000, 8)),
+            (0x0664, be(0x5bc826a6000, 8)),
+            (0x0665, be(2_592_000_000, 8)),
+            (0x0666, be(16, 2)),
+            (0x0667, be(1024, 2)),
+            (0x0668, be(256, 2)),
+        ],
+        a: 50_400,
+        b: crate::state::GENESIS_MS + 50_400 * crate::state::SLOT_MS,
+        word: [0; 32],
+    }
+}
+
 /// Candidates for the schedule entry of a rule newer than the loaded schedule (rule 8: activation slot 53280 = the first slot of day 20789, the header's first `rule` 8 block 49159
 /// and the last rule-7 block 49158 at slot 53279 leave no other activation slot). The parameter set is unknown: the binary 0.29.0 has Definitions for versions 1..7 only.
 pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot: u64) -> Vec<(String, Vec<crate::state::SchedEntry>)> {

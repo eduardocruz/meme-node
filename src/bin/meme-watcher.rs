@@ -203,6 +203,7 @@ fn fetch_status(port: u16) -> Option<String> {
 fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, peers: Option<PathBuf>, pubkeys: Option<PathBuf>, poll_secs: u64) {
     use meme_node::watcher_status::{set_follower, set_follower_dir, Follower};
     let dir = home.join("follower");
+    let kept_dir = home.join("kept-snapshots");
     set_follower_dir(dir.clone());
     let (Some(socks), Some(peers)) = (socks, peers) else {
         set_follower(Follower::Off, Some("no follower configured: pass --socks and --peers (or MEME_WATCHER_SOCKS, MEME_WATCHER_PEERS or <home>/peers.txt; they are remembered in <home>/config.json once given)".into()));
@@ -210,7 +211,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
     };
     #[cfg(not(feature = "live"))]
     {
-        let _ = (socks, peers, pubkeys, poll_secs, dir);
+        let _ = (socks, peers, pubkeys, poll_secs, dir, kept_dir);
         set_follower(Follower::Off, Some("this build has no live follower (build with --features live)".into()));
     }
     #[cfg(feature = "live")]
@@ -226,7 +227,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
                 // Light mode (docs/LIGHT-MODE.md): every block is verified as it arrives, state on disk, checkpoint and resume.
                 // Opt-in executor level (docs/LIGHT-MODE.md): MEME_WATCHER_EXEC_DIR = a directory written by `meme-node execute --save-resume`. Off when unset.
                 let exec_dir = std::env::var("MEME_WATCHER_EXEC_DIR").ok().filter(|d| !d.is_empty()).map(PathBuf::from);
-                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, ..Default::default() });
+                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, kept_dir: Some(kept_dir), ..Default::default() });
                 let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
                 set_follower(Follower::Running, None);
                 rt.block_on(run(cfg))?;

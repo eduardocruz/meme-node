@@ -375,6 +375,8 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
         _ => Value::Null,
     };
     v["verification_stopped_at"] = compat["stopped_at"].clone();
+    // plain language: fully verified (state recomputed) vs partially verified, and why
+    v["verification_summary"] = light.as_ref().and_then(|l| l.report["verification_summary"].as_str().map(|x| x.into())).unwrap_or(Value::Null);
     v["verified_height"] = match &light {
         Some(l) => l.verified.map(|h| json!(h)).unwrap_or(Value::Null),
         None => blocks.map(|b| json!(b.0)).unwrap_or(Value::Null),

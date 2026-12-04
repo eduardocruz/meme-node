@@ -155,6 +155,8 @@ pub struct LightVerifier {
     pub votes_seen: u64,
     seen_votes: BTreeMap<u64, HashSet<B32>>,
     tx_blocks: u64,
+    /// Blocks of a rule the verifier's own state check does not model (6..) whose state root the executor re-executed and matched, in this process.
+    pub fully_recomputed: u64,
     /// What this build could not understand (docs/LIGHT-MODE.md, newer chain rules).
     pub compat: Compat,
 }
@@ -212,6 +214,7 @@ impl LightVerifier {
             votes_seen: 0,
             seen_votes: BTreeMap::new(),
             tx_blocks: 0,
+            fully_recomputed: 0,
             compat: Compat::default(),
         };
         for c in CHECKS {
@@ -486,6 +489,7 @@ impl LightVerifier {
         self.rec(&mut rep, "proposal_sig", sig_res.0, sig_res.1);
         self.rec(&mut rep, "randao", rnd_res.0, rnd_res.1);
         let want_rule = self.rd.rule_at(h.slot);
+        let mut rule_unmodelled = false;
         if h.rule > self.max_rule() {
             let why = format!("rule {} is newer than this build knows (up to {}): the rules of this block cannot be checked", h.rule, self.max_rule());
             self.rec(&mut rep, "rule", Ck::Skip, why.clone());
@@ -494,9 +498,10 @@ impl LightVerifier {
         } else if want_rule == h.rule {
             self.rec(&mut rep, "rule", Ck::Pass, "");
             if h.rule > crate::fork_schedule::MODELLED_RULE {
-                // the header rule is checked against the observed schedule, but the state transitions of this rule are not modelled
-                // (rule 6: identity import commits), so the state root and the tx-history accumulator cannot be followed from here
-                partial.push(format!("rule {} is in the schedule but its state transitions are not modelled by this build (up to rule {}): state root not recomputed", h.rule, crate::fork_schedule::MODELLED_RULE));
+                // the header rule is checked against the schedule, but the verifier's own state check does not model this rule's state transitions
+                // (rule 6: identity import commits), so its state root and tx-history accumulator cannot be followed from here. Whether the block is
+                // still fully verified is decided after the executor ran (`exec_step`): only a re-executed state root that matches makes it so.
+                rule_unmodelled = true;
                 self.compat.acc_gap_since.get_or_insert(h.height);
             }
         } else {
@@ -532,7 +537,16 @@ impl LightVerifier {
         self.fc_step(&mut rep, m, &fcv);
         self.beside_step(&mut rep, body, h);
         self.state_step(&mut rep, h);
-        self.exec_step(&mut rep, m, &mut partial);
+        let exec_note = self.exec_step(&mut rep, m, &mut partial);
+        if rule_unmodelled {
+            if let Some(why) = exec_note {
+                if !partial.iter().any(|p| p.contains(&why)) {
+                    partial.push(format!("rule {} is in the schedule but its state root is not recomputed for this block: {why}", h.rule));
+                }
+            } else {
+                self.fully_recomputed += 1;
+            }
+        }
         // the accepted block extends the roster replay (it never needs a TDH table now; the roster of a day is built when its table is there)
         match RosterEvent::from_body(h.height, h.slot, m.root, &h.randao_reveal, Some(body)) {
             Ok(ev) => self.feed.on_block(ev),
@@ -1068,21 +1082,33 @@ impl LightVerifier {
     /// Executor level: only when an executor store is configured, so a node without one records nothing under `exec_root` (the old behaviour).
     /// A Match is a Pass; a Mismatch is a counted soft failure (the block stays accepted: its header authenticated on the hard checks); every
     /// other outcome is a Skip. Skips because the executor lacks a rule, an op or data also make the block partially verified.
-    fn exec_step(&mut self, rep: &mut BlockReport, m: &BlockMessage, partial: &mut Vec<String>) {
-        let Some(mut ex) = self.exec.take() else { return };
+    /// Run the executor on the block. Returns None when the state root was re-executed and matched, else the plain-language reason it was not (used for the
+    /// partial-verification note of a block whose rule the verifier's own state check does not model).
+    fn exec_step(&mut self, rep: &mut BlockReport, m: &BlockMessage, partial: &mut Vec<String>) -> Option<String> {
+        let Some(mut ex) = self.exec.take() else {
+            return Some("no state snapshot to start the recomputation from (docs/LIGHT-MODE.md, executor level; the watcher keeps snapshots in kept-snapshots/)".into());
+        };
         let was_halted = ex.halted().is_some();
         let o = ex.on_block(&m.header, &m.root, &m.body);
         let now_halted = ex.halted().map(str::to_string);
         self.exec = Some(ex);
         match o {
-            ExecOutcome::Match => self.rec(rep, "exec_root", Ck::Pass, ""),
-            ExecOutcome::Mismatch(w) => self.rec(rep, "exec_root", Ck::Fail, format!("re-executed state root does not match the header: {w}")),
+            ExecOutcome::Match => {
+                self.rec(rep, "exec_root", Ck::Pass, "");
+                None
+            }
+            ExecOutcome::Mismatch(w) => {
+                let why = format!("re-executed state root does not match the header: {w}");
+                self.rec(rep, "exec_root", Ck::Fail, why.clone());
+                Some(why)
+            }
             ExecOutcome::Skip { why, unsupported } => {
                 self.rec(rep, "exec_root", Ck::Skip, why.clone());
                 // reported once, when the executor stops: every later block repeats the same reason as a plain Skip
                 if unsupported && !was_halted && now_halted.is_some() {
                     partial.push(format!("state root not re-executed from here: {why}"));
                 }
+                Some(why)
             }
         }
     }
