@@ -144,6 +144,26 @@ fn identity_create_native() {
     assert_eq!(o2.status, Status::Fail(0x2101, 0));
 }
 
+/// Spec V82.4 / V89.11: from rule 8 an IDENTITY_CREATE meters one more read (3,700). Block 50,449 (empty handle, nonce 0): the executor was exactly 3,700 short of the header RU 226,200
+/// (executed 222,500). Rule 7 is unchanged.
+#[test]
+fn identity_create_rule_8_meters_one_more_read() {
+    let v = vec_named("identity-create ok (native)");
+    let work_at = |ver: u32| {
+        let mut r = rules_for(&v);
+        r.version = ver;
+        let c = ctx_for(&v, r);
+        let (o, _) = run(&v, &Store::new(), Ctx { actor_tag: 0, ..c });
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        o.work
+    };
+    assert_eq!(base_op_work(0x101, 8), Some(61_300));
+    assert_eq!(work_at(8) - work_at(7), 3_700);
+    assert_eq!(work_at(9), work_at(8));
+    // 50,449: 90,000 + (61,300 + 3,700) + 50 x (1,278 handler bytes with no 0105 row + 146 nonce record) = 226,200
+    assert_eq!(90_000 + 61_300 + 3_700 + 50 * (1_278 + 146), 226_200);
+}
+
 #[test]
 fn identity_create_bound_signer() {
     let v = vec_named("identity-create bound signer");

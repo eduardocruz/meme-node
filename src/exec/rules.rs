@@ -125,7 +125,8 @@ impl Rules {
             max_open_proposals: 20,
             max_wallets: 16,
             max_session_keys: 64,
-            max_grants: 256,
+            // rule 10 (0.31.1 schedule, param maxGrantsPerGrantor 0x0681 = 4096, new in v10): the check of `grant::set` counts the principal's grants as grantor [INF: the name match]
+            max_grants: if v >= 10 { 4096 } else { 256 },
             max_session_ttl_ms: 31_536_000_000,
             min_pending_amount: 1_000_000_000_000_000_000,
             pending_expiry_ms: 2_592_000_000,
@@ -136,7 +137,8 @@ impl Rules {
             max_validity_ms: 86_400_000,
             ptdh: false,
             max_active_entries: 1_024,
-            max_votes_per_voter: 256,
+            // rule 10 (0.31.1 schedule, param maxVotesPerVoter 0x0668): 248 (v7: 256) [BIN: RULE10-SCHEDULE-0.31.1.md]
+            max_votes_per_voter: if v >= 10 { 248 } else { 256 },
             grant_kinds: gl.grant_kinds,
             grant_key_types: gl.grant_key_types,
             // Rule 7 (`rule_version_7` = `waves::open`, STATE-TRANSITION V44.4) registers the waves/groups/decisions ops; the first rule-7 CAPABILITY_GRANT (block 46788) lists

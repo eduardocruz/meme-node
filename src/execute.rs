@@ -553,7 +553,7 @@ fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
     None
 }
 
-/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 9), all from the one fork table (`fork_table`).
+/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 10), all from the one fork table (`fork_table`).
 pub fn known_schedule(file: &[crate::state::SchedEntry], up_to: u32) -> Vec<crate::state::SchedEntry> {
     crate::fork_table::known_schedule(file, up_to)
 }
@@ -644,7 +644,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let e7 = crate::fork_table::entry(7).unwrap();
         let e8 = rule8_schedule_entry();
         let e9 = rule9_schedule_entry();
-        let with = known_schedule(&sched, 9);
+        let with = known_schedule(&sched, 10);
         let mut plain = sched.clone();
         plain.push(e7);
         plain.push(e8);
