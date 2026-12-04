@@ -883,8 +883,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
                 let pred: Vec<String> = fam.iter().map(|(f, (p, d))| format!("{f:04x}:p{p}/d{d}")).collect();
                 eprintln!("[execute] {h} predicted writes by family: {}", pred.join(" "));
+                if std::env::var("MEME_SPEC_DATA").is_err() { eprintln!("[execute] {h} census diagnostic off: set MEME_SPEC_DATA to the spec's data folder"); }
                 if let Ok(dir) = std::env::var("MEME_SPEC_DATA") {
                     let f = std::path::Path::new(&dir).join("state-full/derived-census-family-counts-47660-47672-49503-51390.run20.tsv");
+                    if !f.exists() { eprintln!("[execute] {h} census diagnostic: no file {} (MEME_SPEC_DATA must be the spec's data folder)", f.display()); }
                     if let Ok(t) = std::fs::read_to_string(f) {
                         if let Some(l) = t.lines().find(|l| l.split('\t').next() == Some(&h.to_string())) {
                             let cen: Vec<&str> = l.split('\t').nth(2).unwrap_or("").split(' ').collect();
