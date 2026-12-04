@@ -1049,3 +1049,13 @@ Real tx at block 54,114 (`testdata/tx-54114.hex`) and the real 244-byte `0109|ac
 - the 13-byte zero tail and `Policy::check` on v2 (not applied) are taken from the single real row.
 - an existing 0109 row (change of a v2 policy) and a principal-bound v2 are named Gaps; RECOVERY_START v2 stays a Gap.
 - Prefetch: 0109 of the actor.
+
+## Update 14m: IDENTITY_MERGE 0x113 (rule 10, block 54,963) [INF]
+
+Wire (embedded op schema): `from` bytes32, `keepHandle` u8, `maxUnits` u16 (48); signatures (role 0, 65 B) and (role 5, 65 B); the role-5 signature recovers, over the same txId digest, to the source principal's wallet (checked on the real tx; `tests/merge_113.rs`). maxWork 4,077,500 follows the wallet's maxUnits and is not checked.
+
+Effects, from the run-32 snapshot diff (no commit exists): source 0101 60 -> 92 B (status 4, `merged_into` = signer principal); destination 0101 67 -> 99 B (`merged_from` + source); `0102|A` -> destination, via 5, cid zero, bound_cycle = Meta cycle (0x5137), index 1; 0103 and 010a move; 0117 +2 changes (remove kind 2, bind kind 1), wallets net 0 (matches the diff: 0117 changes +6 / wallets +4 over the five bindings of the interval). Order of the two log appends, the kind-5 number rows (bind assigns one for the destination), and no 0114 row are [INF].
+
+`011c` (new family between 53358 and 55057, one row, key 2 B, value two u64 words 1 and 1) is written by the merge as (1, 1): [INF], the only merge of the interval; `0118|0x5137` is the existing day-roll membership snapshot (`membership_day`: its value is the 0117 head at the block before the day's first block, 54,902), not a merge effect.
+
+Work: RU 527,400 = op work + 90,000 + 50 x (handler growth 857 B + envelope 0202 114 B). `base_op_work(0x113, rule >= 10)` = 388,850 is the fitted rest [INF]; it assumes the signer already has its 0904 marker and that 011c is written (without 011c the fit would be 393,150). A Mac replay at 54,963 decides: the RU (header 527,400), the root, and whether 011c belongs here. Gaps kept: several wallets, handle kept, other principal states, a full destination, an existing 011c, the stepped merge 0x114.
