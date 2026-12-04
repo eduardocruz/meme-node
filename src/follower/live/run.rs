@@ -322,8 +322,14 @@ impl Session {
     async fn next_ev(&mut self) -> Ev {
         let ev = self.swarm.select_next_some().await;
         match ev {
-            SwarmEvent::ConnectionEstablished { peer_id, .. } => Ev::Connected(peer_id),
-            SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => Ev::Closed(peer_id),
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                crate::watcher_status::peer_connected();
+                Ev::Connected(peer_id)
+            }
+            SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => {
+                crate::watcher_status::peer_disconnected();
+                Ev::Closed(peer_id)
+            }
             SwarmEvent::OutgoingConnectionError { error, .. } => Ev::DialFailed(format!("{error}")),
             SwarmEvent::Behaviour(b) => match b {
                 FollowBehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. }) => Ev::Identified {

@@ -2,6 +2,11 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.2.0
+
+- **Now understands the new network rules 8 and 9.** From block 49,159 (2 December 2026) the chain runs rule 8, and from 3 December 2026 (slot 56,160, day 20,790) rule 9. Version 0.1.0 reported "rule 8 is newer than this build" and could not check the rule field of those blocks; 0.2.0 knows rules 8 and 9 and checks them. What this means exactly: for rule-8 and rule-9 blocks it does the same checks as for rules 6 and 7 (block format and parent link, proposer signature, random-number reveal, votes, finality and fork choice, and that the block's rule matches the rule schedule). It does **not** recompute the chain state fingerprint for rules 6 to 9, so those blocks are still counted as "partially verified" and the status can still read "needs update" until the state rules are modelled. A block that claims rule 10 or later is still reported as newer than this build.
+- **Remembers its settings.** The SOCKS address, the peers file and the update-check hours are stored in `~/.meme-watcher/config.json` the first time they are given, and read on every start. Restarting the menu-bar app without `MEME_WATCHER_ARGS` no longer ends in "no follower configured". `MEME_WATCHER_ARGS` still overrides the file.
+
 ## What it checks today
 
 Measured on the archived chain (details in `VERIFIER.md`). Overall, 84.4% of the checklist is reproduced on real data, and 92.2% counting what is read from the program but never seen on chain.
