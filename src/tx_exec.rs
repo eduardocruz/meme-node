@@ -315,7 +315,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     // a bare wallet (principal 0, actor tag 0): IDENTITY_CREATE and the two delegation ops (docs/EXECUTOR.md, blocks 47814..49286); every other op needs a principal
     let bare = e.principal == [0u8; 32];
-    if bare && !BARE_OPS.contains(&op) {
+    let policy_v2 = op == 0x105 && x.op_version == 2;
+    if bare && !BARE_OPS.contains(&op) && !policy_v2 {
         return unsupported(format!("{opname} of a bare key (no principal)"));
     }
     if !bare && op == 0x101 {
@@ -338,6 +339,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     if join {
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[1].role != 4 || x.signatures[1].key_type != 1 || x.signatures[0].sig.len() != 65 || x.signatures[1].sig.len() != 65 {
             return unsupported("IDENTITY_JOIN with a signature list other than (role 0 wallet key, role 4 consent) of two 65-byte signatures");
+        }
+    } else if policy_v2 {
+        // rule-9 wallet rules (block 54,114): the wallet key (role 0, 65 bytes) and an entry of role 6 with a 64-byte signature [INF: not verified here (its message and key are not decoded) and not charged as sigWork]
+        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != 65 || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
+            return unsupported("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes)");
         }
     } else if x.signatures.len() != 1 || x.signatures[0].sig.len() != siglen {
         return unsupported(format!("tx with a signature list other than one {siglen}-byte signature"));
@@ -429,6 +435,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
                 want.extend(queue1_keys(ov, slot_ms, b.u("expiresAt") as u64));
             }
+        }
+        0x105 => {
+            // POLICY_SET v2 of a bare wallet: the account's own 0109 row (12 zero bytes + the wallet)
+            want.push(ekey(0x0109, &[&addr_word(&e.key_id[12..].try_into().unwrap())]));
         }
         0x10f => {
             // the joining wallet's binding and LeftAt row, the principal's wallets (0103 rows, 0101 above), the kind-5 counter, the membership log head and Meta (the bound cycle)
@@ -750,17 +760,19 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
     let mut ordinal = guess.ordinal_start;
     for tx in txs {
         let x = parse_tx(tx).map_err(|e| Unsupported(format!("tx that does not parse ({e})")))?;
-        // rule 9 wallet rules: POLICY_SET / RECOVERY_START v2 (opVersion 2: + dailyLimit u128, recoveryDelayDays u16, soloStop u8; RECOVERY_START2 + starters u16). The body DECODES (schema variants, the body
-        // ends exactly at the signatures on block 54,114), but the v2 handler (checks, writes, work) is not read, and `exec::policy` is the v1 handler: a named Gap.
-        if matches!(x.op_type, 0x105 | 0x106) && x.op_version >= 2 {
-            return unsupported(format!("gap in {} v{}: the rule-9 wallet-rule handler (dailyLimit, recoveryDelayDays, soloStop) is not decoded; only the v1 policy handler exists; first on chain at block 54,114", crate::ops::lookup(x.op_type).map_or("?", |o| o.0), x.op_version));
+        // rule 9 wallet rules: RECOVERY_START v2 (+ starters u16) is still a named gap; POLICY_SET v2 of a bare wallet is wired (`exec::policy::policy_set_v2_bare`, block 54,114)
+        if x.op_type == 0x106 && x.op_version >= 2 {
+            return unsupported("gap in RECOVERY_START v2: the rule-9 wallet-rule handler (starters, dailyLimit, recoveryDelayDays, soloStop) is not decoded");
+        }
+        if x.op_type == 0x105 && x.op_version >= 2 && x.env.principal != [0u8; 32] {
+            return unsupported("gap in POLICY_SET v2: only the bare-wallet creation of block 54,114 is wired (a principal-bound v2 policy is not decoded)");
         }
         // rule 10 identity merge (spec RULE10-SCHEDULE-0.31.1.md): the wire fields and result-code TEXTS are known, the handler (state writes, work, numeric codes) is not read, and the only real
         // 0x113 (block 54,963) cannot be checked without the 54,962 state: a named Gap, never a guess.
         if matches!(x.op_type, 0x113 | 0x114) {
             return unsupported(format!("gap in {}: rule-10 identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x113 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x101 | 0x10f | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
