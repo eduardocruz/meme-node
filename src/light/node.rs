@@ -217,6 +217,7 @@ impl LightNode {
 
     /// One pass of the catch-up. True when the pass ended on a failure that has a snapshot above it (the caller goes round again).
     fn exec_catch_up_once(&mut self) -> bool {
+        self.offer_rosters();
         if let Some(ex) = self.v.exec.as_mut() {
             if ex.clear_halt_if_data() {
                 self.log.push(format!("light: the data the executor was waiting for is there now; state recomputation resumes at height {}", ex.height() + 1));
@@ -347,8 +348,23 @@ impl LightNode {
         Some(status::ExecCatchup { source, from: r.from, next: r.next_height(), to: r.to(), local_blocks: r.local_hits, peer_blocks: r.peer_blocks() })
     }
 
+    /// Hand the executor the day rosters the verifier's roster feed has confirmed against the chain (exact key sets and weights), for the days it lacks.
+    fn offer_rosters(&mut self) {
+        let (Some(ex), feed) = (self.v.exec.as_mut(), &self.v.feed) else { return };
+        let mut added = vec![];
+        for (d, r) in feed.confirmed() {
+            if !ex.has_roster(d as u64) && ex.offer_roster(d as u64, r.keys.clone(), crate::state_predict::DayW { w: r.weights.clone(), act: r.active.clone() }) {
+                added.push(d);
+            }
+        }
+        if !added.is_empty() {
+            self.log.push(format!("light: the executor took the confirmed rosters of day(s) {added:?} from the roster feed"));
+        }
+    }
+
     /// Run re-fetched blocks through the executor. True when it stopped (its reason is logged and the episode ended).
     fn feed_exec(&mut self, blocks: &[BlockMessage]) -> bool {
+        self.offer_rosters();
         let Some(ex) = self.v.exec.as_mut() else { return true };
         for m in blocks {
             let o = ex.catch_up_block(&m.header, &m.root, &m.body);

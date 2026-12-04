@@ -82,7 +82,10 @@ fn plain_body(slot: u64, rule: u32, parent: &B32) -> Vec<u8> {
 
 /// A validly signed empty block (the test key is in the verifier's key map).
 fn block_raw(c: &Chain, parent: &B32, height: u64, slot: u64, rule: u32, state_root: B32) -> (BlockMessage, Vec<u8>) {
-    let body = plain_body(slot, rule, parent);
+    block_raw_body(c, plain_body(slot, rule, parent), parent, height, slot, rule, state_root)
+}
+
+fn block_raw_body(c: &Chain, body: Vec<u8>, parent: &B32, height: u64, slot: u64, rule: u32, state_root: B32) -> (BlockMessage, Vec<u8>) {
     let root_of_body = body::body_root(&body::parse_body(&body).unwrap().sections).unwrap();
     let mut h = Vec::new();
     h.extend(NETWORK_ID);
@@ -214,3 +217,53 @@ fn a_snapshot_that_appears_late_re_anchors_below_the_current_block() {
     }
 }
 
+
+/// A block with a vote of a day whose roster the executor does not hold (a snapshot seeded with `seed-kept` carries only the days of the data folder): it is
+/// recorded as an unsupported block that names the missing roster (purple), not as a state-root mismatch from a prediction that silently left the votes out;
+/// once the roster is offered (the verifier's confirmed roster feed) the executor goes on to predict the block.
+#[test]
+fn a_vote_of_a_day_without_a_roster_is_a_named_gap_until_the_roster_is_offered() {
+    use meme_node::state_predict::DayW;
+    let c = Chain::new();
+    let rule = 5;
+    let slot = TIP_SLOT + 1;
+    let day = ((1_794_571_200_000u64 + 30_000 * slot) / 86_400_000) as u64;
+    let mut vote = Vec::new();
+    vote.extend(slot.saturating_sub(1).to_be_bytes());
+    vote.extend([1u8; 32]);
+    vote.extend(0u64.to_be_bytes());
+    vote.extend([0u8; 32]);
+    vote.extend(((slot - 1) / 8).to_be_bytes());
+    vote.extend([2u8; 32]);
+    vote.extend([3u8; 32]);
+    vote.extend(1u16.to_be_bytes());
+    vote.extend(1u32.to_be_bytes());
+    vote.extend(0u16.to_be_bytes());
+    vote.extend([0u8; 96]);
+    let mut body = 1u16.to_be_bytes().to_vec();
+    body.extend(2u32.to_be_bytes());
+    body.extend(section(1, &[ctx(slot, rule, &TIP_ROOT)]));
+    body.extend(section(3, &[vote]));
+    let (m, _) = block_raw_body(&c, body, &TIP_ROOT, TIP_H + 1, slot, rule, [0u8; 32]);
+    let (sd, dir) = (tmp("v-seed"), tmp("v-work"));
+    seed(&sd, TIP_H, TIP_ROOT);
+    let mut e = ExecCheck::open(&dir.join("exec"), Some(&sd), vec![]).unwrap();
+    assert!(!e.has_roster(day));
+    assert!(matches!(e.on_block(&m.header, &m.root, &m.body), ExecOutcome::Skip { unsupported: true, .. }));
+    let f = &e.status().failures[0];
+    assert_eq!((f.height, f.kind.as_str()), (101, "unsupported"));
+    assert!(f.reason.contains(&format!("roster of day {day}")), "{}", f.reason);
+    assert!(f.plain.contains("roster"), "{}", f.plain);
+    // offered a roster: the block is no longer refused for that reason
+    let (sd2, dir2) = (tmp("v-seed2"), tmp("v-work2"));
+    seed(&sd2, TIP_H, TIP_ROOT);
+    let mut e2 = ExecCheck::open(&dir2.join("exec"), Some(&sd2), vec![]).unwrap();
+    assert!(e2.offer_roster(day, vec![[7u8; 32]], DayW::default()));
+    assert!(!e2.offer_roster(day, vec![[8u8; 32]], DayW::default()), "a roster it holds is never replaced");
+    let o = e2.on_block(&m.header, &m.root, &m.body);
+    let why = e2.status().failures.first().map(|f| f.reason.clone()).unwrap_or_default();
+    assert!(!why.contains("roster of day"), "{o:?} {why}");
+    for d in [sd, dir, sd2, dir2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

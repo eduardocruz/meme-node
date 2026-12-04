@@ -556,6 +556,11 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
             }
         }
+        // a vote of a day whose roster the executor lacks cannot be credited: the prediction would silently leave the vote families out and the root would
+        // "mismatch" for a reason that is not the chain's. Say what is missing instead (the verifier's roster feed supplies it, see `offer_roster`).
+        if let Some(day) = missing_vote_roster_day(&parsed, &self.rosters, &self.dw) {
+            return self.cannot(h, format!("unsupported: no data: the roster of day {day} (a vote of that day is in this block); a seed made with `seed-kept` carries only the days of the data folder, the roster feed of the verifier supplies the others"), format!("The checker is missing the validator roster of day {day}"), false);
+        }
         let predicted = {
             let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
             let view = DiskView(disk);
@@ -667,6 +672,23 @@ impl ExecCheck {
         std::mem::take(&mut self.reanchored)
     }
 
+    /// True when the executor holds the roster of `day` (key ids and weights).
+    pub fn has_roster(&self, day: u64) -> bool {
+        self.rosters.contains_key(&day) && self.dw.contains_key(&day)
+    }
+
+    /// Give the executor the roster of a day it lacks (a snapshot seeded with `seed-kept` carries only the days the data folder has). The caller passes
+    /// rosters the chain confirmed (`RosterFeed::confirmed`: every vote field x of the day names this roster's root). Never replaces a roster it holds.
+    /// True when it was added.
+    pub fn offer_roster(&mut self, day: u64, ids: Vec<B32>, w: DayW) -> bool {
+        if self.has_roster(day) {
+            return false;
+        }
+        self.rosters.insert(day, ids);
+        self.dw.insert(day, w);
+        true
+    }
+
     /// True when the executor waits behind a failed block and a usable kept snapshot above it exists (not above `at_most`): `try_reanchor` would move it.
     pub fn can_reanchor(&self, at_most: u64) -> bool {
         let (Some(idx), Some(kept)) = (self.skipping, self.kept_dir.as_ref()) else { return false };
@@ -752,4 +774,17 @@ impl ExecCheck {
         };
         Ok(commitment(&w))
     }
+}
+
+/// The day of the first vote in the block whose roster (ids or weights) is not held; None when every vote's day is covered or the block has no votes.
+fn missing_vote_roster_day(b: &crate::body::Body, rosters: &BTreeMap<u64, Vec<B32>>, dw: &BTreeMap<u64, DayW>) -> Option<u64> {
+    let votes = b.sections.iter().find(|s| s.0 == 3)?;
+    for it in &votes.1 {
+        let v = crate::votes::parse_vote(it).ok()?;
+        let day = crate::consensus::model::day_of_slot(v.slot);
+        if !rosters.contains_key(&day) || !dw.contains_key(&day) {
+            return Some(day);
+        }
+    }
+    None
 }
