@@ -273,6 +273,116 @@ pub fn failures_json() -> Value {
 /// next to `days.json`, so a restart or a backfill of `headers.log` does not forget them. Only the day view reads it (cells `a` inside a range show as `g`).
 static GREEN: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
+/// Where the Watcher keeps the contents of a block it has: the follower's block folder, or the light verifier's recent window.
+fn block_file(dir: &Path, height: u64) -> Option<PathBuf> {
+    let prefix = format!("{height:012}-");
+    for sub in [["chain", "blocks"], ["light", "recent"]] {
+        let Ok(rd) = std::fs::read_dir(dir.join(sub[0]).join(sub[1])) else { continue };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                return Some(e.path());
+            }
+        }
+    }
+    None
+}
+
+/// Transactions of one stored block message, counted by op code; the second number counts transactions whose op code could not be read.
+fn op_counts(raw: &[u8]) -> Option<(BTreeMap<u16, u32>, u32)> {
+    let m = crate::follower::blocks::BlockMessage::parse(raw).ok()?;
+    let body = crate::body::parse_body(&m.body).ok()?;
+    let mut counts: BTreeMap<u16, u32> = BTreeMap::new();
+    let mut unreadable = 0u32;
+    for (sid, items) in &body.sections {
+        if *sid != crate::body::SECTION_TXS {
+            continue;
+        }
+        for t in items {
+            match crate::tx::parse_tx(t) {
+                Ok(x) => *counts.entry(x.op_type).or_default() += 1,
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    Some((counts, unreadable))
+}
+
+/// `/api/block/<height>/txs` for one data folder: the kinds of transactions in a block, read from the block file the Watcher holds.
+pub fn block_txs_in(dir: &Path, height: u64) -> Value {
+    let counted = block_file(dir, height).and_then(|p| std::fs::read(p).ok()).and_then(|raw| op_counts(&raw));
+    match counted {
+        Some((c, bad)) => crate::tx_types::block_json(height, Some(&c), bad),
+        None => crate::tx_types::block_json(height, None, 0),
+    }
+}
+
+pub fn block_txs_json(height: u64) -> Value {
+    match DIR.get() {
+        Some(d) => block_txs_in(d, height),
+        None => crate::tx_types::block_json(height, None, 0),
+    }
+}
+
+/// Running tally of transaction kinds over the block files already read (each height once), so later calls only read new files.
+#[derive(Default)]
+struct Seen {
+    done: std::collections::HashSet<u64>,
+    counts: BTreeMap<u16, u64>,
+    blocks: u64,
+    txs: u64,
+}
+static SEEN: Mutex<Option<(PathBuf, Seen)>> = Mutex::new(None);
+/// One call reads files for at most this long; the rest is picked up by the next call (the page asks again every minute).
+const SCAN_BUDGET_MS: u128 = 1500;
+
+pub fn txtypes_in(dir: &Path) -> Value {
+    let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|(d, _)| d != dir) {
+        *guard = Some((dir.to_path_buf(), Seen::default()));
+    }
+    let seen = &mut guard.as_mut().unwrap().1;
+    let mut todo: Vec<(u64, PathBuf)> = vec![];
+    for sub in [["chain", "blocks"], ["light", "recent"]] {
+        let Ok(rd) = std::fs::read_dir(dir.join(sub[0]).join(sub[1])) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name();
+            if let Some(h) = name.to_string_lossy().get(..12).and_then(|d| d.parse::<u64>().ok()) {
+                if !seen.done.contains(&h) {
+                    todo.push((h, e.path()));
+                }
+            }
+        }
+    }
+    todo.sort();
+    let t0 = std::time::Instant::now();
+    let mut complete = true;
+    for (h, p) in todo {
+        if seen.done.contains(&h) {
+            continue;
+        }
+        if t0.elapsed().as_millis() > SCAN_BUDGET_MS {
+            complete = false;
+            break;
+        }
+        let Some((c, bad)) = std::fs::read(&p).ok().and_then(|raw| op_counts(&raw)) else { continue };
+        seen.done.insert(h);
+        seen.blocks += 1;
+        seen.txs += c.values().map(|n| *n as u64).sum::<u64>() + bad as u64;
+        for (o, n) in c {
+            *seen.counts.entry(o).or_default() += n as u64;
+        }
+    }
+    crate::tx_types::types_json(&seen.counts, seen.blocks, seen.txs, complete)
+}
+
+/// `/api/txtypes`: every kind of transaction we know about, how well the Watcher understands it, and how many were seen.
+pub fn txtypes_json() -> Value {
+    match DIR.get() {
+        Some(d) => txtypes_in(d),
+        None => crate::tx_types::types_json(&BTreeMap::new(), 0, 0, true),
+    }
+}
+
 fn green_file(dir: &Path) -> PathBuf {
     dir.join("green-ranges.json")
 }
@@ -616,6 +726,47 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_block_click_lists_the_transaction_kinds_it_holds_and_says_so_when_it_cannot() {
+        let d = std::env::temp_dir().join(format!("txtypes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("chain").join("blocks")).unwrap();
+        std::fs::create_dir_all(d.join("light").join("recent")).unwrap();
+        let mut with_txs = None;
+        let mut empty = None;
+        for l in std::fs::read_to_string("testdata/blocks-dump.txt").unwrap().lines() {
+            let j: Value = serde_json::from_str(l).unwrap();
+            let hdr = hex::decode(j["header"].as_str().unwrap()).unwrap();
+            let body = hex::decode(j["body"].as_str().unwrap()).unwrap();
+            let raw = crate::follower::blocks::BlockMessage::encode(&hdr, &body[..j["body_len"].as_u64().unwrap() as usize - 2]);
+            let slot = if j["has_txs"].as_bool().unwrap() { &mut with_txs } else { &mut empty };
+            if slot.is_none() {
+                *slot = Some((j["height"].as_u64().unwrap(), raw));
+            }
+        }
+        let (h1, r1) = with_txs.unwrap();
+        let (h0, r0) = empty.unwrap();
+        std::fs::write(d.join("chain").join("blocks").join(format!("{h1:012}-aabbccdd.bin")), r1).unwrap();
+        std::fs::write(d.join("light").join("recent").join(format!("{h0:012}-aabbccdd.bin")), r0).unwrap();
+        let v = block_txs_in(&d, h1);
+        assert_eq!(v["available"], true);
+        assert!(v["total"].as_u64().unwrap() > 0, "{v}");
+        assert_eq!(v["types"][0]["name"], "Send");
+        assert_eq!(v["types"][0]["code"], "0x901");
+        assert!(!v.to_string().contains("0x0901"));
+        let v = block_txs_in(&d, h0);
+        assert_eq!((v["available"].clone(), v["total"].clone(), v["plain"].clone()), (true.into(), 0.into(), "No transactions in this block.".into()));
+        let v = block_txs_in(&d, 1);
+        assert_eq!((v["available"].clone(), v["plain"].clone()), (false.into(), "We don't have this block's contents on this computer yet.".into()));
+        // the list counts each stored block once
+        let l = txtypes_in(&d);
+        assert_eq!((l["blocks_scanned"].clone(), l["scan_complete"].clone()), (2.into(), true.into()));
+        let send = l["types"].as_array().unwrap().iter().find(|x| x["name"] == "Send").unwrap();
+        assert!(send["seen"].as_u64().unwrap() > 0);
+        assert_eq!(txtypes_in(&d)["blocks_scanned"], 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn day_grid_marks_blocks_and_refusals() {
         // day 20790 starts at slot 2880 * 20 - 1440 = 56160

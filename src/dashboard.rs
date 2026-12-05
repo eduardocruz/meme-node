@@ -57,6 +57,14 @@ pub fn replay_json(dir: &std::path::Path) -> Value {
     })
 }
 
+/// `/api/block/<height>/txs` (a query string is ignored): the height, or `None` for any other shape.
+fn block_height(path: &str) -> Option<u64> {
+    let p = path.split('?').next()?;
+    let mut it = p.strip_prefix("/api/block/")?.split('/');
+    let h = it.next()?.parse::<u64>().ok()?;
+    (it.next() == Some("txs") && it.next().is_none()).then_some(h)
+}
+
 fn replay_dir(c: &Config) -> PathBuf {
     let home = c.home.clone().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".meme-watcher"))).unwrap_or_default();
     home.join("dashboard-data")
@@ -105,6 +113,11 @@ pub fn serve(c: Config) -> Result<()> {
                 let d = p.split("d=").nth(1).and_then(|x| x.split('&').next()).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
                 ("200 OK", "application/json", crate::watcher_status::day_json(d).to_string())
             }
+            ["GET", p, ..] if p.starts_with("/api/txtypes") => ("200 OK", "application/json", crate::watcher_status::txtypes_json().to_string()),
+            ["GET", p, ..] if p.starts_with("/api/block/") => match block_height(p) {
+                Some(h) => ("200 OK", "application/json", crate::watcher_status::block_txs_json(h).to_string()),
+                None => ("404 Not Found", "text/plain", "not found".into()),
+            },
             ["GET", p, ..] if p.starts_with("/api/failures") => ("200 OK", "application/json", crate::watcher_status::failures_json().to_string()),
             ["GET", p, ..] if p.starts_with("/api/version") => ("200 OK", "application/json", version_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/report") => match build(&c) {
@@ -127,6 +140,20 @@ mod tests {
     fn the_page_knows_the_purple_state_and_the_failures_section() {
         // purple = checked except the ledger, skipped because the ledger did not match an earlier block (docs/EXECUTOR.md 14q); the reason shows when a square is clicked
         for needle in ["bgrid i.p{background:#8b5cf6}", "class=\"sw purple\"", "c.p", "k==='p'", "x.purple", "failuresCard", "/api/failures", "doesn't know this block's ledger rule yet"] {
+            assert!(PAGE.contains(needle), "page lacks {needle}");
+        }
+    }
+    #[test]
+    fn the_block_route_takes_only_a_height_and_txs() {
+        assert_eq!(block_height("/api/block/49210/txs"), Some(49210));
+        assert_eq!(block_height("/api/block/49210/txs?x=1"), Some(49210));
+        for bad in ["/api/block/", "/api/block/abc/txs", "/api/block/12", "/api/block/12/other", "/api/block/12/txs/more", "/api/block/-1/txs"] {
+            assert_eq!(block_height(bad), None, "{bad}");
+        }
+    }
+    #[test]
+    fn the_page_asks_for_the_transaction_types_and_the_blocks_contents() {
+        for needle in ["/api/txtypes", "'/api/block/'", "txapp", "Transaction types", "btx"] {
             assert!(PAGE.contains(needle), "page lacks {needle}");
         }
     }
