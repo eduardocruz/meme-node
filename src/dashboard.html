@@ -21,7 +21,7 @@ button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--li
 #detail{margin-top:10px}.bgrid{display:grid;grid-template-columns:repeat(96,1fr);gap:2px;max-width:1000px;margin:8px 0}.bgrid i{aspect-ratio:1;border-radius:2px;background:var(--line);cursor:pointer}.bgrid i.g{background:#3fb97a}.bgrid i.a{background:#e3a83c}.bgrid i.r{background:#e5534b}.bgrid i.p{background:#8b5cf6}.bgrid i.n{background:transparent;outline:1px solid var(--line);outline-offset:-1px;opacity:.7}.bgrid i.t{background:var(--line);opacity:.35}.bgrid i.sel{outline:2px solid #fff;outline-offset:1px}.gleg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:middle}.months{display:flex;flex-wrap:wrap;gap:16px}.month{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}.mh{font-weight:600;margin-bottom:6px}.mg{display:grid;grid-template-columns:repeat(7,32px);gap:3px;text-align:center}.mg b{font-size:11px;color:var(--mut)}.dc{width:32px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;font-size:12px;color:#fff;cursor:pointer}.dc.done{background:var(--ok)}.dc.amber{background:#e3a83c}.dc.mixed{background:linear-gradient(135deg,var(--ok) 50%,#e3a83c 50%)}.dc.red{background:#e5534b}.dc.purple{background:#8b5cf6}.dc.mixedp{background:linear-gradient(135deg,var(--ok) 50%,#8b5cf6 50%)}.dc.unk{background:transparent;outline:1px solid var(--line);outline-offset:-1px}.dc.part{background:var(--warn)}.dc.todo{background:var(--line);color:var(--mut)}.dc.sel{border-color:var(--fg)}.legend{margin-bottom:8px;color:var(--mut);font-size:13px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 12px;vertical-align:-1px}.sw.done{background:var(--ok)}.sw.amber{background:#e3a83c}.sw.mixed{background:linear-gradient(135deg,var(--ok) 50%,#e3a83c 50%)}.sw.red{background:#e5534b}.sw.purple{background:#8b5cf6}.sw.unk{background:transparent;outline:1px solid var(--line)}.sw.part{background:var(--warn)}.sw.todo{background:var(--line)}.daybox{margin-top:10px;padding:10px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:8px 0 16px}.hero .hl{font-size:22px;font-weight:600;margin-bottom:12px}.hero.good{border-color:var(--ok)}.hero.warn{border-color:var(--warn)}.hero.bad{border-color:var(--bad)}.bar.big{height:14px;border-radius:7px;margin-bottom:8px}details{margin-top:22px}summary{cursor:pointer;color:var(--mut)}.card span{display:block}.scroll{overflow-x:auto}
 .txg{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;margin:6px 0 14px}.txr{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 11px;display:flex;gap:10px;align-items:flex-start}.txr .ic{font-size:22px;line-height:1.1}.txr b{display:block}.txr small{color:var(--mut);display:block}
 .tb{display:inline-block;border-radius:99px;padding:0 8px;font-size:12px;font-weight:600;color:#fff;margin:2px 0}.tb.checked{background:var(--ok)}.tb.understood{background:var(--warn)}.tb.not_yet{background:var(--mut)}
-.btx{margin-top:8px}.btx ul{list-style:none;margin:4px 0 0;padding:0}.btx li{padding:2px 0}.btx .ic{display:inline-block;width:1.6em}
+.btx{margin-top:10px;padding:8px 12px;border:2px solid var(--ok);border-radius:8px;background:rgba(63,185,122,.08)}.btx h3{font-size:14px;margin:0 0 4px}.btx{margin-top:10px}.btx ul{list-style:none;margin:4px 0 0;padding:0}.btx li{padding:2px 0}.btx .ic{display:inline-block;width:1.6em}
 .txbtn{font:inherit;cursor:pointer}
 </style></head><body><main>
 <h1><span id="prod">meme-node</span> <span id="ver" class="verbadge"></span></h1>
@@ -111,7 +111,7 @@ function drawGrid(){
   document.getElementById('bgrid').onclick=ev=>{const t=ev.target;if(t.dataset&&t.dataset.i!=null){selCell=+t.dataset.i;drawGrid()}};
 }
 
-let TX=null,txOpen=false,txT=0;const BTX={},BTXQ={};
+let TX=null,txOpen=true,txT=0;const BTX={},BTXQ={};
 async function loadTx(){
   if(TX)drawTx();
   if(Date.now()-txT<60000)return;txT=Date.now();
@@ -122,7 +122,7 @@ function txRow(x){
   return `<div class="txr"><span class="ic" aria-hidden="true">${x.icon}</span><div><b>${esc(x.name)}</b><span class="tb ${x.status}">${esc(x.status_text)}</span>${seen?`<small>${seen}</small>`:''}${x.note?`<small>${esc(x.note)}</small>`:''}</div></div>`}
 function drawTx(){
   const e=document.getElementById('txapp');if(!e||!TX)return;const t=TX.totals;
-  let h=`<h2>Transaction types</h2><p class="sub">Every kind of transaction we know about, named as in the official app. ${nf(t.checked)} are checked by the Watcher, ${nf(t.understood)} are understood but not yet verified, ${nf(t.not_yet)} are not understood yet. ${TX.blocks_scanned?'Counts come from the '+nf(TX.blocks_scanned)+' blocks whose contents are on this computer'+(TX.scan_complete?'':' (still counting)')+'.':'No block contents are on this computer yet, so there are no counts.'} <button class="txbtn" id="txbtn" aria-expanded="${txOpen}">${txOpen?'Hide the list':'Show the list'}</button></p>`;
+  let h=`<h2 id="txh">Transaction types</h2><p class="sub">Every kind of transaction we know about, named as in the official app. ${nf(t.checked)} are checked by the Watcher, ${nf(t.understood)} are understood but not yet verified, ${nf(t.not_yet)} are not understood yet. ${TX.blocks_scanned?'Counts come from the '+nf(TX.blocks_scanned)+' blocks whose contents are on this computer'+(TX.scan_complete?'':' (still counting)')+'.':'No block contents are on this computer yet, so there are no counts.'} <button class="txbtn" id="txbtn" aria-expanded="${txOpen}">${txOpen?'Hide the list':'Show the list'}</button></p>`;
   if(txOpen){
     for(const g of TX.groups)h+=`<h3 style="font-size:14px;margin:14px 0 4px">${esc(g)}</h3><div class="txg">${TX.types.filter(x=>x.group===g).map(txRow).join('')}</div>`;
     if((TX.unknown||[]).length)h+=`<h3 style="font-size:14px;margin:14px 0 4px">Not in our list</h3><div class="txg">${TX.unknown.map(x=>`<div class="txr"><span class="ic" aria-hidden="true">${x.icon}</span><div><b>${esc(x.name)}</b><small>seen ${nf(x.seen)} ${x.seen===1?'time':'times'}</small></div></div>`).join('')}</div>`;
@@ -131,14 +131,14 @@ function drawTx(){
 }
 function btxHtml(ht){
   const j=BTX[ht];
-  if(!j){if(!BTXQ[ht]){BTXQ[ht]=1;fetch('/api/block/'+ht+'/txs').then(r=>r.json()).then(v=>{BTX[ht]=v}).catch(()=>{BTX[ht]={available:false,types:[],plain:'Could not look inside this block right now.'}}).then(()=>{delete BTXQ[ht];const e=document.getElementById('btx');if(e&&e.dataset.h==ht)e.innerHTML=btxHtml(ht)})}
+  if(!j){if(!BTXQ[ht]){BTXQ[ht]=1;fetch('/api/block/'+ht+'/txs').then(r=>r.json()).then(v=>{BTX[ht]=v}).catch(()=>{BTX[ht]={available:false,types:[],plain:'Could not look inside this block right now.'}}).then(()=>{delete BTXQ[ht];const e=document.getElementById('btx');if(e&&e.dataset.h==ht){const b=e.querySelector('.btxb');if(b)b.innerHTML=btxHtml(ht)}})}
     return 'Looking inside this block…'}
   if(!j.available||!j.total)return esc(j.plain);
   return `<b>${esc(j.plain)}</b><ul>${j.types.map(x=>`<li><span class="ic" aria-hidden="true">${x.icon}</span>${esc(x.name)}: ${nf(x.count)}</li>`).join('')}</ul>`;
 }
 let SUM='';
 function cellInfo(G,i,tip){const t=cellInfo0(G,i,tip),k=i==null?'':cellState(G,i,tip),ht=i==null?0:G.h[i];
-  return (k==='g'||k==='a'||k==='p'||k==='r')&&ht?t+`<div class="btx" id="btx" data-h="${ht}" aria-live="polite">${btxHtml(ht)}</div>`:t}
+  return ht&&k!=='t'?t+`<div class="btx" id="btx" data-h="${ht}" aria-live="polite"><h3>Transaction types in this block</h3><div class="btxb">${btxHtml(ht)}</div></div>`:t}
 function cellInfo0(G,i,tip){
   if(i==null)return 'Click a square to see which block it is.';
   const abs=G.start_slot+i,when=esc(tfmt.format(new Date(slotMs(abs)))),k=cellState(G,i,tip);
@@ -225,14 +225,13 @@ function renderWatcher(st){SUM=st.verification_summary||'';
    `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
    `<div class="card"><b>${esc(ago(st.last_block_seconds_ago))}</b><span>Last block seen<br>block ${nf(vh)}</span></div></div>`;
   const A=st.activity||[],T=st.activity_totals||{},tk=Object.entries(T);
-  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div><div id="gridapp"></div>';
+  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div><div id="gridapp"></div><div id="txapp"></div>';
   h+='<h2>What is happening on the chain</h2>';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
   else h+='<p class="sub">No blocks with transactions seen since this app was last started. Most blocks are empty. Per-day transaction counts are in the day view above; entries appear here as blocks with transfers, ratings or profile changes arrive.</p>';
   h+=execCard(st);
   h+=failuresCard(st);
-  h+='<div id="txapp"></div>';
   h+=`<details><summary>Details for engineers</summary><div class="cards">
    <div class="card"><b>${esc(st.state)}</b><span>follower state</span></div>
    <div class="card"><b>${nf(st.head_height)}</b><span>head height (our verified tip)</span></div>
