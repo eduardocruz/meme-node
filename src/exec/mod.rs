@@ -219,8 +219,8 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x10e => 20000,
         0x10f if r6 => 52300,
         0x110 if r6 => 56800,
-        // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`)
-        0x113 if rule >= 10 => 388_850,
+        // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
+        0x113 if rule >= 10 => 387_250,
         0x120 if r6 => 34700,
         0x121 if r6 => 39700,
         0x201 => if r6 { 37300 } else { 10300 },
