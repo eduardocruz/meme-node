@@ -645,7 +645,11 @@ fn adopt_at(disk: &DiskState, ops: &[Op]) -> Result<Vec<Op>> {
     let raw = if b.starts_with(&[0x1f, 0x8b]) { read_gz(spath)? } else { b };
     let (_, it) = snapshot_records(&raw)?;
     let fams: Vec<[u8; 2]> = std::env::var("EXEC_ADOPT_FAMILIES").unwrap_or_default().split(',').filter_map(|f| hex::decode(f.trim()).ok().filter(|x| x.len() == 2).map(|x| [x[0], x[1]])).collect();
-    let keys: std::collections::BTreeSet<Vec<u8>> = ops.iter().map(|o| o.0.clone()).collect();
+    // Rows that EVERY block rewrites (the fee market: 0901 balances of the fee pool and fee accounts, 0a06 shares, 0a07, 0c10 / 0c11 fee-cover rows, 0001 meta) hold the LATER value in a later snapshot:
+    // adopting them at h makes the next block's fee block end fail (run 44: 54,115 `fee block end failure 0x13`, the 55,057 pool balance against the shares of 54,114). They are skipped by default;
+    // EXEC_ADOPT_SKIP=<csv of 4-hex families, `-` for none> overrides (run 44 adopted exactly these: 0901 x2, 0a07, 0c10, 0c11).
+    let skip: Vec<[u8; 2]> = match std::env::var("EXEC_ADOPT_SKIP") { Ok(v) if v.trim() == "-" => vec![], Ok(v) => v.split(',').filter_map(|f| hex::decode(f.trim()).ok().filter(|x| x.len() == 2).map(|x| [x[0], x[1]])).collect(), Err(_) => vec![[0x00, 0x01], [0x09, 0x01], [0x0a, 0x06], [0x0a, 0x07], [0x0c, 0x10], [0x0c, 0x11]] };
+    let keys: std::collections::BTreeSet<Vec<u8>> = ops.iter().map(|o| o.0.clone()).filter(|k| !(k.len() >= 2 && skip.contains(&[k[0], k[1]]))).collect();
     let mut out: Vec<Op> = ops.to_vec();
     let (mut same, mut diff, mut fam_rows) = (0usize, 0usize, 0usize);
     let mut by_fam: BTreeMap<String, usize> = BTreeMap::new();
