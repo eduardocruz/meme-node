@@ -68,12 +68,12 @@ pub const G_OTHER: &str = "Seen on the chain, not on the Transactions page";
 pub const TYPES: &[TxType] = &[
     // Money
     t(G_MONEY, "💸", "Send", &[0x901], C, "Checked for sends from a plain wallet; sends from an identity or a shared wallet are not covered yet."),
-    t(G_MONEY, "⏸️", "Hold a payment", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
-    t(G_MONEY, "🏆", "Put up a prize", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
-    t(G_MONEY, "🧾", "Act on an escrow", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
+    t(G_MONEY, "⏸️", "Hold a payment", &[0x0b01], N, "Opens an escrow. We know its code, not what it does to the ledger."),
+    same(G_MONEY, "🏆", "Put up a prize", &[0x0b01], N, "Opens an escrow too (the same code as holding a payment). We do not know what it does to the ledger.", "Hold a payment"),
+    t(G_MONEY, "🧾", "Act on an escrow", &[0x0b02, 0x0b03, 0x0b04, 0x0b05], N, "Add, pay out, send back or cancel. We know the codes, not what they do to the ledger."),
     t(G_MONEY, "📥", "Claim transfers", &[0x903], U, "Written from the rules; nobody has used it on the chain yet."),
-    t(G_MONEY, "🤲", "Pay others' fees", &[0xa01], N, "We know its layout but not what it does to the ledger."),
-    t(G_MONEY, "📋", "Your sponsorships", &[0xa02], N, "We know its layout but not what it does to the ledger."),
+    t(G_MONEY, "🤲", "Pay others' fees", &[0xa01], N, "Its layout changed in version 0.31.2 of the app. We know the new layout (who is covered, which actions, the per-action, per-person, total and daily limits, flags and an end date), but not what it does to the ledger."),
+    t(G_MONEY, "📋", "Your sponsorships", &[0xa02], N, "Ending a sponsorship only names the sponsorship (its id). We do not know what it does to the ledger."),
     // Identity
     t(G_IDENTITY, "🏷️", "Claim or change a handle", &[0x103], C, "One case is still off by a small amount of fee."),
     t(G_IDENTITY, "🔗", "Add a wallet", &[0x10f], C, "The fee for the newest rules was fitted to a single example."),
@@ -93,8 +93,8 @@ pub const TYPES: &[TxType] = &[
     // AI providers
     t(G_AI, "🤖", "Become an AI provider", &[0x1004], N, "We know its layout but not what it does to the ledger."),
     t(G_AI, "🛠️", "Change your provider listing", &[0x1005], N, "We know its layout but not what it does to the ledger."),
-    t(G_AI, "🗝️", "Publish serving keys", &[], N, "Its code is not known yet."),
-    t(G_AI, "📜", "Post a signed key list", &[], N, "Its code is not known yet."),
+    t(G_AI, "🗝️", "Publish serving keys", &[0x1009], N, "We know its code, not what it does to the ledger."),
+    same(G_AI, "📜", "Post a signed key list", &[0x1009], N, "The same code as publishing serving keys, in its second form.", "Publish serving keys"),
     // Lent TDH
     t(G_LENT, "🎁", "Lend TDH", &[0x801], N, "Open on the chain since 4 December; none seen yet."),
     t(G_LENT, "↩️", "Take back lent TDH", &[0x802], N, "None seen yet."),
@@ -246,7 +246,7 @@ mod tests {
         }
         // ops that are on the coverage page but not in the schema (they cannot be read yet); 0x112 sits with 0x110 under "Leave the identity"
         assert!(lookup(0x112).is_some());
-        for op in [0x122, 0x123, 0x124, 0x130, 0x140, 0x801, 0x802, 0x803, 0x804, 0x1004, 0x1005] {
+        for op in [0x122, 0x123, 0x124, 0x130, 0x140, 0x801, 0x802, 0x803, 0x804, 0x1004, 0x1005, 0x1009, 0x0b01, 0x0b02, 0x0b03, 0x0b04, 0x0b05, 0xa01, 0xa02] {
             assert_eq!(lookup(op).unwrap().status, Status::NotYet, "0x{op:x}");
         }
     }
@@ -303,7 +303,10 @@ mod tests {
         assert_eq!(find("Pay")["seen"], Value::Null);
         assert_eq!(find("Pay")["counted_under"], "Send");
         assert_eq!(find("Signing rules")["seen"], 2);
-        assert_eq!(find("Hold a payment")["seen"], Value::Null);
+        assert_eq!(find("Hold a payment")["seen"], 0);
+        assert_eq!(find("Put up a prize")["seen"], Value::Null);
+        assert_eq!(find("Put up a prize")["counted_under"], "Hold a payment");
+        assert_eq!(find("Post a signed key list")["counted_under"], "Publish serving keys");
         assert_eq!(find("Vote")["seen"], 0);
         assert_eq!(v["unknown"][0]["name"], "Unknown type 0x7777");
         assert_eq!(v["totals"]["all"], TYPES.len());
