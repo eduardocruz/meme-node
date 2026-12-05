@@ -992,11 +992,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         // EXEC_RU_AUTO=1 [diagnostic]: a single-transaction block whose model RU differs from the header's is predicted again with the header's RU (the delta is printed), so a replay passes
         // the blocks whose RU the model misses and shows the next independent failure; the blocks are listed at the end of the run
         let predicted = match predicted {
-            Ok((ops, Some(r))) if std::env::var("EXEC_RU_AUTO").is_ok() && r.results.len() == 1 && hdr.resources.iter().find(|x| x.0 == 2).is_some_and(|x| x.1 != r.used_ru) => {
+            Ok((ops, Some(r))) if std::env::var("EXEC_RU_AUTO").is_ok() && !r.results.is_empty() && hdr.resources.iter().find(|x| x.0 == 2).is_some_and(|x| x.1 != r.used_ru) => {
                 let real = hdr.resources.iter().find(|x| x.0 == 2).map(|x| x.1).unwrap_or(0);
                 let d = real as i64 - r.used_ru as i64;
                 eprintln!("[execute] EXEC_RU_AUTO: block {h} RU model {} header {} (delta {d:+}), predicted again with the header's RU", r.used_ru, real);
                 crate::tx_exec::RU_AUTO.lock().unwrap().insert(h, d);
+                crate::tx_exec::RU_AUTO_USED.lock().unwrap().remove(&h);
                 let view = DiskView(&disk);
                 let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
                 let _ = ops;

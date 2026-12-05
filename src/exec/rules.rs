@@ -135,7 +135,7 @@ impl Rules {
             work_selector: if r6 { 2 } else { 0 },
             max_cosigners: if r6 { 0 } else { 15 },
             max_validity_ms: 86_400_000,
-            ptdh: false,
+            ptdh: v >= 10,
             max_active_entries: 1_024,
             // rule 10 (0.31.1 schedule, param maxVotesPerVoter 0x0668): 248 (v7: 256) [BIN: RULE10-SCHEDULE-0.31.1.md]
             max_votes_per_voter: if v >= 10 { 248 } else { 256 },

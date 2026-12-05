@@ -221,6 +221,8 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x110 if r6 => 56800,
         // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
         0x113 if rule >= 10 => 387_250,
+        // rule 10 PROFILE_STATEMENT_SET [INF]: the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635) all cost 139,650 = 90,000 + 49,650 with no visible growth; REMOVE assumed the same
+        0x131 | 0x132 if rule >= 10 => 49_650,
         0x120 if r6 => 34700,
         0x121 if r6 => 39700,
         0x201 => if r6 { 37300 } else { 10300 },

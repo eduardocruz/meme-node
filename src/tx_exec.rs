@@ -302,6 +302,8 @@ fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
 /// the model is known to miss (the spec's RU gaps) and show the next, independent failure. Never set in production; the fee follows the changed RU.
 /// Deltas found by `EXEC_RU_AUTO` (execute run): block height -> header RU minus the model's RU of its single transaction.
 pub static RU_AUTO: std::sync::Mutex<std::collections::BTreeMap<u64, i64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Heights whose `RU_AUTO` delta was already applied to a tx: a block with several txs takes the delta once, on its first tx (diagnostic; the split between the txs is unknown).
+pub static RU_AUTO_USED: std::sync::Mutex<std::collections::BTreeSet<u64>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// [INF] RU the rule-9 IDENTITY_JOIN needs beyond the model (164 bytes x 50), fitted to block 54,447.
 pub const JOIN_RULE9_EXTRA_RU: u64 = 8_200;
@@ -324,7 +326,10 @@ pub const RATING_RULE10_EXTRA_RU: u64 = 2_400;
 
 pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
     if let Some(d) = RU_AUTO.lock().ok().and_then(|m| m.get(&height).copied()) {
-        return (ru as i64 + d).max(0) as u64;
+        if RU_AUTO_USED.lock().map_or(true, |mut u| u.insert(height)) {
+            return (ru as i64 + d).max(0) as u64;
+        }
+        return ru;
     }
     let Ok(v) = std::env::var("EXEC_RU_DELTA") else { return ru };
     for part in v.split(',') {
@@ -856,7 +861,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
@@ -1009,6 +1014,11 @@ pub fn fee_block_end(ov: &mut Ov, slot: u64, total_s: u128, items: &[FeeItem]) -
         vitems.push((it.slot, it.key, w));
     }
     let r = block_end(&shares, pool, &vitems, slot, total_s).map_err(|e| InvalidTx(format!("fee block end failure 0x{:x}", e.0)))?;
+    if std::env::var("EXEC_FEE_TRACE").is_ok() {
+        // run 46 evidence for 54,114 (docs 14zd): pool before / after, what the block pays, the shares' assigned and paid sums, the unassigned dust. Invariant of a sound state: pool = sum(assigned - paid) + unassigned.
+        let (a, p): (u128, u128) = r.shares.values().fold((0, 0), |(a, p), (x, _, y)| (a + x, p + y));
+        eprintln!("[fee-trace] slot={slot} pool_in={pool} pool_out={} paid={} shares={} assigned={a} share_paid={p} unassigned={} invariant_gap={}", r.pool, r.payouts.iter().map(|x| x.2).sum::<u128>(), r.shares.len(), r.unassigned, (r.pool as i128) - (a as i128 - p as i128) - (r.unassigned as i128));
+    }
     // payouts: kind-4 credits in item order, FEE_POOL debit
     let acct = |kid: &B32| items.iter().find(|i| i.key == *kid).map(|i| i.account);
     for (_, kid, p) in &r.payouts {
