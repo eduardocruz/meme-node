@@ -407,6 +407,10 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
     for (o, d) in &bal3 {
         let kb = bal_key(3, o);
         let pre = amt(&prior.get(&kb)) as i128;
+        if pre + *d < 0 && !crate::block_facts::QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            // never seen on a verified block: a kind-3 balance that the release would take below 0 wraps in the u128 below (docs/EXECUTOR.md 14zm); numbers only
+            eprintln!("[settle] day {d_t}: a kind-3 balance holds {pre} and the step moves {d}: the row would wrap (row {})", if prior.contains_key(&kb) { "exists" } else { "is absent" });
+        }
         if *d != 0 {
             ov.put(kb, val(0x0901, &[&((pre + d) as u128).to_be_bytes()]));
         }

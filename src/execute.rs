@@ -1020,6 +1020,55 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 None => return Err(e.context(format!("block {h}"))),
             },
         };
+        // Known real numbers of this block (`block_facts`, docs/EXECUTOR.md 14zm; blocks 49,196..=49,230): compared with the predicted write set BEFORE it is applied. A difference is printed as numbers
+        // (real vs predicted), then the roll's work budget is swept: which `already used` delta (and whether the off-roster step counts) makes every known fact equal.
+        if crate::block_facts::has(h) {
+            let (nf, diffs) = crate::block_facts::check(h, &ops);
+            if diffs.is_empty() {
+                eprintln!("[facts {h}] {nf} known real values of this block equal");
+            } else {
+                eprintln!("[facts {h}] {} of {nf} known real values DIFFER:", diffs.len());
+                for d in &diffs {
+                    eprintln!("[facts {h}]   {d}");
+                }
+                if std::env::var("EXEC_FACTS_NO_SWEEP").is_err() {
+                    crate::block_facts::QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let mut run = |delta: i64, no_off: bool| -> Option<usize> {
+                        *crate::block_facts::SWEEP.lock().unwrap() = Some((h, delta, no_off));
+                        let view = DiskView(&disk);
+                        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                        predict_tx(&c.body, &view, &cx).ok().map(|(p, _)| crate::block_facts::check(h, &p).1.len())
+                    };
+                    for no_off in [false, true] {
+                        let (mut lo, mut hi, mut best): (Option<i64>, Option<i64>, (usize, i64)) = (None, None, (usize::MAX, 0));
+                        for delta in (-300_000i64..=300_000).step_by(500) {
+                            if let Some(n) = run(delta, no_off) {
+                                if n < best.0 {
+                                    best = (n, delta);
+                                }
+                                if n == 0 {
+                                    lo = lo.or(Some(delta));
+                                    hi = Some(delta);
+                                }
+                            }
+                        }
+                        let what = if no_off { "off-roster step left out of the roll's used work" } else { "off-roster step counted (the current model)" };
+                        match (lo, hi) {
+                            (Some(l), Some(hh)) => eprintln!("[facts-sweep {h}] {what}: every known fact equal for used-work delta {l}..={hh} (step 500)"),
+                            _ => eprintln!("[facts-sweep {h}] {what}: no delta in -300000..=300000 makes every fact equal; fewest differences {} at delta {}", best.0, best.1),
+                        }
+                    }
+                    *crate::block_facts::SWEEP.lock().unwrap() = None;
+                    crate::block_facts::QUIET.store(false, std::sync::atomic::Ordering::Relaxed);
+                    // the baseline breakdown (walk / off-roster / bindings / roll work and the steps taken), numbers only
+                    crate::block_facts::BREAKDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let view = DiskView(&disk);
+                    let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                    let _ = predict_tx(&c.body, &view, &cx);
+                    crate::block_facts::BREAKDOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
         // diagnostic (default off): this block's write set as JSON lines [key_hex, value_hex|null] for `meme-node ops-vs-snapshot` (EXEC_OPS_DUMP_H, EXEC_OPS_DUMP = file)
         if let (Ok(f), Some(at)) = (std::env::var("EXEC_OPS_DUMP"), std::env::var("EXEC_OPS_DUMP_H").ok().and_then(|x| x.parse::<u64>().ok())) {
             if at == h {
