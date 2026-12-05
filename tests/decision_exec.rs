@@ -492,4 +492,106 @@ fn vote_approve_of_a_kind_2_decision() {
     assert!(matches!(o5.status, Status::Internal(_)), "nextResultTime u64::MAX is an internal error: {:?}", o5.status);
 }
 
+
+/// docs/EXECUTOR.md 14zg: block 56,401 (and 56,403) is a VOTE_SET of 7,620,852 on a decision whose entries are priced like a kind-2 approval: the header RU is 23,100 above the same vote on a
+/// kind-1 decision with a history row (18,500 `Meter::add(w2)` + 238 new bytes of the 060a row = 30,400, minus the 146-byte 0604 history row = 7,300). The writes of the approval on a two-entry
+/// decision at rule 10: swap-remove of the 0610 list, the author's 0605 row deleted, the entry inactive (active 2, version + 1), one 060a row, the decision counters. The probe knobs each change one of them.
+#[test]
+fn approval_of_one_of_two_entries_at_rule_10_and_its_probe_knobs() {
+    use meme_node::exec::decisions::entry_off_index;
+    use meme_node::exec::result::{result_key, ResultRecord};
+    use meme_node::exec::series::{View, CFG_KIND, CFG_MAX_WINNERS, CFG_THRESHOLD, SLOT_OCCURRENCE, SLOT_STATUS};
+    use meme_node::exec::vote::ApproveOpts;
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let v = doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains("[BIN] v history row 146")).unwrap().clone();
+    let (eid, dec_id) = (b32(&v["input"]["tx"]["entryId"]), b32(&v["input"]["tx"]["decisionId"]));
+    let amount = v["input"]["tx"]["amount"].as_i64().unwrap();
+    let other = [0x5eu8; 32];
+    let other_author = [0x5au8; 32];
+    let setup = |kind2: bool| {
+        let mut case = build(&v);
+        case.ctx.rules.version = 10;
+        let dk = key(0x0601, &[&dec_id]);
+        let mut dv = case.st[&dk].clone();
+        let s = View::of(&dv).unwrap().s;
+        if kind2 {
+            dv[DEC_CONFIG_AT + CFG_KIND] = 2;
+            put64(&mut dv, DEC_CONFIG_AT + CFG_THRESHOLD + s, amount as u64);
+            put32(&mut dv, DEC_CONFIG_AT + CFG_MAX_WINNERS + s, 9);
+            put32(&mut dv, SLOT_OCCURRENCE + s, 0);
+            put64(&mut dv, SLOT_DUE + s, 0);
+        }
+        // two listed entries: the voted one at index 0 (author a) and another at index 1 (author b), one entry each
+        let co = DecView::parse(&dv).unwrap().off_count();
+        put32(&mut dv, co, 2);
+        case.st.insert(dk, dv);
+        let ek = key(0x0603, &[&eid]);
+        let mut ev = case.st[&ek].clone();
+        let (io, author): (usize, [u8; 32]) = (entry_off_index(&ev).unwrap(), ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32].try_into().unwrap());
+        put32(&mut ev, io, 0);
+        case.st.insert(ek, ev);
+        case.st.insert(key(0x0603, &[&other]), entry_val(&dec_id, &other_author, &serde_json::json!({}), 1));
+        case.st.insert(key(0x0610, &[&dec_id, &0u32.to_be_bytes()]), W::rec(0x0610).raw(&eid).done());
+        case.st.insert(key(0x0610, &[&dec_id, &1u32.to_be_bytes()]), W::rec(0x0610).raw(&other).done());
+        case.st.insert(key(0x0605, &[&dec_id, &author]), W::rec(0x0605).u8(1).done());
+        case.st.insert(key(0x0605, &[&dec_id, &other_author]), W::rec(0x0605).u8(1).done());
+        (case, author)
+    };
+    let ru = |o: &meme_node::exec::Outcome| 90_000 + o.work + 50 * o.growth;
+    // the kind-1 vector as it is (history row on): the baseline of the decomposition
+    let (hist_case, _) = setup(false);
+    let (oh, _) = apply(&hist_case.st, hist_case.ctx.clone(), &hist_case.hdr, hist_case.op, &hist_case.body);
+    assert_eq!(oh.status, Status::Ok, "{:?}", oh.notes);
+    let (case, author) = setup(true);
+    let (o, ns) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+    assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+    // 18,500 + 50 x 238 (the 060a row: 64 + 42 key + 132 value) - 50 x 146 (no history row on a kind-2 decision)
+    assert_eq!(ru(&o) as i64 - ru(&oh) as i64, 18_500 + 50 * 238 - 50 * 146, "the approval class of 56,401 / 56,403: +23,100 over a kind-1 vote with a history row");
+    let ns = ns.unwrap();
+    let (now, height) = (case.ctx.now_ms, case.ctx.height);
+    // 0610: the voted entry's slot takes the last entry, the last slot is gone, the moved 0603 holds index 0
+    assert_eq!(ns[&key(0x0610, &[&dec_id, &0u32.to_be_bytes()])], W::rec(0x0610).raw(&other).done());
+    assert!(!ns.contains_key(&key(0x0610, &[&dec_id, &1u32.to_be_bytes()])));
+    let mv = &ns[&key(0x0603, &[&other])];
+    assert_eq!(u32::from_be_bytes(mv[entry_off_index(mv).unwrap()..][..4].try_into().unwrap()), 0);
+    // 0605: the approved entry's author had one entry: row deleted (rule 9 and later); the other author keeps hers
+    assert!(!ns.contains_key(&key(0x0605, &[&dec_id, &author])));
+    assert_eq!(ns[&key(0x0605, &[&dec_id, &other_author])], W::rec(0x0605).u8(1).done());
+    // the approved entry: inactive (2), version + 1, total = the vote; one 060a at max(nextResultTime + 1, now) with the words of this vote's stamp
+    let ev = EntryView::parse(&ns[&key(0x0603, &[&eid])]).unwrap();
+    assert_eq!((ev.active, ev.total), (2, i128::from(amount)));
+    let rec = ResultRecord::dec(&ns[&result_key(&dec_id, now.max(1))]).unwrap();
+    let w = &rec.winners[0];
+    assert_eq!((rec.occurrence, rec.status, rec.stage, rec.origin, rec.settled_height, rec.winners.len()), (0, 2, 3, 1, height, 1));
+    assert_eq!((w.entry, w.w8, w.score, w.w64a, w.w64b, w.w32), (eid, 1, i128::from(amount), now, height, 7));
+    let d = DecView::parse(&ns[&key(0x0601, &[&dec_id])]).unwrap();
+    assert_eq!((d.entry_count, d.ended_height, d.next_occurrence, d.due, d.status), (1, height, 1, now.max(1), 2));
+    // the knobs, one at a time (a hook overrides the environment)
+    let with = |f: &dyn Fn(&mut ApproveOpts)| {
+        let (mut c, _) = setup(true);
+        let mut a = ApproveOpts::default();
+        f(&mut a);
+        c.ctx.hooks.approve = Some(a);
+        let (o, ns) = apply(&c.st, c.ctx.clone(), &c.hdr, c.op, &c.body);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        (o, ns.unwrap())
+    };
+    let (_, k) = with(&|a| a.zero_0605 = Some(false));
+    assert_eq!(k[&key(0x0605, &[&dec_id, &author])], W::rec(0x0605).u8(0).done(), "keep: the row stays at count 0");
+    let (off, k) = with(&|a| a.off = true);
+    assert!(k.keys().all(|x| x[..2] != [0x06, 0x0a]) && off.work + 18_500 == o.work, "off: no approval, no work");
+    let (_, k) = with(&|a| a.settled_now = true);
+    assert_eq!(ResultRecord::dec(&k[&result_key(&dec_id, now.max(1))]).unwrap().settled_height, now);
+    let (_, k) = with(&|a| a.zero_words = true);
+    let r = ResultRecord::dec(&k[&result_key(&dec_id, now.max(1))]).unwrap();
+    assert_eq!((r.winners[0].w64a, r.winners[0].w64b, r.winners[0].w32), (0, 0, 0));
+    let (_, k) = with(&|a| a.keep_ended = true);
+    assert_eq!(DecView::parse(&k[&key(0x0601, &[&dec_id])]).unwrap().ended_height, 0);
+    let (_, k) = with(&|a| a.occ_new = true);
+    assert_eq!(ResultRecord::dec(&k[&result_key(&dec_id, now.max(1))]).unwrap().occurrence, 1);
+    let (_, k) = with(&|a| a.key_now = true);
+    assert!(k.contains_key(&result_key(&dec_id, now)));
+    let _ = SLOT_STATUS;
+}
+
 fn _use() { let _ = (ENTRY_OFF_AUTHOR, SLOT_ENDED_HEIGHT); }
