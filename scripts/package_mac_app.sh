@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
 # Build "Meme Watcher.app" (menu-bar app, LSUIElement) and a release archive. Run on a Mac.
 #
-#   scripts/package_mac_app.sh [--target aarch64-apple-darwin|x86_64-apple-darwin] [--features "live tray"] [--no-build] [--sign IDENTITY]
+#   scripts/package_mac_app.sh [--target aarch64-apple-darwin|x86_64-apple-darwin] [--features "live tray"] [--no-build] [--sign IDENTITY] [--install]
 #
 # Output: dist/Meme Watcher.app and dist/meme-watcher-<version>-macos-<arch>.{zip,tar.gz} (+ .sha256).
+# dist/ and target/ get a .metadata_never_index file so Spotlight / Launchpad never list the build copy as a second app.
+# --install: replace /Applications/Meme Watcher.app IN PLACE (the Watcher is quit first). The app being replaced is kept as ONE zip,
+#   ~/Meme Watcher old apps/Meme Watcher previous.zip (a zip is not an app bundle, so it is not indexed; the zip it replaces is deleted).
+#   Nothing else is left behind: no extra .app bundles outside dist/. Data in ~/.meme-watcher is never touched.
 # The .app holds two binaries: meme-watcher-tray (the status item, the app's executable) and meme-watcher (the
 # core the tray starts and stops). The tray only talks to the core over 127.0.0.1. Ad-hoc signed by default
 # (fine for your own Mac; a Developer ID needs --sign and notarization, see docs/WATCHER-MAC.md).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-target=""; features="live tray"; build=1; sign="-"
+target=""; features="live tray"; build=1; sign="-"; install=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) target="${2:?}"; shift ;;
     --features) features="${2:?}"; shift ;;
     --no-build) build=0 ;;
     --sign) sign="${2:?}"; shift ;;
+    --install) install=1 ;;
     -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -34,6 +39,7 @@ if [ "$build" = 1 ]; then
 fi
 for b in meme-watcher meme-watcher-tray; do [ -x "$out/$b" ] || { echo "missing $out/$b" >&2; exit 1; }; done
 
+mkdir -p dist target; touch dist/.metadata_never_index target/.metadata_never_index
 app="dist/Meme Watcher.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$out/meme-watcher-tray" "$out/meme-watcher" "$app/Contents/MacOS/"
@@ -74,5 +80,18 @@ name="meme-watcher-${version}-macos-${arch}"
 rm -f "dist/$name".{zip,tar.gz}
 (cd dist && ditto -c -k --keepParent "Meme Watcher.app" "$name.zip" && tar -czf "$name.tar.gz" "Meme Watcher.app")
 (cd dist && shasum -a 256 "$name.zip" "$name.tar.gz" > "$name.sha256")
+if [ "$install" = 1 ]; then
+  dest="/Applications/Meme Watcher.app"; old="$HOME/Meme Watcher old apps"
+  osascript -e 'tell application "Meme Watcher" to quit' >/dev/null 2>&1 || true
+  pkill -f "Meme Watcher.app/Contents/MacOS" 2>/dev/null || true; sleep 2
+  if [ -d "$dest" ]; then
+    mkdir -p "$old"; touch "$old/.metadata_never_index"
+    rm -f "$old/Meme Watcher previous.zip"
+    ditto -c -k --keepParent "$dest" "$old/Meme Watcher previous.zip"
+    rm -rf "$dest"
+  fi
+  ditto "$app" "$dest"
+  echo "installed in place: $dest (previous kept as one zip in $old)"
+fi
 echo "built: $app"; ls -l dist/"$name".*
 echo "the self-updater's release script (scripts/release.sh, docs/WATCHER-RELEASES.md) signs and publishes these archives"
