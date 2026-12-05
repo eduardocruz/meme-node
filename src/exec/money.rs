@@ -161,7 +161,8 @@ fn add_totals(ex: &mut Exec, tk: u8, target: &B32, matter: u8, cat: &B32, delta:
         t.sum = t.sum.checked_add(delta).ok_or(Res::Fail(0x1008, 0))?;
         t.raters = if draters >= 0 { t.raters.checked_add(draters as u64) } else { t.raters.checked_sub(draters.unsigned_abs()) }.ok_or(Res::Fail(0x1008, 0))?;
         // The last rater leaving a totals row deletes it (block 50604, the first rating removal in the replay: census 0704 d1 / p0, no put). Before this a zero row was put.
-        if t.raters == 0 && delta <= 0 && draters < 0 { ex.del(&kk); } else { ex.put(kk, t.enc()); }
+        // The test is on the rater count only (14zf, block 56,248): removing a NEGATIVE rating (56,115 wrote -10,000) has delta > 0, which the old `delta <= 0` guard let through as a zero put.
+        if t.raters == 0 && draters < 0 { ex.del(&kk); } else { ex.put(kk, t.enc()); }
     }
     Ok(())
 }
