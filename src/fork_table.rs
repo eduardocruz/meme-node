@@ -1,4 +1,4 @@
-//! The single versioned table of the chain's rule set (rules 1 to 10): activation slot, first header height, day, source and, where known, the schedule entry bytes.
+//! The single versioned table of the chain's rule set (rules 1 to 11): activation slot, first header height, day, source and, where known, the schedule entry bytes.
 //! Every hard-coded rule switch of this repo (`execute`, `fork_schedule::OBSERVED_RULES`, `day_roll`, `state_predict`, `predict_import`) reads it from here.
 //! Rules 1 to 5 are in the 0.27.1 schedule file (`testdata/state-full/schedule-v1-v5.bin`, spec RULE-SCHEDULE.md); their slots here are checked against that file by a test.
 //! Day of a slot: `day = 20770 + (slot + 1440) / 2880` (genesis is at 12:00 UTC, 2880 slots a day), so every activation below is the first slot of a UTC day.
@@ -6,7 +6,7 @@
 use crate::state::{parse_schedule, SchedEntry, GENESIS_MS, SLOT_MS};
 
 /// Bump on every change of a row (slot, height, entry bytes, source).
-pub const TABLE_VERSION: u32 = 2;
+pub const TABLE_VERSION: u32 = 3;
 
 pub const GENESIS_DAY: u64 = 20_770;
 pub const DAY_SLOTS: u64 = 2_880;
@@ -26,6 +26,8 @@ pub const SLOT_R7: u64 = 50_400;
 pub const SLOT_R8: u64 = 53_280;
 pub const SLOT_R9: u64 = 56_160;
 pub const SLOT_R10: u64 = 59_040;
+/// Rule 11: first header is block 57,776 at slot 61,920 (day 20792, 2026-12-05 00:00 UTC; `headers-55540-57892.txt`, Mac run42; all 117 headers 57,776..57,892 are rule 11).
+pub const SLOT_R11: u64 = 61_920;
 
 /// First block whose header says the rule (height), from the archived headers (`headers-all.txt`, `headers-39200-52379.txt`); the rule-6 identity import starts at the rule-6 height.
 pub const HEIGHT_R6: u64 = 43_511;
@@ -34,13 +36,7 @@ pub const HEIGHT_R8: u64 = 49_159;
 pub const HEIGHT_R9: u64 = 52_030;
 /// Rule 10: the first header is block 54,903 (slot 59,040; `headers-52380-55539.txt` of the spec's data/chain-exports branch).
 pub const HEIGHT_R10: u64 = 54_903;
-
-/// Rule 11 (the next rule after 0.31.1): the Mac saw header rule 11 in run 41 (Watcher: "rule 11 is newer than this build knows (up to 10)"), but the archived headers end at block 55,539
-/// (slot 59,676, rule 10) and no rule-11 header, release file or binary is in this repo, so there is NO row for it in `ROWS`: a guessed slot would turn every block around it into a hard
-/// `rule` failure in the verifier. [INF] The pattern of rules 6 to 10 (each on a UTC day boundary, one a day: 20787..20791) puts rule 11 on day 20792 = slot 61,920 (2026-12-05 00:00 UTC);
-/// this constant is only a hint for tools (the first height is not derivable from the headers held). Add the row, the entry hex and `HEIGHT_R11` when a header file past 55,539 or the release file is archived.
-pub const PENDING_RULE: u32 = 11;
-pub const SLOT_R11_INF: u64 = 61_920;
+pub const HEIGHT_R11: u64 = 57_776;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
@@ -50,6 +46,8 @@ pub enum Evidence {
     Reconstructed,
     /// Read from the RuleSchedule / DEFINITIONS table embedded in the named release binary.
     Binary,
+    /// Only the headers show it (activation slot, first height, rule word): the schedule entry bytes and params are in no file or binary we hold, so `entry` is None and the executor cannot model the rule.
+    HeaderOnly,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,7 +65,7 @@ impl Row {
     pub const fn day(&self) -> u64 { day_of_slot(self.slot) }
 }
 
-pub const ROWS: [Row; 10] = [
+pub const ROWS: [Row; 11] = [
     Row { version: 1, slot: SLOT_R1, first_height: Some(0), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "genesis" },
     Row { version: 2, slot: SLOT_R2, first_height: Some(7_230), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "" },
     Row { version: 3, slot: SLOT_R3, first_height: Some(9_542), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "slots 12960..12961 hold no block" },
@@ -78,10 +76,11 @@ pub const ROWS: [Row; 10] = [
     Row { version: 8, slot: SLOT_R8, first_height: Some(HEIGHT_R8), evidence: Evidence::Binary, source: "0.30.0 binary release file (spec RULE8-SCHEDULE-0.30.0.md)", note: "day 20789: the handle rule (0x065d handleMinTdh 1000, 0x065e handleClaimWaitMs 30 days, 0x065f handleSeasonDays 30; names INF); the ten rule-7 params are not inherited" },
     Row { version: 9, slot: SLOT_R9, first_height: Some(HEIGHT_R9), evidence: Evidence::Binary, source: "0.31.0 binary release file (spec RULE9-SCHEDULE-0.31.0.md)", note: "day 20790; five params (recoveryDelayMs, maxSharedMembers 16, policyDelayMs, policyFeePerDay, everydayReserve); entries 1..8 unchanged" },
     Row { version: 10, slot: SLOT_R10, first_height: Some(HEIGHT_R10), evidence: Evidence::Binary, source: "0.31.1 binary RuleSchedule file (spec RULE10-SCHEDULE-0.31.1.md, branch notes/rule10-schedule-0.31.1)", note: "day 20791, a 59040, b 1796342400000; 13 params: importRecordsPerBlock 6400 (was 7600), maxVotesPerVoter 248 (was 256) and eleven new (proposals, merged aliases, rep reads, grants); entries 1..9 byte-identical to 0.31.0; ops 0x113 / 0x114 identity merge" },
+    Row { version: 11, slot: SLOT_R11, first_height: Some(HEIGHT_R11), evidence: Evidence::HeaderOnly, source: "headers-55540-57892.txt (Mac run42): first rule-11 header 57,776, slot 61,920, state_root 1896c75e35f7ff9853e72b6693c2279424d6e18c412abb5261b2d2ce9a3134e6", note: "day 20792; schedule entry and params NOT known (no release file or binary); slot 61,920 is the first slot of the day like every rule since 6" },
 ];
 
 /// `(version, first slot)` of the rules that are NOT in the 0.27.1 file (the old `fork_schedule::OBSERVED_RULES`, now rules 6 to 10).
-pub const OBSERVED: [(u32, u64); 5] = [(6, SLOT_R6), (7, SLOT_R7), (8, SLOT_R8), (9, SLOT_R9), (10, SLOT_R10)];
+pub const OBSERVED: [(u32, u64); 6] = [(6, SLOT_R6), (7, SLOT_R7), (8, SLOT_R8), (9, SLOT_R9), (10, SLOT_R10), (11, SLOT_R11)];
 
 pub fn row(version: u32) -> Option<&'static Row> { ROWS.iter().find(|r| r.version == version) }
 pub fn slot_of(version: u32) -> Option<u64> { row(version).map(|r| r.slot) }
@@ -165,10 +164,9 @@ mod tests {
 
     #[test]
     fn the_table_is_in_order_on_day_boundaries_and_matches_the_day_formula() {
-        assert_eq!(ROWS.len(), 10);
-        assert_eq!(PENDING_RULE as usize, ROWS.len() + 1);
-        assert_eq!(first_slot_of_day(day_of_slot(SLOT_R11_INF)), SLOT_R11_INF, "the inferred rule-11 slot is a UTC day start");
-        assert_eq!(day_of_slot(SLOT_R11_INF), 20_792);
+        assert_eq!(ROWS.len(), 11);
+        assert_eq!(day_of_slot(SLOT_R11), 20_792);
+        assert!(entry(11).is_none(), "the rule-11 entry is unknown");
         for (i, r) in ROWS.iter().enumerate() {
             assert_eq!(r.version as usize, i + 1);
             assert_eq!(r.day(), 20_770 + (r.slot + 1_440) / 2_880);
@@ -179,7 +177,7 @@ mod tests {
             }
             if i > 0 { assert!(ROWS[i - 1].slot < r.slot && ROWS[i - 1].first_height < r.first_height); }
         }
-        assert_eq!(ROWS.iter().skip(5).map(|r| r.day()).collect::<Vec<_>>(), vec![20_787, 20_788, 20_789, 20_790, 20_791]);
+        assert_eq!(ROWS.iter().skip(5).map(|r| r.day()).collect::<Vec<_>>(), vec![20_787, 20_788, 20_789, 20_790, 20_791, 20_792]);
         assert_eq!(OBSERVED.to_vec(), ROWS.iter().filter(|r| r.version >= 6).map(|r| (r.version, r.slot)).collect::<Vec<_>>());
     }
 
