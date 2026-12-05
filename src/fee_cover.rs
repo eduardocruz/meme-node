@@ -18,7 +18,7 @@ pub const TAG_CODE: [u16; 51] = [
     0x403, 0x404, 0x501, 0x502, 0x503, 0x504, 0x601, 0x602, 0x603, 0x604, 0x605, 0x606, 0x607, 0x608, 0x609, 0x60a, 0x610, 0x611, 0x801, 0x802, 0x803, 0x804,
 ];
 pub fn tag_of(op: u16) -> Option<u8> {
-    if matches!(op, 0x113 | 0x114) { return Some(T_RULE10_OTHER); }
+    if matches!(op, 0x113 | 0x114 | 0x131 | 0x132) { return Some(T_RULE10_OTHER); }
     TAG_CODE.iter().position(|c| *c == op).map(|i| i as u8)
 }
 /// [INF] Stand-in tag of the rule-10 ops IDENTITY_MERGE 0x113 / IDENTITY_MERGE_STEP 0x114: the 0.29.0 `Op::code` table (51 tags) predates them and the 0.31.1 table is not read. `cover` only

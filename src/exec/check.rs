@@ -127,6 +127,8 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         }
         0x904 => if matches!(b.u("mode"), 1 | 2) { Ok(()) } else { e(ENUM, 1, 0) },
         0x905 | 0x10d | 0x10e => Ok(()),
+        // rule-10 profile statements: no stateless check is modelled (the wire layout only; `rule10_ops.check_guess` is a guess)
+        0x131 | 0x132 => Ok(()),
         0x113 => if nz(&b.b32("from")) { Ok(()) } else { e(FIELD, 1, 0) },
         0x10f | 0x110 => if nz(&b.addr("wallet")) { Ok(()) } else { e(FIELD, 1, 0) },
         // rule-7 ops with no stateless check modelled (V65..V69: `wave_ops::check_*` field limits only reject, and a rejected tx never reaches a block)
