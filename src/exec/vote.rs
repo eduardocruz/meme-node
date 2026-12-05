@@ -219,7 +219,11 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
         if flag == 0 {
             // V92: only credit source 1, or 3 with ptdh on, meters 3,700 x N bound wallets (N = 0103 rows); every other source reads nothing (supersedes the "constant 3" of spec 8.1)
             let n = super::member::bound_wallets(ex, &voter).len() as u64;
-            let credit_meter = if d.credit_source == 1 || (d.credit_source == 3 && ex.ctx.rules.ptdh) { vote_set_credit_meter(new, old, n) } else { 0 };
+            let mut credit_meter = if d.credit_source == 1 || (d.credit_source == 3 && ex.ctx.rules.ptdh) { vote_set_credit_meter(new, old, n) } else { 0 };
+            // [INF] fitted: the first VOTE_SET of rule 10 that the Watcher can check (block 55,122) has header RU 241,500 vs the model's 237,800: +3,700 = one more metered read. At rule 10 `Reader::cap`
+            // also looks at the lender side (pTDH lending, EXECUTOR-RULE10 "Vote credit"); one read is added when ptdh is on and the credit comes from `cap` (source 1 or 3). Not seen on a second block;
+            // `EXEC_VOTE_LEND_READ=0` switches it off. Which source the decision of 55,122 has is not known here, so a block with another source that shows the same +3,700 would move this rule.
+            if ex.ctx.rules.ptdh && credit_meter != 0 && std::env::var("EXEC_VOTE_LEND_READ").map_or(true, |v| v != "0") { credit_meter += 3_700; }
             let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             let (an, ao) = (i128::from(new.unsigned_abs()), i128::from(old.unsigned_abs()));
             // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
