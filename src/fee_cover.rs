@@ -18,8 +18,12 @@ pub const TAG_CODE: [u16; 51] = [
     0x403, 0x404, 0x501, 0x502, 0x503, 0x504, 0x601, 0x602, 0x603, 0x604, 0x605, 0x606, 0x607, 0x608, 0x609, 0x60a, 0x610, 0x611, 0x801, 0x802, 0x803, 0x804,
 ];
 pub fn tag_of(op: u16) -> Option<u8> {
+    if matches!(op, 0x113 | 0x114) { return Some(T_RULE10_OTHER); }
     TAG_CODE.iter().position(|c| *c == op).map(|i| i as u8)
 }
+/// [INF] Stand-in tag of the rule-10 ops IDENTITY_MERGE 0x113 / IDENTITY_MERGE_STEP 0x114: the 0.29.0 `Op::code` table (51 tags) predates them and the 0.31.1 table is not read. `cover` only
+/// distinguishes the tags 0x00, 0x12, 0x14, 0x15 and 0x16 (`payer_class`, `keep_cap`), so any other value gives the same fee cover; 0xff cannot collide with a table position.
+pub const T_RULE10_OTHER: u8 = 0xff;
 pub const T_CREATE: u8 = 0x00;
 pub const T_PENDING_CLAIM: u8 = 0x12;
 pub const T_AWARD_CLAIM: u8 = 0x14;
@@ -303,4 +307,17 @@ pub fn pay_effects(cov: &Cover, tx: &CoverTx, ch: &Charge, spend_tracking: bool)
         out.push(Effect::CapabilitySpent(tx.auth_ref, ch.fee));
     }
     out
+}
+
+#[cfg(test)]
+mod rule10_tag_tests {
+    use super::*;
+    #[test]
+    fn the_rule10_merge_ops_have_a_neutral_tag() {
+        assert_eq!(tag_of(0x113), Some(T_RULE10_OTHER));
+        assert_eq!(tag_of(0x114), Some(T_RULE10_OTHER));
+        assert!(!TAG_CODE.iter().enumerate().any(|(i, _)| i as u8 == T_RULE10_OTHER));
+        assert_eq!(payer_class(T_RULE10_OTHER, true), 4);
+        assert_eq!(payer_class(T_RULE10_OTHER, false), 2);
+    }
 }

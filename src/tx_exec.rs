@@ -313,8 +313,14 @@ mod join_ru_tests {
         assert_eq!(2 * 90_000 + 52_300 + 50 * 1_017, 283_150);
         assert_eq!(283_150 - 274_950, super::JOIN_RULE9_EXTRA_RU);
         assert_eq!(super::JOIN_RULE9_EXTRA_RU, 50 * 164);
+        // 55,059: header 208,950, model 206,550
+        assert_eq!(super::RATING_RULE10_EXTRA_RU, 208_950 - 206_550);
+        assert_eq!(super::RATING_RULE10_EXTRA_RU, 50 * 48);
     }
 }
+
+/// [INF] RU a new rating row costs beyond the model at rule 10 (48 bytes x 50), fitted to block 55,059.
+pub const RATING_RULE10_EXTRA_RU: u64 = 2_400;
 
 pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
     if let Some(d) = RU_AUTO.lock().ok().and_then(|m| m.get(&height).copied()) {
@@ -759,7 +765,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // is 853): 164 bytes = 8,200 RU the executor does not locate (the join of rule 9 writes or meters 164 bytes more than rule 8; the state root of 54,447 matches with the header RU, Mac run41 RU_AUTO).
     // Switch off with EXEC_JOIN_EXTRA=0 to see the model number. Valid for rule 9 and 10 only until a second rule-9+ join is observed.
     let join_extra = if op == 0x10f && e.rule_version >= 9 && std::env::var("EXEC_JOIN_EXTRA").map_or(true, |v| v != "0") { JOIN_RULE9_EXTRA_RU } else { 0 };
-    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra);
+    // [INF] fitted constant: the first RATING_SET of rule 10 (block 55,059, a new 0701 row of a rater with no 0703 row) has header RU 208,950, the model 206,550: +48 bytes = 2,400 RU. Which row grows by
+    // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
+    // Switch off with EXEC_RATING_EXTRA=0.
+    let rating_extra = if op == 0x701 && e.rule_version >= 10 && out.writes.iter().any(|w| w.tag == 0x0701 && mini.get(&w.key).is_none()) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
