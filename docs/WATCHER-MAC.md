@@ -57,7 +57,7 @@ The script builds the bundle like this: `Contents/MacOS/{meme-watcher-tray,meme-
 ## Install and launch
 
 ```sh
-cp -R "dist/Meme Watcher.app" /Applications/
+scripts/package_mac_app.sh --install      # replaces /Applications/Meme Watcher.app in place; the old one is kept as a single zip, never as a second .app
 open "/Applications/Meme Watcher.app"
 ```
 
