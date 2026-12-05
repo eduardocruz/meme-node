@@ -298,6 +298,28 @@ fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
 /// a grant to a principal, a RATING_SET of targetKind 2, `check_scope`, the undecoded `spend_grant` and (without `Guess`) the `lanesUsed` bump; the ed25519
 /// message is taken to be the txId digest [INF: `envelope::resolve` 0x103340560 is not decoded]; a signature that does not verify is `unsupported`, not invalid.
 #[allow(clippy::too_many_arguments)]
+/// Diagnostic knob `EXEC_RU_DELTA=<height>:<delta>[,<height>:<delta>...]` (delta signed): adds the delta to the RU the model gives the tx of that block, so a replay can pass the blocks whose RU
+/// the model is known to miss (the spec's RU gaps) and show the next, independent failure. Never set in production; the fee follows the changed RU.
+/// Deltas found by `EXEC_RU_AUTO` (execute run): block height -> header RU minus the model's RU of its single transaction.
+pub static RU_AUTO: std::sync::Mutex<std::collections::BTreeMap<u64, i64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
+    if let Some(d) = RU_AUTO.lock().ok().and_then(|m| m.get(&height).copied()) {
+        return (ru as i64 + d).max(0) as u64;
+    }
+    let Ok(v) = std::env::var("EXEC_RU_DELTA") else { return ru };
+    for part in v.split(',') {
+        if let Some((h, d)) = part.split_once(':') {
+            if h.trim().parse::<u64>().ok() == Some(height) {
+                if let Ok(d) = d.trim().parse::<i64>() {
+                    return (ru as i64 + d).max(0) as u64;
+                }
+            }
+        }
+    }
+    ru
+}
+
 fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>, ordinal: &mut u32) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
     use crate::exec::rec::{addr_word, key as ekey, Binding, Capability, Principal, SessionKey};
     use crate::exec::run::{apply, hdr_of};
@@ -720,7 +742,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
         }
     }
-    let ru = sig_work + out.ru + RU_PER_NEW_BYTE * env_grow;
+    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
@@ -1023,6 +1045,16 @@ fn fee_market(ov: &mut Ov, rep: &TxReport, slot: u64, parent_slot: Option<u64>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// EXEC_RU_DELTA / EXEC_RU_AUTO move the RU of the named block only (heights that no other test uses).
+    #[test]
+    fn the_ru_delta_knobs_move_only_the_named_block() {
+        unsafe { std::env::set_var("EXEC_RU_DELTA", "999999991:-50, 999999992:6750") };
+        assert_eq!(ru_delta_knob(999_999_991, 1_000), 950);
+        assert_eq!(ru_delta_knob(999_999_992, 191_550), 198_300);
+        assert_eq!(ru_delta_knob(999_999_993, 5), 5);
+        RU_AUTO.lock().unwrap().insert(999_999_994, 100);
+        assert_eq!(ru_delta_knob(999_999_994, 5), 105);
+    }
     use crate::state_predict::View;
     use std::collections::BTreeMap;
 

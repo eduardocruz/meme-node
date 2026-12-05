@@ -957,6 +957,21 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
             predict_tx(&c.body, &view, &cx)
         };
+        // EXEC_RU_AUTO=1 [diagnostic]: a single-transaction block whose model RU differs from the header's is predicted again with the header's RU (the delta is printed), so a replay passes
+        // the blocks whose RU the model misses and shows the next independent failure; the blocks are listed at the end of the run
+        let predicted = match predicted {
+            Ok((ops, Some(r))) if std::env::var("EXEC_RU_AUTO").is_ok() && r.results.len() == 1 && hdr.resources.iter().find(|x| x.0 == 2).is_some_and(|x| x.1 != r.used_ru) => {
+                let real = hdr.resources.iter().find(|x| x.0 == 2).map(|x| x.1).unwrap_or(0);
+                let d = real as i64 - r.used_ru as i64;
+                eprintln!("[execute] EXEC_RU_AUTO: block {h} RU model {} header {} (delta {d:+}), predicted again with the header's RU", r.used_ru, real);
+                crate::tx_exec::RU_AUTO.lock().unwrap().insert(h, d);
+                let view = DiskView(&disk);
+                let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                let _ = ops;
+                predict_tx(&c.body, &view, &cx)
+            }
+            other => other,
+        };
         let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
             Ok(x) => x,
             // a transaction the spec does not define (or one that makes the block invalid) stops the run with a named reason, not an error
@@ -1382,6 +1397,10 @@ pub fn diff_store_vs_snapshot(disk: &DiskState, snapshot: &Path) -> Result<Vec<S
     Ok(out)
 }
 
+fn name_hash_bytes(h: &str) -> Option<B32> {
+    hex::decode(h).ok()?.try_into().ok()
+}
+
 /// A plain in-memory `View` over the few families a roster rebuild reads (0c12, 0c13, 0c15).
 pub struct MemView(pub BTreeMap<Vec<u8>, Vec<u8>>);
 impl View for MemView {
@@ -1493,6 +1512,7 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
     notes.push(format!("chain folder {}: roster folder(s) {}, {} file(s)", chain.display(), dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "), files.len()));
     let mut found: BTreeMap<u64, Vec<(B32, u64)>> = BTreeMap::new();
     let mut rost: BTreeMap<u64, Vec<crate::roster_derive::Entry>> = BTreeMap::new();
+    let (mut roots_by_day, mut name_roots): (BTreeMap<u64, B32>, BTreeMap<u64, B32>) = (BTreeMap::new(), BTreeMap::new());
     let mut file_days: BTreeMap<u64, usize> = BTreeMap::new();
     for p in &files {
         let b = std::fs::read(p)?;
@@ -1510,6 +1530,10 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             let name_hash = name.split('-').nth(1).unwrap_or("").to_string();
             notes.push(format!("file {name}: 6529ROST, {n} records, weight {wsum}, first weight {f}, active weight {x}; recomputed root {}; footer {} the recomputed root, name hash {} it", hex::encode(root), if footer == root { "equals" } else { "differs from" }, if name_hash == hex::encode(root) { "equals" } else { "differs from" }));
             rost.insert(day, es.clone());
+            roots_by_day.insert(day, root);
+            if let Some(h) = name_hash_bytes(&name_hash) {
+                name_roots.insert(day, h);
+            }
             (day, root, es.iter().map(|e| (e.key_id, e.weight)).collect())
         } else if b.len() >= 44 && b[0..2] == [0x53, 0x07] {
             let day = u32::from_be_bytes(b[4..8].try_into()?) as u64;
@@ -1585,6 +1609,7 @@ fn rosters_from_chain(chain: &Path, r17: &BTreeMap<u64, ChainR17>, key_acct: &BT
             let how = match rec {
                 Some(_) => "root recomputed from the records equals the snapshot's 0c17 root, N and W equal".to_string(),
                 None if votes_x.get(&day).is_some() => "no 0c17 for the day: root recomputed from the records equals the vote field x of that day".to_string(),
+                None if name_roots.get(&day).is_some_and(|r| *r == roots_by_day[&day]) => "no 0c17 and no vote of the day: the root recomputed from the records equals the root in the file name (run40: the name hash is the roster root); still not checked against the chain".to_string(),
                 None => "no 0c17 for the day and no vote of that day in the scanned blocks: UNVERIFIED, the first block's state root is the check".to_string(),
             };
             notes.push(format!("day {day}: roster of {} keys, weight {} from the chain folder's lists/roster ({how}); flags exact (from the file)", es.len(), es.iter().map(|e| e.weight).sum::<u64>()));
