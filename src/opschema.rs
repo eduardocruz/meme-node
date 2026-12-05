@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn schema_loads_and_has_all_ops() {
         let s = schema();
-        assert_eq!(s.ops.len(), 54);
+        assert_eq!(s.ops.len(), 56);
         assert!(s.variants.contains_key(&(0x101, 2)));
     }
     #[test]

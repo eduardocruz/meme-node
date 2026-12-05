@@ -2723,6 +2723,64 @@
      ]
     ]
    ]
+  },
+  {
+   "id": 305,
+   "name": "PROFILE_STATEMENT_SET",
+   "primary": "ProfileStatementSet",
+   "flag": 0,
+   "fields": [
+    [
+     "slot",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "type",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "contentHash",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 306,
+   "name": "PROFILE_STATEMENT_REMOVE",
+   "primary": "ProfileStatementRemove",
+   "flag": 0,
+   "fields": [
+    [
+     "slot",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ]
+   ]
   }
  ],
  "variants": [
