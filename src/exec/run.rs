@@ -8,7 +8,7 @@ use crate::tx::Envelope;
 pub fn is_registered_op(op: u16) -> bool { crate::ops::lookup(op).is_some() }
 
 /// The 25 executable ops of OPS-TABLE.md plus the decision ops 0x604, 0x605 and 0x606 (EXECUTOR-0604-0605-0606).
-pub const EXECUTABLE: [u16; 29] = [0x113, 0x604, 0x605, 0x606, 0x101, 0x102, 0x103, 0x105, 0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x10d, 0x10e, 0x10f, 0x110, 0x120, 0x121, 0x201, 0x301, 0x303, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905];
+pub const EXECUTABLE: [u16; 31] = [0x131, 0x132, 0x113, 0x604, 0x605, 0x606, 0x101, 0x102, 0x103, 0x105, 0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x10d, 0x10e, 0x10f, 0x110, 0x120, 0x121, 0x201, 0x301, 0x303, 0x701, 0x901, 0x902, 0x903, 0x904, 0x905];
 
 pub fn hdr_of(e: &Envelope) -> Hdr { Hdr { principal: e.principal, key_id: e.key_id, auth_ref: e.auth_ref, not_before: e.not_before } }
 
@@ -31,6 +31,9 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x10e => { h1xx::gate_keep_leave(ex, op)?; h1xx::leave(ex, b) }
         0x10f => h1xx::join(ex, b),
         0x113 => h1xx::identity_merge(ex, b),
+        // [INF] known-gap family: PROFILE_STATEMENT_SET / REMOVE (rule 10) are on chain (57,137..57,635, RU 139,650 each); the handler is not read, so NO state effect is modelled (the statement row is
+        // missing from the predicted write set: the state root of such a block mismatches, the RU does not). Not a Gap: a Gap would stop the replay.
+        0x131 | 0x132 => { ex.note("PROFILE_STATEMENT: handler not read, no state effect modelled [INF known-gap family]"); Ok(()) }
         0x110 => h1xx::remove(ex, b),
         0x120 => h1xx::delegation_set(ex, b),
         0x121 => h1xx::delegation_revoke(ex, b),

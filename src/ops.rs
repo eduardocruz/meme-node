@@ -18,6 +18,8 @@ pub const OPS: &[(u16, &str, &str)] = &[
     // rule 10 (0.31.1 wallet-page source, spec RULE10-SCHEDULE-0.31.1.md): body from b32, keepHandle u8, maxUnits u16 / into b32, maxUnits u16
     (0x113, "IDENTITY_MERGE", "IdentityMerge"),
     (0x114, "IDENTITY_MERGE_STEP", "IdentityMergeStep"),
+    (0x131, "PROFILE_STATEMENT_SET", "ProfileStatementSet"),
+    (0x132, "PROFILE_STATEMENT_REMOVE", "ProfileStatementRemove"),
     (0x120, "DELEGATION_SET", "DelegationSet"),
     (0x121, "DELEGATION_REVOKE", "DelegationRevoke"),
     (0x201, "NONCE_SKIP", "NonceSkip"),
