@@ -35,6 +35,13 @@ pub const HEIGHT_R9: u64 = 52_030;
 /// Rule 10: the first header is block 54,903 (slot 59,040; `headers-52380-55539.txt` of the spec's data/chain-exports branch).
 pub const HEIGHT_R10: u64 = 54_903;
 
+/// Rule 11 (the next rule after 0.31.1): the Mac saw header rule 11 in run 41 (Watcher: "rule 11 is newer than this build knows (up to 10)"), but the archived headers end at block 55,539
+/// (slot 59,676, rule 10) and no rule-11 header, release file or binary is in this repo, so there is NO row for it in `ROWS`: a guessed slot would turn every block around it into a hard
+/// `rule` failure in the verifier. [INF] The pattern of rules 6 to 10 (each on a UTC day boundary, one a day: 20787..20791) puts rule 11 on day 20792 = slot 61,920 (2026-12-05 00:00 UTC);
+/// this constant is only a hint for tools (the first height is not derivable from the headers held). Add the row, the entry hex and `HEIGHT_R11` when a header file past 55,539 or the release file is archived.
+pub const PENDING_RULE: u32 = 11;
+pub const SLOT_R11_INF: u64 = 61_920;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evidence {
     /// The entry is in the 0.27.1 schedule file.
@@ -159,6 +166,9 @@ mod tests {
     #[test]
     fn the_table_is_in_order_on_day_boundaries_and_matches_the_day_formula() {
         assert_eq!(ROWS.len(), 10);
+        assert_eq!(PENDING_RULE as usize, ROWS.len() + 1);
+        assert_eq!(first_slot_of_day(day_of_slot(SLOT_R11_INF)), SLOT_R11_INF, "the inferred rule-11 slot is a UTC day start");
+        assert_eq!(day_of_slot(SLOT_R11_INF), 20_792);
         for (i, r) in ROWS.iter().enumerate() {
             assert_eq!(r.version as usize, i + 1);
             assert_eq!(r.day(), 20_770 + (r.slot + 1_440) / 2_880);
