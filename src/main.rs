@@ -460,6 +460,22 @@ enum Mode {
     Full,
 }
 
+/// Numbers-only view of a differing row (docs/EXECUTOR.md 14zp): the 4-byte words (offset from the value start) where the written and the snapshot value differ, at most 8, hex, plus the u128
+/// words of 16 bytes at offset 4 + 16 k that differ as decimals (amounts: 0901 / 0916 / 0902 / 0920 entries). Never a key.
+fn word_diff(w: &[u8], r: &[u8]) -> String {
+    let mut out = String::new();
+    let n = w.len().min(r.len());
+    let words: Vec<String> = (0..n / 4).filter(|i| w[i * 4..i * 4 + 4] != r[i * 4..i * 4 + 4]).take(8).map(|i| format!("{}:{}/{}", i * 4, hex::encode(&w[i * 4..i * 4 + 4]), hex::encode(&r[i * 4..i * 4 + 4]))).collect();
+    if !words.is_empty() {
+        out.push_str(&format!("; differing words offset:written/snapshot {}", words.join(" ")));
+    }
+    let amts: Vec<String> = (0..(n.saturating_sub(4)) / 16).filter(|k| w[4 + k * 16..20 + k * 16] != r[4 + k * 16..20 + k * 16]).take(6).map(|k| format!("u128@{}:{}/{}", 4 + k * 16, u128::from_be_bytes(w[4 + k * 16..20 + k * 16].try_into().unwrap()), u128::from_be_bytes(r[4 + k * 16..20 + k * 16].try_into().unwrap()))).collect();
+    if !amts.is_empty() && w.len() == r.len() {
+        out.push_str(&format!("; u128 words {}", amts.join(" ")));
+    }
+    out
+}
+
 fn main() -> Result<ExitCode> {
     match Cli::parse().mode {
         Mode::Verify { blocks, seg, heights, api, pubkeys, rosters, bls, verbose, json } => {
@@ -765,7 +781,7 @@ fn main() -> Result<ExitCode> {
                     (Some(w), Some(r)) => { diff += 1; let at = w.iter().zip(r.iter()).position(|(a, b)| a != b).map(|i| i.to_string()).unwrap_or_else(|| "length".into()); 
                         // a 0901 balance row is a 4-byte tag and a big-endian u128: show both balances and the difference (a later block moves it too, [INF] unless nothing touched the account since)
                         let bal = if k.starts_with(&[0x09, 0x01]) && w.len() == 20 && r.len() == 20 { let (a, b) = (u128::from_be_bytes(w[4..20].try_into().unwrap()), u128::from_be_bytes(r[4..20].try_into().unwrap())); format!("; balance written {a}, snapshot {b}, snapshot - written = {}", b as i128 - a as i128) } else { String::new() };
-                        format!("DIFFERENT (written {} bytes, snapshot {} bytes, first differing byte {at}{bal})", w.len(), r.len()) }
+                        format!("DIFFERENT (written {} bytes, snapshot {} bytes, first differing byte {at}{bal}{})", w.len(), r.len(), word_diff(w, r)) }
                     (Some(w), None) => { absent += 1; format!("absent in the snapshot (written {} bytes)", w.len()) }
                     (None, None) => { same += 1; "deleted-ok".to_string() }
                     (None, Some(r)) => { diff += 1; format!("DELETED by the block but the snapshot has a row of {} bytes", r.len()) }
@@ -849,4 +865,16 @@ fn parse_guess(s: &str) -> Result<meme_node::tx_exec::Guess, String> {
 }
 fn parse_fee_cover(s: &str) -> Result<meme_node::tx_exec::FeeCover, String> {
     meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, waves, by-rule)"))
+}
+
+#[cfg(test)]
+mod word_diff_tests {
+    #[test]
+    fn a_differing_balance_prints_words_and_decimals() {
+        let (mut a, mut b) = (vec![9u8, 1, 0, 1], vec![9u8, 1, 0, 1]);
+        a.extend(1_000u128.to_be_bytes());
+        b.extend(1_250u128.to_be_bytes());
+        let s = super::word_diff(&a, &b);
+        assert!(s.contains("u128@4:1000/1250") && s.contains("differing words"), "{s}");
+    }
 }
