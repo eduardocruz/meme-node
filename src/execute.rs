@@ -637,6 +637,34 @@ pub fn fee_variants(base: &[Op], fee: u128) -> Vec<(String, Vec<Op>)> {
 
 /// Hypothesis variants [INF]: every non-empty subset (at most 14 rows) of the written rows that differ from a LATER snapshot is replaced by the snapshot's value (a row that
 /// nothing touched after the block still holds its real value of that block).
+/// `EXEC_ADOPT_AT` (see `run`): the write set of the block with the later snapshot's values. Prints the families and counts of rows whose snapshot value differs from the prediction.
+fn adopt_at(disk: &DiskState, ops: &[Op]) -> Result<Vec<Op>> {
+    let sp = std::env::var("EXEC_ADOPT_SNAP").map_err(|_| anyhow!("EXEC_ADOPT_AT needs EXEC_ADOPT_SNAP=<snapshot file>"))?;
+    let spath = Path::new(&sp);
+    let b = std::fs::read(spath)?;
+    let raw = if b.starts_with(&[0x1f, 0x8b]) { read_gz(spath)? } else { b };
+    let (_, it) = snapshot_records(&raw)?;
+    let fams: Vec<[u8; 2]> = std::env::var("EXEC_ADOPT_FAMILIES").unwrap_or_default().split(',').filter_map(|f| hex::decode(f.trim()).ok().filter(|x| x.len() == 2).map(|x| [x[0], x[1]])).collect();
+    let keys: std::collections::BTreeSet<Vec<u8>> = ops.iter().map(|o| o.0.clone()).collect();
+    let mut out: Vec<Op> = ops.to_vec();
+    let (mut same, mut diff, mut fam_rows) = (0usize, 0usize, 0usize);
+    let mut by_fam: BTreeMap<String, usize> = BTreeMap::new();
+    for (k, v) in it {
+        if keys.contains(&k) {
+            if let Some(o) = out.iter_mut().find(|o| o.0 == k) {
+                if o.1.is_some() {
+                    if o.1.as_ref() == Some(&v) { same += 1 } else { diff += 1; *by_fam.entry(hex::encode(&k[..2.min(k.len())])).or_default() += 1; }
+                    o.1 = Some(v);
+                }
+            }
+        } else if k.len() >= 2 && fams.contains(&[k[0], k[1]]) && disk.get(&k)?.as_ref() != Some(&v) {
+            out.push((k, Some(v)));
+            fam_rows += 1;
+        }
+    }
+    eprintln!("[adopt-at] block ops {}: {same} rows already equal to the snapshot, {diff} adopted from it (by family {by_fam:?}), {fam_rows} extra rows of families {fams:?}", ops.len());
+    Ok(out)
+}
 pub fn adopt_variants(base: &[Op], snap: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<(String, Vec<Op>)> {
     let cand: Vec<usize> = (0..base.len()).filter(|i| base[*i].1.is_some() && snap.get(&base[*i].0).is_some_and(|r| Some(r) != base[*i].1.as_ref())).collect();
     let n = cand.len().min(14);
@@ -1004,6 +1032,17 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 try_variants(&mut disk, &tp, &ops, &hdr, &c.body, &th, &td, &b32, &sched)?;
             }
         }
+        // EXEC_ADOPT_AT=<h> EXEC_ADOPT_SNAP=<snapshot of a LATER height> [diagnostic, INF]: block h is applied with the snapshot's value for every key its predicted write set touches (a put of a key the
+        // snapshot lacks stays ours, a delete stays a delete), and for every snapshot row of the families in EXEC_ADOPT_FAMILIES (csv of 4-hex, default none) that differs from the store. A row that
+        // a block after h changes again holds that later value, so the roots right after h can still mismatch; what the mode shows is the first block whose mismatch is NOT 54,114's propagation.
+        let ops = if std::env::var("EXEC_ADOPT_AT").ok().and_then(|x| x.parse::<u64>().ok()) == Some(h) {
+            match adopt_at(&disk, &ops) {
+                Ok(o) => o,
+                Err(e) => { eprintln!("[adopt-at] {e:#}"); ops }
+            }
+        } else {
+            ops
+        };
         disk.apply_commit(h, &ops)?;
         parent_slot = Some(hdr.slot);
         // roster(D+1), written by the 22:00 fix of this block, is rebuilt from the new state (keys of 0c13 state 1 with a weighted candidate)
