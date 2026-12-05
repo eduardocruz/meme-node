@@ -597,7 +597,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
     zero_units(ov, tdh);
-    let (walk_work, off_work, walk_order) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT) {
+    let (walk_work, off_work, walk_order) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT, slot) {
         Some((w, o, ord)) => (Some(w), o, ord),
         None => (None, 0, vec![]),
     };
