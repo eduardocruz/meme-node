@@ -866,3 +866,15 @@ fn parse_guess(s: &str) -> Result<meme_node::tx_exec::Guess, String> {
 fn parse_fee_cover(s: &str) -> Result<meme_node::tx_exec::FeeCover, String> {
     meme_node::tx_exec::FeeCover::parse(s).ok_or_else(|| format!("unknown fee cover {s:?} (signer, anchor, waves, by-rule)"))
 }
+
+#[cfg(test)]
+mod word_diff_tests {
+    #[test]
+    fn a_differing_balance_prints_words_and_decimals() {
+        let (mut a, mut b) = (vec![9u8, 1, 0, 1], vec![9u8, 1, 0, 1]);
+        a.extend(1_000u128.to_be_bytes());
+        b.extend(1_250u128.to_be_bytes());
+        let s = super::word_diff(&a, &b);
+        assert!(s.contains("u128@4:1000/1250") && s.contains("differing words"), "{s}");
+    }
+}
