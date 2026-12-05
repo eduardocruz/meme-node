@@ -329,20 +329,61 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
 /// (never for 0), put 0601. **Gaps kept named, both words 0:** the 060a `pauseId`-adjacent count word and the `next` word (V96 5: which zero word is which is [INF]; no kind-2 decision exists on chain),
 /// so `next` is written 0 and `pause_id` 0; the entryCount / endedHeight that `entry::leave` changes are merged into the one final 0601 put [INF: the spec lists both under leave and the last put as the decision's].
 pub const APPROVE_NEXT_WORD_IS_ZERO: &str = "vote::approve 060a: the u32 words `pauseId`/`next` are both 0 (V96 5: which is count and which is next is [INF], no kind-2 decision on chain)";
+/// Probe knobs of `vote::approve` (docs/EXECUTOR.md 14zg). Every field is false / None in the modelled behaviour; `EXEC_APPROVE_*` set them from the environment (`Hooks::approve` overrides, for tests).
+/// They exist because block 56,401 is the first approval on chain (the 0.29.0 binary was read, the rule-10 validator was not) and its state root is the only data: one Mac replay per setting names the reading
+/// that reproduces the header root (`scripts/sweep_run48.sh`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ApproveOpts {
+    /// `EXEC_APPROVE_OFF=1`: the vote only, no approval (tells whether the approval is the diverging part at all).
+    pub off: bool,
+    /// `EXEC_APPROVE_0605=keep|delete`: the author's 0605 count row when the approved entry was the author's last one (default: the rule's reading, delete from rule 9).
+    pub zero_0605: Option<bool>,
+    /// `EXEC_APPROVE_SETTLED=now`: the 060a settledHeight is the block time in ms (default: the height, [BIN 0.29.0 rcx = ctx + 8]).
+    pub settled_now: bool,
+    /// `EXEC_APPROVE_KEY=now`: the 060a key time is `now` (default: max(nextResultTime + 1, now)).
+    pub key_now: bool,
+    /// `EXEC_APPROVE_WORDS=zero`: the winner row's three entry words (stamp time, height, ordinal) are 0 (default: the entry's words after this vote's `entry::change`).
+    pub zero_words: bool,
+    /// `EXEC_APPROVE_ENDED=keep`: the decision's endedHeight is not touched by the approval (default: `entry::leave` stores the height).
+    pub keep_ended: bool,
+    /// `EXEC_APPROVE_OCC=new`: the 060a occurrence is the NEW nextOccurrence (default: the old one).
+    pub occ_new: bool,
+}
+impl ApproveOpts {
+    pub fn from_env() -> ApproveOpts {
+        let e = |n: &str| std::env::var(n).ok();
+        ApproveOpts {
+            off: e("EXEC_APPROVE_OFF").is_some(),
+            zero_0605: match e("EXEC_APPROVE_0605").as_deref() { Some("keep") => Some(false), Some("delete") => Some(true), _ => None },
+            settled_now: e("EXEC_APPROVE_SETTLED").as_deref() == Some("now"),
+            key_now: e("EXEC_APPROVE_KEY").as_deref() == Some("now"),
+            zero_words: e("EXEC_APPROVE_WORDS").as_deref() == Some("zero"),
+            keep_ended: e("EXEC_APPROVE_ENDED").as_deref() == Some("keep"),
+            occ_new: e("EXEC_APPROVE_OCC").as_deref() == Some("new"),
+        }
+    }
+}
 fn approve(ex: &mut Exec, eid: &B32, dec_id: &B32) -> R {
+    let opts = ex.ctx.hooks.approve.unwrap_or_else(ApproveOpts::from_env);
     let ek = key(0x0603, &[eid]);
     let dk = key(0x0601, &[dec_id]);
     let ev = ex.get(&ek).cloned().ok_or(Res::State("0603 of the voted entry"))?;
     let dv = ex.get(&dk).cloned().ok_or(Res::State("0601 of the voted decision"))?;
     let (d, entry) = (DecView::parse(&dv)?, EntryView::parse(&ev)?);
+    let (now, height) = (ex.ctx.now_ms, ex.ctx.height);
+    if std::env::var("EXEC_VOTE_TRACE").is_ok() {
+        // numbers only: what the approval decides on (no ids)
+        eprintln!("[approve-trace] h={height} kind={} threshold={} total={} max_winners={} next_occurrence={} due={} entry_count={} status={} ended_height={} opts={:?}", d.kind, d.threshold, entry.total, d.max_winners, d.next_occurrence, d.due, d.entry_count, d.status, d.ended_height, opts);
+    }
+    if opts.off { return Ok(()); }
     if entry.total < i128::from(d.threshold) { return Ok(()); }
     if d.max_winners != 0 && d.next_occurrence >= d.max_winners { return Ok(()); }
     ex.meter_add(work_words(TABLE2_N, TABLE2_M)[2])?;
     if d.due == u64::MAX { return Err(Res::Internal("vote::approve: nextResultTime is u64::MAX")); }
-    let (now, height) = (ex.ctx.now_ms, ex.ctx.height);
-    let result_time = (d.due + 1).max(now);
+    let result_time = if opts.key_now { now } else { (d.due + 1).max(now) };
     // 1. entry::leave, reason 2 (the active byte 2)
-    let (_, mut dnew) = entry_leave_writes(ex, eid, &ev)?;
+    let (_, mut dnew) = super::decisions::entry_leave_writes_opt(ex, eid, &ev, opts.zero_0605)?;
+    if opts.keep_ended { let eo = d.off_ended(); dnew[eo..eo + 8].copy_from_slice(&d.ended_height.to_be_bytes()); }
     // 2. the approved entry
     let mut ev2 = ev.clone();
     ev2[entry.oa] = 2;
@@ -351,11 +392,12 @@ fn approve(ex: &mut Exec, eid: &B32, dec_id: &B32) -> R {
     ex.put(ek, ev2);
     // 3. the 060a row (hash = the config outcome_template_hash)
     let vw = View::of(&dv).ok_or(Res::State("0601 size"))?;
-    let w = super::result::Winner { entry: *eid, w8: 1, score: entry.total, w64a: be64(&ev, entry.oa + 41)?, w64b: be64(&ev, entry.oa + 49)?, w32: be32(&ev, entry.oa + 57)? };
-    let rec = super::result::ResultRecord { occurrence: d.next_occurrence, status: super::result::RESULT_DECIDED, pause_id: 0, winners: vec![w], outcome_hash: vw.outcome_hash(&dv), settled_height: height, stage: super::result::STAGE_FINAL, next: 0, origin: super::result::ORIGIN_NATIVE };
+    let (w64a, w64b, w32) = if opts.zero_words { (0, 0, 0) } else { (be64(&ev, entry.oa + 41)?, be64(&ev, entry.oa + 49)?, be32(&ev, entry.oa + 57)?) };
+    let w = super::result::Winner { entry: *eid, w8: 1, score: entry.total, w64a, w64b, w32 };
+    let new_occ = d.next_occurrence.checked_add(1).ok_or(Res::Internal("nextOccurrence overflow"))?;
+    let rec = super::result::ResultRecord { occurrence: if opts.occ_new { new_occ } else { d.next_occurrence }, status: super::result::RESULT_DECIDED, pause_id: 0, winners: vec![w], outcome_hash: vw.outcome_hash(&dv), settled_height: if opts.settled_now { now } else { height }, stage: super::result::STAGE_FINAL, next: 0, origin: super::result::ORIGIN_NATIVE };
     ex.put(super::result::result_key(dec_id, result_time), rec.enc());
     // 4. the decision
-    let new_occ = d.next_occurrence.checked_add(1).ok_or(Res::Internal("nextOccurrence overflow"))?;
     dnew[SLOT_OCCURRENCE + d.s..SLOT_OCCURRENCE + d.s + 4].copy_from_slice(&new_occ.to_be_bytes());
     dnew[SLOT_DUE + d.s..SLOT_DUE + d.s + 8].copy_from_slice(&result_time.to_be_bytes());
     if new_occ == d.max_winners { dnew[SLOT_STATUS] = 3; }
