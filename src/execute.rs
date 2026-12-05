@@ -222,6 +222,15 @@ mod tests {
         let a = adopt_variants(&base, &snap);
         assert_eq!(a.len(), 3, "two rows differ: 2^2 - 1 subsets");
         assert!(a.iter().any(|(_, o)| o[0].1 == row(90) && o[2].1 == Some(vec![9]) && o[1].1 == row(7)));
+        // a delete of a row the snapshot still holds is a candidate too (the row is kept), and more than 14 candidates give singles and pairs only
+        let base2: Vec<Op> = vec![(vec![0x09, 0x01, 4], None), (vec![0x09, 0x01, 5], row(1))];
+        let snap2: BTreeMap<Vec<u8>, Vec<u8>> = [(vec![0x09, 0x01, 4], row(3).unwrap())].into();
+        let a2 = adopt_variants(&base2, &snap2);
+        assert_eq!(a2.len(), 1);
+        assert_eq!(a2[0].1[0].1, row(3));
+        let many: Vec<Op> = (0..16u8).map(|i| (vec![0x09, 0x01, i], row(1))).collect();
+        let snap3: BTreeMap<Vec<u8>, Vec<u8>> = (0..16u8).map(|i| (vec![0x09, 0x01, i], row(2).unwrap())).collect();
+        assert_eq!(adopt_variants(&many, &snap3).len(), 16 + 16 * 15 / 2);
     }
     /// Both derived workarounds (the residual and the unverified leaves) are named in summary.json's reason.
     #[test]
@@ -565,7 +574,7 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
             for j in i + 1..base.len() {
                 let ops: Vec<Op> = base.iter().enumerate().filter(|(x, _)| *x != i && *x != j).map(|(_, o)| o.clone()).collect();
                 if eval(disk, &ops)? {
-                    println!("TRY pair remove {} {} MATCH", hex::encode(&base[i].0), hex::encode(&base[j].0));
+                    println!("TRY pair remove op #{i} family {} and op #{j} family {} MATCH", hex::encode(&base[i].0[..2.min(base[i].0.len())]), hex::encode(&base[j].0[..2.min(base[j].0.len())]));
                     hits += 1;
                 }
             }
@@ -578,7 +587,7 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
             let mut ops: Vec<Op> = base.to_vec();
             let k = ops.remove(i).0;
             if eval(disk, &ops)? {
-                println!("TRY scan remove op {} MATCH", hex::encode(&k));
+                println!("TRY scan remove op #{i} family {} MATCH", hex::encode(&k[..2.min(k.len())]));
                 hits += 1;
             }
         }
@@ -589,7 +598,7 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
             let mut ops: Vec<Op> = base.to_vec();
             ops.push((k.clone(), None));
             if eval(disk, &ops)? {
-                println!("TRY scan extra delete {} MATCH", hex::encode(k));
+                println!("TRY scan extra delete family {} ({} key bytes) MATCH", hex::encode(&k[..2.min(k.len())]), k.len());
                 hits += 1;
             }
         }
@@ -598,7 +607,7 @@ fn try_variants(disk: &mut DiskState, path: &str, base: &[Op], hdr: &Header, bod
                 let mut ops: Vec<Op> = base.to_vec();
                 ops[i].1 = None;
                 if eval(disk, &ops)? {
-                    println!("TRY scan put->delete {} MATCH", hex::encode(&base[i].0));
+                    println!("TRY scan put->delete op #{i} family {} MATCH", hex::encode(&base[i].0[..2.min(base[i].0.len())]));
                     hits += 1;
                 }
             }
@@ -670,17 +679,30 @@ fn adopt_at(disk: &DiskState, ops: &[Op]) -> Result<Vec<Op>> {
     Ok(out)
 }
 pub fn adopt_variants(base: &[Op], snap: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<(String, Vec<Op>)> {
-    let cand: Vec<usize> = (0..base.len()).filter(|i| base[*i].1.is_some() && snap.get(&base[*i].0).is_some_and(|r| Some(r) != base[*i].1.as_ref())).collect();
-    let n = cand.len().min(14);
-    let mut out = vec![];
-    for mask in 1u32..(1u32 << n) {
+    // candidates: a put whose snapshot row differs, and a delete whose key the snapshot still holds (the row stays: `keep`)
+    let cand: Vec<usize> = (0..base.len()).filter(|i| match (&base[*i].1, snap.get(&base[*i].0)) { (Some(v), Some(r)) => v != r, (None, Some(_)) => true, _ => false }).collect();
+    let label = |sel: &[usize]| format!("adopt rows {:?}", sel.iter().map(|&b| format!("{}#{}", hex::encode(&base[cand[b]].0[..2]), cand[b])).collect::<Vec<_>>());
+    let apply = |sel: &[usize]| {
         let mut ops = base.to_vec();
-        for (b, i) in cand.iter().take(n).enumerate() {
-            if mask >> b & 1 == 1 {
-                ops[*i].1 = snap.get(&base[*i].0).cloned();
+        for &b in sel {
+            ops[cand[b]].1 = snap.get(&base[cand[b]].0).cloned();
+        }
+        ops
+    };
+    let mut out = vec![];
+    if cand.len() <= 14 {
+        for mask in 1u32..(1u32 << cand.len()) {
+            let sel: Vec<usize> = (0..cand.len()).filter(|b| mask >> b & 1 == 1).collect();
+            out.push((label(&sel), apply(&sel)));
+        }
+    } else {
+        // too many candidates for every subset: every single row and every pair
+        for i in 0..cand.len() {
+            out.push((label(&[i]), apply(&[i])));
+            for j in i + 1..cand.len() {
+                out.push((label(&[i, j]), apply(&[i, j])));
             }
         }
-        out.push((format!("adopt rows {:?}", (0..n).filter(|b| mask >> b & 1 == 1).map(|b| format!("{}#{}", hex::encode(&base[cand[b]].0[..2]), cand[b])).collect::<Vec<_>>()), ops));
     }
     out
 }
