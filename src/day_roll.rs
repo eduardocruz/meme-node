@@ -805,14 +805,18 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
         return Ok(VoterPlan { price: voter_step_price(true, 0), job: None, finished: Some((a, b, bud)) });
     }
     let rules = crate::exec::rules::Rules::chain(crate::fork_table::rule_at_slot(inp.slot).max(7));
-    if rules.ptdh {
-        return gap("vote-ptdh", "Rules::ptdh is on: the scan credit goes through bound_wallets / cap_wallets with room_reads (not wired)");
-    }
+    // [INF] ptdh (rule 10): sources 1 and 3 read `wallets_read` + 1 + flag + `room_reads` (EXECUTOR-VOTE-SCAN 3). With NO 0814 PtdhHolder row in the state (no loan has opened: "loans may not
+    // open until the waves' move is complete") `room_reads` = 1 + 3 x popcount(0) = 1 and the flag is taken as 0, so a source-1/3 voter reads N + 2 and the credit is the plain wallet cap (lent
+    // TDH adds nothing). A state with any 0814 row is a named Gap. `EXEC_SCAN_PTDH_FLAG=1` adds one read for the unknown flag (probe).
+    let ptdh_extra = if rules.ptdh {
+        if !ov.scan(&key(0x0814, &[])).is_empty() { return gap("vote-ptdh", "a 0814 PtdhHolder row exists: `room_reads` / lent TDH are not decoded"); }
+        1 + std::env::var("EXEC_SCAN_PTDH_FLAG").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
+    } else { 0 };
     let (credit, reads) = match d.credit_source {
-        1 => {
+        1 | 3 if rules.ptdh || d.credit_source == 1 => {
             let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
             let bound = bound_wallets(ov, &a);
-            (lv.cap(applied, &bound).unwrap_or(0), bound.len() as u64 + 1)
+            (lv.cap(applied, &bound).unwrap_or(0), bound.len() as u64 + 1 + ptdh_extra)
         }
         // [BIN V96 8.4, `credit::credit` 0x10337e950, ptdh off] a creditor reads the 0701 Rating (creditor, matter 1, target kind 1, the voter, category = credit_param), no creditor the 0704
         // RatingTotal (target kind 1, the voter, matter 1, category); the credit is the value sign-extended, negative -> 0, absent -> 0; the scan prices it as 1 read.
