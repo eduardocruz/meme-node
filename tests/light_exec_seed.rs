@@ -392,6 +392,12 @@ fn real_chain_from_the_kept_snapshot_46635() {
     if let Some((hb, body)) = blocks.get(&(to + 1)) {
         let hdr = header::parse_header(hb).unwrap();
         match ex.on_block(&hdr, &header::block_root(&hdr), body) {
+            // a run from the 37,414 snapshot to 46,327 (MEME_WATCHER_REAL_FROM=37414 MEME_WATCHER_REAL_TO=46327; the rule-6 import needs state-log-commits-42595-43859 in the
+            // bodies folder's state-full/): 46,328 is the rule-7 import, a named gap
+            ExecOutcome::Skip { why, unsupported } if to + 1 == 46_328 => {
+                eprintln!("block {}: partially verified: {why}", to + 1);
+                assert!(unsupported && why.contains("rule-7 import"), "{why}");
+            }
             ExecOutcome::Skip { why, unsupported } => {
                 eprintln!("block {}: partially verified: {why}", to + 1);
                 assert!(unsupported && why.contains("TDH weights of day 20789"), "{why}");

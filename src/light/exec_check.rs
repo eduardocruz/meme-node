@@ -50,6 +50,8 @@ pub const KEEP_EVERY: u64 = 2880;
 pub const KEPT_STATE: &str = "state.snap.gz";
 /// The rule-6 identity import (`predict_import`) needs the export's state log; without it the executor cannot run these blocks.
 pub const IMPORT_RANGE: (u64, u64) = (43511, 43647);
+/// First block of the rule-7 import (day 20788, slot 50,400): not modelled.
+pub const RULE7_IMPORT_FIRST: u64 = 46_328;
 /// Marker written next to the store when a block did not match: the store is not a chain state any more.
 pub const DIVERGED_FILE: &str = "exec-diverged.json";
 const RECENT: usize = 16;
@@ -142,6 +144,8 @@ pub struct ExecCheck {
     tdh: TdhTables,
     leaves: WalletLeaves,
     tdh_dirs: Vec<PathBuf>,
+    /// The rule-6 identity import (blocks 43,511..=43,647) read from the export's state log; loaded when the executor reaches those blocks and dropped after them.
+    import: Option<crate::predict_import::ImportOracle>,
     last_kept: u64,
     /// While set, live blocks are skipped (not halting) with this reason: the executor is being brought up to the tip with blocks fetched from peers.
     pause: Option<String>,
@@ -213,6 +217,14 @@ fn now_secs() -> u64 {
 }
 
 /// The rule schedule through `EXEC_RULE` (rule 10): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
+/// The day tables of the executor: the derived tables of the folders, then the validator's OWN wallet-leaf lists (`tdh-wallet-leaves-own-<day>.json`) over them, exactly as `execute::run`
+/// builds them (a day whose own list is present is defined by it: day 20787 has no derived table at all, so a 37,414 seed needs it from 43,543 on).
+pub(crate) fn load_tdh(dirs: &[PathBuf]) -> Result<TdhTables> {
+    let mut t = TdhTables::load(dirs)?;
+    t.apply_own_leaves(dirs)?;
+    Ok(t)
+}
+
 pub(crate) fn schedule_with_rule6() -> Result<Vec<SchedEntry>> {
     Ok(crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?, EXEC_RULE))
 }
@@ -252,13 +264,13 @@ impl ExecCheck {
         if disk.seq() != r.height {
             bail!("executor store in {} is at seq {} but {RESUME_FILE} says height {} (interrupted write): delete the directory to reseed it", work.display(), disk.seq(), r.height);
         }
-        let tdh = TdhTables::load(&tdh_dirs)?;
+        let tdh = load_tdh(&tdh_dirs)?;
         let leaves = WalletLeaves::load(&tdh_dirs).unwrap_or_default();
         let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![] };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -400,7 +412,7 @@ impl ExecCheck {
         if self.dir.join(DIVERGED_FILE).exists() {
             return false;
         }
-        if let Ok(t) = TdhTables::load(&self.tdh_dirs) {
+        if let Ok(t) = load_tdh(&self.tdh_dirs) {
             self.tdh = t;
         }
         if let Ok(l) = WalletLeaves::load(&self.tdh_dirs) {
@@ -538,8 +550,11 @@ impl ExecCheck {
         if h.rule > EXEC_RULE {
             return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE}; rule 11 starts at block 57,776 (slot 61,920) but its schedule entry and params are in no file or binary we hold)", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
         }
-        if (IMPORT_RANGE.0..=IMPORT_RANGE.1).contains(&h.height) {
-            return self.cannot(h, format!("unsupported: block {} is in the rule-6 identity import ({}..={}), which needs the export's state log (local-only data)", h.height, IMPORT_RANGE.0, IMPORT_RANGE.1), "The checker cannot run the rule-6 identity import blocks (it needs local-only data)".into(), false);
+        // block 46,328 is the rule-7 activation: besides the day roll it starts the second import (groups `0401` / `0402`, clusters `0108`, wave, decision, category and rating records, `050b`
+        // doneHeight), 11 blocks (46,328..=46,338) and 44,775 ops by the census of the chain's own state log. Its content is a captured file, not derivable (docs/EXECUTOR.md, 14zk): from the
+        // state at 46,327 this block is a NAMED gap (the store then waits for a kept snapshot above the import), never a root mismatch.
+        if h.height == RULE7_IMPORT_FIRST && self.height == RULE7_IMPORT_FIRST - 1 {
+            return self.cannot(h, format!("unsupported: block {RULE7_IMPORT_FIRST} starts the rule-7 import (46,328..=46,338: groups, clusters, waves, decisions, categories, ratings), whose rows come from a file the chain does not carry and are not modelled; a kept snapshot above block 46,338 (for example a seed made with `seed-kept` from a real snapshot) is needed to verify the blocks after it"), "The checker cannot recompute the rule-7 import (blocks 46,328 to 46,338); it continues from a saved state above them".into(), false);
         }
         let parsed = match parse_body(body) {
             Ok(b) => b,
@@ -547,7 +562,7 @@ impl ExecCheck {
         };
         if let Some(day) = missing_tdh_day(&parsed, &self.tdh) {
             // a table may have been dropped into the directory since: look again before giving up
-            if let Ok(t) = TdhTables::load(&self.tdh_dirs) {
+            if let Ok(t) = load_tdh(&self.tdh_dirs) {
                 self.tdh = t;
             }
             if let Ok(l) = WalletLeaves::load(&self.tdh_dirs) {
@@ -567,10 +582,21 @@ impl ExecCheck {
         if let Some(day) = missing_vote_roster_day(&parsed, &self.rosters, &self.dw) {
             return self.cannot(h, format!("unsupported: no data: the roster of day {day} (a vote of that day is in this block); a seed made with `seed-kept` carries only the days of the data folder, the roster feed of the verifier supplies the others"), format!("The checker is missing the validator roster of day {day}"), false);
         }
+        // the rule-6 identity import (43,511..=43,647) is a state transition over a captured file the chain does not carry: its units are read from the export's state log
+        // (`state-log-commits-<a>-<b>.jsonl.gz`, a <= 43,511 and b >= 43,647) in one of the data folders. Without it the block is a NAMED gap, not a root mismatch.
+        if h.height > crate::predict_import::LAST_CALL {
+            self.import = None;
+        } else if h.height >= crate::predict_import::FIRST_CALL && self.import.is_none() {
+            let dirs: Vec<PathBuf> = self.tdh_dirs.iter().flat_map(|d| [d.clone(), d.join("state-full")]).collect();
+            self.import = dirs.iter().find_map(|d| crate::predict_import::ImportOracle::load(d).ok().flatten());
+            if self.import.is_none() {
+                return self.cannot(h, format!("unsupported: no data: the rule-6 identity import (blocks {}..={}) needs the state log of the chain export (state-log-commits-<a>-<b>.jsonl.gz with a <= {} and b >= {}) in the Watcher's data folder (light/, light/exec/ or the exec dir)", crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL, crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL), "The checker needs the chain export's state log to verify the identity import of blocks 43,511 to 43,647".into(), false);
+            }
+        }
         let predicted = {
             let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
             let view = DiskView(disk);
-            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: Some(&self.leaves) };
+            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: self.import.as_ref(), fee_cover: Default::default(), guess: Default::default(), leaves: Some(&self.leaves) };
             predict_tx(body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, _) = match predicted {

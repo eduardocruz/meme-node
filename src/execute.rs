@@ -884,6 +884,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         variants.insert(0, ("binary-0.29.0 entry (rule 6 included)".into(), with));
         variants.insert(1, ("binary-0.29.0 entry (schedule as loaded)".into(), plain));
         sched = variants[0].1.clone();
+    } else {
+        // a start below block 46,327 (the 37,414 snapshot) that runs on into rule 7 and later: the real entries of rules 6 to 10 come from the fork table; an entry only counts
+        // from its activation slot, so the blocks before it see the schedule they always saw
+        sched = known_schedule(&sched, 10);
     }
     let first = o.from.max(snap) + 1;
     if first != snap + 1 {
