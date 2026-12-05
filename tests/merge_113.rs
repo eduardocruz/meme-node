@@ -66,6 +66,6 @@ fn the_merge_handler_makes_the_run32_row_changes() {
     assert_eq!((l.changes, l.wallets), (22_692, 22_690));
     // RU of the real block: 527,400 = sigWork 90,000 + op work + 50 x growth (+ the envelope's 0202 growth)
     assert_eq!(store.get(&key(0x011c, &[])).unwrap().len(), 20);
-    // growth 771 + 86 (011c) bytes x 50, op work 388,850 [INF fit], sigWork 90,000 (role 0), the envelope's 0202 record 114 bytes x 50: 527,400
-    assert_eq!(out.ru + 90_000 + 50 * 114, 527_400, "work {} growth {}", out.work, out.growth);
+    // growth 771 + 86 (011c) bytes x 50, op work 387,250 [INF fit], sigWork 90,000 (role 0), the envelope's new 0202 record (nonce 0) 146 bytes x 50: 527,400
+    assert_eq!(out.ru + 90_000 + 50 * 146, 527_400, "work {} growth {}", out.work, out.growth);
 }
