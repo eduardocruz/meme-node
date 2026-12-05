@@ -71,6 +71,8 @@ fn pre_state(c: &Case, nonce: u64, counters_old: bool, queue_old: bool, anchor: 
     for a in [c.signer, anchor] {
         m.insert(key(0x0901, &[&[2], &word(&a), &native]), val(0x0901, &[&BAL.to_be_bytes()]));
     }
+    // rule 6 and above: the principal's kind-1 funds pay a principal-bound tx (`FeeCover::V52`; the real chain 37,415..=46,327 only matches with it)
+    m.insert(key(0x0901, &[&[1], &c.principal, &native]), val(0x0901, &[&BAL.to_be_bytes()]));
     let mut p = Principal::new(1, 1000, anchor, "");
     p.wallets = 1;
     m.insert(key(0x0101, &[&c.principal]), p.enc());
@@ -140,9 +142,10 @@ fn the_seven_archived_grants_reproduce_ru_fee_txid_and_leaf() {
         assert_eq!((get("0003"), get("0004"), get("0005"), get("0101"), get("0201"), get("0301")), (2, 2, 2, 1, 1, 1), "{}", v["name"]);
         assert_eq!((get("0202"), get("0901"), get("1101"), get("1102"), get("1104")), (1, 2, 1, 1, 1), "{}", v["name"]);
         assert_eq!(get("0904"), 0, "a principal-bound tx writes no 0904 marker");
-        // a principal-bound signer pays: signer balance - fee, pool + fee
-        let sk = key(0x0901, &[&[2], &word(&c.signer), &native_asset()]);
-        assert_eq!(bal_of(&ov.m, &m, &sk), BAL - fee);
+        // the principal's kind-1 funds pay (rule 6, V52): principal balance - fee, the signer's kind-2 row is not touched, pool + fee
+        let pk = key(0x0901, &[&[1], &c.principal, &native_asset()]);
+        assert_eq!(bal_of(&ov.m, &m, &pk), BAL - fee);
+        assert!(!ov.m.contains_key(&key(0x0901, &[&[2], &word(&c.signer), &native_asset()])));
         // the principal counts the new key and the new grant
         let p = Principal::dec(ov.m[&key(0x0101, &[&c.principal])].as_ref().unwrap()).unwrap();
         assert_eq!((p.session_keys, p.grants), (1, 1));
@@ -197,12 +200,14 @@ fn fee_cover_switch_moves_the_debit_and_the_report_names_the_wallet() {
     assert_eq!(bal_of(&ov1.m, &m, &ak), BAL);
     assert_eq!(bal_of(&ov2.m, &m, &sk), BAL);
     assert_eq!(bal_of(&ov2.m, &m, &ak), BAL - fee);
-    // by rule: rule 6 -> signer, rule 7 and above -> anchor
-    assert_eq!(FeeCover::ByRule.resolve(6), FeeCover::Signer);
+    // by rule: rules below 6 have no principal-bound tx (signer), rule 6 and above -> the principal's kind-1 funds (V52)
+    assert_eq!(FeeCover::ByRule.resolve(5), FeeCover::Signer);
+    assert_eq!(FeeCover::ByRule.resolve(6), FeeCover::V52);
     assert_eq!(FeeCover::ByRule.resolve(7), FeeCover::V52);
     assert_eq!(FeeCover::Signer.resolve(7), FeeCover::Signer);
     let (r3, ov3) = run(&m, &c, FeeCover::ByRule);
-    assert_eq!(bal_of(&ov3.m, &m, &sk), BAL - r3.unwrap().fee_total);
+    let pk = key(0x0901, &[&[1], &c.principal, &native]);
+    assert_eq!(bal_of(&ov3.m, &m, &pk), BAL - r3.unwrap().fee_total);
     // divergence report: real commit = the signer model, predicted = the anchor model: both 0901 keys differ and are named, addresses redacted to 4 bytes
     let pred: Vec<(Vec<u8>, Option<Vec<u8>>)> = ov2.m.clone().into_iter().collect();
     let real: BTreeMap<Vec<u8>, Option<Vec<u8>>> = ov1.m.clone();
