@@ -28,23 +28,23 @@ All 449 archived txs (39,200..57,973) have header `keyType 1`, `feeMode 3`, no `
 | session key (`keyType 2`, `authRef`) | modelled, **M** (no real session-key tx has ever appeared) | never |
 | co-signed lists (role 2 or more than one signature) | `unsupported`, except the three shapes above | never |
 | failed handler (any result code except the base-work-only leaf) | `unsupported` (`tx_exec.rs` 758); the failure leaf is verified for 0x2120 at 49,286 and the stale-rating 0x1001 at 50,692 / 50,696 / 50,700 | 3 blocks |
-| ops missing from `testdata/op-schema.json` (0x112, 0x122..0x124, 0x130, 0x140, 0x801..0x804, provider ops) | the tx does not parse: `unsupported: tx that does not parse` | never |
+| ops missing from `testdata/op-schema.json` (0x112, 0x122..0x124, 0x130, 0x140, 0x801..0x804, provider ops 0x1004, 0x1005, 0x1009, escrow ops 0xb01..0xb05) | the tx does not parse: `unsupported: tx that does not parse` | never |
 
 ## 2. The table
 
-Counts are `n (first height)` from the re-scan. Op codes of rows marked [BIN 0.31.1] come from the id stores of `Registry::build` (ids 0x101..0xe02 plus 0x1004 / 0x1005); the third provider op, SERVING_GRANT, is registered further on and its id was not recovered.
+Counts are `n (first height)` from the re-scan. Op codes of rows marked [BIN 0.31.1] come from the id stores of `Registry::build` (ids 0x101..0xe02 plus 0x1004 / 0x1005); the third provider op, SERVING_GRANT, is op 0x1009 (read from the 0.31.2 binary by the spec catalog, `spec/TX-CATALOG.md` in the validator-binary repo). Rows marked [CAT 0.31.2] take only the op code from that catalog; no wire layout or handler is modelled here.
 
 ### MONEY
 
 | Page entry | Op | State families (spec `OPS-TABLE.md`, `STATE-FAMILIES.md`) | On chain | Executor | Status |
 |---|---|---|---|---|---|
 | Send $fake6529 | 0x901 BALANCE_TRANSFER | 0901 balances (kind 2 address, kind 1 principal), 0003..0005 numbers (new recipient), 0904 proof marker, 0202 nonce, fee market 0a05..0a07, fee pool | 116 (39,596) | `money::transfer`; routed for a **bare wallet** to an address or principal recipient. Every RU class (145,300 / 152,600 / 167,950 / 175,250) and the results roots reproduce; 55,058..57,775 all match | **V** for bare-wallet sends. A send **from an identity (principal-bound)**, a non-native asset, a failing send (balance, self, missing principal) and a sponsored-fee send are `unsupported` (**N**) |
-| Hold a payment (escrow for set payees) | not in 0.31.1; op code unknown | unknown | never | none | **N** |
-| Put up a prize (escrow pays a decision's winners by place) | not in 0.31.1; op code unknown | unknown ([INF] a prize that pays a decision's winners probably touches the 0.29.0 `0x609 SETTLEMENT_REQUEST` / `0x60a VOTE_RELEASE` machinery, which is modelled only to a named Gap) | never | none | **N** |
-| Act on an escrow (add, pay out, send back, cancel; by ID) | not in 0.31.1; op code unknown | unknown | never | none | **N** |
+| Hold a payment (escrow for set payees) | 0x0b01 ESCROW_CREATE, template 1 [CAT 0.31.2, code only] | unknown | never | none | **N** |
+| Put up a prize (escrow pays a decision's winners by place) | 0x0b01 ESCROW_CREATE, template 2 (same code as Hold a payment) [CAT 0.31.2, code only] | unknown ([INF] a prize that pays a decision's winners probably touches the 0.29.0 `0x609 SETTLEMENT_REQUEST` / `0x60a VOTE_RELEASE` machinery, which is modelled only to a named Gap) | never | none | **N** |
+| Act on an escrow (add, pay out, send back, cancel; by ID) | 0x0b02..0x0b05 [CAT 0.31.2, codes only] | unknown | never | none | **N** |
 | Claim transfers (sent before the wallet used the chain) | 0x903 PENDING_CLAIM (pendingIds) [spec] | 0905 pending, 0906 pending count, 0901 escrow kind 0xf, 0003..0005, 0102, 0904 | never (0 `0905` rows; parking needs `minPendingAmount`) | `money::pending_claim`, handler only (not routed); destination and 0906 sides are MODEL | **M** |
-| Pay others' fees (fee sponsorship, rule 11) | 0xa01 FEE_SPONSOR_SET (fundingSource, beneficiaryMode, beneficiaries, group, perActionCap, perPrincipalCap, perPrincipalPerCycleCap, perPrincipalFailCap, pledgePerCycle, minIdentityAgeCycles) [BIN 0.31.1 wire only] | not decoded (0130 FeeSpend is the old fee-spend meter, not this); allowance rows, pledge settlement at the cycle roll | never | wire in `op-schema.json` and `ops.rs`; no handler (the 0.31.1 binary has none either); `feeMode` 1 / 2 refused | **N** |
-| Your sponsorships (what each has left, end one) | 0xa02 FEE_SPONSOR_REVOKE (allowanceId) [BIN 0.31.1 wire only] | as above | never | as above | **N** |
+| Pay others' fees (fee sponsorship, rule 11) | 0xa01 FEE_SPONSOR_SET. **The 0.31.1 field list that used to stand here is stale: the layout changed in 0.31.2** (beneficiaries as (kind, value), ops, per-action, per-beneficiary, total and daily caps, flags and expiry; see spec `TX-CATALOG.md` 4.6; `testdata/op-schema.json` is not re-verified against it). 0xa02 revoke carries only allowanceId. [CAT 0.31.2] | not decoded (0130 FeeSpend is the old fee-spend meter, not this); allowance rows, pledge settlement at the cycle roll | never | wire in `op-schema.json` and `ops.rs`; no handler (the 0.31.1 binary has none either); `feeMode` 1 / 2 refused | **N** |
+| Your sponsorships (what each has left, end one) | 0xa02 FEE_SPONSOR_REVOKE (allowanceId only) [CAT 0.31.2] | as above | never | as above | **N** |
 
 ### IDENTITY
 
@@ -72,8 +72,8 @@ Counts are `n (first height)` from the re-scan. Op codes of rows marked [BIN 0.3
 |---|---|---|---|---|---|
 | Become an AI provider | 0x1004 PROVIDER_REGISTER (listing fields, contact bytes[]) [BIN 0.31.1] | not decoded | never | none (`ai::register` 0x1034be7c0) | **N** |
 | Change your provider listing | 0x1005 PROVIDER_UPDATE (expectedVersion, listing, pause 0 keep / 1 pause / 2 resume [INF values], contact) | not decoded | never | none (`ai::update` 0x1034be1c0) | **N** |
-| Publish serving keys | SERVING_GRANT, "own" form (`ServingGrantOwn`, postBeforeSeconds); id not recovered | not decoded | never | none (`ai::grant` 0x1034bc670) | **N** |
-| Post a signed key list | SERVING_GRANT, "post" form (`ServingGrantPost`: anchorEpoch, anchorMix, signature) | not decoded | never | none | **N** |
+| Publish serving keys | 0x1009 SERVING_GRANT, "own" form (`ServingGrantOwn`, postBeforeSeconds) | not decoded | never | none (`ai::grant` 0x1034bc670) | **N** |
+| Post a signed key list | 0x1009 SERVING_GRANT, "post" form (`ServingGrantPost`: anchorEpoch, anchorMix, signature) | not decoded | never | none | **N** |
 
 ### LENT TDH (proxyTDH, rule 10, `ptdh::open`)
 
@@ -128,8 +128,8 @@ Ordered by how soon and how surely each should turn blocks purple, with the firs
 **Newly enabled at rule 11 (sponsorship day) and in the release that has the new screens**
 
 2. **Any sponsored-fee tx (`feeMode` 1 / 2 + `sponsorRef`).** Hits `tx_exec.rs` 382 / 887 whatever the op, so one sponsored transfer, vote or rating turns its block purple. Also `Fee: free for you, paid by <sponsor>` and the welcome gift (`LATER` in the wallet source). Needs: the fee-payer resolution (a sponsor's allowance instead of the signer's balance; `fee_cover.rs` knows only the self-pay classes), the allowance debit rules (perAction / perPrincipal / perPrincipalPerCycle / perPrincipalFail caps).
-3. **0xa01 FEE_SPONSOR_SET, 0xa02 FEE_SPONSOR_REVOKE.** In the op schema with a wire layout, no handler; neither does 0.31.1 have one. Needs the new release's handlers, the allowance state families, the RU, the `pledgePerCycle` settlement at the cycle roll (a roll-level purple, not only a tx-level one).
-4. **Escrows (Hold a payment, Put up a prize, Act on an escrow).** Op codes, wire, families and RU unknown (not in 0.31.1). Until they are read from the new binary, an escrow tx fails as `unsupported: tx that does not parse` (unknown op) and a prize settlement will also touch the decision machinery of 0x609 / 0x60a (named Gap).
+3. **0xa01 FEE_SPONSOR_SET, 0xa02 FEE_SPONSOR_REVOKE.** In the op schema with a wire layout (the 0xa01 layout changed in 0.31.2, so the schema's copy of it may be stale), no handler. Needs the new release's handlers, the allowance state families, the RU, the `pledgePerCycle` settlement at the cycle roll (a roll-level purple, not only a tx-level one).
+4. **Escrows (Hold a payment, Put up a prize, Act on an escrow).** Op codes are 0x0b01 (hold a payment and put up a prize, two templates) and 0x0b02..0x0b05 (act); wire, families and RU unknown. Until they are read from the new binary, an escrow tx fails as `unsupported: tx that does not parse` (unknown op) and a prize settlement will also touch the decision machinery of 0x609 / 0x60a (named Gap).
 
 **Wallet module (live since rule 9, low volume so far: one tx in three days)**
 
@@ -143,7 +143,7 @@ Ordered by how soon and how surely each should turn blocks purple, with the firs
 9. **Identity extras (rule 10): 0x112 IDENTITY_EXIT, 0x122..0x124 manager and refuse, 0x130 HANDLE_RELEASE.** Not in the op schema, so they do not even parse. Release then reclaim also exercises the handle cooldown.
 10. **Lent TDH 0x801..0x804** and the lender-side credit inside 0x701 / 0x606 of a borrower. Open since 4 Dec ("loans for votes may not open until the waves' move to the network is complete"), so volume may come late; the first grant also writes the 0810..081e families no one has decoded from data.
 11. **Handler-only ops (cheap to route once seen):** 0x110, 0x10e / 0x10d, 0x106 v1, 0x108 / 0x109 / 0x10c / 0x10b, 0x10a, 0x201, 0x303, 0x902..0x905. The handlers are written and vector-tested; `tx_exec` has no route, so the first real tx ends the replay with `unsupported: op 0x... `.
-12. **AI provider ops** (0x1004, 0x1005, SERVING_GRANT) and **multi-signature requests** (role-2 co-signatures; Sign a request): parse or signature-list stops. Provider ops are state-heavy and unlikely to matter for balances, but they still turn a block purple.
+12. **AI provider ops** (0x1004, 0x1005, SERVING_GRANT 0x1009) and **multi-signature requests** (role-2 co-signatures; Sign a request): parse or signature-list stops. Provider ops are state-heavy and unlikely to matter for balances, but they still turn a block purple.
 13. **Any failing tx** other than the two verified failure leaves (0x2120, stale rating 0x1001) is `unsupported`, so the first insufficient-balance send, expired window or over-cap failure turns its block purple whatever the op.
 
 ## 4. What closes the most rows
