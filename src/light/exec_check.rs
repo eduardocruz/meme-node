@@ -212,9 +212,9 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The rule schedule through rule 8: the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
-fn schedule_with_rule6() -> Result<Vec<SchedEntry>> {
-    Ok(crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?, 9))
+/// The rule schedule through `EXEC_RULE` (rule 10): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
+pub(crate) fn schedule_with_rule6() -> Result<Vec<SchedEntry>> {
+    Ok(crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?, EXEC_RULE))
 }
 
 impl ExecCheck {
@@ -864,4 +864,19 @@ fn missing_vote_roster_day(b: &crate::body::Body, rosters: &BTreeMap<u64, Vec<B3
         }
     }
     None
+}
+
+#[cfg(test)]
+mod sched_tests {
+    use super::*;
+    /// The Watcher's schedule reaches `EXEC_RULE` (10): the rule word and schedule root of a rule-10 block (55,058, slot 59,195) equal the CLI's.
+    #[test]
+    fn the_watcher_schedule_reaches_the_executor_rule() {
+        let s = schedule_with_rule6().unwrap();
+        assert_eq!(s.iter().map(|e| e.version).max(), Some(EXEC_RULE));
+        let cli = crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 10);
+        assert_eq!(crate::state::schedule_root(&s, 59_195), crate::state::schedule_root(&cli, 59_195));
+        // a block before rule 10 does not see the entry
+        assert_ne!(crate::state::schedule_root(&s, 59_039), crate::state::schedule_root(&s, 59_040));
+    }
 }
