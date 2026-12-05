@@ -621,6 +621,31 @@ fn rating_lifecycle() {
 }
 
 #[test]
+fn negative_rating_removal_deletes_the_totals_row() {
+    // 14zf, block 56,248: the rater of 56,115 (-10,000, an update) removes it with value 0; the totals delta is positive, the row must still go
+    let mut r = Rules::chain(5);
+    r.max_rating = 100;
+    let (me, tgt): (B32, B32) = ([1; 32], [2; 32]);
+    let mut s = Store::new();
+    principal_rec(&mut s, &me, [1; 20], 1, "");
+    principal_rec(&mut s, &tgt, [2; 20], 1, "");
+    let body = |val: i128, prior: u128| Val::Struct(vec![("matter".into(), Val::Uint(2)), ("targetKind".into(), Val::Uint(1)), ("target".into(), Val::BytesN(tgt.to_vec())), ("category".into(), Val::BytesN(vec![0; 32])), ("categoryName".into(), Val::Str("".into())), ("value".into(), Val::Int(val)), ("priorVersion".into(), Val::Uint(prior))]);
+    let hdr = Hdr { principal: me, key_id: Z32, auth_ref: None, not_before: 0 };
+    let mut c = Ctx::new(r);
+    c.principal = me;
+    c.actor_tag = 1;
+    c.hooks.rating_cap = Some(100);
+    let h = c.height as u128;
+    let (o, s1) = apply(&s, c.clone(), &hdr, 0x701, &body(-10, 0));
+    assert_eq!(o.status, Status::Ok, "{:?}", o);
+    let (o, s2) = apply(&s1.unwrap(), c.clone(), &hdr, 0x701, &body(0, h));
+    assert_eq!(o.status, Status::Ok, "{:?}", o);
+    let s2 = s2.unwrap();
+    assert!(!s2.contains_key(&key(0x0704, &[&[1], &tgt, &[2], &[0; 32]])), "a zero totals row was written");
+    assert!(!s2.keys().any(|k| k[..2] == [0x07, 0x01] || k[..2] == [0x07, 0x06] || k[..2] == [0x07, 0x07]));
+}
+
+#[test]
 fn pending_park_and_claim() {
     let r = Rules::chain(5);
     let asset = r.asset;
