@@ -38,13 +38,20 @@ use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-/// Highest header rule the executor models: the schedule of `execute::known_schedule` has the real entries of rules 6 to 10, and the forward executor
+/// Highest header rule the executor models: the schedule of `execute::known_schedule` has the real entries of rules 6 to 10 (rule 11's entry is unknown: it is searched, see `adopt_rule_entry`), and the forward executor
 /// (`state_predict::predict_tx`, `day_roll`, `exec/*`) is the one `meme-node execute` runs (rule 6 offline to 43875, rules 7 and 8 reproduced on the Mac
 /// through 49194; rule 9 is modelled like rule 8 by the executor, `tx_exec` rule versions 6..=10 (rule 10 is rule 9 plus the v10 params; 0x113 / 0x114 are named gaps), docs/EXECUTOR.md). A block of a higher rule halts it. What the executor cannot do inside a rule it reports itself (`Unsupported`,
 /// missing TDH table or wallet leaves), and the block then stays partially verified with that reason.
-pub const EXEC_RULE: u32 = 10;
+/// Rule 11 (from block 57,776, slot 61,920, the sponsorship day) is modelled as rule 10 [INF]: the executor takes every `>= 10` behaviour for it, and the schedule entry
+/// (part of the state commitment) is searched against the header's state root at the first rule-11 block (docs/EXECUTOR.md 14zj).
+pub const EXEC_RULE: u32 = 11;
+/// Schedule entries found by `adopt_rule_entry` (one `<version> <hex>` per line), kept next to the store so a restart still has them.
+pub const RULE_ENTRIES_FILE: &str = "rule-entries.txt";
 /// Snapshots kept for re-anchoring (`<home>/kept-snapshots/<height>/`), and how many blocks apart they are taken.
 pub const KEEP_MAX: usize = 6;
+/// A kept directory that contains a file of this name is PINNED: the keeper never evicts it and it does not count toward `KEEP_MAX`.
+/// The Watcher still seeds from the oldest kept directory, pinned or not (`pick_kept`). Create it with `touch <kept>/<height>/PINNED`.
+pub const PINNED_MARKER: &str = "PINNED";
 pub const KEEP_EVERY: u64 = 2880;
 /// Files of a kept snapshot: the `6529STATE1` state (gzip) and `exec-resume.json` (Beside accumulators, rosters, root of the snapshot's block).
 pub const KEPT_STATE: &str = "state.snap.gz";
@@ -103,6 +110,8 @@ pub struct ExecStatus {
 pub struct Kept {
     pub height: u64,
     pub dir: PathBuf,
+    /// The directory holds a `PINNED` marker: never evicted, not counted toward `KEEP_MAX`.
+    pub pinned: bool,
 }
 
 /// The complete kept snapshots of a directory, by height. A directory without both files (an interrupted write, a `.tmp`) is not listed.
@@ -114,11 +123,19 @@ pub fn list_kept(kept: &Path) -> Vec<Kept> {
         .filter_map(|e| {
             let dir = e.path();
             let height = e.file_name().to_str()?.parse::<u64>().ok()?;
-            (dir.join(KEPT_STATE).is_file() && dir.join(RESUME_FILE).is_file()).then_some(Kept { height, dir })
+            (dir.join(KEPT_STATE).is_file() && dir.join(RESUME_FILE).is_file()).then_some(Kept { height, pinned: dir.join(PINNED_MARKER).exists(), dir })
         })
         .collect();
     v.sort_by_key(|k| k.height);
     v
+}
+
+/// Evict the oldest unpinned kept snapshots beyond `KEEP_MAX`; pinned ones are never removed and are not counted.
+pub fn prune_kept(all: &[Kept]) {
+    let unpinned: Vec<&Kept> = all.iter().filter(|k| !k.pinned).collect();
+    for old in unpinned.iter().take(unpinned.len().saturating_sub(KEEP_MAX)) {
+        let _ = std::fs::remove_dir_all(&old.dir);
+    }
 }
 
 /// How the watcher picks the snapshot to start the forward run from: the LOWEST one at or below `at_most` (the verifier's tip), so every block from the
@@ -216,7 +233,6 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The rule schedule through `EXEC_RULE` (rule 10): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
 /// The day tables of the executor: the derived tables of the folders, then the validator's OWN wallet-leaf lists (`tdh-wallet-leaves-own-<day>.json`) over them, exactly as `execute::run`
 /// builds them (a day whose own list is present is defined by it: day 20787 has no derived table at all, so a 37,414 seed needs it from 43,543 on).
 pub(crate) fn load_tdh(dirs: &[PathBuf]) -> Result<TdhTables> {
@@ -225,8 +241,39 @@ pub(crate) fn load_tdh(dirs: &[PathBuf]) -> Result<TdhTables> {
     Ok(t)
 }
 
+/// The rule schedule through `EXEC_RULE` (real entries of rules 6 to 10, rule 11 only when known): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
 pub(crate) fn schedule_with_rule6() -> Result<Vec<SchedEntry>> {
     Ok(crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin"))?, EXEC_RULE))
+}
+
+/// `schedule_with_rule6` plus the entries an earlier run found in `dir` (`RULE_ENTRIES_FILE`): only a version the schedule lacks, at the table's activation slot.
+pub(crate) fn schedule_with_found_entries(dir: &Path) -> Result<Vec<SchedEntry>> {
+    let mut s = schedule_with_rule6()?;
+    for e in load_found_entries(dir) {
+        if !s.iter().any(|x| x.version == e.version) {
+            s.push(e);
+        }
+    }
+    Ok(s)
+}
+
+/// The entries of `RULE_ENTRIES_FILE` (a missing file, a bad line or an entry that does not fit the fork table's row is skipped).
+pub(crate) fn load_found_entries(dir: &Path) -> Vec<SchedEntry> {
+    let Ok(t) = std::fs::read_to_string(dir.join(RULE_ENTRIES_FILE)) else { return vec![] };
+    t.lines().filter_map(|l| {
+        let (v, h) = l.split_once(' ')?;
+        crate::fork_table::parse_entry_hex(v.parse().ok()?, h).ok()
+    }).collect()
+}
+
+/// Remember an entry that reproduced a header's state root (appended; written through a temp file so a crash leaves the old list).
+pub(crate) fn save_found_entry(dir: &Path, e: &SchedEntry) -> std::io::Result<()> {
+    let mut t = std::fs::read_to_string(dir.join(RULE_ENTRIES_FILE)).unwrap_or_default();
+    t.push_str(&format!("{} {}\n", e.version, hex::encode(crate::fork_table::entry_bytes(e))));
+    let p = dir.join(RULE_ENTRIES_FILE);
+    let tmp = p.with_extension("txt.tmp");
+    std::fs::write(&tmp, t)?;
+    std::fs::rename(&tmp, &p)
 }
 
 impl ExecCheck {
@@ -270,7 +317,7 @@ impl ExecCheck {
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_rule6()?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -370,13 +417,17 @@ impl ExecCheck {
         }
         w.finish()?.flush()?;
         Resume { height: self.height, block_root: self.last_root, state_root: [0; 32], th: self.th.clone(), td: self.td.clone(), b32: self.b32, rosters: self.rosters.clone(), dw: self.dw.clone(), parent_slot: self.parent_slot }.save(&tmp)?;
+        if dir.join(PINNED_MARKER).exists() {
+            // never replace a pinned snapshot (it is a seed chosen by the operator)
+            let _ = std::fs::remove_dir_all(&tmp);
+            self.last_kept = self.height;
+            return Ok(self.height);
+        }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::rename(&tmp, &dir)?;
         self.last_kept = self.height;
         let all = list_kept(kept);
-        for old in all.iter().take(all.len().saturating_sub(KEEP_MAX)) {
-            let _ = std::fs::remove_dir_all(&old.dir);
-        }
+        prune_kept(&all);
         Ok(self.height)
     }
 
@@ -548,7 +599,7 @@ impl ExecCheck {
             return self.halt(format!("the pre-state is not on this chain: block {} does not build on the block {} the executor stopped at", h.height, self.height), false);
         }
         if h.rule > EXEC_RULE {
-            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE}; rule 11 starts at block 57,776 (slot 61,920) but its schedule entry and params are in no file or binary we hold)", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
+            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
         }
         // block 46,328 is the rule-7 activation: besides the day roll it starts the second import (groups `0401` / `0402`, clusters `0108`, wave, decision, category and rating records, `050b`
         // doneHeight), 11 blocks (46,328..=46,338) and 44,775 ops by the census of the chain's own state log. Its content is a captured file, not derivable (docs/EXECUTOR.md, 14zk): from the
@@ -636,10 +687,25 @@ impl ExecCheck {
         if let Err(e) = fold_beside(&mut self.th, &mut self.td, &mut self.b32, h.height, &parsed) {
             return self.abandon(h, format!("store advanced but the Beside accumulators could not be extended: {e:#}"));
         }
-        let computed = match self.commitment_of(h) {
+        let mut computed = match self.commitment_of(h) {
             Ok(c) => c,
             Err(e) => return self.abandon(h, format!("store advanced but the state root is not computable: {e:#}")),
         };
+        // a header of a rule newer than every schedule entry held (rule 11, whose entry is in no binary we hold): the tree roots are ours, only the rule word and the schedule root
+        // are in doubt, so the candidate entries are tried against the header's state root. An entry that reproduces it is kept (and saved next to the store) [INF] until the real one is read.
+        if computed != h.state_root && self.entry_missing(h) {
+            match self.adopt_rule_entry(h) {
+                Ok(Some(name)) => {
+                    eprintln!("[exec_check] rule-{} schedule entry candidate `{name}` reproduces the header state root of block {} (INF: the entry is in no binary)", h.rule, h.height);
+                    computed = h.state_root;
+                }
+                Ok(None) => {
+                    let why = format!("unsupported: the rule-{} schedule entry is unknown: none of the candidate entries reproduces the state root of block {} (the entry is in no binary we hold, docs/EXECUTOR.md 14zj; set {} to the entry read from a newer validator release); executed {} header {}; words {}", h.rule, h.height, crate::fork_table::RULE11_ENTRY_ENV, hex::encode(computed), hex::encode(h.state_root), self.words_text(h));
+                    return self.fail(h, "unsupported", why, format!("The checker does not know the ledger rule {} schedule entry yet", h.rule), None, None, families, true);
+                }
+                Err(e) => return self.abandon(h, format!("the rule-{} schedule entry search failed: {e:#}", h.rule)),
+            }
+        }
         if computed != h.state_root {
             let why = format!("state root: executed {} header {}", hex::encode(computed), hex::encode(h.state_root));
             return self.fail(h, "state_root_mismatch", why, "The checker's ledger for this block differs from the network's".into(), Some(hex::encode(computed)), Some(hex::encode(h.state_root)), families, true);
@@ -849,6 +915,44 @@ impl ExecCheck {
     }
 
     fn commitment_of(&self, h: &Header) -> Result<B32> {
+        Ok(commitment(&self.words_with(h, &self.sched)?))
+    }
+
+    /// The header's rule is newer than the newest schedule entry in force at its slot.
+    fn entry_missing(&self, h: &Header) -> bool {
+        // only for rules whose entry is not in a release we hold (rule 11, `Evidence::HeaderOnly`); the table's rules 1..=10 have theirs, and a header that claims a rule the slot does not have is a plain mismatch
+        h.rule > 10 && h.rule <= EXEC_RULE && h.rule == crate::fork_table::rule_at_slot(h.slot) && h.rule > self.sched.iter().filter(|e| e.a <= h.slot).map(|e| e.version).max().unwrap_or(1)
+    }
+
+    /// Try the candidate entries for `h.rule` (`execute::find_rule_entry`); the one that reproduces the header's state root becomes the schedule and is saved.
+    fn adopt_rule_entry(&mut self, h: &Header) -> Result<Option<String>> {
+        let mut err = None;
+        let found = crate::execute::find_rule_entry(&self.sched, h.rule, h.slot, |v| match self.words_with(h, v) {
+            Ok(w) => commitment(&w) == h.state_root,
+            Err(e) => { err = Some(e); false }
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
+        let Some((name, v)) = found else { return Ok(None) };
+        if let Some(e) = v.iter().find(|e| e.version == h.rule) {
+            if let Err(e) = save_found_entry(&self.dir, e) {
+                self.st.persist_error = Some(format!("rule entry not saved: {e}"));
+            }
+        }
+        self.sched = v;
+        Ok(Some(name))
+    }
+
+    /// The public commitment words of a block (roots, no state content) as text, for a search outside the process.
+    fn words_text(&self, h: &Header) -> String {
+        match self.words_with(h, &self.sched) {
+            Ok(w) => format!("rule {} height {} slot_start_ms {} epoch {} tree1 {} tree2 {} b80 {} tdh {} roster_d {} roster_d1 {} next_day_slot {} txh {} sched {}", w.rule, w.height, w.slot_start_ms, w.epoch, hex::encode(w.tree1), hex::encode(w.tree2), hex::encode(w.b80), hex::encode(w.tdh), hex::encode(w.roster_d), hex::encode(w.roster_d1), w.next_day_slot, hex::encode(w.txh), hex::encode(w.sched)),
+            Err(e) => format!("(not computable: {e:#})"),
+        }
+    }
+
+    fn words_with(&self, h: &Header, sched: &[SchedEntry]) -> Result<Words> {
         let ((t1, _), (t2, _)) = self.disk_ref()?.roots()?;
         let slot_start_ms = GENESIS_MS + SLOT_MS * h.slot;
         let day = (slot_start_ms / 86_400_000) as u32;
@@ -858,8 +962,8 @@ impl ExecCheck {
             (Some(r), None) => (r, [0; 32], 0),
             (None, _) => return Err(anyhow!("no roster record for day {day}")),
         };
-        let rule = self.sched.iter().filter(|e| e.a <= h.slot).map(|e| e.version).max().unwrap_or(1);
-        let w = Words {
+        let rule = sched.iter().filter(|e| e.a <= h.slot).map(|e| e.version).max().unwrap_or(1);
+        Ok(Words {
             r: NETWORK_ID,
             tree1: t1,
             tree2: t2,
@@ -868,14 +972,13 @@ impl ExecCheck {
             roster_d: rd,
             roster_d1: rd1,
             txh: listacc_root("6529.TxHistory.v2", self.th.count, &self.th.peaks),
-            sched: schedule_root(&self.sched, h.slot),
+            sched: schedule_root(sched, h.slot),
             height: h.height,
             slot_start_ms,
             epoch: h.slot / 8,
             next_day_slot: nd,
             rule,
-        };
-        Ok(commitment(&w))
+        })
     }
 }
 
@@ -895,14 +998,48 @@ fn missing_vote_roster_day(b: &crate::body::Body, rosters: &BTreeMap<u64, Vec<B3
 #[cfg(test)]
 mod sched_tests {
     use super::*;
-    /// The Watcher's schedule reaches `EXEC_RULE` (10): the rule word and schedule root of a rule-10 block (55,058, slot 59,195) equal the CLI's.
+    /// The Watcher's schedule holds the real entries up to rule 10 (rule 11 only when its entry is known): the rule word and schedule root of a rule-10 block (55,058, slot 59,195) equal the CLI's.
     #[test]
     fn the_watcher_schedule_reaches_the_executor_rule() {
         let s = schedule_with_rule6().unwrap();
-        assert_eq!(s.iter().map(|e| e.version).max(), Some(EXEC_RULE));
+        let known11 = crate::fork_table::entry(11).is_some();
+        assert_eq!(EXEC_RULE, 11);
+        assert_eq!(s.iter().map(|e| e.version).max(), Some(if known11 { 11 } else { 10 }));
         let cli = crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 10);
         assert_eq!(crate::state::schedule_root(&s, 59_195), crate::state::schedule_root(&cli, 59_195));
         // a block before rule 10 does not see the entry
         assert_ne!(crate::state::schedule_root(&s, 59_039), crate::state::schedule_root(&s, 59_040));
+        // the last rule-10 block (57,775, slot 61,919) has the rule-10 root with or without a rule-11 entry
+        assert_eq!(crate::state::schedule_root(&s, 61_919), crate::state::schedule_root(&cli, 61_919));
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("meme-node-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// An entry found at the first rule-11 block is saved next to the store and comes back with the schedule after a restart; lines that do not fit the table are ignored.
+    #[test]
+    fn a_found_rule_11_entry_survives_a_restart() {
+        let d = tmp("rule-entries");
+        let base = schedule_with_rule6().unwrap();
+        assert!(load_found_entries(&d).is_empty());
+        let e = SchedEntry { version: 11, params: vec![(0x061d, 6400u32.to_be_bytes().to_vec())], a: crate::fork_table::SLOT_R11, b: GENESIS_MS + crate::fork_table::SLOT_R11 * SLOT_MS, word: [0; 32] };
+        save_found_entry(&d, &e).unwrap();
+        // junk lines: wrong slot, wrong version word, not hex
+        let late = SchedEntry { a: 61_921, ..e.clone() };
+        let mut t = std::fs::read_to_string(d.join(RULE_ENTRIES_FILE)).unwrap();
+        t.push_str(&format!("11 {}\n10 {}\nx zz\n", hex::encode(crate::fork_table::entry_bytes(&late)), hex::encode(crate::fork_table::entry_bytes(&e))));
+        std::fs::write(d.join(RULE_ENTRIES_FILE), t).unwrap();
+        let s = schedule_with_found_entries(&d).unwrap();
+        assert_eq!(s.len(), base.len() + (crate::fork_table::entry(11).is_none() as usize));
+        if crate::fork_table::entry(11).is_none() {
+            assert_eq!(s.last().map(|x| (x.version, x.a)), Some((11, 61_920)));
+            assert_ne!(crate::state::schedule_root(&s, 61_920), crate::state::schedule_root(&base, 61_920));
+            assert_eq!(crate::state::schedule_root(&s, 61_919), crate::state::schedule_root(&base, 61_919));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -198,7 +198,7 @@ fn rule_8_without_a_snapshot_stays_partial_with_the_reason() {
     assert_eq!((v.fully_recomputed, v.compat.partially_verified_blocks, v.compat.needs_update), (0, 1, true));
 }
 
-/// A block before the snapshot height, and a block the executor reports as unsupported (rule 11), are partial with a precise reason and never a pass; the
+/// A block before the snapshot height, and a block the executor reports as unsupported (rule 12; rule 11 is modelled as rule 10), are partial with a precise reason and never a pass; the
 /// executor stays unusable for the later blocks, and says so.
 #[test]
 fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
@@ -217,10 +217,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
     seed(&sd2, 49_158, 53_281);
     let ex2 = ExecCheck::open(&work2.join("exec"), Some(&sd2), vec![]).unwrap();
     let mut v2 = verifier(&kp, (49_158, 53_279), Some(ex2));
-    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 11, [3; 32]);
+    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 12, [3; 32]);
     let rep9 = v2.on_block(&m9);
     assert!(rep9.accepted, "{rep9:?}");
-    assert!(rep9.partial.iter().any(|p| p.contains("header rule 11")), "{:?}", rep9.partial);
+    assert!(rep9.partial.iter().any(|p| p.contains("header rule 12")), "{:?}", rep9.partial);
     assert_eq!(v2.counters["exec_root"].pass, 0);
     assert_eq!(v2.fully_recomputed, 0);
     for d in [work, sd, work2, sd2] {
@@ -234,7 +234,7 @@ fn kept_snapshots_are_picked_pruned_and_seed_the_executor() {
     let kp = keys();
     let kept = tmp("kept");
     // pure choice: the lowest height at or below the tip; none below the lowest
-    let l: Vec<Kept> = [100u64, 3000, 5900].iter().map(|h| Kept { height: *h, dir: kept.join(h.to_string()) }).collect();
+    let l: Vec<Kept> = [100u64, 3000, 5900].iter().map(|h| Kept { height: *h, dir: kept.join(h.to_string()), pinned: false }).collect();
     assert_eq!(pick_kept(&l, 6000).map(|k| k.height), Some(100));
     assert_eq!(pick_kept(&l, 5899).map(|k| k.height), Some(100));
     assert_eq!(pick_kept(&l, 99), None);
@@ -285,6 +285,27 @@ fn the_shared_schedule_has_the_real_rule_8_entry() {
     assert_ne!(schedule_root(&s, 53_280), schedule_root(&s[..7], 53_280));
     assert_eq!(schedule_root(&s, 56_159), schedule_root(&s[..8], 56_159));
     assert_ne!(schedule_root(&s, 56_160), schedule_root(&s[..8], 56_160));
+}
+
+/// A kept directory with a `PINNED` marker is never evicted, does not count toward the cap of 6, and is still the oldest seed.
+#[test]
+fn a_pinned_kept_snapshot_survives_pruning_and_stays_the_oldest_seed() {
+    use meme_node::light::exec_check::{prune_kept, KEEP_MAX, PINNED_MARKER};
+    let kept = tmp("pinned-kept");
+    let _ = std::fs::remove_dir_all(&kept);
+    for h in 1..=9u64 {
+        let d = kept.join((h * 10).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("state.snap.gz"), b"x").unwrap();
+        std::fs::write(d.join("exec-resume.json"), b"{}").unwrap();
+    }
+    std::fs::write(kept.join("10").join(PINNED_MARKER), b"").unwrap();
+    prune_kept(&list_kept(&kept));
+    let hs: Vec<u64> = list_kept(&kept).iter().map(|k| k.height).collect();
+    assert_eq!(hs, vec![10, 40, 50, 60, 70, 80, 90], "the pinned one plus {KEEP_MAX} unpinned: 20 and 30 are evicted");
+    assert!(list_kept(&kept)[0].pinned && !list_kept(&kept)[1].pinned);
+    assert_eq!(pick_kept(&list_kept(&kept), 1000).unwrap().height, 10, "the oldest kept dir is the seed, pinned included");
+    let _ = std::fs::remove_dir_all(kept);
 }
 
 /// Three kept snapshots: the first seed is the lowest one (so the whole run from it is checked), and after a failure the re-anchor goes to the next one up.
