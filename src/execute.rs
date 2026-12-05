@@ -2146,7 +2146,9 @@ mod rule11_find_tests {
         let s = known10();
         let r10 = schedule_root(&s, 61_919);
         let c = rule_next_candidates(&s, 11, 61_920);
-        assert_eq!(c.len(), 8, "no real entry: only the eight [INF] sets");
+        // the real 0.31.2 entry of the fork table comes first (unless the env override is bad), then the eight [INF] sets
+        assert_eq!(c.len(), 8 + crate::fork_table::entry(11).is_some() as usize, "the real entry plus the eight [INF] sets");
+        assert!(c[0].0.contains("fork table") || c.len() == 8, "{}", c[0].0);
         let mut roots = std::collections::BTreeSet::new();
         for (n, v) in &c {
             let e = v.last().unwrap();
@@ -2155,7 +2157,7 @@ mod rule11_find_tests {
             assert_ne!(schedule_root(v, 61_920), r10, "{n}");
             roots.insert(schedule_root(v, 61_920));
         }
-        assert_eq!(roots.len(), 8);
+        assert_eq!(roots.len(), c.len());
     }
     /// The search finds an entry that is among the candidates (here: no params, b = the slot time), and reports None for one that is not (params the 0.31.1 table does not know).
     #[test]

@@ -15,14 +15,14 @@ import mmap
 import struct
 import sys
 
-# param id -> name, from the 0x18-byte parameter table of the 0.31.1 binary (x86_64 slice, `__DATA_CONST`); kind 0 u8, 1 u16, 2 u32, 3 u64, 4 u128
+# param id -> name, from the 0x18-byte parameter table of the 0.31.1 / 0.31.2 binary (0.31.2 adds 0x61e, 0x651, 0x652, 0x653, 0x655, 0x656, 0x65c) (x86_64 slice, `__DATA_CONST`); kind 0 u8, 1 u16, 2 u32, 3 u64, 4 u128
 NAMES = {
     0x601: "minTxRuleVersion", 0x602: "maxValidityMs", 0x603: "maxTxWork", 0x604: "nonceWindow", 0x605: "maxSessionLifetimeMs", 0x606: "maxSessionKeys",
     0x607: "maxGrants", 0x608: "maxRatingsPerRater", 0x609: "maxVoteAbs", 0x60A: "handleCooldownMs", 0x60B: "handleAdoptionWindowMs", 0x60C: "pendingExpiryMs",
     0x60D: "maxPendingPerSender", 0x60E: "maxPendingPerRecipient", 0x60F: "maxPayoutRecipients", 0x610: "maxPayoutCredits", 0x611: "recoveryDelayMs",
     0x612: "minPendingAmount", 0x613: "maxWalletsPerIdentity", 0x614: "maxSharedMembers", 0x615: "policyDelayMs", 0x616: "maxProposalMs",
     0x617: "maxOpenProposals", 0x618: "seniorDays", 0x619: "keepWaitMs", 0x61A: "maxMergedAliases", 0x61C: "rejoinWaitMs", 0x61D: "importRecordsPerBlock",
-    0x640: "maxRepReads", 0x650: "policyFeePerDay", 0x65D: "handleMinTdh", 0x65E: "handleClaimWaitMs", 0x65F: "handleSeasonDays",
+    0x640: "maxRepReads", 0x650: "policyFeePerDay", 0x651: "maxSponsorMs", 0x652: "sponsorFailStrikes", 0x653: "maxEscrowMs", 0x655: "escrowSettleMarginMs", 0x656: "escrowEndRetries", 0x65C: "heldFromRuleVersion", 0x65D: "handleMinTdh", 0x65E: "handleClaimWaitMs", 0x65F: "handleSeasonDays",
     0x661: "maxDecisionsPerWave", 0x662: "maxEntriesPerAuthor", 0x663: "minGapMs", 0x664: "maxGapMs", 0x665: "maxTimeLockMs", 0x666: "maxLivePauses",
     0x667: "maxActiveEntries", 0x668: "maxVotesPerVoter", 0x680: "maxGranteesPerTx", 0x681: "maxGrantsPerGrantor", 0x682: "maxScopeItems",
     0x683: "maxNarrowScopes", 0x684: "maxRevokesPerTx", 0x685: "minGrantAmount", 0x686: "grantScanWaitMs", 0x690: "everydayReserve",
