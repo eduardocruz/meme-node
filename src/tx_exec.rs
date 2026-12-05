@@ -67,7 +67,9 @@ impl FeeCover {
     /// The payer rule for a tx of rule version `rule`.
     pub fn resolve(self, rule: u32) -> FeeCover {
         match self {
-            FeeCover::ByRule if rule >= 7 => FeeCover::V52,
+            // rule 6 (the identity phase, 43,511..): the principal's kind-1 funds already pay a principal-bound tx (checked on the real chain: 37,415..=46,327 all match with it, the
+            // signer-pays reading fails at 44,988, the first principal-bound tx after the transfer that funded the principal)
+            FeeCover::ByRule if rule >= 6 => FeeCover::V52,
             FeeCover::ByRule => FeeCover::Signer,
             x => x,
         }
@@ -902,10 +904,10 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if t.asset_id != native {
             return unsupported("transfer of a non-native asset (failure 0x10d)");
         }
-        if t.recipient_kind != 2 {
-            return unsupported(format!("BALANCE_TRANSFER to a recipient of kind {} (principal, 0x100f path)", t.recipient_kind));
+        if t.recipient_kind != 2 && t.recipient_kind != 1 {
+            return unsupported(format!("BALANCE_TRANSFER to a recipient of kind {} (neither a principal nor an address)", t.recipient_kind));
         }
-        if t.recipient[..12] != [0u8; 12] {
+        if t.recipient_kind == 2 && t.recipient[..12] != [0u8; 12] {
             return unsupported("recipient is not an address word");
         }
         let (sender, addr20) = (e.key_id, &e.key_id[12..]);
@@ -922,9 +924,15 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             put_grow(ov, mk, val(0x0904, &[]), &mut grow);
         }
         // handler: credit first (credit_unbound: a kind-2 balance and the kind-3 number of a new address), then debit
-        let rk = key(0x0901, &[&[2], &t.recipient, &native]);
+        let to_principal = t.recipient_kind == 1;
+        if to_principal && ov.get(&key(0x0101, &[&t.recipient])).is_none() {
+            return unsupported("BALANCE_TRANSFER to a principal that does not exist (failure 0x100f)");
+        }
+        // `money::move_funds_from` with recipientKind 1 (0.27.1 `transfer::from_address`): the credit goes to the principal's own kind-1 row; a kind-1 holder has its number since
+        // its creation (or import), so a new row grows by its bytes only and no kind-3 number is assigned
+        let rk = key(0x0901, &[&[if to_principal { 1 } else { 2 }], &t.recipient, &native]);
         let sk = key(0x0901, &[&[2], &sender, &native]);
-        if sender == t.recipient {
+        if !to_principal && sender == t.recipient {
             return unsupported("self transfer (failure 0x2901)");
         }
         let Some(sb) = bal(ov, &sk) else { return unsupported("sender has no kind-2 balance (failure 0x1007)") };
@@ -936,7 +944,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         let new_recipient = ov.get(&rk).is_none();
         let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
         put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
-        if new_recipient {
+        if new_recipient && !to_principal {
             let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
             k5.extend(t.recipient);
             if ov.get(&k5).is_none() {
@@ -1228,6 +1236,65 @@ mod tests {
         assert!(!ov.m.contains_key(&key(0x0901, &[&[1], &pid, &native])));
         assert!(!ov.m.keys().any(|k| k.starts_with(&[0x00, 0x03]) || k.starts_with(&[0x00, 0x04]) || k.starts_with(&[0x00, 0x05]) || k.starts_with(&[0x09, 0x05]) || k.starts_with(&[0x09, 0x06])));
         assert_eq!(ov.m.len(), 7, "{:?}", ov.m.keys().map(hex::encode).collect::<Vec<_>>());
+    }
+
+    /// Block 44435 (rule 6): the first BALANCE_TRANSFER to a recipient of kind 1 (a principal), from a bare wallet (nonce 6). The credit goes to the principal's own kind-1 row (a new row
+    /// grows by its bytes), no kind-3 number is assigned and nothing is parked; a principal that does not exist is a named gap (failure 0x100f). The block's state root matches in the replay 37,415..=46,327 (docs/EXECUTOR.md, 14zk).
+    pub const TX_44435: &str = "40010001f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf00000006000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000a85061a6f9bb26ca0789d0b14925a33eccf72d9100000000000000000000000006000001a22b724c6f000001a22baa254f0003000000000000000000002f421938cd60000000000000051dc40000000000000000000000000000000009010001805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e0000000000000002b5e3af16b1880000015cd42654de2dfe9e05aaae167d3ddc0c58d8d31d8b05843fe47a7776f395e4d100000000010001000000417088bdf72464d5762d23219bfc8c50c02970635cd267620e911cc770a07ecab64698cea0e9f98a8d1945ef9cf84fd091bc08990c216ac639a329edfc809990d61b00000000";
+    const SLOT_START_44435: u64 = 1_796_025_390_000;
+
+    fn pre_state_44435(principal: bool, kind1: Option<u128>) -> (M, B32, B32) {
+        use crate::exec::rec::Principal;
+        let native = native_asset();
+        let x = parse_tx(&hex::decode(TX_44435).unwrap()).unwrap();
+        let (sender, recip) = (x.env.key_id, [0u8; 0].to_vec());
+        let _ = recip;
+        let Op::Transfer(t) = &x.op else { panic!("a transfer") };
+        let mut m = pre_state(1, true).0;
+        m.retain(|k, _| !k.starts_with(&[0x02, 0x02]) && !k.starts_with(&[0x09, 0x01]) && !k.starts_with(&[0x09, 0x04]));
+        m.insert(key(0x0202, &[&[0u8; 32], &sender, &0u32.to_be_bytes()]), val(0x0202, &[&x.env.nonce.to_be_bytes()]));
+        m.insert(key(0x0904, &[&sender[12..]]), val(0x0904, &[]));
+        m.insert(key(0x0901, &[&[2], &sender, &native]), val(0x0901, &[&(t.amount + 1_000_000_000_000_000_000_000u128).to_be_bytes()]));
+        m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+        if principal {
+            m.insert(crate::exec::rec::key(0x0101, &[&t.recipient]), Principal::new(1, 1000, [9; 20], "bound").enc());
+        }
+        if let Some(b) = kind1 {
+            m.insert(key(0x0901, &[&[1], &t.recipient, &native]), val(0x0901, &[&b.to_be_bytes()]));
+        }
+        (M(m), sender, t.recipient)
+    }
+
+    fn run_44435<'a>(m: &'a M) -> (anyhow::Result<TxReport>, Ov<'a>) {
+        let mut ov = Ov { prior: m, m: BTreeMap::new() };
+        let r = execute_txs(&[hex::decode(TX_44435).unwrap()], &mut ov, 44435, 48473, SLOT_START_44435, Some(48472));
+        (r, ov)
+    }
+
+    #[test]
+    fn transfer_to_a_principal_credits_its_kind1_row_44435() {
+        let native = native_asset();
+        let amount = 50_000_000_000_000_000_000u128;
+        for before in [None, Some(7u128)] {
+            let (m, sender, recip) = pre_state_44435(true, before);
+            let (r, ov) = run_44435(&m);
+            let rep = r.unwrap();
+            let amt = |k: Vec<u8>| u128::from_be_bytes(ov.m[&k].clone().unwrap()[4..20].try_into().unwrap());
+            assert_eq!(amt(key(0x0901, &[&[1], &recip, &native])), before.unwrap_or(0) + amount);
+            assert_eq!(amt(key(0x0901, &[&[2], &sender, &native])), 1_000_000_000_000_000_000_000u128 - rep.fee_total);
+            // an existing row adds no bytes: 90,000 + 55,300; a new kind-1 row grows by its record (151 bytes x 50 = 7,550)
+            assert_eq!(rep.used_ru, 145_300 + if before.is_none() { 151 * 50 } else { 0 });
+            // no number is assigned to a kind-1 holder here, nothing is parked, no kind-2 row of the recipient
+            assert!(!ov.m.keys().any(|k| k.starts_with(&[0x00, 0x03]) || k.starts_with(&[0x00, 0x04]) || k.starts_with(&[0x00, 0x05]) || k.starts_with(&[0x09, 0x05]) || k.starts_with(&[0x09, 0x06])));
+            assert!(!ov.m.contains_key(&key(0x0901, &[&[2], &recip, &native])));
+        }
+    }
+
+    #[test]
+    fn transfer_to_a_missing_principal_is_a_named_gap() {
+        let (m, _, _) = pre_state_44435(false, None);
+        let e = run_44435(&m).0.unwrap_err();
+        assert!(format!("{e:#}").contains("0x100f"), "{e:#}");
     }
 
     /// A bound address with no kind-2 row is credited like any new address (new row + number, RU 167,950).
