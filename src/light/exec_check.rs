@@ -536,7 +536,7 @@ impl ExecCheck {
             return self.halt(format!("the pre-state is not on this chain: block {} does not build on the block {} the executor stopped at", h.height, self.height), false);
         }
         if h.rule > EXEC_RULE {
-            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE}; rule {} has no schedule entry or params in this build, fork_table::PENDING_RULE)", h.rule, crate::fork_table::PENDING_RULE), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
+            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE}; rule 11 starts at block 57,776 (slot 61,920) but its schedule entry and params are in no file or binary we hold)", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
         }
         if (IMPORT_RANGE.0..=IMPORT_RANGE.1).contains(&h.height) {
             return self.cannot(h, format!("unsupported: block {} is in the rule-6 identity import ({}..={}), which needs the export's state log (local-only data)", h.height, IMPORT_RANGE.0, IMPORT_RANGE.1), "The checker cannot run the rule-6 identity import blocks (it needs local-only data)".into(), false);
