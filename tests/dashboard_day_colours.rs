@@ -31,3 +31,13 @@ fn day_colours_follow_the_counts_not_the_tip() {
         assert_eq!(got, want, "{setup} tip {tip}");
     }
 }
+
+/// The transaction-types list must be open by default, sit right after the day grid, and every clicked block must carry its own transaction-types heading.
+#[test]
+fn transaction_types_are_visible_by_default() {
+    let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/dashboard.html")).unwrap();
+    assert!(html.contains("txOpen=true"));
+    assert!(html.contains(r#"<div id="gridapp"></div><div id="txapp"></div>"#));
+    assert!(html.contains("Transaction types in this block"));
+    assert!(html.contains("ht&&k!=='t'"));
+}
