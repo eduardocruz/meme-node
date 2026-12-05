@@ -6,7 +6,7 @@
 use crate::state::{parse_schedule, SchedEntry, GENESIS_MS, SLOT_MS};
 
 /// Bump on every change of a row (slot, height, entry bytes, source).
-pub const TABLE_VERSION: u32 = 3;
+pub const TABLE_VERSION: u32 = 4;
 
 pub const GENESIS_DAY: u64 = 20_770;
 pub const DAY_SLOTS: u64 = 2_880;
@@ -76,7 +76,7 @@ pub const ROWS: [Row; 11] = [
     Row { version: 8, slot: SLOT_R8, first_height: Some(HEIGHT_R8), evidence: Evidence::Binary, source: "0.30.0 binary release file (spec RULE8-SCHEDULE-0.30.0.md)", note: "day 20789: the handle rule (0x065d handleMinTdh 1000, 0x065e handleClaimWaitMs 30 days, 0x065f handleSeasonDays 30; names INF); the ten rule-7 params are not inherited" },
     Row { version: 9, slot: SLOT_R9, first_height: Some(HEIGHT_R9), evidence: Evidence::Binary, source: "0.31.0 binary release file (spec RULE9-SCHEDULE-0.31.0.md)", note: "day 20790; five params (recoveryDelayMs, maxSharedMembers 16, policyDelayMs, policyFeePerDay, everydayReserve); entries 1..8 unchanged" },
     Row { version: 10, slot: SLOT_R10, first_height: Some(HEIGHT_R10), evidence: Evidence::Binary, source: "0.31.1 binary RuleSchedule file (spec RULE10-SCHEDULE-0.31.1.md, branch notes/rule10-schedule-0.31.1)", note: "day 20791, a 59040, b 1796342400000; 13 params: importRecordsPerBlock 6400 (was 7600), maxVotesPerVoter 248 (was 256) and eleven new (proposals, merged aliases, rep reads, grants); entries 1..9 byte-identical to 0.31.0; ops 0x113 / 0x114 identity merge" },
-    Row { version: 11, slot: SLOT_R11, first_height: Some(HEIGHT_R11), evidence: Evidence::HeaderOnly, source: "headers-55540-57892.txt (Mac run42): first rule-11 header 57,776, slot 61,920, state_root 1896c75e35f7ff9853e72b6693c2279424d6e18c412abb5261b2d2ce9a3134e6", note: "day 20792; schedule entry and params NOT known (no release file or binary); slot 61,920 is the first slot of the day like every rule since 6" },
+    Row { version: 11, slot: SLOT_R11, first_height: Some(HEIGHT_R11), evidence: Evidence::HeaderOnly, source: "headers-55540-57892.txt (Mac run42): first rule-11 header 57,776, slot 61,920, state_root 1896c75e35f7ff9853e72b6693c2279424d6e18c412abb5261b2d2ce9a3134e6", note: "day 20792, the sponsorship day (the 0.31.1 wallet source says `FLAGS.sponsoredFees` is off until rule version 11); the entry and params are NOT in the 0.31.1 binary (its schedule file has 10 entries, `rule_entry` refuses version 11, DEFINITIONS has 10 rows; docs/EXECUTOR.md 14zj): the executor tries candidate entries against the header state root (`execute::find_rule_entry`), or takes the real one from `RULE11_ENTRY_HEX` / env `MEME_RULE11_ENTRY_HEX`; every rule-10 behaviour carries over [INF]" },
 ];
 
 /// `(version, first slot)` of the rules that are NOT in the 0.27.1 file (the old `fork_schedule::OBSERVED_RULES`, now rules 6 to 10).
@@ -89,6 +89,10 @@ pub fn rule_at_slot(slot: u64) -> u32 { ROWS.iter().filter(|r| r.slot <= slot).c
 
 pub const RULE8_ENTRY_HEX: &str = "0000000800000003065d0000000800000000000003e8065e00000008000000009a7ec800065f00000002001e000000000000d020000001a2340d0c000000000000000000000000000000000000000000000000000000000000000000";
 pub const RULE10_ENTRY_HEX: &str = "0000000a0000000d061600000008000000009a7ec80006170000000114061a0000000108061d0000000400001900064000000002010006680000000200f806800000000200140681000000040000100006820000000108068300000002004006840000000110068500000008000000000000000106860000000800000000006ddd00000000000000e6a0000001a23e59c4000000000000000000000000000000000000000000000000000000000000000000";
+/// The real rule-11 entry (`tools/rule_schedule_scan.py --entry-hex 11` over a validator release that has it). None until it is read: the 0.31.1 binary does not hold it.
+pub const RULE11_ENTRY_HEX: Option<&str> = None;
+/// Env override for `RULE11_ENTRY_HEX` (the hex of one entry, as `entry_hex` prints it), so a read entry works without a rebuild.
+pub const RULE11_ENTRY_ENV: &str = "MEME_RULE11_ENTRY_HEX";
 pub const RULE9_ENTRY_HEX: &str = "0000000900000005061100000008000000009a7ec80006140000000110061500000008000000000a4cb80006500000001000000000000000008ac7230489e8000006900000001000000000000000000de0b6b3a7640000000000000000db60000001a2393368000000000000000000000000000000000000000000000000000000000000000000";
 
 fn from_hex(h: &str) -> SchedEntry {
@@ -119,7 +123,32 @@ fn rule7_entry() -> SchedEntry {
     }
 }
 
-/// The schedule entry of rules 6 to 10 (rules 1 to 5 come from the file: None).
+/// One entry from its hex (the bytes `entry_bytes` writes), checked against the table row: the version and the activation slot must be the row's.
+pub fn parse_entry_hex(version: u32, h: &str) -> anyhow::Result<SchedEntry> {
+    let raw = hex::decode(h.trim())?;
+    // walk the layout first (version u32, count u32, count x {id u16, len u32, bytes}, a u64, b u64, word 32): `parse_schedule` indexes without checks
+    let mut o = 8usize;
+    anyhow::ensure!(raw.len() >= 8 + 8 + 8 + 32, "entry too short");
+    let n = u32::from_be_bytes(raw[4..8].try_into()?) as usize;
+    for _ in 0..n {
+        anyhow::ensure!(raw.len() >= o + 6, "truncated param header");
+        let l = u32::from_be_bytes(raw[o + 2..o + 6].try_into()?) as usize;
+        o = o.checked_add(6 + l).filter(|x| *x <= raw.len()).ok_or_else(|| anyhow::anyhow!("truncated param"))?;
+    }
+    anyhow::ensure!(raw.len() == o + 8 + 8 + 32, "entry length does not fit its params");
+    let mut file = vec![0x41, 0x11, 0, 1, 0, 0, 0, 1];
+    file.extend(&raw);
+    let mut v = parse_schedule(&file)?;
+    anyhow::ensure!(v.len() == 1, "one entry expected");
+    let e = v.remove(0);
+    anyhow::ensure!(entry_bytes(&e) == raw, "trailing bytes after the entry");
+    anyhow::ensure!(e.version == version, "entry is version {}, not {version}", e.version);
+    let slot = slot_of(version).ok_or_else(|| anyhow::anyhow!("no row for rule {version}"))?;
+    anyhow::ensure!(e.a == slot, "entry activates at slot {}, the table says {slot}", e.a);
+    Ok(e)
+}
+
+/// The schedule entry of rules 6 to 11 (rules 1 to 5 come from the file: None; rule 11 only when `RULE11_ENTRY_HEX` or the env override holds it).
 pub fn entry(version: u32) -> Option<SchedEntry> {
     match version {
         6 => Some(crate::predict_import::rule6_schedule_entry()),
@@ -127,6 +156,10 @@ pub fn entry(version: u32) -> Option<SchedEntry> {
         8 => Some(from_hex(RULE8_ENTRY_HEX)),
         9 => Some(from_hex(RULE9_ENTRY_HEX)),
         10 => Some(from_hex(RULE10_ENTRY_HEX)),
+        11 => RULE11_ENTRY_HEX.map(String::from).or_else(|| std::env::var(RULE11_ENTRY_ENV).ok()).and_then(|h| match parse_entry_hex(11, &h) {
+            Ok(e) => Some(e),
+            Err(err) => { eprintln!("[fork_table] {RULE11_ENTRY_ENV} / RULE11_ENTRY_HEX ignored: {err:#}"); None }
+        }),
         _ => None,
     }
 }
@@ -166,7 +199,7 @@ mod tests {
     fn the_table_is_in_order_on_day_boundaries_and_matches_the_day_formula() {
         assert_eq!(ROWS.len(), 11);
         assert_eq!(day_of_slot(SLOT_R11), 20_792);
-        assert!(entry(11).is_none(), "the rule-11 entry is unknown");
+        assert_eq!(entry(11).is_none(), std::env::var(RULE11_ENTRY_ENV).is_err(), "the rule-11 entry is unknown unless the override is set");
         for (i, r) in ROWS.iter().enumerate() {
             assert_eq!(r.version as usize, i + 1);
             assert_eq!(r.day(), 20_770 + (r.slot + 1_440) / 2_880);
@@ -231,6 +264,40 @@ mod tests {
         assert_eq!(row(10).unwrap().first_height, Some(54_903));
         assert_eq!(GENESIS_MS + SLOT_R10 * SLOT_MS, 1_796_342_400_000);
         check_headers([(54_901, 59_038, 9), (54_902, 59_039, 9), (54_903, 59_040, 10), (54_904, 59_041, 10)].into_iter());
+    }
+
+    /// Rule 11 (the sponsorship day): block 57,776 (slot 61,920, day 20792) is the first rule-11 header; 57,775 (slot 61,919) is still rule 10. The entry is unknown ([INF] row), so `entry(11)` is None.
+    #[test]
+    fn the_rule_11_switch_is_at_block_57776_and_its_entry_is_unknown() {
+        assert_eq!((rule_at_slot(61_919), rule_at_slot(61_920), rule_at_slot(62_119)), (10, 11, 11));
+        assert_eq!(first_slot_of_day(20_792), SLOT_R11);
+        assert_eq!(row(11).unwrap().first_height, Some(57_776));
+        assert_eq!(row(11).unwrap().evidence, Evidence::HeaderOnly);
+        assert_eq!(GENESIS_MS + SLOT_R11 * SLOT_MS, 1_796_428_800_000);
+        assert_eq!(GENESIS_MS + SLOT_R11 * SLOT_MS - (GENESIS_MS + SLOT_R10 * SLOT_MS), 86_400_000, "one day after rule 10");
+        check_headers([(57_774, 61_918, 10), (57_775, 61_919, 10), (57_776, 61_920, 11), (57_777, 61_921, 11), (57_973, 62_119, 11)].into_iter());
+        if std::env::var(RULE11_ENTRY_ENV).is_err() {
+            assert!(entry(11).is_none() && RULE11_ENTRY_HEX.is_none());
+            assert_eq!(known_schedule(&parse_schedule(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/state-full/schedule-v1-v5.bin")).unwrap()).unwrap(), 11).len(), 10);
+        }
+    }
+
+    /// A real rule-11 entry (once read) is taken from its hex only when it names rule 11 and the table's activation slot; anything else is refused.
+    #[test]
+    fn a_rule_11_entry_hex_is_checked_against_the_row() {
+        let e = SchedEntry { version: 11, params: vec![(0x061d, 6400u32.to_be_bytes().to_vec())], a: SLOT_R11, b: GENESIS_MS + SLOT_R11 * SLOT_MS, word: [0; 32] };
+        let h = hex::encode(entry_bytes(&e));
+        let back = parse_entry_hex(11, &h).unwrap();
+        assert_eq!(entry_bytes(&back), entry_bytes(&e));
+        assert!(parse_entry_hex(11, &format!(" {h}\n")).is_ok(), "whitespace around the hex is fine");
+        assert!(parse_entry_hex(10, &h).is_err(), "wrong version");
+        let late = SchedEntry { a: SLOT_R11 + 1, ..e.clone() };
+        assert!(parse_entry_hex(11, &hex::encode(entry_bytes(&late))).is_err(), "wrong activation slot");
+        assert!(parse_entry_hex(11, &format!("{h}00")).is_err(), "trailing byte");
+        assert!(parse_entry_hex(11, &h[..h.len() - 2]).is_err(), "truncated");
+        assert!(parse_entry_hex(11, "zz").is_err());
+        // the real rule-10 entry passes as rule 10
+        assert_eq!(parse_entry_hex(10, RULE10_ENTRY_HEX).unwrap().a, SLOT_R10);
     }
 
     fn check_headers(hs: impl Iterator<Item = (u64, u64, u32)>) -> usize {
