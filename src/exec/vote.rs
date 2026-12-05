@@ -389,6 +389,12 @@ fn approve(ex: &mut Exec, eid: &B32, dec_id: &B32) -> R {
     ev2[entry.oa] = 2;
     let ver = be32(&ev2, ENTRY_OFF_VERSION)?.checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
     ev2[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&ver.to_be_bytes());
+    // `vote::approve` also stamps the entry's `resultTime` (Option<u64>) BEFORE it calls `entry::leave` ([BIN 0.31.1 0x103471ce7 / 0x103471cee: `mov [entry + 0xa0], resultTime`, `mov byte [entry + 0xd6], 1`;
+    // the same two stores sit in the 0.29.0 `approve`; `Entry::to_fields` 0x103386440 serialises 0x98 (u64), 0xa0 (u64), 0xd6 (u8) as the last three fields, after the list index]):
+    // the value tail `[createdMs u64][resultTime u64][some u8]` goes from `[now][0][0]` to `[now][resultTime][1]`. The 0.29.0 read of 14zg missed it: this is the 0603 difference of block 56,401.
+    let io = entry_off_index(&ev2).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
+    ev2[io + 12..io + 20].copy_from_slice(&result_time.to_be_bytes());
+    ev2[io + 20] = 1;
     ex.put(ek, ev2);
     // 3. the 060a row (hash = the config outcome_template_hash)
     let vw = View::of(&dv).ok_or(Res::State("0601 size"))?;
