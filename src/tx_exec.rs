@@ -352,8 +352,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let e = &x.env;
     let op = x.op_type;
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
-    if !(6..=10).contains(&e.rule_version) {
-        return unsupported(format!("{opname} at rule version {} (only 6 to 10 are modelled)", e.rule_version));
+    // rule 11 (from block 57,776) is modelled as rule 10 [INF]: its schedule entry is unknown (docs/EXECUTOR.md 14zj) and no rule-11 block holds a tx yet (57,776..57,973)
+    if !(6..=11).contains(&e.rule_version) {
+        return unsupported(format!("{opname} at rule version {} (only 6 to 11 are modelled)", e.rule_version));
     }
     if e.rule_version >= 8 {
         // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
@@ -1376,7 +1377,7 @@ mod tests {
         o.extend_from_slice(&tx[263..]);
         let m = pre_state(2, true);
         let e = run(&m, &o).0.unwrap_err();
-        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 10 are modelled)");
+        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 11 are modelled)");
         // not valid before notBefore: invalid block
         let mut ov = Ov { prior: &m, m: BTreeMap::new() };
         let e = execute_txs(&[tx.clone()], &mut ov, 39596, 43548, 1_795_877_474_552, Some(43547)).unwrap_err();
