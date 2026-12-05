@@ -56,6 +56,7 @@ pub mod tx;
 pub mod tx_exec;
 pub mod update;
 pub mod version;
+pub mod tx_types;
 pub mod watcher_status;
 pub mod verify;
 pub mod verify_all;
