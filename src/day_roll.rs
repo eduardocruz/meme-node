@@ -870,7 +870,31 @@ fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<J
     let bk = budget_key(&job.decision, &job.voter);
     let Some(mut bud) = ov.get(&bk).and_then(|v| VoterBudget::dec(&v)) else { return gap("0609-absent", "0609 of the running job's voter is absent or malformed") };
     if job.next == 0 {
-        return gap("vote-job-finish", "the 0611 step at next == 0 (V94.2: mode 1 ends when B <= num else re-opens as mode 2 with next = f1, den = f0, start = height, f2 = height; mode 2 ends and, for scope 2, f4 = min(f4, num)): its Work price and a 0612 re-put are not pinned");
+        // V94.2 / EXECUTOR-VOTE-SCAN 6.1 [BIN]: finish, mode 2: scope 2 `f4 := min(f4, num)`, remove 0611, `budget_store`; finish, mode 1: `f2 := the row's start`, then `B <= num` (B = f4 for scope 2 else f0):
+        // remove 0611 + `budget_store`, else a fresh mode-2 job (`next = f1`, `num` kept, `den = f0`, `start` kept) put at 0611 and a direct put of 0609. Price w3 11,100 (+ w9 7,400 when f1 == 0 and the budget is stored).
+        let mut writes: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![];
+        let reopen;
+        if job.mode == 1 {
+            bud.f2 = job.start;
+            let b = if d.scope == 2 { bud.f4 } else { bud.f0 };
+            reopen = b > job.num;
+        } else {
+            if d.scope == 2 { bud.f4 = bud.f4.min(job.num); }
+            reopen = false;
+        }
+        let mut price = 11_100u64;
+        if reopen {
+            writes.push((key(0x0611, &[]), Some(VoteJob { mode: 2, next: bud.f1, den: bud.f0, ..job.clone() }.enc())));
+            writes.push((bk, Some(bud.enc())));
+        } else {
+            writes.push((key(0x0611, &[]), None));
+            match bud.store_action() {
+                "put" => writes.push((bk, Some(bud.enc()))),
+                "remove" => { writes.push((bk, None)); price += 7_400; }
+                _ => return gap("vote-job-finish-leave-list", "the finishing step leaves the budget row with no live vote and a list slot: `budget_store` runs `votes::leave_list` (swap-remove of 060f, 0612 voters - 1) first; not wired for a job step"),
+            }
+        }
+        return Ok(JobPlan { price, writes, entry_changes: 0 });
     }
     let idx = job.next - 1;
     let at = vote_at_key(&job.voter, &job.decision, idx);
@@ -1675,10 +1699,34 @@ mod tests {
         assert!(out.log.iter().any(|l| l.contains("price 22700")));
         assert_eq!(ov.m.keys().cloned().collect::<Vec<_>>(), vec![key(0x0611, &[])], "the cursor only");
         // named Gaps: an item that reaches 0 (release vs remove), an inactive entry, the finish step
-        for (old, num, den, next, active, name) in [(1, 1, 3, 2, 1, "vote-job-remove"), (100, 60, 120, 2, 3, "vote-job-remove"), (100, 60, 120, 0, 1, "vote-job-finish")] {
+        for (old, num, den, next, active, name) in [(1, 1, 3, 2, 1, "vote-job-remove"), (100, 60, 120, 2, 3, "vote-job-remove")] {
             let (m, _, _, _) = vote_job_state(old, 2, num, den, next, active);
             let mut ov = Ov { prior: &m, m: Default::default() };
             assert_eq!(run(&mut ov, &rin()).unwrap_err().name, name);
+        }
+    }
+    /// V94.2 finish arms (EXECUTOR-VOTE-SCAN 6.1): mode 1 with B <= num ends; mode 1 with B > num re-opens as mode 2 (next = f1, den = f0, start kept, f2 = start); mode 2 ends.
+    #[test]
+    fn the_job_finish_step_ends_or_reopens_the_job() {
+        use crate::exec::decisions::{budget_key, VoterBudget};
+        let rin = || RollIn { slot: 53_301, applied: 20789, used: SYSTEM_BUDGET - 20_000, tdh: None, leaves: None, no_jobs: false, height: 777 };
+        let bud = |m: &Mem, dec: &B32, voter: &B32| VoterBudget::dec(m.0.get(&budget_key(dec, voter)).unwrap()).unwrap();
+        // (mode, num, expectation: reopened?); the state's f0 is |old| + 20 = 120
+        for (mode, num, reopen) in [(1u8, 120u64, false), (1, 60, true), (2, 60, false)] {
+            let (m, voter, dec, _) = vote_job_state(100, mode, num, 120, 0, 1);
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            let out = run(&mut ov, &rin()).unwrap();
+            assert!(out.log.iter().any(|l| l.contains("price 11100")), "{:?}", out.log);
+            let job = ov.get(&key(0x0611, &[])).and_then(|r| VoteJob::dec(&r));
+            let b = VoterBudget::dec(&ov.get(&budget_key(&dec, &voter)).unwrap()).unwrap();
+            if reopen {
+                let j = job.unwrap();
+                assert_eq!((j.mode, j.next, j.num, j.den, j.start), (2, 2, 60, 120, 700));
+                assert_eq!(b.f2, 700);
+            } else {
+                assert!(job.is_none());
+                assert_eq!(b.f2, if mode == 1 { 700 } else { bud(&m, &dec, &voter).f2 });
+            }
         }
     }
     /// V96 8.4 (source 4, ptdh off): a creditor reads the 0701 rating, none the 0704 total; clamped at 0; one read (14,100 + 3,700).
