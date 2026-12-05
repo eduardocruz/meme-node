@@ -47,6 +47,7 @@ pub const DEC_CONFIG_AT: usize = 115;
 pub const DEC_BASE_LEN: usize = 355;
 /// Config wire offsets for g = 0, creditor absent (V75.2 table); `+ cs` after the creditor, `+ 8 g + cs` after the gaps list.
 pub const CFG_KIND: usize = 0;
+pub const CFG_CREDITOR: usize = 34; // presence byte; the 32 creditor bytes follow at 35 when it is 1
 pub const CFG_FIRST_RESULT: usize = 93;
 pub const CFG_GAPS: usize = 101;
 pub const CFG_ROLLING: usize = 105; // + 8 g
@@ -71,15 +72,20 @@ pub const SLOT_STATUS: usize = 40;
 #[derive(Clone, Debug)]
 pub struct View { pub g: usize, pub cs: usize, pub s: usize }
 impl View {
+    /// The creditor presence byte (config +34, value offset 149): 0 = absent, 1 = followed by 32 bytes. Any other byte is not a layout the codec writes.
+    pub fn creditor_shift(dv: &[u8]) -> Option<usize> {
+        match *dv.get(DEC_CONFIG_AT + CFG_CREDITOR)? { 0 => Some(0), 1 => Some(32), _ => None }
+    }
+    /// The gap count sits at config +101 plus the creditor's 32 bytes when present (49,202: a 387-byte value is g = 0 WITH a creditor; the old read at 216 landed inside the creditor bytes).
     pub fn of(dv: &[u8]) -> Option<View> {
-        let at = DEC_CONFIG_AT + CFG_GAPS;
+        let cs = Self::creditor_shift(dv)?;
+        let at = DEC_CONFIG_AT + CFG_GAPS + cs;
         let g = u32::from_be_bytes(dv.get(at..at + 4)?.try_into().ok()?) as usize;
-        let cs = dv.len().checked_sub(DEC_BASE_LEN + 8 * g)?;
-        (cs == 0 || cs == 32).then(|| View { g, cs, s: 8 * g + cs })
+        (dv.len() == DEC_BASE_LEN + 8usize.checked_mul(g)?.checked_add(cs)?).then(|| View { g, cs, s: 8 * g + cs })
     }
     fn u64_at(dv: &[u8], o: usize) -> u64 { u64::from_be_bytes(dv[o..o + 8].try_into().unwrap()) }
     fn u32_at(dv: &[u8], o: usize) -> u32 { u32::from_be_bytes(dv[o..o + 4].try_into().unwrap()) }
-    pub fn gaps(&self, dv: &[u8]) -> Vec<u64> { (0..self.g).map(|i| Self::u64_at(dv, DEC_CONFIG_AT + CFG_GAPS + 4 + 8 * i)).collect() }
+    pub fn gaps(&self, dv: &[u8]) -> Vec<u64> { (0..self.g).map(|i| Self::u64_at(dv, DEC_CONFIG_AT + CFG_GAPS + self.cs + 4 + 8 * i)).collect() }
     pub fn rolling(&self, dv: &[u8]) -> u8 { dv[DEC_CONFIG_AT + CFG_ROLLING + self.s] }
     pub fn schedule_end(&self, dv: &[u8]) -> u64 { Self::u64_at(dv, DEC_CONFIG_AT + CFG_SCHEDULE_END + self.s) }
     pub fn time_lock(&self, dv: &[u8]) -> u64 { Self::u64_at(dv, DEC_CONFIG_AT + CFG_TIME_LOCK + self.s) }
@@ -195,5 +201,32 @@ mod tests {
             assert_eq!((u(&o["status"]) as usize, u(&o["config"]) as usize, u(&o["nextOccurrence"]) as usize, u(&o["nextResultTime"]) as usize, u(&o["phase"]) as usize, u(&o["entryCount"]) as usize, u(&o["livePauses"]) as usize, u(&o["endedHeight"]) as usize),
                 (SLOT_STATUS, DEC_CONFIG_AT, SLOT_OCCURRENCE + 8 * g, SLOT_DUE + 8 * g, SLOT_PHASE + 8 * g, SLOT_ENTRY_COUNT + 8 * g, SLOT_LIVE_PAUSES + 8 * g, SLOT_ENDED_HEIGHT + 8 * g));
         }
+    }
+    /// 49,202: a 387-byte value (g = 0 with a creditor) whose bytes at the old gap-count offset (216) are creditor bytes, not a count.
+    #[test]
+    fn creditor_value_387_bytes_g0_49202() {
+        let mut v = vec![0u8; 387];
+        v[..4].copy_from_slice(&[6, 1, 0, 1]);
+        v[DEC_CONFIG_AT + CFG_CREDITOR] = 1;
+        v[DEC_CONFIG_AT + CFG_CREDITOR + 1..DEC_CONFIG_AT + CFG_CREDITOR + 33].copy_from_slice(&[0xa5; 32]);
+        // the old reader saw bytes here as the gap count; make it the observed 418 to be explicit
+        let old = DEC_CONFIG_AT + CFG_GAPS;
+        v[old..old + 4].copy_from_slice(&418u32.to_be_bytes());
+        let w = View::of(&v).expect("387 bytes with the creditor flag is g = 0 + creditor");
+        assert_eq!((w.g, w.cs, w.s), (0, 32, 32));
+        assert!(w.gaps(&v).is_empty());
+        // g = 2 with a creditor: 387 + 16
+        let mut v2 = vec![0u8; 403];
+        v2[DEC_CONFIG_AT + CFG_CREDITOR] = 1;
+        let at = DEC_CONFIG_AT + CFG_GAPS + 32;
+        v2[at..at + 4].copy_from_slice(&2u32.to_be_bytes());
+        v2[at + 4..at + 12].copy_from_slice(&7u64.to_be_bytes());
+        v2[at + 12..at + 20].copy_from_slice(&9u64.to_be_bytes());
+        let w2 = View::of(&v2).unwrap();
+        assert_eq!((w2.g, w2.cs, w2.gaps(&v2)), (2, 32, vec![7, 9]));
+        // a length that disagrees, or a presence byte that is not 0 / 1, is still refused
+        assert!(View::of(&v2[..400]).is_none());
+        v2[DEC_CONFIG_AT + CFG_CREDITOR] = 2;
+        assert!(View::of(&v2).is_none());
     }
 }

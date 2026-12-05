@@ -276,8 +276,8 @@ impl LightNode {
     /// Start re-fetching the blocks between the executor's height and the verifier's tip. Needs every one of them in the verified header log.
     fn plan_refetch(&mut self) {
         let (Some(ex), Some(tip)) = (self.v.exec.as_mut(), self.v.tip.as_ref().map(|t| t.height)) else { return };
-        let from = ex.height();
-        let planned = super::refetch::verified_roots(&self.dir.join("headers.log"), self.hdr_len, from, tip).and_then(|roots| super::refetch::Refetch::plan(from, ex.last_root(), ex.parent_slot(), tip, roots));
+        let (from, pinned) = (ex.height(), ex.seeded_pinned());
+        let planned = super::refetch::verified_roots(&self.dir.join("headers.log"), self.hdr_len, from, tip).and_then(|roots| super::refetch::Refetch::plan(from, ex.last_root(), ex.parent_slot(), tip, roots, pinned));
         match planned {
             Ok(r) => {
                 ex.set_pause(Some(format!("catching up: fetching blocks {}..={} from the peer again to bring the state recomputation to the tip", from + 1, tip)));

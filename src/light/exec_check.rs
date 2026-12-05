@@ -52,6 +52,8 @@ pub const KEEP_MAX: usize = 6;
 /// A kept directory that contains a file of this name is PINNED: the keeper never evicts it and it does not count toward `KEEP_MAX`.
 /// The Watcher still seeds from the oldest kept directory, pinned or not (`pick_kept`). Create it with `touch <kept>/<height>/PINNED`.
 pub const PINNED_MARKER: &str = "PINNED";
+/// Written into the executor store (`work/`) when it was seeded from a PINNED kept snapshot, so a restart still knows: the refetch gap limit does not apply to it.
+pub const PINNED_SEED_FILE: &str = "pinned-seed";
 pub const KEEP_EVERY: u64 = 2880;
 /// Files of a kept snapshot: the `6529STATE1` state (gzip) and `exec-resume.json` (Beside accumulators, rosters, root of the snapshot's block).
 pub const KEPT_STATE: &str = "state.snap.gz";
@@ -182,6 +184,8 @@ pub struct ExecCheck {
     retry: bool,
     /// Unbroken runs of matched heights since the process started (the status shows them as the green ranges).
     runs: Vec<(u64, u64)>,
+    /// The store was seeded from a PINNED kept snapshot (`PINNED_SEED_FILE` in the store directory).
+    pinned_seed: bool,
 }
 
 /// The failures list sits next to the executor store directory, named after it (`<data-dir>/light/exec` -> `<data-dir>/light/exec-failures.json`): public data only (heights, roots, plain words).
@@ -317,7 +321,7 @@ impl ExecCheck {
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![] })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -374,6 +378,9 @@ impl ExecCheck {
         drop(raw);
         disk.checkpoint()?;
         drop(disk);
+        if pick.pinned {
+            std::fs::write(work.join(PINNED_SEED_FILE), b"seeded from a PINNED kept snapshot\n")?;
+        }
         // the resume record goes last: an interrupted seeding has none, so the next start seeds again
         r.save(work)?;
         let mut e = Self::from_dir(work, tdh_dirs)?;
@@ -438,6 +445,11 @@ impl ExecCheck {
 
     pub fn last_root(&self) -> B32 {
         self.last_root
+    }
+
+    /// True when the store was seeded from a PINNED snapshot: it may replay forward from there however far behind the tip that is.
+    pub fn seeded_pinned(&self) -> bool {
+        self.pinned_seed
     }
 
     pub fn parent_slot(&self) -> Option<u64> {
