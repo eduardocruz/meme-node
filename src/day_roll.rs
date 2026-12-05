@@ -789,9 +789,13 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
 /// The `0601-layout` gap with what the Mac needs to see (public numbers only): the value length, the gap count the layout read, the base length the model expects (355 + 8 g) and the
 /// first 4 bytes of the decision id. A value that is not 355 + 8 g (+ 32 with a creditor) is the model's layout gap (49,202, spec data 2026-12-05), not a state difference.
 fn layout_gap(e: crate::exec::Res, decision: &B32, dv: &[u8]) -> RollGap {
-    let at = crate::exec::series::DEC_CONFIG_AT + crate::exec::series::CFG_GAPS;
+    use crate::exec::series::{View, CFG_CREDITOR, CFG_GAPS, DEC_BASE_LEN, DEC_CONFIG_AT};
+    let flag = dv.get(DEC_CONFIG_AT + CFG_CREDITOR).copied();
+    let cs = View::creditor_shift(dv).unwrap_or(0);
+    let at = DEC_CONFIG_AT + CFG_GAPS + cs;
     let g = dv.get(at..at + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()));
-    RollGap { name: "0601-layout", need: format!("{e:?}: decision {}.. has a 0601 value of {} bytes; gap count field {:?} (the model expects {} + 8 x gaps (+ 32 with a creditor))", hex::encode(&decision[..4]), dv.len(), g, crate::exec::series::DEC_BASE_LEN) }
+    let want = g.map(|g| DEC_BASE_LEN as u64 + 8 * u64::from(g) + cs as u64);
+    RollGap { name: "0601-layout", need: format!("{e:?}: decision {}.. has a 0601 value of {} bytes: creditor flag {:?} (shift {}), gap count {:?} at +{}, so {} bytes expected ({} + 8 g + creditor); the difference is the unknown tail", hex::encode(&decision[..4]), dv.len(), flag, cs, g, at, want.map_or("?".into(), |w| w.to_string()), DEC_BASE_LEN) }
 }
 
 /// The voter step of the vote scan (`scan::step`, no job running) [BIN 0.29.0 x86_64, V94 + this decode]: reads the voter's `060f` row at `slot` (voter b32, decision b32), the decision `0601`,
