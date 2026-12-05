@@ -10,6 +10,23 @@ use std::collections::BTreeMap;
 /// Unattributed work of the off-roster call (V35.3 X: 1,301..2,300 at 43557, 0..2,400 at 37886; the roots accept 1,301..=2,300 on all three calls), see docs/EXECUTOR.md.
 const OFF_X: u32 = 2_200;
 
+/// `slot % 8` of the deferred off-roster call (49,218 and the finishing block 49,210 are both 3) [INF, one observation].
+const OFF_ROSTER_PHASE: u64 = 3;
+
+/// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
+fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
+    let Some(f) = prior.get(&key(0x091f, &[])) else { return false };
+    let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
+    if n_off == 0 {
+        return false;
+    }
+    if pos >= n_off {
+        pos = 0;
+    }
+    let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { return false };
+    prior.get(&key(0x0916, &[&a, &[0u8; 32]])).is_some_and(|r| u32at(&r, 12) < finished)
+}
+
 const ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
 fn bal_key(kind: u8, owner: &[u8]) -> Vec<u8> {
@@ -46,17 +63,26 @@ enum St {
 
 /// Returns the work the walk spent when the block executes settlement work (None otherwise), and how much of it is the off-roster step (STATE-TRANSITION V29: not part of
 /// the budget `bindings::step` sees).
-pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
     let pre_idle = u32at(&pre10, 16) == 0;
     // the day being settled: the active one, or the oldest 0911 day older than the applied TDH day
+    // Rule 7 and above (block 49,210 / 49,218, docs/EXECUTOR.md 14zn [INF]): the off-roster step is NOT part of the block in which the walk ends; the chain runs it in a later idle call, in the
+    // 49,210 / 49,218 case 8 slots later (same slot % 8). `defer` = that rule; `off_only` = this block is such a call (idle walk, nothing older to settle, the next off-roster account's key-0 record is behind the
+    // finished day, slot % 8 == OFF_ROSTER_PHASE). Before rule 7 the step stays inside the finishing block (37,886, 40,721, 43,557).
+    let defer = slot >= crate::fork_table::SLOT_R7;
+    let mut off_only = false;
     let d_t: u32 = if !pre_idle {
         u32at(&pre10, 8)
     } else {
         match prior.scan(&[0x09, 0x11]).first().map(|(k, _)| u32at(k, 2)) {
             Some(d) if d < applied => d,
+            _ if defer && slot % 8 == OFF_ROSTER_PHASE && off_roster_pending(prior, u32at(&pre10, 4)) => {
+                off_only = true;
+                u32at(&pre10, 4)
+            }
             _ => return None,
         }
     };
@@ -73,7 +99,9 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         if piv == [0u8; 32] { None } else { Some((rd(o + 32), piv)) }
     };
     let (pp, dp, rp, pv, wd, rv);
-    if pre_idle {
+    if off_only {
+        (pp, dp, rp, pv, wd, rv) = (0, 0, None, 0, 0, None);
+    } else if pre_idle {
         let units: Vec<(B32, u128, u128)> = ov
             .scan(&key(0x0912, &[&d_t.to_be_bytes()]))
             .iter()
@@ -134,7 +162,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         let gone_idx: Vec<u32> = gone.iter().filter_map(|a| prior.get(&key(0x0914, &[a])).map(|v| u32at(&v, 4))).collect();
         let mut order: Vec<(u32, bool)> = vec![];
         let mut i = start.0;
-        let bound = if pre_idle { nact } else { nact - n_gone };
+        let bound = if off_only { 0 } else if pre_idle { nact } else { nact - n_gone };
         while i < bound && idx2a.contains_key(&i) {
             order.push((i, false));
             if gone_idx.contains(&i) {
@@ -205,7 +233,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         let mut off_wrap = false;
         let mut off_start = 0u32;
         let work_walk = work;
-        if got.is_none() {
+        if got.is_none() && (!defer || off_only) {
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
                 // `off_roster::top_up` (V29.3 / V33 item 7, [BIN + data], not rule-6 specific): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)).
@@ -490,7 +518,8 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         nf[8..12].copy_from_slice(&b.to_be_bytes());
         ov.put(k1f, nf);
     }
-    // ---- 0910
+    // ---- 0910 (an off-roster-only call leaves the idle record and 0911 alone)
+    if !off_only {
     let rec80 = |nn: u128, d: u128, rule: Option<(u128, B32)>| -> Vec<u8> {
         let mut v = nn.to_be_bytes().to_vec();
         v.extend(d.to_be_bytes());
@@ -533,6 +562,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         }
     }
     ov.put(k10, new);
+    }
     let mut order: Vec<Vec<u8>> = vec![];
     for (a, _) in &executed {
         if !order.contains(a) {
@@ -540,4 +570,57 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool) -> Option<(u32, u32, Vec<
         }
     }
     Some((walk_work, off_work, order))
+}
+
+#[cfg(test)]
+mod defer_tests {
+    use super::*;
+    struct M(BTreeMap<Vec<u8>, Vec<u8>>);
+    impl crate::state_predict::View for M {
+        fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+            self.0.get(k).cloned()
+        }
+        fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+            self.0.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
+    }
+    /// 49,210 / 49,218 (docs/EXECUTOR.md 14zn): from rule 7 the off-roster step of a finished day runs in a later idle call (slot % 8 == 3), not in the block where the walk ends and not in other idle blocks.
+    #[test]
+    fn the_off_roster_step_runs_in_a_deferred_idle_call_from_rule_7() {
+        let acct = [9u8; 32];
+        let mut m = BTreeMap::new();
+        let mut v910 = vec![0x09, 0x10, 0, 1];
+        v910.resize(363, 0);
+        v910[4..8].copy_from_slice(&20788u32.to_be_bytes()); // finishedDay; walk idle
+        v910[12..16].copy_from_slice(&317u32.to_be_bytes());
+        m.insert(key(0x0910, &[]), v910);
+        m.insert(key(0x091f, &[]), val(0x091f, &[&1u32.to_be_bytes(), &0u32.to_be_bytes(), &0u32.to_be_bytes()]));
+        m.insert(key(0x091d, &[&0u32.to_be_bytes()]), val(0x091d, &[&acct]));
+        m.insert(key(0x0916, &[&acct, &[0u8; 32]]), val(0x0916, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &20787u32.to_be_bytes(), &[0u8; 80]]));
+        let mut v902 = vec![0x09, 0x02, 0, 1];
+        v902.resize(70, 0);
+        m.insert(key(0x0902, &[&hex::decode(ASSET).unwrap()]), v902);
+        let slot_ok = crate::fork_table::SLOT_R8 + 51; // % 8 == 3
+        assert_eq!(slot_ok % 8, 3);
+        let run = |slot: u64| {
+            let view = M(m.clone());
+            let mut ov = Ov { prior: &view, m: Default::default() };
+            let r = settle(&mut ov, 20789, true, slot);
+            (r, ov.m)
+        };
+        let (r, w) = run(slot_ok);
+        let (_, off, order) = r.expect("the deferred call runs");
+        assert!(off > 0 && order.len() == 1, "{off} {order:?}");
+        let put = w.get(&key(0x0916, &[&acct, &[0u8; 32]])).and_then(|v| v.clone()).expect("0916 put");
+        assert_eq!((u32at(&put, 4), u32at(&put, 8), u32at(&put, 12)), (0, 0, 20788));
+        assert!(!w.contains_key(&key(0x0910, &[])), "the idle 0910 is not rewritten");
+        assert!(run(slot_ok + 1).0.is_none(), "other idle blocks do nothing");
+        assert!(run(crate::fork_table::SLOT_R6 + 3).0.is_none(), "before rule 7 the step belongs to the finishing block");
+        // once the account's record is at the finished day nothing is pending
+        let mut m2 = m.clone();
+        m2.insert(key(0x0916, &[&acct, &[0u8; 32]]), val(0x0916, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &20788u32.to_be_bytes(), &[0u8; 80]]));
+        let view = M(m2);
+        let mut ov = Ov { prior: &view, m: Default::default() };
+        assert!(settle(&mut ov, 20789, true, slot_ok + 8).is_none());
+    }
 }
