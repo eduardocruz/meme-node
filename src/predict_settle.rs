@@ -10,8 +10,14 @@ use std::collections::BTreeMap;
 /// Unattributed work of the off-roster call (V35.3 X: 1,301..2,300 at 43557, 0..2,400 at 37886; the roots accept 1,301..=2,300 on all three calls), see docs/EXECUTOR.md.
 const OFF_X: u32 = 2_200;
 
-/// `slot % 8` of the deferred off-roster call (49,218 and the finishing block 49,210 are both 3) [INF, one observation].
-const OFF_ROSTER_PHASE: u64 = 3;
+/// The deferred off-roster call runs exactly this many slots after the block in which a walk ended (49,210 -> 49,218) [INF, one observation].
+const OFF_ROSTER_DELAY: u64 = 8;
+/// Slot of the last walk-finish block this process predicted (rule 7 and above). The trigger is NOT derived from the state: right after a seed (47,660, 49,505, 53,366, 55,058) nothing has run and an off-roster
+/// account is behind `finishedDay` in many blocks, which made every first block after a re-anchor fail. Without a finish seen in this run the deferred step never runs.
+static FINISH_SLOT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+fn finish_slot_is(slot: u64) -> bool {
+    *FINISH_SLOT.lock().unwrap() == Some(slot)
+}
 
 /// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
 fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
@@ -71,7 +77,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
     // the day being settled: the active one, or the oldest 0911 day older than the applied TDH day
     // Rule 7 and above (block 49,210 / 49,218, docs/EXECUTOR.md 14zn [INF]): the off-roster step is NOT part of the block in which the walk ends; the chain runs it in a later idle call, in the
     // 49,210 / 49,218 case 8 slots later (same slot % 8). `defer` = that rule; `off_only` = this block is such a call (idle walk, nothing older to settle, the next off-roster account's key-0 record is behind the
-    // finished day, slot % 8 == OFF_ROSTER_PHASE). Before rule 7 the step stays inside the finishing block (37,886, 40,721, 43,557).
+    // finished day, and a walk finish was predicted in this run exactly OFF_ROSTER_DELAY slots earlier). Before rule 7 the step stays inside the finishing block (37,886, 40,721, 43,557).
     let defer = slot >= crate::fork_table::SLOT_R7;
     let mut off_only = false;
     let d_t: u32 = if !pre_idle {
@@ -79,7 +85,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
     } else {
         match prior.scan(&[0x09, 0x11]).first().map(|(k, _)| u32at(k, 2)) {
             Some(d) if d < applied => d,
-            _ if defer && slot % 8 == OFF_ROSTER_PHASE && off_roster_pending(prior, u32at(&pre10, 4)) => {
+            _ if defer && finish_slot_is(slot.wrapping_sub(OFF_ROSTER_DELAY)) && off_roster_pending(prior, u32at(&pre10, 4)) => {
                 off_only = true;
                 u32at(&pre10, 4)
             }
@@ -233,6 +239,9 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
         let mut off_wrap = false;
         let mut off_start = 0u32;
         let work_walk = work;
+        if got.is_none() && defer && !off_only {
+            *FINISH_SLOT.lock().unwrap() = Some(slot);
+        }
         if got.is_none() && (!defer || off_only) {
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
@@ -584,7 +593,7 @@ mod defer_tests {
             self.0.range(pre.to_vec()..).take_while(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
         }
     }
-    /// 49,210 / 49,218 (docs/EXECUTOR.md 14zn): from rule 7 the off-roster step of a finished day runs in a later idle call (slot % 8 == 3), not in the block where the walk ends and not in other idle blocks.
+    /// 49,210 / 49,218 (docs/EXECUTOR.md 14zn): from rule 7 the off-roster step of a finished day runs in a later idle call (exactly 8 slots after an observed finish), not in the block where the walk ends and not in other idle blocks.
     #[test]
     fn the_off_roster_step_runs_in_a_deferred_idle_call_from_rule_7() {
         let acct = [9u8; 32];
@@ -608,19 +617,23 @@ mod defer_tests {
             let r = settle(&mut ov, 20789, true, slot);
             (r, ov.m)
         };
+        // a seed's first blocks: an account is pending but no walk finish was seen in this run -> nothing runs (47,660, 49,505, 53,366, 55,058 regression)
+        assert!(run(slot_ok).0.is_none(), "no finish observed: the step must not run");
+        *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
         let (r, w) = run(slot_ok);
         let (_, off, order) = r.expect("the deferred call runs");
         assert!(off > 0 && order.len() == 1, "{off} {order:?}");
         let put = w.get(&key(0x0916, &[&acct, &[0u8; 32]])).and_then(|v| v.clone()).expect("0916 put");
         assert_eq!((u32at(&put, 4), u32at(&put, 8), u32at(&put, 12)), (0, 0, 20788));
         assert!(!w.contains_key(&key(0x0910, &[])), "the idle 0910 is not rewritten");
-        assert!(run(slot_ok + 1).0.is_none(), "other idle blocks do nothing");
+        assert!(run(slot_ok + 1).0.is_none() && run(slot_ok - 1).0.is_none(), "other idle blocks do nothing");
         assert!(run(crate::fork_table::SLOT_R6 + 3).0.is_none(), "before rule 7 the step belongs to the finishing block");
         // once the account's record is at the finished day nothing is pending
         let mut m2 = m.clone();
         m2.insert(key(0x0916, &[&acct, &[0u8; 32]]), val(0x0916, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &20788u32.to_be_bytes(), &[0u8; 80]]));
         let view = M(m2);
         let mut ov = Ov { prior: &view, m: Default::default() };
+        *FINISH_SLOT.lock().unwrap() = Some(slot_ok);
         assert!(settle(&mut ov, 20789, true, slot_ok + 8).is_none());
     }
 }
