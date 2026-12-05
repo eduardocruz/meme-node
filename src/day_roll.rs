@@ -786,6 +786,14 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     Ok(out)
 }
 
+/// The `0601-layout` gap with what the Mac needs to see (public numbers only): the value length, the gap count the layout read, the base length the model expects (355 + 8 g) and the
+/// first 4 bytes of the decision id. A value that is not 355 + 8 g (+ 32 with a creditor) is the model's layout gap (49,202, spec data 2026-12-05), not a state difference.
+fn layout_gap(e: crate::exec::Res, decision: &B32, dv: &[u8]) -> RollGap {
+    let at = crate::exec::series::DEC_CONFIG_AT + crate::exec::series::CFG_GAPS;
+    let g = dv.get(at..at + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()));
+    RollGap { name: "0601-layout", need: format!("{e:?}: decision {}.. has a 0601 value of {} bytes; gap count field {:?} (the model expects {} + 8 x gaps (+ 32 with a creditor))", hex::encode(&decision[..4]), dv.len(), g, crate::exec::series::DEC_BASE_LEN) }
+}
+
 /// The voter step of the vote scan (`scan::step`, no job running) [BIN 0.29.0 x86_64, V94 + this decode]: reads the voter's `060f` row at `slot` (voter b32, decision b32), the decision `0601`,
 /// the budget `0609`; a decision that is not published (status 2) is a named Gap (status 3 / 4 runs `votes::leave_list` + a 0609 put, not wired); the credit is `ScanCredit::credit` =
 /// `credit::credit`: source 1 without ptdh is `ratings::cap::cap` (the voter's bound wallets over the applied day's wallet leaves, the same number the rating scan uses; reads = bound wallets + 1),
@@ -796,7 +804,7 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
     let Some(row) = ov.get(&voter_at_key(slot)).filter(|r| r.len() == 68) else { return gap("060f-absent", format!("060f[{slot}] (the voter at the scan cursor) is absent or not 68 bytes")) };
     let (a, b): (B32, B32) = (row[4..36].try_into().unwrap(), row[36..68].try_into().unwrap());
     let Some(dv) = ov.get(&key(0x0601, &[&b])) else { return gap("0601-absent", format!("0601 of the decision at 060f[{slot}] is absent")) };
-    let d = crate::exec::vote::DecView::parse(&dv).map_err(|e| RollGap { name: "0601-layout", need: format!("{e:?}") })?;
+    let d = crate::exec::vote::DecView::parse(&dv).map_err(|e| layout_gap(e, &b, &dv))?;
     let Some(bud) = ov.get(&budget_key(&b, &a)).and_then(|v| VoterBudget::dec(&v)) else { return gap("0609-absent", format!("0609 of the voter at 060f[{slot}] is absent or malformed")) };
     // [BIN `scan::step` 0x1033361eb] status 3 (ended) or 4 (archived): no credit, `votes::leave_list` (swap-remove of 060f[0609.f3], the moved voter's 0609.f3 := slot, 0612 voters - 1 and
     // scanNext := min(scanNext, voters - 1)), 0609.f3 := u32::MAX (leave_list sets it in memory) and a put of the voter's 0609; price w5 = 21,500. Every other status takes the credit path
@@ -867,7 +875,7 @@ fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<J
     use crate::exec::vote::{entry_change, hist_key, DecView, EntryView};
     let dk = key(0x0601, &[&job.decision]);
     let Some(dv) = ov.get(&dk) else { return gap("0601-absent", "0601 of the running job's decision is absent") };
-    let d = DecView::parse(&dv).map_err(|e| RollGap { name: "0601-layout", need: format!("{e:?}") })?;
+    let d = DecView::parse(&dv).map_err(|e| layout_gap(e, &job.decision, &dv))?;
     if d.status != 2 {
         return gap("vote-job-decision", format!("the job's decision has status {}: V94.2 says the job is removed; the step's price and writes are not pinned", d.status));
     }
