@@ -560,6 +560,13 @@ fn approval_of_one_of_two_entries_at_rule_10_and_its_probe_knobs() {
     // the approved entry: inactive (2), version + 1, total = the vote; one 060a at max(nextResultTime + 1, now) with the words of this vote's stamp
     let ev = EntryView::parse(&ns[&key(0x0603, &[&eid])]).unwrap();
     assert_eq!((ev.active, ev.total), (2, i128::from(amount)));
+    // run49: `vote::approve` stamps the entry's `resultTime` (Option<u64>: payload at +0xa0, flag at +0xd6 of the struct) = the 060a key time; the value tail `[createdMs][resultTime][some]` goes
+    // from `[.., 0, 0]` to `[.., resultTime, 1]` (the first unchecked difference of block 56,401's 0603 row); nothing else of the tail and no other entry changes.
+    let (before, after) = (&case.st[&key(0x0603, &[&eid])], &ns[&key(0x0603, &[&eid])]);
+    let io = entry_off_index(after).unwrap();
+    assert_eq!((&before[io + 4..io + 12], &before[io + 12..io + 21]), (&after[io + 4..io + 12], &[0u8; 9][..]), "before: [createdMs][0][0]");
+    assert_eq!((u64::from_be_bytes(after[io + 12..io + 20].try_into().unwrap()), after[io + 20]), (now.max(1), 1), "after: resultTime = the 060a key time, flag some");
+    assert_eq!(&mv[entry_off_index(mv).unwrap() + 4..], &case.st[&key(0x0603, &[&other])][entry_off_index(mv).unwrap() + 4..], "the moved entry's tail is untouched");
     let rec = ResultRecord::dec(&ns[&result_key(&dec_id, now.max(1))]).unwrap();
     let w = &rec.winners[0];
     assert_eq!((rec.occurrence, rec.status, rec.stage, rec.origin, rec.settled_height, rec.winners.len()), (0, 2, 3, 1, height, 1));
