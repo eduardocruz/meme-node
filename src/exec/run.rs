@@ -31,9 +31,8 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x10e => { h1xx::gate_keep_leave(ex, op)?; h1xx::leave(ex, b) }
         0x10f => h1xx::join(ex, b),
         0x113 => h1xx::identity_merge(ex, b),
-        // [INF] known-gap family: PROFILE_STATEMENT_SET / REMOVE (rule 10) are on chain (57,137..57,635, RU 139,650 each); the handler is not read, so NO state effect is modelled (the statement row is
-        // missing from the predicted write set: the state root of such a block mismatches, the RU does not). Not a Gap: a Gap would stop the replay.
-        0x131 | 0x132 => { ex.note("PROFILE_STATEMENT: handler not read, no state effect modelled [INF known-gap family]"); Ok(()) }
+        0x131 => statements::set(ex, b),
+        0x132 => statements::remove(ex, b),
         0x110 => h1xx::remove(ex, b),
         0x120 => h1xx::delegation_set(ex, b),
         0x121 => h1xx::delegation_revoke(ex, b),

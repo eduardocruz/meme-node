@@ -22,6 +22,7 @@ pub mod proposal;
 pub mod r7;
 pub mod result;
 pub mod series;
+pub mod statements;
 #[cfg(test)]
 mod v73;
 #[cfg(test)]
@@ -223,8 +224,9 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x110 if r6 => 56800,
         // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
         0x113 if rule >= 10 => 387_250,
-        // rule 10 PROFILE_STATEMENT_SET [INF]: the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635) all cost 139,650 = 90,000 + 49,650 with no visible growth; REMOVE assumed the same
-        0x131 | 0x132 if rule >= 10 => 49_650,
+        // rule 10 PROFILE_STATEMENT_SET / REMOVE [BIN 0.31.1]: `work::base_op_work_at` calls `v6_op_work(a, b, kinds [0, 1], 2, 2, 0, 10,300)` = 10,300 + 2a + max(4a + 3b, 5a + 2b)
+        // with a = 3,700 (read) and b = 2,400 = 41,000; the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635, each a new 173-byte 0106 row = 8,650) cost 139,650 = 90,000 + 41,000 + 8,650
+        0x131 | 0x132 if rule >= 10 => 41_000,
         0x120 if r6 => 34700,
         0x121 if r6 => 39700,
         0x201 => if r6 { 37300 } else { 10300 },
