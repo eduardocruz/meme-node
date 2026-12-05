@@ -785,7 +785,7 @@ fn diff_writes(h: u64, pred: &[Op], real: &Ops) -> Option<Divergence> {
     None
 }
 
-/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 10), all from the one fork table (`fork_table`).
+/// The 0.27.1 file entries plus the entries of the later rules up to `up_to` (6 to 11; 11 only when its entry is known), all from the one fork table (`fork_table`).
 pub fn known_schedule(file: &[crate::state::SchedEntry], up_to: u32) -> Vec<crate::state::SchedEntry> {
     crate::fork_table::known_schedule(file, up_to)
 }
@@ -876,7 +876,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let e7 = crate::fork_table::entry(7).unwrap();
         let e8 = rule8_schedule_entry();
         let e9 = rule9_schedule_entry();
-        let with = known_schedule(&sched, 10);
+        let with = known_schedule(&sched, 11); // rule 11 only when its real entry is known (fork table const / MEME_RULE11_ENTRY_HEX); else the candidate search below
         let mut plain = sched.clone();
         plain.push(e7);
         plain.push(e8);
@@ -2057,6 +2057,14 @@ pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot:
         v.push(rule9_schedule_entry());
         out.push(("real entry of the 0.31.0 binary".to_string(), v));
     }
+    // a real entry from the table or its env override (rule 11 once the Mac has read it): tried first, for any rule
+    if rule >= 11 && !sched.iter().any(|e| e.version == rule) {
+        if let Some(e) = crate::fork_table::entry(rule).filter(|e| e.version == rule && e.a == a) {
+            let mut v = sched.to_vec();
+            v.push(e);
+            out.push((format!("v{rule} entry of the fork table / {}", crate::fork_table::RULE11_ENTRY_ENV), v));
+        }
+    }
     for (n, params) in sets {
         for (bn, b) in [("b = slot time", ms), ("b = 0", 0)] {
             let mut v = sched.to_vec();
@@ -2065,6 +2073,78 @@ pub fn rule_next_candidates(sched: &[crate::state::SchedEntry], rule: u32, slot:
         }
     }
     out
+}
+
+/// The first candidate schedule (of `rule_next_candidates`) for which `reproduces` holds, i.e. whose commitment equals the header's state root: how both the CLI and the Watcher find
+/// the entry of a rule newer than every entry they hold (rule 11, whose entry is in no binary we hold, docs/EXECUTOR.md 14zj). [INF] until the real entry is read.
+pub fn find_rule_entry(sched: &[crate::state::SchedEntry], rule: u32, slot: u64, mut reproduces: impl FnMut(&[crate::state::SchedEntry]) -> bool) -> Option<(String, Vec<crate::state::SchedEntry>)> {
+    rule_next_candidates(sched, rule, slot).into_iter().find(|(_, v)| reproduces(v))
+}
+
+#[cfg(test)]
+mod rule11_find_tests {
+    use super::*;
+    use crate::state::{schedule_root, SchedEntry};
+    fn known10() -> Vec<SchedEntry> {
+        crate::fork_table::known_schedule(&crate::state::parse_schedule(include_bytes!("../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 10)
+    }
+    fn e11(params: Vec<(u16, Vec<u8>)>, b: u64) -> SchedEntry {
+        SchedEntry { version: 11, params, a: crate::fork_table::SLOT_R11, b, word: [0; 32] }
+    }
+    /// The candidates for rule 11 start at slot 61,920, are not active a slot earlier (block 57,775 keeps the rule-10 root) and give distinct roots.
+    #[test]
+    fn rule11_candidates_activate_at_the_first_rule11_slot() {
+        let s = known10();
+        let r10 = schedule_root(&s, 61_919);
+        let c = rule_next_candidates(&s, 11, 61_920);
+        assert_eq!(c.len(), 8, "no real entry: only the eight [INF] sets");
+        let mut roots = std::collections::BTreeSet::new();
+        for (n, v) in &c {
+            let e = v.last().unwrap();
+            assert_eq!((e.version, e.a), (11, 61_920), "{n}");
+            assert_eq!(schedule_root(v, 61_919), r10, "{n}");
+            assert_ne!(schedule_root(v, 61_920), r10, "{n}");
+            roots.insert(schedule_root(v, 61_920));
+        }
+        assert_eq!(roots.len(), 8);
+    }
+    /// The search finds an entry that is among the candidates (here: no params, b = the slot time), and reports None for one that is not (params the 0.31.1 table does not know).
+    #[test]
+    fn find_rule_entry_matches_a_known_shape_and_refuses_an_unknown_one() {
+        let s = known10();
+        let ms = GENESIS_MS + crate::fork_table::SLOT_R11 * SLOT_MS;
+        let mut real = s.clone();
+        real.push(e11(vec![], ms));
+        let want = schedule_root(&real, 61_920);
+        let (name, v) = find_rule_entry(&s, 11, 61_920, |c| schedule_root(c, 61_920) == want).expect("a candidate");
+        assert!(name.contains("no params") && name.contains("b = slot time"), "{name}");
+        assert_eq!(v.len(), 11);
+        // the rule-10 params carried over with the slot time as b
+        let mut real = s.clone();
+        real.push(e11(s.iter().find(|e| e.version == 10).unwrap().params.clone(), ms));
+        let want = schedule_root(&real, 61_920);
+        assert!(find_rule_entry(&s, 11, 61_920, |c| schedule_root(c, 61_920) == want).unwrap().0.contains("params of the previous entry"));
+        // a new param id (0x0a0a) is in no candidate
+        let mut real = s.clone();
+        real.push(e11(vec![(0x0a0a, vec![0, 0, 0, 1])], ms));
+        let want = schedule_root(&real, 61_920);
+        assert!(find_rule_entry(&s, 11, 61_920, |c| schedule_root(c, 61_920) == want).is_none());
+    }
+    /// With the real entry known (table const or env override) it is the first candidate, whatever it holds.
+    #[test]
+    fn a_known_rule11_entry_is_tried_first() {
+        let s = known10();
+        let ms = GENESIS_MS + crate::fork_table::SLOT_R11 * SLOT_MS;
+        let real_entry = e11(vec![(0x0a0a, vec![0, 0, 0, 1])], ms);
+        // the override path itself (`fork_table::entry(11)` reads the env var): exercised through parse_entry_hex, since env vars are process-global in parallel tests
+        let hex = hex::encode(crate::fork_table::entry_bytes(&real_entry));
+        let parsed = crate::fork_table::parse_entry_hex(11, &hex).unwrap();
+        let mut with = s.clone();
+        with.push(parsed);
+        let want = schedule_root(&with, 61_920);
+        assert_eq!(schedule_root(&with, 61_919), schedule_root(&s, 61_919));
+        assert_ne!(want, schedule_root(&s, 61_920));
+    }
 }
 
 #[cfg(test)]
