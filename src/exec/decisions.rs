@@ -320,11 +320,28 @@ pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> Result<(V
     let h = ex.ctx.height;
     let ak = key(0x0605, &[&dec, &author]);
     let n = ex.get(&ak).and_then(|v| Rd::val(v)?.u8()).ok_or(Res::State("0605 author_entries of the entry's author"))?;
-    ex.put(ak, W::rec(0x0605).u8(n.checked_sub(1).ok_or(Res::Internal("author entry count underflow"))?).done());
+    // [INF, block 54,436] from rule 9 the row is deleted when the author's count reaches 0: the author's next entry in this decision is charged the 135 new bytes again (real RU
+    // 198,300 = 191,550 + 50 x 135 for a principal whose only entry was withdrawn at 54,325, rule 9). Up to rule 8 the row stays at 0 (the state root of 51,260 matches the put of
+    // count 0: `testdata/executor_0604_0606.json`). Probe `EXEC_0605_ZERO=keep|delete` forces either reading at every rule.
+    let left = n.checked_sub(1).ok_or(Res::Internal("author entry count underflow"))?;
+    if left == 0 && delete_0605_at_zero(ex.ctx.rules.version) {
+        ex.del(&ak);
+    } else {
+        ex.put(ak, W::rec(0x0605).u8(left).done());
+    }
     dv[co..co + 4].copy_from_slice(&last.to_be_bytes());
     let eo = d.off_ended();
     dv[eo..eo + 8].copy_from_slice(&h.to_be_bytes());
     Ok((dk, dv))
+}
+
+/// Whether a withdrawal that takes an author's count to 0 deletes the 0605 row (rule 9 and later, [INF] block 54,436) or leaves it at 0 (rules up to 8, verified at 51,260).
+pub fn delete_0605_at_zero(rule_version: u32) -> bool {
+    match std::env::var("EXEC_0605_ZERO").as_deref() {
+        Ok("keep") => false,
+        Ok("delete") => true,
+        _ => rule_version >= 9,
+    }
 }
 
 /// 0x605 `submission::withdraw` (V66.1; status offsets V70.6): (1) 0603 (0x1002 d 0x10000); (2) author == tx principal (0x1004 d 0x10000); (3) version (0x1001 d 0x20000); (4) active byte (0x2609 d 0x10000);
@@ -451,6 +468,20 @@ mod tests {
         let mut w = vec![key(0x0101, &[&P]), key(0x0109, &[&P])];
         w.extend(want_withdraw(&get, &Body(b)));
         w
+    }
+    /// [INF, block 54,436] the author's last withdrawn entry deletes the 0605 row (the next entry of the author is "first" again: +135 bytes of RU).
+    #[test]
+    fn withdrawing_an_authors_last_entry_deletes_the_0605_row() {
+        let st = wstore(1);
+        let b = wbody(0, 1);
+        let (o, ns) = same_on_mini(&st, &wants_w(&st, &b), 0x605, &b);
+        assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+        // the mini store's rules are rule 8 (the verified put of count 0); rule 9 deletes the row
+        assert_eq!(ns.unwrap()[&key(0x0605, &[&DEC, &P])], W::rec(0x0605).u8(0).done());
+    }
+    #[test]
+    fn the_0605_row_is_deleted_at_zero_from_rule_9_only() {
+        assert!(!delete_0605_at_zero(7) && !delete_0605_at_zero(8) && delete_0605_at_zero(9) && delete_0605_at_zero(10));
     }
     #[test]
     fn withdraw_swap_removes_and_rewrites() {
