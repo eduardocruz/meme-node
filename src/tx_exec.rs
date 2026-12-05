@@ -510,6 +510,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.push(kv.0);
             }
         }
+        // the principal's 0106 statement row of the body's slot (absent = version 0)
+        0x131 | 0x132 => want.push(crate::exec::statements::statement_key(&e.principal, b.u("slot") as u8)),
         0x113 => {
             // the source principal, its wallets (0102 / 0103 / 010a rows, 0114), the destination's slots and counter, the log head, Meta, and the rows `unbind` checks for a Gap
             let from = b.b32("from");
