@@ -308,6 +308,26 @@ fn a_pinned_kept_snapshot_survives_pruning_and_stays_the_oldest_seed() {
     let _ = std::fs::remove_dir_all(kept);
 }
 
+/// An executor seeded from a PINNED kept snapshot knows it (and still knows after a restart): the refetch gap limit does not apply to it; an unpinned seed does not get that.
+#[test]
+fn a_store_seeded_from_a_pinned_snapshot_is_flagged_and_stays_flagged() {
+    use meme_node::light::exec_check::PINNED_MARKER;
+    let kept = tmp("pinseed-kept");
+    let _ = std::fs::remove_dir_all(&kept);
+    let (sd, w0) = (tmp("pinseed-seed"), tmp("pinseed-w0"));
+    seed(&sd, 10, 53_285);
+    let mut ex = ExecCheck::open(&w0.join("exec"), Some(&sd), vec![]).unwrap();
+    assert!(!ex.seeded_pinned());
+    assert_eq!(ex.keep_snapshot(&kept).unwrap(), 10);
+    let w = tmp("pinseed-plain").join("exec");
+    assert!(!ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).unwrap().seeded_pinned(), "an unpinned seed gets no exemption");
+    std::fs::write(kept.join("10").join(PINNED_MARKER), b"").unwrap();
+    let w = tmp("pinseed-pinned").join("exec");
+    assert!(ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).unwrap().seeded_pinned());
+    assert!(ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).unwrap().seeded_pinned(), "a restart over the same store keeps the flag");
+    let _ = std::fs::remove_dir_all(kept);
+}
+
 /// Three kept snapshots: the first seed is the lowest one (so the whole run from it is checked), and after a failure the re-anchor goes to the next one up.
 /// The snapshots have no `.log` files: nothing here needs them.
 #[test]

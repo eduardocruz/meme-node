@@ -82,6 +82,7 @@ pub struct Refetch {
     to: u64,
     roots: HashMap<u64, B32>,
     requests: u32,
+    max_requests: u32,
     empty: u32,
     last: Option<Instant>,
     pub fetched: u64,
@@ -95,14 +96,15 @@ pub struct Refetch {
 
 impl Refetch {
     /// Plan the fetch of heights `from_height + 1 ..= to`. `from_root` / `from_slot` are the block `from_height`'s root and slot.
-    pub fn plan(from_height: u64, from_root: B32, from_slot: Option<u64>, to: u64, roots: HashMap<u64, B32>) -> Result<Self> {
+    /// `pinned`: the executor was seeded from a PINNED snapshot (the operator chose that seed on purpose): the `MAX_BLOCKS` limit does not apply and the request budget grows with the gap.
+    pub fn plan(from_height: u64, from_root: B32, from_slot: Option<u64>, to: u64, roots: HashMap<u64, B32>, pinned: bool) -> Result<Self> {
         ensure!(to > from_height, "nothing to fetch: the tip {to} is not above {from_height}");
-        ensure!(to - from_height <= MAX_BLOCKS, "the executor is {} blocks behind the tip (limit {MAX_BLOCKS}): import a newer snapshot instead of fetching that many blocks", to - from_height);
+        ensure!(pinned || to - from_height <= MAX_BLOCKS, "the executor is {} blocks behind the tip (limit {MAX_BLOCKS}): import a newer snapshot instead of fetching that many blocks", to - from_height);
         let from_slot = from_slot.ok_or_else(|| anyhow!("the snapshot's resume record has no parent slot, so the by-range request cannot be placed"))?;
         if let Some(missing) = (from_height + 1..=to).find(|h| !roots.contains_key(h)) {
             bail!("height {missing} is not in the verified header log, so a re-fetched block could not be authenticated");
         }
-        Ok(Self { next: from_height + 1, anchor: from_root, next_slot: from_slot + 1, to, roots, requests: 0, empty: 0, last: None, fetched: 0, failed: None, local: HashMap::new(), local_hits: 0, from: from_height })
+        Ok(Self { next: from_height + 1, anchor: from_root, next_slot: from_slot + 1, to, roots, requests: 0, max_requests: if pinned { MAX_REQUESTS.max(((to - from_height) / PER_REQUEST as u64 + 1).saturating_mul(2).min(u32::MAX as u64) as u32) } else { MAX_REQUESTS }, empty: 0, last: None, fetched: 0, failed: None, local: HashMap::new(), local_hits: 0, from: from_height })
     }
 
     pub fn set_local(&mut self, m: HashMap<u64, Vec<u8>>) {
@@ -172,8 +174,8 @@ impl Refetch {
         if !self.active() || self.last.is_some_and(|t| now.duration_since(t) < MIN_INTERVAL) {
             return None;
         }
-        if self.requests >= MAX_REQUESTS {
-            self.failed = Some(format!("gave up after {MAX_REQUESTS} requests"));
+        if self.requests >= self.max_requests {
+            self.failed = Some(format!("gave up after {} requests", self.max_requests));
             return None;
         }
         self.requests += 1;
@@ -252,23 +254,34 @@ mod tests {
     #[test]
     fn rate_limit_budget_and_gap_bounds() {
         let roots: HashMap<u64, B32> = (101..=140).map(|h| (h, [h as u8; 32])).collect();
-        let mut r = Refetch::plan(100, [1; 32], Some(500), 140, roots.clone()).unwrap();
+        let mut r = Refetch::plan(100, [1; 32], Some(500), 140, roots.clone(), false).unwrap();
         let t0 = Instant::now();
         assert_eq!(r.next_request(t0), Some((501, 16)));
         assert_eq!(r.next_request(t0 + Duration::from_millis(500)), None, "one request per interval");
         assert!(r.next_request(t0 + MIN_INTERVAL).is_some());
-        assert!(Refetch::plan(100, [1; 32], Some(500), 100 + MAX_BLOCKS + 1, HashMap::new()).unwrap_err().to_string().contains("import a newer snapshot"));
-        assert!(Refetch::plan(100, [1; 32], Some(500), 141, roots).unwrap_err().to_string().contains("not in the verified header log"));
-        assert!(Refetch::plan(100, [1; 32], None, 140, HashMap::new()).is_err());
-        let mut r = Refetch::plan(100, [1; 32], Some(5), 101, HashMap::from([(101, [0; 32])])).unwrap();
-        r.requests = MAX_REQUESTS;
+        assert!(Refetch::plan(100, [1; 32], Some(500), 100 + MAX_BLOCKS + 1, HashMap::new(), false).unwrap_err().to_string().contains("import a newer snapshot"));
+        assert!(Refetch::plan(100, [1; 32], Some(500), 141, roots, false).unwrap_err().to_string().contains("not in the verified header log"));
+        assert!(Refetch::plan(100, [1; 32], None, 140, HashMap::new(), false).is_err());
+        let mut r = Refetch::plan(100, [1; 32], Some(5), 101, HashMap::from([(101, [0; 32])]), false).unwrap();
+        r.requests = r.max_requests;
         assert_eq!(r.next_request(Instant::now()), None);
         assert!(r.failed.as_deref().unwrap().contains("gave up"));
         // unusable answers in a row end the episode
-        let mut r = Refetch::plan(100, [1; 32], Some(5), 101, HashMap::from([(101, [0; 32])])).unwrap();
+        let mut r = Refetch::plan(100, [1; 32], Some(5), 101, HashMap::from([(101, [0; 32])]), false).unwrap();
         for _ in 0..MAX_EMPTY {
             r.note_error("timeout");
         }
         assert!(!r.active());
+    }
+
+    #[test]
+    fn a_pinned_seed_is_exempt_from_the_gap_limit() {
+        let gap = MAX_BLOCKS + 1_609; // the Mac: 21,609 behind the tip
+        let roots: HashMap<u64, B32> = (101..=100 + gap).map(|h| (h, [1; 32])).collect();
+        assert!(Refetch::plan(100, [1; 32], Some(500), 100 + gap, roots.clone(), false).unwrap_err().to_string().contains("import a newer snapshot"));
+        let r = Refetch::plan(100, [1; 32], Some(500), 100 + gap, roots, true).expect("pinned: no gap limit");
+        assert!(r.max_requests >= (gap / PER_REQUEST as u64) as u32, "the request budget covers the whole gap");
+        // the headers of the gap are still required: pinned only lifts the size limit
+        assert!(Refetch::plan(100, [1; 32], Some(500), 100 + gap, HashMap::new(), true).unwrap_err().to_string().contains("not in the verified header log"));
     }
 }
