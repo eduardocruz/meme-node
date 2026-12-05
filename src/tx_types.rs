@@ -1,0 +1,328 @@
+//! Every kind of transaction we know about, in the words of the official app's Transactions page (docs/TX-COVERAGE.md),
+//! with an icon, how well the Watcher understands it, and the chain op code(s) behind it. One table, used by the Meme
+//! Watcher page for `GET /api/txtypes` (the list) and `GET /api/block/<height>/txs` (what one block holds).
+//!
+//! Static data only. Statuses come from TX-COVERAGE.md section 2 and must be edited together with it: `V` there is
+//! `Status::Checked`, `M` and `G` are `Status::Understood`, `N` is `Status::NotYet`.
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Modelled and reproduced against real blocks: "The Watcher checks this".
+    Checked,
+    /// Modelled from the written rules or the app, no real example reproduced yet (or only partly).
+    Understood,
+    /// Not modelled yet (or not even readable yet).
+    NotYet,
+}
+
+impl Status {
+    pub fn key(self) -> &'static str {
+        match self {
+            Status::Checked => "checked",
+            Status::Understood => "understood",
+            Status::NotYet => "not_yet",
+        }
+    }
+    pub fn plain(self) -> &'static str {
+        match self {
+            Status::Checked => "The Watcher checks this",
+            Status::Understood => "Understood, not yet verified",
+            Status::NotYet => "Not understood yet",
+        }
+    }
+}
+
+pub struct TxType {
+    pub group: &'static str,
+    pub icon: &'static str,
+    pub name: &'static str,
+    /// Op codes this kind of transaction is made of (empty: not on chain yet, or its code is not known).
+    pub ops: &'static [u16],
+    pub status: Status,
+    /// A few plain words about the limits of what we know.
+    pub note: &'static str,
+    /// Some screens of the official app use the same op code as another one; the count is then shown only on the entry named here.
+    pub counted_under: Option<&'static str>,
+}
+
+const fn t(group: &'static str, icon: &'static str, name: &'static str, ops: &'static [u16], status: Status, note: &'static str) -> TxType {
+    TxType { group, icon, name, ops, status, note, counted_under: None }
+}
+const fn same(group: &'static str, icon: &'static str, name: &'static str, ops: &'static [u16], status: Status, note: &'static str, under: &'static str) -> TxType {
+    TxType { group, icon, name, ops, status, note, counted_under: Some(under) }
+}
+
+use Status::{Checked as C, NotYet as N, Understood as U};
+
+pub const G_MONEY: &str = "Money";
+pub const G_IDENTITY: &str = "Identity";
+pub const G_AI: &str = "AI providers";
+pub const G_LENT: &str = "Lent TDH";
+pub const G_SHARED: &str = "Shared wallets and signing rules";
+pub const G_DEVICE: &str = "Your 6529 wallet (on your device)";
+pub const G_OTHER: &str = "Seen on the chain, not on the Transactions page";
+
+/// Order matters: the first entry of an op code without `counted_under` gives that code its name in a block's list.
+pub const TYPES: &[TxType] = &[
+    // Money
+    t(G_MONEY, "💸", "Send", &[0x901], C, "Checked for sends from a plain wallet; sends from an identity or a shared wallet are not covered yet."),
+    t(G_MONEY, "⏸️", "Hold a payment", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
+    t(G_MONEY, "🏆", "Put up a prize", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
+    t(G_MONEY, "🧾", "Act on an escrow", &[], N, "Newer than the version of the official app we studied; its code is not known yet."),
+    t(G_MONEY, "📥", "Claim transfers", &[0x903], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_MONEY, "🤲", "Pay others' fees", &[0xa01], N, "We know its layout but not what it does to the ledger."),
+    t(G_MONEY, "📋", "Your sponsorships", &[0xa02], N, "We know its layout but not what it does to the ledger."),
+    // Identity
+    t(G_IDENTITY, "🏷️", "Claim or change a handle", &[0x103], C, "One case is still off by a small amount of fee."),
+    t(G_IDENTITY, "🔗", "Add a wallet", &[0x10f], C, "The fee for the newest rules was fitted to a single example."),
+    t(G_IDENTITY, "🚪", "Leave the identity", &[0x110, 0x112], U, "The older form is understood; the newer form cannot even be read yet."),
+    t(G_IDENTITY, "🔑", "Add a delegation", &[0x120], C, ""),
+    t(G_IDENTITY, "🚫", "Revoke a delegation", &[0x121], C, ""),
+    t(G_IDENTITY, "⭐", "Give REP or NIC", &[0x701], C, "Ratings paid for with lent TDH are not covered yet."),
+    t(G_IDENTITY, "✏️", "Add or change a detail", &[0x131], C, ""),
+    t(G_IDENTITY, "🗑️", "Remove a detail", &[0x132], U, "Nobody has used it on the chain yet."),
+    t(G_IDENTITY, "🔀", "Merge two identities", &[0x113], U, "Seen once on the chain; other kinds of merge are not covered."),
+    t(G_IDENTITY, "✅", "Finish a merge", &[0x114], N, "Not worked out yet."),
+    t(G_IDENTITY, "🔓", "Release the handle", &[0x130], N, "It cannot even be read yet."),
+    same(G_IDENTITY, "🧑‍💼", "Appoint a delegation manager", &[0x120], U, "Uses the same kind of transaction as adding a delegation; the manager's own rules are not covered.", "Add a delegation"),
+    t(G_IDENTITY, "📝", "Set a delegation as a manager", &[0x122], N, "It cannot even be read yet."),
+    t(G_IDENTITY, "❌", "Remove a delegation as a manager", &[0x123], N, "It cannot even be read yet."),
+    t(G_IDENTITY, "🙅", "Refuse a delegation", &[0x124], N, "It cannot even be read yet."),
+    // AI providers
+    t(G_AI, "🤖", "Become an AI provider", &[0x1004], N, "We know its layout but not what it does to the ledger."),
+    t(G_AI, "🛠️", "Change your provider listing", &[0x1005], N, "We know its layout but not what it does to the ledger."),
+    t(G_AI, "🗝️", "Publish serving keys", &[], N, "Its code is not known yet."),
+    t(G_AI, "📜", "Post a signed key list", &[], N, "Its code is not known yet."),
+    // Lent TDH
+    t(G_LENT, "🎁", "Lend TDH", &[0x801], N, "Open on the chain since 4 December; none seen yet."),
+    t(G_LENT, "↩️", "Take back lent TDH", &[0x802], N, "None seen yet."),
+    t(G_LENT, "⏳", "Change when lent TDH ends", &[0x803], N, "None seen yet."),
+    t(G_LENT, "🌟", "Rate with lent TDH", &[0x804], N, "None seen yet."),
+    // Shared wallets and signing rules
+    t(G_SHARED, "✍️", "Sign a request", &[], N, "A second signature on someone else's request; the Watcher cannot follow these yet."),
+    t(G_SHARED, "👥", "Shared wallets", &[0x108, 0x109, 0x10b, 0x10c], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_SHARED, "🏗️", "Create a shared wallet", &[0x10a], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_SHARED, "📏", "Signing rules", &[0x105, 0x106], U, "Seen once, and that one is not fully reproduced."),
+    // The wallet on the device
+    same(G_DEVICE, "📱", "Pay", &[0x901], N, "Payments with a daily limit, a passkey or a held payment are not covered yet.", "Send"),
+    t(G_DEVICE, "🔐", "Lock", &[0x140], N, "It cannot even be read yet."),
+    same(G_DEVICE, "⏱️", "Daily limit", &[0x105], U, "Seen once, and that one is not fully reproduced.", "Signing rules"),
+    same(G_DEVICE, "🛟", "Recovery contacts", &[0x105, 0x106], U, "Seen once, and that one is not fully reproduced.", "Signing rules"),
+    same(G_DEVICE, "💻", "Devices", &[0x105, 0x106, 0x10b], U, "Seen once, and that one is not fully reproduced.", "Signing rules"),
+    // Seen on the chain but not on the Transactions page (and the rest of the op list)
+    t(G_OTHER, "🆕", "Create an identity", &[0x101], C, ""),
+    t(G_OTHER, "👤", "Change an identity's profile", &[0x102], C, ""),
+    t(G_OTHER, "🛂", "Change who controls an account", &[0x104], N, "Not worked out yet."),
+    t(G_OTHER, "📌", "Keep a wallet in an identity", &[0x10d], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "👋", "Leave an identity (the wallet's side)", &[0x10e], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "⏭️", "Skip a number", &[0x201], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "🪪", "Give a key permission", &[0x301], C, "Checked for key grants."),
+    t(G_OTHER, "🤝", "Accept a key permission", &[0x302], N, "Not worked out yet."),
+    t(G_OTHER, "🧯", "Take a key permission back", &[0x303], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "👪", "Groups and roles", &[0x401, 0x402, 0x403, 0x404], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "🌊", "Waves", &[0x501, 0x502, 0x503, 0x504], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "⏯️", "Pause or resume a wave", &[0x601, 0x602], N, "Not worked out yet."),
+    t(G_OTHER, "📂", "Open or create a decision", &[0x603, 0x610], N, "Not worked out yet."),
+    t(G_OTHER, "📤", "Put in a submission", &[0x604], C, ""),
+    t(G_OTHER, "📥", "Withdraw a submission", &[0x605], C, ""),
+    t(G_OTHER, "🗳️", "Vote", &[0x606], C, ""),
+    t(G_OTHER, "📊", "Polls", &[0x607, 0x608], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "💰", "Pay out after a decision", &[0x609, 0x60a], U, "Stops at a rule we have not worked out."),
+    t(G_OTHER, "🗄️", "Archive a decision", &[0x611], N, "Not worked out yet."),
+    t(G_OTHER, "💵", "Payout and award settings", &[0x902, 0x904, 0x905], U, "Written from the rules; nobody has used it on the chain yet."),
+    t(G_OTHER, "🛡️", "Validator duties", &[0xc01, 0xc02, 0xc03, 0xc04], N, "Not worked out yet."),
+    t(G_OTHER, "🔄", "Schedule or cancel a network upgrade", &[0xe01, 0xe02], N, "Not worked out yet."),
+];
+
+/// Name, icon and the entry an op code is shown under in a block's list. `None`: not a code we know.
+pub fn lookup(op: u16) -> Option<&'static TxType> {
+    TYPES.iter().find(|x| x.counted_under.is_none() && x.ops.contains(&op))
+}
+
+pub fn unknown_name(op: u16) -> String {
+    format!("Unknown type 0x{op:x}")
+}
+pub const UNKNOWN_ICON: &str = "❓";
+
+/// `GET /api/txtypes`: the whole list, with how many of each were seen in the block bodies this computer holds (`seen`: op code -> count).
+pub fn types_json(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, txs_total: u64, complete: bool) -> Value {
+    let count = |x: &TxType| -> Option<u64> {
+        if x.counted_under.is_some() || x.ops.is_empty() {
+            return None;
+        }
+        Some(x.ops.iter().map(|o| seen.get(o).copied().unwrap_or(0)).sum())
+    };
+    let items: Vec<Value> = TYPES
+        .iter()
+        .map(|x| {
+            json!({
+                "group": x.group, "icon": x.icon, "name": x.name, "status": x.status.key(), "status_text": x.status.plain(), "note": x.note,
+                "codes": x.ops.iter().map(|o| format!("0x{o:x}")).collect::<Vec<_>>(),
+                "seen": count(x), "counted_under": x.counted_under,
+            })
+        })
+        .collect();
+    let unknown: Vec<Value> = seen
+        .iter()
+        .filter(|(o, _)| !TYPES.iter().any(|x| x.ops.contains(o)))
+        .map(|(o, n)| json!({"icon": UNKNOWN_ICON, "name": unknown_name(*o), "code": format!("0x{o:x}"), "seen": n}))
+        .collect();
+    let mut groups: Vec<&str> = vec![];
+    for x in TYPES {
+        if !groups.contains(&x.group) {
+            groups.push(x.group);
+        }
+    }
+    let n = |s: Status| TYPES.iter().filter(|x| x.status == s).count();
+    json!({
+        "groups": groups, "types": items, "unknown": unknown,
+        "totals": {"checked": n(Status::Checked), "understood": n(Status::Understood), "not_yet": n(Status::NotYet), "all": TYPES.len()},
+        "blocks_scanned": blocks_scanned, "transactions_seen": txs_total, "scan_complete": complete,
+        "legend": {"checked": Status::Checked.plain(), "understood": Status::Understood.plain(), "not_yet": Status::NotYet.plain()},
+    })
+}
+
+/// What one block holds, in plain words. `counts`: op code -> how many; `None` when the Watcher does not hold the block's contents.
+pub fn block_json(height: u64, counts: Option<&BTreeMap<u16, u32>>, unreadable: u32) -> Value {
+    let Some(counts) = counts else {
+        return json!({"height": height, "available": false, "total": 0, "types": [], "plain": "We don't have this block's contents on this computer yet."});
+    };
+    let mut types: Vec<Value> = counts
+        .iter()
+        .map(|(o, n)| match lookup(*o) {
+            Some(x) => json!({"code": format!("0x{o:x}"), "icon": x.icon, "name": x.name, "count": n}),
+            None => json!({"code": format!("0x{o:x}"), "icon": UNKNOWN_ICON, "name": unknown_name(*o), "count": n}),
+        })
+        .collect();
+    if unreadable > 0 {
+        types.push(json!({"code": null, "icon": UNKNOWN_ICON, "name": "Unknown type (could not be read)", "count": unreadable}));
+    }
+    let total: u32 = counts.values().sum::<u32>() + unreadable;
+    let plain = if total == 0 { "No transactions in this block.".to_string() } else { format!("{total} transaction{} in this block.", if total == 1 { "" } else { "s" }) };
+    json!({"height": height, "available": true, "total": total, "types": types, "plain": plain})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_op_of_the_schema_that_the_coverage_page_names_has_a_plain_name() {
+        let cov = include_str!("../docs/TX-COVERAGE.md");
+        let sj: Value = serde_json::from_str(crate::opschema::SCHEMA_JSON).unwrap();
+        let schema: std::collections::BTreeSet<u16> = sj["ops"].as_array().unwrap().iter().map(|o| o["id"].as_u64().unwrap() as u16).collect();
+        // every `0x...` of 3 or 4 hex digits in the coverage page that is an op of the schema
+        let mut named = std::collections::BTreeSet::new();
+        let b = cov.as_bytes();
+        let mut i = 0;
+        while i + 2 < b.len() {
+            if &b[i..i + 2] == b"0x" {
+                let mut j = i + 2;
+                while j < b.len() && b[j].is_ascii_hexdigit() {
+                    j += 1;
+                }
+                if (3..=4).contains(&(j - i - 2)) {
+                    if let Ok(v) = u16::from_str_radix(&cov[i + 2..j], 16) {
+                        if schema.contains(&v) {
+                            named.insert(v);
+                        }
+                    }
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(named.len() > 20, "the coverage page should name many ops, found {}", named.len());
+        for op in &named {
+            let x = lookup(*op).unwrap_or_else(|| panic!("op 0x{op:x} is in TX-COVERAGE.md and the op schema but has no entry in TYPES"));
+            assert!(!x.name.is_empty() && !x.icon.is_empty());
+        }
+        // the whole schema, not only what the page names
+        for op in &schema {
+            assert!(lookup(*op).is_some(), "op 0x{op:x} of testdata/op-schema.json has no entry in TYPES");
+        }
+        // ops that are on the coverage page but not in the schema (they cannot be read yet); 0x112 sits with 0x110 under "Leave the identity"
+        assert!(lookup(0x112).is_some());
+        for op in [0x122, 0x123, 0x124, 0x130, 0x140, 0x801, 0x802, 0x803, 0x804, 0x1004, 0x1005] {
+            assert_eq!(lookup(op).unwrap().status, Status::NotYet, "0x{op:x}");
+        }
+    }
+
+    #[test]
+    fn names_are_unique_codes_are_not_double_counted_and_shared_entries_point_at_a_real_one() {
+        let mut names = std::collections::BTreeSet::new();
+        for x in TYPES {
+            assert!(names.insert(x.name), "duplicate name {}", x.name);
+            assert!(!x.name.contains("0x") && !x.icon.is_empty());
+            if let Some(u) = x.counted_under {
+                let target = TYPES.iter().find(|y| y.name == u).unwrap_or_else(|| panic!("{} is counted under a missing entry {u}", x.name));
+                assert!(target.counted_under.is_none(), "{u} must hold its own count");
+                assert!(x.ops.iter().all(|o| lookup(*o).is_some()), "{} uses a code nobody counts", x.name);
+                let _ = target;
+            }
+        }
+        // each op code is counted on exactly one entry
+        for x in TYPES.iter().filter(|x| x.counted_under.is_none()) {
+            for o in x.ops {
+                let owners = TYPES.iter().filter(|y| y.counted_under.is_none() && y.ops.contains(o)).count();
+                assert_eq!(owners, 1, "op 0x{o:x} is counted on {owners} entries");
+            }
+        }
+    }
+
+    #[test]
+    fn the_four_official_pages_words_are_there_with_the_right_status() {
+        let st = |n: &str| TYPES.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("missing {n}")).status;
+        for n in ["Send", "Claim or change a handle", "Add a wallet", "Add a delegation", "Revoke a delegation", "Give REP or NIC", "Add or change a detail"] {
+            assert_eq!(st(n), Status::Checked, "{n}");
+        }
+        for n in ["Claim transfers", "Remove a detail", "Merge two identities", "Shared wallets", "Create a shared wallet", "Signing rules", "Daily limit", "Recovery contacts", "Devices"] {
+            assert_eq!(st(n), Status::Understood, "{n}");
+        }
+        for n in ["Hold a payment", "Put up a prize", "Act on an escrow", "Pay others' fees", "Your sponsorships", "Finish a merge", "Release the handle", "Lend TDH", "Sign a request", "Lock", "Pay", "Become an AI provider"] {
+            assert_eq!(st(n), Status::NotYet, "{n}");
+        }
+        assert_eq!(lookup(0x901).unwrap().name, "Send");
+        assert_eq!(lookup(0x105).unwrap().name, "Signing rules");
+        assert_eq!(lookup(0x120).unwrap().name, "Add a delegation");
+        assert!(lookup(0x7777).is_none());
+    }
+
+    #[test]
+    fn the_list_json_counts_by_op_code_once_and_names_unknown_codes() {
+        let mut seen = BTreeMap::new();
+        seen.insert(0x901u16, 5u64);
+        seen.insert(0x105, 2);
+        seen.insert(0x7777, 3);
+        let v = types_json(&seen, 10, 10, true);
+        let find = |n: &str| v["types"].as_array().unwrap().iter().find(|x| x["name"] == n).unwrap().clone();
+        assert_eq!(find("Send")["seen"], 5);
+        assert_eq!(find("Pay")["seen"], Value::Null);
+        assert_eq!(find("Pay")["counted_under"], "Send");
+        assert_eq!(find("Signing rules")["seen"], 2);
+        assert_eq!(find("Hold a payment")["seen"], Value::Null);
+        assert_eq!(find("Vote")["seen"], 0);
+        assert_eq!(v["unknown"][0]["name"], "Unknown type 0x7777");
+        assert_eq!(v["totals"]["all"], TYPES.len());
+        assert_eq!(find("Send")["status_text"], "The Watcher checks this");
+    }
+
+    #[test]
+    fn the_block_json_has_the_three_plain_cases() {
+        assert_eq!(block_json(7, None, 0)["plain"], "We don't have this block's contents on this computer yet.");
+        assert_eq!(block_json(7, None, 0)["available"], false);
+        let empty = BTreeMap::new();
+        let v = block_json(7, Some(&empty), 0);
+        assert_eq!((v["available"].clone(), v["plain"].clone(), v["total"].clone()), (true.into(), "No transactions in this block.".into(), 0.into()));
+        let mut c = BTreeMap::new();
+        c.insert(0x901u16, 2u32);
+        c.insert(0x6666, 1);
+        let v = block_json(7, Some(&c), 0);
+        assert_eq!(v["total"], 3);
+        assert_eq!(v["types"][0]["name"], "Send");
+        assert_eq!(v["types"][1]["name"], "Unknown type 0x6666");
+    }
+}
