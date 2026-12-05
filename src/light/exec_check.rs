@@ -45,6 +45,9 @@ use std::path::{Path, PathBuf};
 pub const EXEC_RULE: u32 = 10;
 /// Snapshots kept for re-anchoring (`<home>/kept-snapshots/<height>/`), and how many blocks apart they are taken.
 pub const KEEP_MAX: usize = 6;
+/// A kept directory that contains a file of this name is PINNED: the keeper never evicts it and it does not count toward `KEEP_MAX`.
+/// The Watcher still seeds from the oldest kept directory, pinned or not (`pick_kept`). Create it with `touch <kept>/<height>/PINNED`.
+pub const PINNED_MARKER: &str = "PINNED";
 pub const KEEP_EVERY: u64 = 2880;
 /// Files of a kept snapshot: the `6529STATE1` state (gzip) and `exec-resume.json` (Beside accumulators, rosters, root of the snapshot's block).
 pub const KEPT_STATE: &str = "state.snap.gz";
@@ -101,6 +104,8 @@ pub struct ExecStatus {
 pub struct Kept {
     pub height: u64,
     pub dir: PathBuf,
+    /// The directory holds a `PINNED` marker: never evicted, not counted toward `KEEP_MAX`.
+    pub pinned: bool,
 }
 
 /// The complete kept snapshots of a directory, by height. A directory without both files (an interrupted write, a `.tmp`) is not listed.
@@ -112,11 +117,19 @@ pub fn list_kept(kept: &Path) -> Vec<Kept> {
         .filter_map(|e| {
             let dir = e.path();
             let height = e.file_name().to_str()?.parse::<u64>().ok()?;
-            (dir.join(KEPT_STATE).is_file() && dir.join(RESUME_FILE).is_file()).then_some(Kept { height, dir })
+            (dir.join(KEPT_STATE).is_file() && dir.join(RESUME_FILE).is_file()).then_some(Kept { height, pinned: dir.join(PINNED_MARKER).exists(), dir })
         })
         .collect();
     v.sort_by_key(|k| k.height);
     v
+}
+
+/// Evict the oldest unpinned kept snapshots beyond `KEEP_MAX`; pinned ones are never removed and are not counted.
+pub fn prune_kept(all: &[Kept]) {
+    let unpinned: Vec<&Kept> = all.iter().filter(|k| !k.pinned).collect();
+    for old in unpinned.iter().take(unpinned.len().saturating_sub(KEEP_MAX)) {
+        let _ = std::fs::remove_dir_all(&old.dir);
+    }
 }
 
 /// How the watcher picks the snapshot to start the forward run from: the LOWEST one at or below `at_most` (the verifier's tip), so every block from the
@@ -358,13 +371,17 @@ impl ExecCheck {
         }
         w.finish()?.flush()?;
         Resume { height: self.height, block_root: self.last_root, state_root: [0; 32], th: self.th.clone(), td: self.td.clone(), b32: self.b32, rosters: self.rosters.clone(), dw: self.dw.clone(), parent_slot: self.parent_slot }.save(&tmp)?;
+        if dir.join(PINNED_MARKER).exists() {
+            // never replace a pinned snapshot (it is a seed chosen by the operator)
+            let _ = std::fs::remove_dir_all(&tmp);
+            self.last_kept = self.height;
+            return Ok(self.height);
+        }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::rename(&tmp, &dir)?;
         self.last_kept = self.height;
         let all = list_kept(kept);
-        for old in all.iter().take(all.len().saturating_sub(KEEP_MAX)) {
-            let _ = std::fs::remove_dir_all(&old.dir);
-        }
+        prune_kept(&all);
         Ok(self.height)
     }
 
