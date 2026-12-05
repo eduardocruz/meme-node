@@ -290,7 +290,9 @@ pub fn entry_leave(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> R {
 }
 /// `entry_leave` without the final put of the decision: the swap-remove puts and deletes, then endedHeight and the 0605 count; returns the decision key and its rewritten value (entryCount - 1, endedHeight := height)
 /// for the caller to put after the entry's own 0603 (spec 3.2: "then put 0603 (active := 3, version + 1) and put 0601"). `entry::leave` needs the entry active and entryCount > 0 (else an internal error).
-pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Res> {
+pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Res> { entry_leave_writes_opt(ex, entry_id, ev, None) }
+/// `entry_leave_writes` with the 0605-at-zero reading forced (`Some(true)` deletes the row, `Some(false)` puts count 0; `None` = the rule's reading). Only `vote::approve`'s probe knob passes `Some`.
+pub fn entry_leave_writes_opt(ex: &mut Exec, entry_id: &B32, ev: &[u8], zero_delete: Option<bool>) -> Result<(Vec<u8>, Vec<u8>), Res> {
     let off = entry_off_index(ev).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
     if ev[off - 69] != ENTRY_ACTIVE { return Err(Res::Internal("entry::leave of an entry that is not active")); }
     let dec: B32 = ev[ENTRY_OFF_DECISION..ENTRY_OFF_DECISION + 32].try_into().unwrap();
@@ -324,7 +326,7 @@ pub fn entry_leave_writes(ex: &mut Exec, entry_id: &B32, ev: &[u8]) -> Result<(V
     // 198,300 = 191,550 + 50 x 135 for a principal whose only entry was withdrawn at 54,325, rule 9). Up to rule 8 the row stays at 0 (the state root of 51,260 matches the put of
     // count 0: `testdata/executor_0604_0606.json`). Probe `EXEC_0605_ZERO=keep|delete` forces either reading at every rule.
     let left = n.checked_sub(1).ok_or(Res::Internal("author entry count underflow"))?;
-    if left == 0 && delete_0605_at_zero(ex.ctx.rules.version) {
+    if left == 0 && zero_delete.unwrap_or_else(|| delete_0605_at_zero(ex.ctx.rules.version)) {
         ex.del(&ak);
     } else {
         ex.put(ak, W::rec(0x0605).u8(left).done());

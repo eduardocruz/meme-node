@@ -100,6 +100,8 @@ pub struct Hooks {
     pub walk_retry: bool,
     /// 0x606 `entry::change`: the per-block ordinal counter (`wc4` of the entry) at the start of this tx; None = unknown, and a vote that grows an entry total stops with a `Gap` (spec EXECUTOR-0604-0605-0606 8.4).
     pub entry_ordinal: Option<u32>,
+    /// 0x606 `vote::approve` probe knobs (docs/EXECUTOR.md 14zg); None = read `EXEC_APPROVE_*` from the environment (default: the modelled behaviour).
+    pub approve: Option<vote::ApproveOpts>,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {
