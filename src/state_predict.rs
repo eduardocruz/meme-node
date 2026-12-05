@@ -564,6 +564,11 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
 /// First slot of rule 6 (day 20787, header rule 6 from height 43511; spec V26.1, [INF]).
 pub const RULE6_SLOT: u64 = crate::fork_table::SLOT_R6;
 
+/// The `block_facts` sweep predicts one block many times; its log lines are muted.
+fn quiet() -> bool {
+    crate::block_facts::QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, slot: u64, tdh: &[(Vec<u8>, Option<Vec<u8>>)]) -> Result<u32> {
     use crate::predict_sys::*;
     let prior = ov.prior;
@@ -599,18 +604,32 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
     let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
+    // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
+    // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
+    let roll_used = {
+        let mut u = walk_work.unwrap_or(0).saturating_add(bind_spent) as i64;
+        if let Some((h, delta, no_off)) = *crate::block_facts::SWEEP.lock().unwrap() {
+            if Some(h) == cx.seq {
+                if no_off {
+                    u -= off_work as i64;
+                }
+                u += delta;
+            }
+        }
+        u.clamp(0, u32::MAX as i64) as u32
+    };
     // rule 7 daily passes (`day_roll`): rating scan + reduction and the vote scan take what the walk and the binding scan left; the roster scan below takes what they leave
     // (46377: 339,900 left by the walk, the roll spends it and `0c16` moves one candidate). A block without a pending roll spends 0 and writes nothing.
     let roll = crate::day_roll::run(
         ov,
-        &crate::day_roll::RollIn { slot, applied, used: walk_work.unwrap_or(0).saturating_add(bind_spent), tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
+        &crate::day_roll::RollIn { slot, applied, used: roll_used, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
     )
     .map_err(|g| crate::tx_exec::Unsupported(g.to_string()))?;
     let roll_entry_changes = roll.entry_changes;
-    for l in &roll.log {
+    for l in roll.log.iter().filter(|_| !quiet()) {
         eprintln!("[day-roll] block {}: {l}", cx.seq.unwrap_or(0));
     }
-    if roll.spent > 0 {
+    if roll.spent > 0 && !quiet() {
         eprintln!("[day-roll] block {}: applied day {applied}, scan steps {}, reduce steps {}, vote steps {}, compute {} (walk + bindings {})", cx.seq.unwrap_or(0), roll.scan_steps, roll.reduce_steps, roll.vote_steps, roll.spent, walk_work.unwrap_or(0).saturating_add(bind_spent));
     }
     // Diagnostic probe knobs (docs/EXECUTOR.md 14n; no effect unless EXEC_SCAN_PACE_H names this block): EXEC_ROLL_SPENT_DELTA / EXEC_BIND_SPENT_DELTA add a signed number to the day-roll /
@@ -631,6 +650,9 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
     }
     let walk = walk_work.is_some();
+    if (crate::block_facts::BREAKDOWN.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("EXEC_FACTS").is_ok()) && cx.seq.is_some_and(crate::block_facts::has) {
+        eprintln!("[facts-budget] block {}: walk work {} (off-roster {}), bindings {}, roll {} (rating steps {}, vote steps {}, reduce steps {}), roster scan steps {}, roll saw {} already used", cx.seq.unwrap_or(0), walk_work.unwrap_or(0), off_work, bind_spent, roll_spent, roll.scan_steps, roll.vote_steps, roll.reduce_steps, scanned, roll_used);
+    }
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
     let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll_spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
@@ -643,7 +665,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         if probe_here {
             match std::env::var("EXEC_APPLY_SLIP").as_deref() { Ok("1") => slips = true, Ok("0") => slips = false, _ => {} }
         }
-        eprintln!("[day-roll] block {}: daily apply (run_queue) with {left} compute left after attest::clean; first item on zero budget: {}{}", cx.seq.unwrap_or(0), if takes { "taken" } else { "refused" }, if slips { "; the apply slips one block" } else { "" });
+        if !quiet() { eprintln!("[day-roll] block {}: daily apply (run_queue) with {left} compute left after attest::clean; first item on zero budget: {}{}", cx.seq.unwrap_or(0), if takes { "taken" } else { "refused" }, if slips { "; the apply slips one block" } else { "" }); }
         if slips {
             for (k, _) in tdh {
                 if matches!(k.as_slice(), [0x00, 0x01, ..] | [0x0d, 0x03 | 0x08 | 0x09, ..]) && k.len() <= 10 {
