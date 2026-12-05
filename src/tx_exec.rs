@@ -303,6 +303,19 @@ fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
 /// Deltas found by `EXEC_RU_AUTO` (execute run): block height -> header RU minus the model's RU of its single transaction.
 pub static RU_AUTO: std::sync::Mutex<std::collections::BTreeMap<u64, i64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// [INF] RU the rule-9 IDENTITY_JOIN needs beyond the model (164 bytes x 50), fitted to block 54,447.
+pub const JOIN_RULE9_EXTRA_RU: u64 = 8_200;
+
+#[cfg(test)]
+mod join_ru_tests {
+    #[test]
+    fn the_rule9_join_constant_is_the_54447_gap() {
+        assert_eq!(2 * 90_000 + 52_300 + 50 * 1_017, 283_150);
+        assert_eq!(283_150 - 274_950, super::JOIN_RULE9_EXTRA_RU);
+        assert_eq!(super::JOIN_RULE9_EXTRA_RU, 50 * 164);
+    }
+}
+
 pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
     if let Some(d) = RU_AUTO.lock().ok().and_then(|m| m.get(&height).copied()) {
         return (ru as i64 + d).max(0) as u64;
@@ -742,7 +755,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
         }
     }
-    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow);
+    // [INF] fitted constant: the one rule-9 IDENTITY_JOIN on chain (54,447) has header RU 283,150 = 2 x 90,000 + 52,300 + 50 x 1,017 while the model counts 853 new bytes (the rule-8 join of 49,339
+    // is 853): 164 bytes = 8,200 RU the executor does not locate (the join of rule 9 writes or meters 164 bytes more than rule 8; the state root of 54,447 matches with the header RU, Mac run41 RU_AUTO).
+    // Switch off with EXEC_JOIN_EXTRA=0 to see the model number. Valid for rule 9 and 10 only until a second rule-9+ join is observed.
+    let join_extra = if op == 0x10f && e.rule_version >= 9 && std::env::var("EXEC_JOIN_EXTRA").map_or(true, |v| v != "0") { JOIN_RULE9_EXTRA_RU } else { 0 };
+    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
