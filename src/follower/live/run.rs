@@ -151,13 +151,15 @@ enum Ev {
     Connected(PeerId),
     Closed(PeerId),
     DialFailed(String),
-    Identified { peer: PeerId, agent: String, proto: String, protocols: Vec<String> },
+    Identified { peer: PeerId, agent: String, proto: String, protocols: Vec<String>, listen: Vec<Multiaddr> },
     Status { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
     Blocks { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
     Other,
 }
 
 struct Session {
+    /// onion3 addresses a connected peer announced in its identify record (memory only, never written, at most `MAX_LEARNED`).
+    learned: Vec<Multiaddr>,
     last_tip_probe: Option<std::time::Instant>,
     swarm: FollowSwarm,
     log: SessionLog,
@@ -189,6 +191,7 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 const MAX_CATCHUP_REQUESTS: u32 = 64;
 const CATCHUP_PACE: Duration = Duration::from_secs(2);
 const GOSSIP_STORE_CAP: usize = 2000;
+const MAX_LEARNED: usize = 32;
 
 fn load_identity(d: &DataDir, keep: bool) -> Result<identity::Keypair> {
     if !keep {
@@ -216,7 +219,7 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         guard_path(p)?;
     }
     outside_git(&cfg.peers_file)?;
-    let peers = parse_peers(&std::fs::read_to_string(&cfg.peers_file).context("reading the peers file")?)?;
+    let mut peers = parse_peers(&std::fs::read_to_string(&cfg.peers_file).context("reading the peers file")?)?;
     let dir = DataDir::open(&cfg.data_dir)?;
     let mut log = SessionLog::open(&dir, "follow")?;
     let keys = match &cfg.pubkeys {
@@ -251,7 +254,7 @@ pub async fn run(cfg: Config) -> Result<Summary> {
     }
     log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
     let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags)?;
-    let mut s = Session { last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
+    let mut s = Session { learned: Vec::new(), last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
     s.light_flush(true);
     if s.cfg.gossip {
         for t in ChainTopic::ALL {
@@ -271,7 +274,22 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         if s.stop {
             break;
         }
-        let addr = peers[dialed as usize % peers.len()].clone();
+        // The dial list is re-read before every round over it, so a peers file updated while the follower runs (new onion addresses of
+        // restarted validators) is used without a restart; a file that cannot be read or parsed keeps the last good list.
+        if dialed > 0 && dialed as usize % peers.len() == 0 {
+            match std::fs::read_to_string(&s.cfg.peers_file).map_err(anyhow::Error::from).and_then(|t| parse_peers(&t)) {
+                Ok(p) => {
+                    if p != peers {
+                        s.log.line(&format!("peers file changed: now {} addresses", p.len()));
+                    }
+                    peers = p;
+                }
+                Err(e) => s.log.line(&format!("peers file not re-read, keeping the last list: {e:#}")),
+            }
+        }
+        let n = peers.len() + s.learned.len();
+        let k = dialed as usize % n;
+        let addr = if k < peers.len() { peers[k].clone() } else { s.learned[k - peers.len()].clone() };
         dialed += 1;
         s.log.line(&format!("dial attempt {dialed}"));
         let (t0, w0) = (Instant::now(), std::time::SystemTime::now());
@@ -362,6 +380,7 @@ impl Session {
                     agent: info.agent_version,
                     proto: info.protocol_version,
                     protocols: info.protocols.iter().map(|p| p.to_string()).collect(),
+                    listen: info.listen_addrs.clone(),
                 },
                 FollowBehaviourEvent::Status(request_response::Event::Message { message: Message::Response { request_id, response }, .. }) => {
                     Ev::Status { id: request_id, resp: Ok(response) }
@@ -424,6 +443,21 @@ impl Session {
             gossipsub::Event::Subscribed { topic, .. } => self.log.line(&format!("gossip: a peer subscribed to {}", topic_suffix(topic.as_str()))),
             gossipsub::Event::Unsubscribed { topic, .. } => self.log.line(&format!("gossip: a peer unsubscribed from {}", topic_suffix(topic.as_str()))),
             _ => {}
+        }
+    }
+
+    /// Remember the onion3 addresses a connected peer announces (identify `listen_addrs`) so that peers which moved can be dialed later.
+    /// Passive: nothing is asked for and nothing is sent; clearnet addresses are ignored (Tor only).
+    fn learn_onions(&mut self, listen: &[Multiaddr]) {
+        for a in listen {
+            let mut a = a.clone();
+            if matches!(a.iter().last(), Some(libp2p::multiaddr::Protocol::P2p(_))) {
+                a.pop();
+            }
+            if super::socks::onion_target(&a).is_some() && !self.learned.contains(&a) && self.learned.len() < MAX_LEARNED {
+                self.learned.push(a);
+                self.log.line("learned one more onion address from an identify record");
+            }
         }
     }
 
@@ -501,12 +535,13 @@ impl Session {
         net::dial(&mut self.swarm, addr)?;
         let peer = self.wait(None, DIAL_WAIT, "the connection", |e| if let Ev::Connected(p) = e { Some(*p) } else { None }).await?;
         self.log.line("connected (Noise + yamux over Tor)");
-        let (agent, proto, protocols) = self
+        let (agent, proto, protocols, listen) = self
             .wait(Some(peer), IDENTIFY_WAIT, "identify", |e| match e {
-                Ev::Identified { peer: p, agent, proto, protocols } if *p == peer => Some((agent.clone(), proto.clone(), protocols.clone())),
+                Ev::Identified { peer: p, agent, proto, protocols, listen } if *p == peer => Some((agent.clone(), proto.clone(), protocols.clone(), listen.clone())),
                 _ => None,
             })
             .await?;
+        self.learn_onions(&listen);
         let expected = self.cfg.tags.expected_identify_protocols();
         let missing: Vec<&str> = expected.iter().filter(|e| !protocols.contains(e)).map(|e| e.rsplit('/').next().unwrap_or("?")).collect();
         self.log.line(&format!(

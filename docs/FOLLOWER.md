@@ -68,6 +68,10 @@ Redaction: IPv4 addresses, onion3 hosts and `12D3KooW...` PeerIds are replaced b
 (`policy::redact`) before any text leaves the process (the session log redacts every line it writes). The dial list
 is a local file given with `--peers` (one `/onion3/<host>:6529` multiaddr per line, optional trailing `/p2p/<id>`),
 built by hand from the spec repository's `spec/data/bootstrap.txt`; it is never read from or written to this repository.
+The file is re-read before each round over its addresses (a file that cannot be read keeps the last good list), so new
+onion addresses can be put in it while the follower runs. onion3 addresses a connected peer announces in its identify
+record are also kept in memory (at most 32, never written) and dialed after the file's addresses. The peer-exchange
+protocol (`/peers`) stays off. In light mode dialing never stops (backoff 10 s up to 300 s).
 
 ## 3. Data directory and Tor
 
