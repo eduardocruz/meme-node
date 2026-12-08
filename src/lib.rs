@@ -26,6 +26,7 @@ pub mod exec;
 pub mod execute;
 pub mod fee_payout;
 pub mod follower;
+pub mod gateway;
 pub mod fork_schedule;
 pub mod fork_table;
 pub mod fee_cover;

@@ -68,3 +68,25 @@ none exist as of 2026-11-29.
 ("a public gateway reports head N"), shown in the status API as informational only, never used to
 accept blocks. It is one unauthenticated GET per interval. Open question for the owner whether that
 is worth the extra dependency.
+
+## Update 2026-12-08 (probed again; node 0.31.7, ruleVersion 13)
+
+New or corrected since 2026-11-29. Still read-only GETs, generic client name.
+
+- `/v1/blocks/<height>` exists (the 11-29 note said it did not): `data {height, root, slot, time}` only, no body or signatures.
+  The gateway keeps only blocks it saw finalize since its own start; older heights answer 404
+  `this node holds no finalized block at height N (it keeps those it saw finalize since it started)`. So it is a recent-window check, not full history.
+  `root` is the state root as the gateway reports it (a claim). Which of our two roots it equals is not yet confirmed against live data: the cross-check below accepts the header state root or the block root and counts which one fitted.
+- `/v1/tdh`: `day`, `boundary`, `cutoff {number, hash, timestamp}` (the Ethereum block), `tdhRuleId`, `totalTdh`, and the roots/counts of the TDH tables (`actorsRoot`, `changesRoot`, `pairsRoot`, `tokenRoot`, `walletRoot`, `identityCount`, `tokenCount`, `walletCount`). Usable later to compare our own TDH computation for the same day; not wired in.
+- `/v1/status` now also shows `ruleVersion` 13, `import {completed, count, startHeight, doneHeight}`, `membershipDays`, `pinnable {from,to}`. Chain advancing normally (head about 20 blocks ahead of finalized).
+- Announced 2026-12-08: 6529.io/tools/api (API intro page) names the gateway as one way to read the 6529 chain, the other being a local validator node.
+- Still no block bodies, signatures, peer lists or rosters, so the gateway still cannot be a block source and does not help with 0 peers.
+
+### Implemented: advisory cross-check (`meme-watcher gateway-check`, src/gateway.rs)
+
+Compares the newest N (default 20, max 200) verified headers of `light/headers.log` with `/v1/blocks/<h>` and reports the gateway's node
+version, ruleVersion, finalized/head heights and how far the watcher's tip is behind. Heights the gateway does not hold are a counted skip.
+Output goes to stdout and `<home>/gateway-check.json`; exit code 1 on a root or slot mismatch. One host (gateway.6529.io, https only, no redirects,
+256 KiB cap, 15 s timeout, generic `meme-watcher/<version>` user agent). Never feeds the verifier and never accepts or rejects a block.
+Not started automatically and not on the dashboard yet. Useful side effect: a gateway `ruleVersion` above what this build knows is an early warning for fork schedule work.
+Tested with a mock source only; not yet run against a real `headers.log` (the Mac has one).
