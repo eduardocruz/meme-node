@@ -97,6 +97,19 @@ enum Cmd {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Advisory cross-check: compare the newest verified headers with gateway.6529.io (read only; the gateway is never a block source).
+    /// Writes `<home>/gateway-check.json` and prints it. Exit code 1 when a root disagrees.
+    GatewayCheck {
+        /// The watcher's home (default ~/.meme-watcher).
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Verified-header log (default: <home>/light/headers.log, else <home>/chain/light/headers.log).
+        #[arg(long)]
+        headers_log: Option<PathBuf>,
+        /// How many of the newest verified blocks to compare (default 20, at most 200).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Local dashboard (read-only web page on 127.0.0.1) with the version and update status in its header.
     Dashboard {
         #[arg(long, default_value = "testdata/blocks-dump.txt")]
@@ -284,6 +297,23 @@ fn main() -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Cmd::GatewayCheck { home, headers_log, limit } => {
+            let home = match home {
+                Some(h) => h,
+                None => update::default_home()?,
+            };
+            let log = headers_log.unwrap_or_else(|| {
+                let a = home.join("light").join("headers.log");
+                if a.is_file() { a } else { home.join("chain").join("light").join("headers.log") }
+            });
+            let limit = limit.clamp(1, 200);
+            let local = meme_node::gateway::read_headers(&log, limit)?;
+            let rep = meme_node::gateway::check(&meme_node::gateway::Http::new(meme_node::gateway::GATEWAY)?, &local, limit)?;
+            let text = serde_json::to_string_pretty(&rep)?;
+            std::fs::write(home.join("gateway-check.json"), &text)?;
+            println!("{text}");
+            Ok(if rep["mismatches"].as_array().is_some_and(|m| !m.is_empty()) { ExitCode::from(1) } else { ExitCode::SUCCESS })
+        }
         Cmd::Status { port } => {
             let port = port.unwrap_or_else(env_port);
             match fetch_status(port) {
