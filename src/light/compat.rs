@@ -19,6 +19,10 @@ use std::collections::BTreeMap;
 
 /// Body version this build reads (`Body::version`).
 pub const KNOWN_BODY_VERSION: u16 = 1;
+/// Highest rule whose block body layout (sections, items, transaction ids, body root) this build has verified against real blocks.
+/// A block of a higher rule whose body does not parse or whose body root cannot be reproduced is accepted as "partly verified: body not
+/// understood for rule N" (header, signature, block maker, parent and slot checks still enforced) instead of stopping the stream.
+pub const KNOWN_BODY_RULE: u32 = 11;
 /// Section ids this build understands: 1 context, 2 TDH cycle, 3 votes, 4 key grants, 6 transactions.
 pub const KNOWN_SECTIONS: [u16; 5] = [1, 2, 3, 4, 6];
 /// Gossip messages in an unknown format needed before they flip the state to `needs_update` (gossip is unauthenticated).
@@ -51,6 +55,11 @@ pub struct Compat {
     pub partially_verified_blocks: u64,
     /// Accepted blocks with at least one transaction of an unknown type.
     pub unknown_tx_blocks: u64,
+    /// Accepted blocks whose body layout is newer than this build understands (rule above `KNOWN_BODY_RULE`, body not parsed or body root not reproduced):
+    /// only the header, signature, block maker, parent and slot were checked. Counted in `partially_verified_blocks` as well.
+    pub layout_newer_blocks: u64,
+    pub first_layout_newer_height: Option<u64>,
+    pub last_layout_newer_height: Option<u64>,
     pub unknown_txs: u64,
     /// Of `unknown_txs`: transactions whose (code, version) is in the rule-19 operation registry (`tx_types::registry`) and open at the block's rule. The op is known by name; its handler and per-op work are not modelled, so
     /// the transaction is skipped and counted here ("work unknown"), never a failure.
@@ -105,6 +114,11 @@ impl Compat {
         if !self.needs_update {
             return None;
         }
+        if !self.update_required {
+            if let Some(h) = self.last_layout_newer_height {
+                return Some(layout_plain(h));
+            }
+        }
         let r = self.last_unsupported_reason.as_deref().or(self.first_unsupported_reason.as_deref()).unwrap_or("newer chain rules");
         Some(match (self.update_required, self.stopped_at) {
             (true, Some(h)) => format!("Needs update: verification stopped at height {h}: {r}"),
@@ -112,6 +126,11 @@ impl Compat {
             (false, _) => format!("{PARTIAL_PLAIN} Detail: {r}"),
         })
     }
+}
+
+/// Plain words for a block accepted without its body being understood.
+pub fn layout_plain(height: u64) -> String {
+    format!("Block {height}'s layout is newer than this version understands; checked its header, signature and block maker only.")
 }
 
 /// The plain sentence for blocks that are checked for signatures and block makers but whose ledger is not (yet) recomputed. No update is needed for this.
@@ -197,10 +216,41 @@ pub struct Analysis {
     pub notes: Vec<String>,
     /// One entry per transaction of an unknown type (`unknown tx type 0x0a01 v1`).
     pub unknown_txs: Vec<String>,
+    /// Set when the block is accepted without its body understood (rule above `KNOWN_BODY_RULE`; the body did not parse or its root is not reproduced).
+    /// Holds the reason ("body not understood for rule N: ..."). `body` is then the parsed body if it parsed, else an empty one.
+    pub degraded: Option<String>,
+    /// The body bytes did parse (structure only). False when `degraded` replaced `body` by an empty one.
+    pub body_parsed: bool,
+}
+
+/// Does a block of this rule fall under the "body layout newer than understood" degrade path?
+pub fn layout_unknown_for(rule: u32) -> bool {
+    rule > KNOWN_BODY_RULE
 }
 
 pub fn analyze(m: &BlockMessage) -> Analysis {
-    let mut a = Analysis { body: None, root: RootState::Unknown, problem: None, unreadable: false, notes: vec![], unknown_txs: vec![] };
+    let mut a = analyze_strict(m);
+    if layout_unknown_for(m.header.rule) && !a.unreadable && (a.root == RootState::Mismatch || a.problem.is_some()) {
+        // Rules above the last verified layout: the body may be laid out differently. Keep following; the checks that need the body are skipped.
+        let why = match &a.problem {
+            Some(p) => p.clone(),
+            None => "body root mismatch".to_string(),
+        };
+        let note = format!("body not understood for rule {}: {why} (block {}'s layout is newer than this version understands)", m.header.rule, m.header.height);
+        a.body_parsed = a.body.is_some();
+        if a.body.is_none() {
+            a.body = Some(Body { version: KNOWN_BODY_VERSION, sections: vec![], trailing: vec![] });
+        }
+        a.problem = None;
+        a.root = RootState::Unknown;
+        a.degraded = Some(note);
+    }
+    a
+}
+
+/// The fail-closed analysis (every rule): what `analyze` returns for rules up to `KNOWN_BODY_RULE`.
+pub fn analyze_strict(m: &BlockMessage) -> Analysis {
+    let mut a = Analysis { body: None, root: RootState::Unknown, problem: None, unreadable: false, notes: vec![], unknown_txs: vec![], degraded: None, body_parsed: false };
     let b = match body::parse_body(&m.body) {
         Ok(b) => b,
         Err(e) => {
@@ -253,6 +303,7 @@ pub fn analyze(m: &BlockMessage) -> Analysis {
         }
     };
     a.body = Some(b);
+    a.body_parsed = true;
     a
 }
 

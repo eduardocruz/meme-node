@@ -539,3 +539,146 @@ fn node_reports_partial_verification_and_never_panics() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
+
+// ---- body layout newer than understood (0.3.14): rules above compat::KNOWN_BODY_RULE degrade instead of stopping the stream
+
+fn at_rule(c: &Chain, rule: u32, slot: u64) -> LightVerifier {
+    let mut v = c.verifier();
+    assert_eq!((v.rd.rule_at(slot - 1), v.rd.rule_at(slot)), (rule - 1, rule), "test slot is the first slot of rule {rule}");
+    v.tip = Some(Tip { height: 60_000, slot: slot - 1, root: TIP_ROOT });
+    v
+}
+
+#[test]
+fn rule_16_body_root_that_cannot_be_reproduced_is_accepted_as_layout_newer() {
+    let c = Chain::new();
+    let (rule, slot) = (16u32, 79_200u64);
+    let mut v = at_rule(&c, rule, slot);
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(v.hard_refusals, 0);
+    assert_eq!(skips(&rep, "body_root"), 1);
+    assert!(rep.partial.iter().any(|p| p.contains("body not understood for rule 16")), "{:?}", rep.partial);
+    assert_eq!((v.compat.layout_newer_blocks, v.compat.first_layout_newer_height, v.compat.last_layout_newer_height), (1, Some(60_001), Some(60_001)));
+    assert_eq!(v.compat.acc_gap_since, Some(60_001));
+    assert!(v.compat.partially_verified_blocks >= 1 && v.compat.needs_update);
+    // the layout alone is no reason to ask for an update
+    assert!(!v.compat.update_required, "{:?}", v.compat);
+    assert_eq!(v.compat.headline().unwrap(), "Block 60001's layout is newer than this version understands; checked its header, signature and block maker only.");
+    assert_eq!(v.tip.as_ref().unwrap().height, 60_001);
+}
+
+#[test]
+fn rule_16_body_that_does_not_parse_is_accepted_as_layout_newer() {
+    let c = Chain::new();
+    let (rule, slot) = (16u32, 79_200u64);
+    let mut v = at_rule(&c, rule, slot);
+    let mut body = plain_body(slot, rule, &TIP_ROOT, vec![]);
+    body.extend([1, 2, 3]); // trailing bytes: a layout this build does not know
+    let (m, raw) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, body, Some([0x22; 32]), false);
+    assert!(m.body_acceptable());
+    assert_eq!(BlockMessage::parse(&raw).unwrap().root, m.root, "the bytes are kept as they came");
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert_eq!(v.compat.layout_newer_blocks, 1);
+    assert!(!v.compat.update_required);
+    // a body cut short, too
+    let mut v2 = at_rule(&c, rule, slot);
+    let mut cut = plain_body(slot, rule, &TIP_ROOT, vec![]);
+    cut.truncate(cut.len() - 20);
+    let (m2, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, cut, Some([0x33; 32]), true);
+    assert!(v2.on_block(&m2).accepted);
+}
+
+#[test]
+fn rule_16_still_enforces_every_check_that_does_not_need_the_body() {
+    let c = Chain::new();
+    let (rule, slot) = (16u32, 79_200u64);
+    // header signature
+    let mut v = at_rule(&c, rule, slot);
+    let (mut m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    m.header.signature[5] ^= 1;
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.failures.iter().any(|f| f.check == "proposal_sig"), "{rep:?}");
+    // randao
+    let mut v = at_rule(&c, rule, slot);
+    let (mut m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    m.header.randao_reveal[3] ^= 1;
+    assert!(!v.on_block(&m).accepted);
+    // parent
+    let mut v = at_rule(&c, rule, slot);
+    let (m, _) = block_at(&c, &[7; 32], 60_001, slot, rule, plain_body(slot, rule, &[7; 32], vec![]), Some([0x11; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.failures.iter().any(|f| f.check == "parent"), "{rep:?}");
+    // rule against the schedule: a rule-16 claim one slot early
+    let mut early = c.verifier();
+    early.tip = Some(Tip { height: 60_000, slot: slot - 2, root: TIP_ROOT });
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot - 1, rule, plain_body(slot - 1, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    assert!(early.on_block(&m).failures.iter().any(|f| f.check == "rule"));
+    // unknown proposer
+    let mut v = at_rule(&c, rule, slot);
+    v.rd.pubkeys.clear();
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    assert!(!v.on_block(&m).accepted);
+}
+
+#[test]
+fn rule_11_and_below_stay_fail_closed_on_a_body_root_mismatch() {
+    let c = Chain::new();
+    // slot 67679 is the last slot of rule 11
+    let slot = 67_679u64;
+    let mut v = c.verifier();
+    v.tip = Some(Tip { height: 60_000, slot: slot - 1, root: TIP_ROOT });
+    assert_eq!(v.rd.rule_at(slot), 11);
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, 11, plain_body(slot, 11, &TIP_ROOT, vec![]), Some([0x11; 32]), true);
+    assert!(!m.body_acceptable());
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.failures.iter().any(|f| f.check == "body_root"), "{rep:?}");
+    assert_eq!((v.hard_refusals, v.compat.layout_newer_blocks), (1, 0));
+    // and an unparsable body under rule 11
+    let mut v = c.verifier();
+    v.tip = Some(Tip { height: 60_000, slot: slot - 1, root: TIP_ROOT });
+    let mut body = plain_body(slot, 11, &TIP_ROOT, vec![]);
+    body.push(9);
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, 11, body, Some([0x11; 32]), true);
+    assert!(!v.on_block(&m).accepted);
+}
+
+#[test]
+fn rule_16_with_an_unreadable_body_version_still_stops() {
+    let c = Chain::new();
+    let (rule, slot) = (16u32, 79_200u64);
+    let mut v = at_rule(&c, rule, slot);
+    let (m, _) = block_at(&c, &TIP_ROOT, 60_001, slot, rule, body_bytes(2, &[section(1, &[ctx(slot, rule, &TIP_ROOT)])]), Some([0x11; 32]), true);
+    let rep = v.on_block(&m);
+    assert!(!rep.accepted && rep.unsupported.is_some());
+    assert!(v.compat.update_required && v.compat.stopped_at == Some(60_001));
+}
+
+// ---- the real block 81,503 (rule 16, the first block with a WAVE_POLICY_REPLACE): public chain data, refused by 0.3.13
+
+fn real_block(file: &str) -> BlockMessage {
+    let raw = unhex(std::fs::read_to_string(file).unwrap().trim().trim_start_matches("0x")).unwrap();
+    BlockMessage::parse(&raw).unwrap()
+}
+
+/// Two bugs of 0.3.13 made the body root of this block differ from the header's: the EIP-712 type of `DecisionConfig` lacked the four fields rule 7 added
+/// (`ballots`, `threshold`, `holdMs`, `maxWinners`; official `chain-tx` schema.rs, "P61 1.16 (rule version 7)"), and an absent optional struct hashed as 32 zero
+/// bytes where EIP-712 sees the zero value of the inner type (official `Registry::enc_data`, `Opt(inner)` is transparent), the `decision` field here.
+#[test]
+fn real_block_81503_wave_policy_replace_recomputes_its_body_root() {
+    let m = real_block("testdata/block-81503-wave-policy-replace.hex");
+    assert_eq!((m.header.height, m.header.rule), (81_503, 16));
+    assert!(m.body_root_matches().unwrap(), "body root of block 81503");
+    let a = compat::analyze_strict(&m);
+    assert!(a.root == compat::RootState::Match && a.degraded.is_none() && a.unknown_txs.is_empty(), "{:?} {:?}", a.problem, a.notes);
+    // the EIP-712 type hash the official registry pins for WAVE_POLICY_REPLACE (data/rule19-op-bodies.json, typeHash)
+    let ts = meme_node::opschema::type_string(0x502, 1).unwrap();
+    assert_eq!(hex0x(&k(&[ts.as_bytes()])), "0x9087afade9bcc3ff534a9fcae12f53de7929a2852cc33541fa777fcf6b043a2a");
+}
+
+#[test]
+fn real_block_81502_still_recomputes() {
+    assert!(real_block("testdata/block-81502.hex").body_root_matches().unwrap());
+}
