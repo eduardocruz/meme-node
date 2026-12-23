@@ -15,7 +15,10 @@
 //!   22,000 when its target is q or one of q's aliases (the rating is removed as above). The unit that lowers `next` to 0 moves to the next matter. After matter 3 the aliases unit (5,000 RU) gives p's
 //!   `mergedFrom` q and q's own aliases.
 //!
-//! Gaps kept (named, never a guess): a leftover, grants, a policy or authorization of q, the P65 grants walk (`grantsOut`), stage 7's handle and stage 8's aliases (in `day_roll`), keepHandle.
+//! Attribution: the unit logic follows `chain-exec/src/bindings/merge.rs`, `merges/mod.rs` and `merges/queue.rs` of github.com/6529-Collections/6529-validator v0.31.18 (Apache-2.0, copyright its authors), re-expressed here over `Rows`;
+//! no official file is copied (docs/OFFICIAL-ANSWER-KEY.md, Licence and attribution).
+//!
+//! Gaps kept (named, never a guess): a leftover, grants, a policy or authorization of q, the P65 grants walk (`grantsOut`), the validator authorization `0c12` of the routes unit, the P65 grants walk (`grantsOut` above 0), keepHandle. Stages 7 and 8 (statement slots, the handle unit, the close with aliases) are `late_unit`.
 use crate::exec::h1xx::MergeWork;
 use crate::exec::rec::{empty_val, Principal, RaterBudget, Rating, Rd, Total, W, Z32};
 use crate::hash::B32;
@@ -28,6 +31,9 @@ pub struct MergeGap(pub &'static str);
 
 pub const PRICE_LEFTOVER: u64 = 5_500;
 pub const PRICE_ROUTES: u64 = 5_000;
+pub const PRICE_LEFTOVER_NUMBER: u64 = 1_000;
+pub const PRICE_SEAT_READ: u64 = 3_000;
+pub const PRICE_SEAT_DELETE: u64 = 2_500;
 pub const PRICE_RATING: u64 = 22_000;
 pub const PRICE_WAVE_READ: u64 = 500;
 pub const PRICE_RATING_READ: u64 = 3_000;
@@ -92,6 +98,39 @@ impl<R: Rows> Rows for Counted<'_, R> {
 
 type G<T> = Result<T, MergeGap>;
 fn gap<T>(why: &'static str) -> G<T> { Err(MergeGap(why)) }
+
+/// What the rule set and the block add to a unit: the validator seat (rule 12 on: the routes unit reads q's `0134` seat, 3,000 RU, and deletes it, 2,500 more), the pTDH row (rule 10 on: the routes unit reads q's PtdhHolder
+/// inside its price; q's `grantsOut` above 0 starts the P65 walk, a named gap here) and the block height (the leftover's ADDRESS number is written at it; 0 = unknown, a leftover is then a named gap).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ctx { pub seat: bool, pub ptdh: bool, pub height: u64 }
+impl Default for Ctx { fn default() -> Ctx { Ctx { seat: false, ptdh: true, height: 0 } } }
+impl Ctx {
+    /// The context of a block at `slot` and `height` (rule 10 from `SLOT_R10`, the seat from `SLOT_R12`).
+    pub fn at(slot: u64, height: u64) -> Ctx { Ctx { seat: slot >= crate::fork_table::SLOT_R12, ptdh: slot >= crate::fork_table::SLOT_R10, height } }
+}
+
+fn bal_u128<R: Rows>(r: &R, k: &[u8]) -> u128 { r.rget(k).and_then(|v| v.get(4..20).map(|b| u128::from_be_bytes(b.try_into().unwrap()))).unwrap_or(0) }
+fn set_bal<R: Rows>(r: &mut R, k: Vec<u8>, a: u128) {
+    if a == 0 { if r.rget(&k).is_some() { r.rdel(k); } } else { r.rput(k, W::rec(0x0901).u128(a).done()); }
+}
+/// Official `money::credit_unbound`: `Balance[ADDRESS a]` (kind 2) in `asset` grows by `amount` and a first credit assigns the address word its ADDRESS number (`0003` kind 3 counter + 1, `0004`, `0005`, at `height`).
+fn credit_unbound<R: Rows>(r: &mut R, a: &[u8; 20], asset: &B32, amount: u128, height: u64) -> G<()> {
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(a);
+    let k = key(0x0901, &[&[2], &word, asset]);
+    let sum = bal_u128(r, &k).checked_add(amount).ok_or(MergeGap("a balance overflows 2^128"))?;
+    set_bal(r, k, sum);
+    let mut k5 = key(0x0005, &[&[3], &[0u8; 32]]);
+    k5.extend(word);
+    if r.rget(&k5).is_some() { return Ok(()); }
+    let c3 = key(0x0003, &[&[3], &[0u8; 32]]);
+    let Some(old) = r.rget(&c3).filter(|v| v.len() == 12) else { return gap("no 0003 kind-3 counter (ADDRESS numbers) in the pre-state") };
+    let num = u64::from_be_bytes(old[4..12].try_into().unwrap());
+    r.rput(c3, W::rec(0x0003).u64(num + 1).done());
+    r.rput(key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), W::rec(0x0004).raw(&word).u64(height).done());
+    r.rput(k5, W::rec(0x0005).u64(num).u64(height).done());
+    Ok(())
+}
 
 fn principal<R: Rows>(r: &R, x: &B32) -> G<Principal> {
     r.rget(&key(0x0101, &[x])).and_then(|v| Principal::dec(&v)).ok_or(MergeGap("a merge side's principal is absent or not decoded"))
@@ -285,32 +324,58 @@ fn move_rating<R: Rows>(r: &mut R, q: &B32, p: &B32, m: u8, aliases: &[B32]) -> 
 
 enum One { Free, Unit(u64, &'static str), Beyond }
 
-fn one<R: Rows>(r: &mut R, mw: &mut MergeWork) -> G<One> {
+fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
     let (q, p) = (mw.from, mw.into);
     match mw.stage {
         2 => {
-            // q's leftover goes to its anchor wallet's address account: a leftover that exists is not modelled
-            let left = r.rget(&key(0x0901, &[&[1], &q, &mw.asset])).and_then(|v| Rd::val(&v)?.u128()).unwrap_or(0);
-            if left != 0 {
-                return gap("q holds a leftover balance (stage 2 moves it to q's anchor wallet: not modelled)");
+            // official `unit_in` stage 2 under native membership: q's leftover (`Balance[PRINCIPAL q]`) goes whole to q's anchor wallet's address account (its first credit assigns the ADDRESS number): 5,500 RU, 1,000 more
+            // when it moves one; with no anchor the leftover stays and the unit still counts
+            let lk = key(0x0901, &[&[1], &q, &mw.asset]);
+            let amount = bal_u128(r, &lk);
+            let mut ru = PRICE_LEFTOVER;
+            if amount != 0 {
+                let anchor = principal(r, &q)?.anchor;
+                if anchor != [0u8; 20] {
+                    if cx.height == 0 { return gap("q holds a leftover balance (stage 2 moves it to q's anchor wallet) and the block height is not known here"); }
+                    set_bal(r, lk, 0);
+                    credit_unbound(r, &anchor, &mw.asset, amount, cx.height)?;
+                    ru += PRICE_LEFTOVER_NUMBER;
+                }
             }
             mw.stage = 3;
             mw.next = 1;
-            Ok(One::Unit(PRICE_LEFTOVER, "leftover"))
+            Ok(One::Unit(ru, "leftover"))
         }
         3 => {
-            if r.rget(&key(0x0003, &[&[7], &q])).is_some() {
-                return gap("q granted (stage 3 revokes each grant: not modelled)");
+            // the grants q gave, one unit each from `next` (the GRANT counter `0003[7, q]` is the count + 1): not modelled
+            if let Some(c) = r.rget(&key(0x0003, &[&[7], &q])) {
+                let next = c.get(4..12).map(|b| u64::from_be_bytes(b.try_into().unwrap())).unwrap_or(u64::MAX);
+                if mw.next < next { return gap("q granted (stage 3 revokes each grant: not modelled)"); }
             }
-            if r.rget(&key(0x0109, &[&q])).is_some() || r.rget(&key(0x0c12, &[&q])).is_some() {
-                return gap("q holds a policy or a validator authorization (the routes unit ends them: not modelled)");
+            // the routes unit: q's default route, then each key its authorization names (a ValidatorAuth `0c12` is not modelled), then q's policy and fee allowance
+            if r.rget(&key(0x0c12, &[&q])).is_some() {
+                return gap("q holds a validator authorization (the routes unit ends it: not modelled)");
             }
-            r.rdel(key(0x0907, &[&q, &Z32]));
-            r.rdel(key(0x0130, &[&q]));
+            let mut ru = PRICE_ROUTES;
+            if cx.ptdh {
+                // the routes unit reads q's PtdhHolder inside its price; its `grantsOut` starts the P65 walk (the PtdhGrantAt list: not modelled)
+                if let Some(h) = r.rget(&key(0x0816, &[&[1], &q])) {
+                    if h.len() < 112 { return gap("q's PtdhHolder (0816) does not decode"); }
+                    if u32::from_be_bytes(h[108..112].try_into().unwrap()) > 0 { return gap("q gave lent TDH (grantsOut > 0: the P65 walk of the routes unit is not modelled)"); }
+                }
+            }
+            for k in [key(0x0907, &[&q, &Z32]), key(0x0109, &[&q]), key(0x0130, &[&q])] {
+                if r.rget(&k).is_some() { r.rdel(k); }
+            }
+            if cx.seat {
+                let sk = key(0x0134, &[&q]);
+                ru += PRICE_SEAT_READ;
+                if r.rget(&sk).is_some() { r.rdel(sk); ru += PRICE_SEAT_DELETE; }
+            }
             mw.stage = 4;
             mw.matter = 1;
             mw.next = 0;
-            Ok(One::Unit(PRICE_ROUTES, "routes"))
+            Ok(One::Unit(ru, "routes"))
         }
         4 => {
             let m = mw.matter;
@@ -379,9 +444,13 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork) -> G<One> {
 /// The next COSTED unit of stages 2 to 5 with the free moves that lead to it (`merges::unit_of`): `mw` is updated, the rows are written; the caller writes `mw` back. `Ok(None)`: the merge is past stage 5
 /// (stage 7's statement slots and handle, stage 8's close are the caller's). Counts go into `stats`.
 pub fn next_unit<R: Rows>(rows: &mut R, mw: &mut MergeWork, stats: &mut Stats) -> G<Option<u64>> {
+    next_unit_in(rows, mw, stats, &Ctx::default())
+}
+/// `next_unit` under the rule set and block of `cx`.
+pub fn next_unit_in<R: Rows>(rows: &mut R, mw: &mut MergeWork, stats: &mut Stats, cx: &Ctx) -> G<Option<u64>> {
     let mut c = Counted { r: rows, fam: BTreeMap::new() };
     let out = loop {
-        match one(&mut c, mw)? {
+        match one(&mut c, mw, cx)? {
             One::Free => continue,
             One::Beyond => break None,
             One::Unit(ru, what) => {
@@ -398,6 +467,85 @@ pub fn next_unit<R: Rows>(rows: &mut R, mw: &mut MergeWork, stats: &mut Stats) -
         e.1 += d;
     }
     Ok(out)
+}
+
+/// 0x0105 Handle key: `0105 | len u32 | bytes`.
+fn handle_key(h: &str) -> Vec<u8> { key(0x0105, &[&(h.len() as u32).to_be_bytes(), h.as_bytes()]) }
+
+/// Official `chain_state::queue::add` (queue 1, EXPIRY, day buckets) over any row store: the head `1101` (absent = zeros; `pending == 0` resets it to `(day(now), 0, 0)`), the bucket count `1104` of
+/// `max(head bucket, day(due))` (the item's `seq`), the item `1102` and the head with `pending + 1`. Same rows as `exec::member::queue_add`.
+fn queue_add_expiry<R: Rows>(r: &mut R, now: u64, due: u64, kind: u16, obj: &B32, data: &[u8]) {
+    const DAY: u64 = 86_400_000;
+    let hk = key(0x1101, &[&[1]]);
+    let head = r.rget(&hk).and_then(|v| { let mut x = Rd::val(&v)?; Some((x.u64()?, x.u64()?, x.u64()?)) }).unwrap_or((0, 0, 0));
+    let (hb, hs) = if head.2 == 0 { (now / DAY, 0) } else { (head.0, head.1) };
+    let bucket = hb.max(due / DAY);
+    let bk = key(0x1104, &[&[1], &bucket.to_be_bytes()]);
+    let seq = r.rget(&bk).and_then(|v| Rd::val(&v)?.u64()).unwrap_or(0);
+    r.rput(bk, W::rec(0x1104).u64(seq + 1).done());
+    r.rput(key(0x1102, &[&[1], &bucket.to_be_bytes(), &seq.to_be_bytes()]), W::rec(0x1102).u16(kind).u64(due).raw(obj).bytes(data).done());
+    r.rput(hk, W::rec(0x1101).u64(hb).u64(hs).u64(head.2 + 1).done());
+}
+
+pub const PRICE_STATEMENT_SLOT: u64 = 3_500;
+pub const PRICE_HANDLE: u64 = 15_700;
+pub const PRICE_CLOSE: u64 = 5_000;
+/// `bindings::cost::RECORD`: one record per alias q's close re-points.
+pub const PRICE_CLOSE_PER_ALIAS: u64 = 2_500;
+/// `chain_tx::merges::STATEMENT_SLOTS`.
+pub const STATEMENT_SLOTS: u64 = 64;
+/// `handleCooldownMs` (0x060A) of every rule set held: 30 days.
+pub const HANDLE_COOLDOWN_MS: u64 = 2_592_000_000;
+
+/// What a merge unit of stage 7 or 8 did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Late { pub ru: u64, pub ended: bool, pub what: &'static str }
+
+/// The units of stages 7 and 8 (official `bindings::merge::unit_in` under `Form::Native`, rule version 10 on), shared by the transaction and the MERGE_WORK step:
+/// * stage 7, `next` 1..=64: q's statement slot `next` (`0106`, deleted only when present), 3,500 RU; then the handle unit, 15,700 RU: q's handle (when it holds one) becomes a RESERVED record with no principal, `since` the block time and
+///   `reservedUntil` = block time + `handleCooldownMs`, with a HANDLE_COOLDOWN_END item (0x0F32, due at `reservedUntil`, the handle as data) added to the expiry queue; q's profile `0104` is removed (when present), q's handle emptied; stage 8.
+/// * stage 8, the close: each alias of q (`mergedFrom`) gets `mergedInto` p, q becomes MERGED (4) with no aliases and MergeWork is deleted: 5,000 RU + 2,500 per alias (`ended`).
+/// `now_ms` is the block time. A merge at another stage is `Ok(None)`.
+pub fn late_unit<R: Rows>(rows: &mut R, mw: &mut MergeWork, now_ms: u64, cooldown_ms: u64) -> G<Option<Late>> {
+    let (q, p) = (mw.from, mw.into);
+    match mw.stage {
+        7 => {
+            let slot = mw.next.max(1);
+            if slot <= STATEMENT_SLOTS {
+                let sk = crate::exec::statements::statement_key(&q, slot as u8);
+                if rows.rget(&sk).is_some() { rows.rdel(sk); }
+                mw.next = slot + 1;
+                return Ok(Some(Late { ru: PRICE_STATEMENT_SLOT, ended: false, what: "statement" }));
+            }
+            let Some(mut qq) = rows.rget(&key(0x0101, &[&q])).and_then(|v| Principal::dec(&v)) else { return Err(MergeGap("the principal of a queued merge's source is absent")) };
+            if !qq.handle.is_empty() {
+                let until = now_ms.checked_add(cooldown_ms).ok_or(MergeGap("a cooldown past 2^64 ms"))?;
+                rows.rput(handle_key(&qq.handle), W::rec(0x0105).raw(&Z32).u8(2).u64(now_ms).u64(until).done());
+                queue_add_expiry(rows, now_ms, until, 0x0f32, &Z32, qq.handle.as_bytes());
+            }
+            let pk = key(0x0104, &[&q]);
+            if rows.rget(&pk).is_some() { rows.rdel(pk); }
+            qq.handle = String::new();
+            rows.rput(key(0x0101, &[&q]), qq.enc());
+            mw.stage = 8;
+            Ok(Some(Late { ru: PRICE_HANDLE, ended: false, what: "handle" }))
+        }
+        8 => {
+            let Some(mut qq) = rows.rget(&key(0x0101, &[&q])).and_then(|v| Principal::dec(&v)) else { return Err(MergeGap("the principal of a queued merge's source is absent")) };
+            for a in qq.merged_from.clone() {
+                let Some(mut pa) = rows.rget(&key(0x0101, &[&a])).and_then(|v| Principal::dec(&v)) else { return Err(MergeGap("an alias of a queued merge's source has no principal")) };
+                pa.merged_into = Some(p);
+                rows.rput(key(0x0101, &[&a]), pa.enc());
+            }
+            let n = qq.merged_from.len() as u64;
+            qq.status = 4;
+            qq.merged_from = vec![];
+            rows.rput(key(0x0101, &[&q]), qq.enc());
+            rows.rdel(key(0x0113, &[&p]));
+            Ok(Some(Late { ru: PRICE_CLOSE + PRICE_CLOSE_PER_ALIAS * n, ended: true, what: "close" }))
+        }
+        _ => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -563,5 +711,55 @@ pub(crate) mod tests {
         m.insert(key(0x0003, &[&[7], &Q]), W::rec(0x0003).u64(2).done());
         let mut w = mw(3, 0);
         assert!(next_unit(&mut m, &mut w, &mut Stats::default()).is_err());
+    }
+
+    /// Official stage 2 (rule 10): q's leftover goes whole to q's anchor wallet's address account; its first credit assigns the ADDRESS number (`0003` kind 3 counter, `0004`, `0005`); 5,500 + 1,000 RU.
+    #[test]
+    fn stage_2_moves_a_leftover_to_the_anchor_wallet() {
+        let mut m = base();
+        let anchor = m.get(&key(0x0101, &[&Q])).and_then(|v| Principal::dec(&v)).unwrap().anchor;
+        m.insert(key(0x0901, &[&[1], &Q, &ASSET]), W::rec(0x0901).u128(5).done());
+        m.insert(key(0x0003, &[&[3], &[0u8; 32]]), W::rec(0x0003).u64(7).done());
+        let mut w = mw(2, 0);
+        let cx = Ctx { seat: false, ptdh: true, height: 55_000 };
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_LEFTOVER + PRICE_LEFTOVER_NUMBER)));
+        assert_eq!(w.stage, 3);
+        assert!(m.get(&key(0x0901, &[&[1], &Q, &ASSET])).is_none(), "q's record goes at 0");
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(&anchor);
+        assert_eq!(m.get(&key(0x0901, &[&[2], &word, &ASSET])).unwrap().clone(), W::rec(0x0901).u128(5).done());
+        assert_eq!(m.get(&key(0x0003, &[&[3], &[0u8; 32]])).unwrap().clone(), W::rec(0x0003).u64(8).done());
+        // no leftover: 5,500 and nothing moves
+        let mut m = base();
+        let mut w = mw(2, 0);
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_LEFTOVER)));
+    }
+
+    /// Official stage 3: q's policy (`0109`) and fee allowance go with its routes, plain removes; from rule 12 the unit also reads q's seat (3,000) and deletes it (2,500) when q has one; a PtdhHolder with
+    /// `grantsOut` above 0 is the P65 walk (a named gap), one with none changes nothing.
+    #[test]
+    fn stage_3_deletes_the_policy_and_under_the_seat_the_seat() {
+        let mut m = base();
+        m.insert(key(0x0109, &[&Q]), vec![1, 9, 0, 1]);
+        m.insert(key(0x0134, &[&Q]), vec![1, 0x34, 0, 1]);
+        let mut holder = vec![0u8; 112];
+        holder[..4].copy_from_slice(&[8, 0x16, 0, 1]);
+        m.insert(key(0x0816, &[&[1], &Q]), holder.clone());
+        let mut w = mw(3, 0);
+        let plain = Ctx { seat: false, ptdh: true, height: 1 };
+        assert_eq!(next_unit_in(&mut m.clone(), &mut w.clone(), &mut Stats::default(), &plain), Ok(Some(PRICE_ROUTES)));
+        let cx = Ctx { seat: true, ..plain };
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_ROUTES + PRICE_SEAT_READ + PRICE_SEAT_DELETE)));
+        assert!(m.get(&key(0x0109, &[&Q])).is_none() && m.get(&key(0x0134, &[&Q])).is_none());
+        // no seat under the seat rule: the read only
+        let mut m = base();
+        let mut w = mw(3, 0);
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_ROUTES + PRICE_SEAT_READ)));
+        // grantsOut 1: the P65 walk
+        let mut m = base();
+        holder[108..112].copy_from_slice(&1u32.to_be_bytes());
+        m.insert(key(0x0816, &[&[1], &Q]), holder);
+        let mut w = mw(3, 0);
+        assert!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &plain).is_err());
     }
 }

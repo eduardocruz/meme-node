@@ -2143,3 +2143,42 @@ day's roster) and holds it only because the official `roster::verify_list` accep
 
 **Result (cloud, 0.3.37):** `execute --from 37414 --to 55539` (continuous, from the pinned seed): see docs/CLOUD-REPLAY.md "Results (0.3.37)". From the valid 54,962 snapshot: `executed 577, state_root matched 577/577` (54,963..=55,539).
 55,540..57,775 has no bodies in the data (the Mac export of that gap has not arrived), so the replay stops there for want of input, not for a model gap.
+
+## Update 16b: block-end steps against the official source (v0.31.18), rules 10 to 19: vote-job steps, merge units 7 and 8, stage 2 / 3 of the merge, the waves-import test; what is still uncoded
+
+Method: `chain-exec/src/system.rs` (`run_with_imports`), `merges/{mod,queue,reserve}.rs`, `bindings/merge.rs`, `decisions/{scan,votes,credit}.rs`, `ratings/{scan,lists}.rs`, `ptdh/{credit,own,scan}.rs` and `champions.rs` of github.com/6529-Collections/6529-validator v0.31.18
+(Apache-2.0) read against `src/day_roll.rs`, `src/merge_ratings.rs`, `src/state_predict.rs`. Logic is re-expressed here, no official file is copied; the files are cited in the comments. Check: the replay from the valid 54,962 snapshot still matches all 577
+blocks 54,963..=55,539, and the full replay from the seed (docs/CLOUD-REPLAY.md "Results (block-end 16b)").
+
+### (a) The official block-end order, and what a rule set adds (`system.rs`)
+fence cursor (rule 12, outside the budget) / lapse sweep / switch deletion + settle chunks / raise / expiry queue (before rule 10's native membership) / bindings step / MERGE_WORK (the keyed queue from rule 10) / `halt_clock` decide + deadlines (rule 19) /
+rating scan / champion pass (rule 17) / grant scan and vote scan (`votes_first` decides which) / off-roster walk / roster scan / `attest::clean` (rule 5) / head attestations' clean-up and marks' clean-up (rule 13) / expiry queue (native: here) /
+grant settle (rule 10) / imports / MARKET queue (rule 14), payment migration and `halt_clock::reclaim` (rule 19). Every step "reads nothing" while its family is absent (`champions::scan` returns 0 without a `ChampionScan`; the clean-ups read only their own
+families), so a state with none of the later families costs the same RU as before: the steps of rules 12 to 19 change no budget seen by an earlier step until a record of theirs exists. They do not exist in any state we hold (our bodies end at 55,539, rule 10).
+**Not coded, rule by rule (no state or block to test against; each would be a guess):** 12 the fence cursor (`entries::fence_step`) and the seat read of the routes unit (the unit read is coded, `merge_ratings::Ctx::seat`); 13 `eth::head::clean`, `settle::marks::clean`;
+14 the MARKET queue (`items::run_market_queue`, ORDER_END items); 17 the champion pass items and the hold queue; 18 the outbox, bridge and delivery queues; 19 the payments, champions and pools queues, `halt_clock` (AI deciding / reclaim queues 2 and 16), `ai_payments::legacy`.
+`rule19/queues.rs` has the run loop only (its seq / head rules are marked open there). A block of rule 11 or later that holds an item of one of these queues reaches the executor's existing `unsupported` stops; nothing is silently skipped.
+
+### (b) Differences found and coded (all in the day roll / system step; the transaction side is another change)
+1. **Vote reduction job (0611 = `VoteReduce`), `decisions::scan::reduction_step` + `unit_price` (the old named gaps `vote-job-decision`, `vote-job-finish-leave-list`, `vote-job-remove`).** Now: a decision that is no longer PUBLISHED ends the job (0611 deleted,
+   `budget_store`: a budget with no vote leaves VoterAt by `leave_list` and is deleted), 11,100 (+ 7,400 when the budget holds no vote); the finish at `next` 0 for either phase uses `budget_store` too (so the finish with `leave_list` is coded); an item whose entry is
+   no longer ACTIVE is released by `votes::release` (`spent -= |v|`, phase 2 under DECISION scope also `den -= |v|`), 31,600; a vote cut to 0 is removed by swap after `entry::change` (`votes::remove`, spent lowered by its whole size), 42,000.
+   **One price changed:** phase 1 (RELEASE, our mode 1) on an ACTIVE entry is `scan_step + walk_read` = 19,000 in the official `unit_price`, not the 22,700 the 0.29.0-binary reading gave (22,700 stays for an unchanged phase-2 item).
+2. **Vote credit with pTDH (`vote-ptdh`).** The gap tested for ANY row of family 0814; 0814 is `PtdhOut`, and the credit and `room_reads` read only the voter's own `PtdhHolder` (0816, holder kind 1). A voter with no 0816 has the plain wallet cap and `room_reads` 1
+   whatever grants exist; a voter that holds one is still a named gap (Out / In reads, steps 2 to 5 of `ptdh::credit::credit`).
+3. **Merge unit 7 (statement slots, then the handle unit) and 8 (the close)** (`merge-handle`, `merge-aliases`, `merge-unit`): `merge_ratings::late_unit`, shared by the transaction and the MERGE_WORK step. The handle unit reserves q's handle as a RESERVED `0105` record (no principal,
+   `since` now, `reservedUntil` now + `handleCooldownMs` 30 days), adds a HANDLE_COOLDOWN_END item (0x0F32) to the expiry queue (`queue::add`: `1101` head, `1104` bucket count, `1102` item), removes q's profile and empties its handle, 15,700 RU. The close re-points every alias of q
+   at p (`mergedInto`), makes q MERGED with no aliases, deletes MergeWork: 5,000 + 2,500 per alias (`cost::RECORD`). Statement slots delete a row only when present (the old code listed deletes of absent rows).
+4. **Merge unit 2 (leftover)**: q's balance moves whole to q's anchor wallet's address account (`credit_unbound`, the first credit assigns the ADDRESS number), 5,500 + 1,000 RU; with no anchor it stays and the unit still counts. **Unit 3 (routes):** q's policy `0109` and fee allowance `0130` are plain removes (they were gaps),
+   the GRANT counter is a gap only while grants are left to revoke (`next` below the counter), the pTDH row reads q's PtdhHolder (0816) inside the price (`grantsOut` above 0 = the P65 walk, a named gap), from rule 12 the seat (`0134`) is read, 3,000 RU, and deleted when present, 2,500 more.
+5. **Waves import completed** is the official `next == count` of `WavesImport` (0x050B), an absent record is "not completed" (was: `doneHeight != 0`, and an absent record was a gap `050b-absent`).
+6. **`0a07-absent`**: `fees::pool_add` reads FeeShares as the all-zero default; the merge reserve's fee payment no longer stops on an absent record. A reduced rating that carries a `viaGrant` (pTDH `scan_cut`, its price) is a new named gap `reduce_one-via-grant` instead of being treated as plain.
+
+### (c) Guards kept on purpose: the official code stops the block there too (broken invariants, `typed::get_present`)
+`0601-absent`, `0609-absent`, `060e-absent`, `0607-absent`, `0603-absent`, `060f-absent`, `0707-absent` (RaterAt), `0703-absent` (RaterBudget), `rater-principal`, `leave-list`, `merge-reserve` (`money::debit` past the record) and the `reduce_one` absent rows are `ExecError::Invariant` in the official
+source: a chain cannot contain them, and a replay that meets one has a wrong state, so the stop is the right answer. `0708-absent` (no RatingScan with the waves import complete): official `step_merges` starts no scan without the record (import gate), the executor stops
+instead; the state never occurs after the identity import's last unit.
+
+### (d) Still uncoded in these steps
+the P65 walk of the routes unit and `ptdh::own::scan_cut`; a voter with a PtdhHolder (vote credit); the validator authorization (`0c12`) of a merging q; the GRANT revocations of a merge (stage 3 per grant); the transaction side's stages 7 and 8 (`h1xx::merge_units` still stops past the statement slots: it needs `merges::settle` for the ending case);
+the off-roster walk's grant-scan interplay (`votes_first`: a vote scan that started past `grantScanWaitMs` runs before the grant scan; coded only for the empty book); everything in (a) from rule 12 on.
