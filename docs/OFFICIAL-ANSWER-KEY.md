@@ -1,0 +1,92 @@
+# Official answer key: the 6529 Validator's own executor, run offline
+
+Purpose: for a block and a starting state, see the exact writes (family, key, value) the OFFICIAL block executor produces, and compare them with
+`meme-node execute`, so a mismatch is reported as the first differing row instead of a root mismatch.
+
+What it is: `tools/official-harness` (Rust, Apache-2.0) links the official library crates `chain-block`, `chain-exec`, `chain-state`, `chain-tx`
+and `chain-econ` (https://github.com/6529-Collections/6529-validator, Apache-2.0, v0.31.18, commit bd0c606) as path dependencies and calls the node's
+own block entry (`chain_block::frame::build_block`: slot processing, system work, SYSTEM / VOTES / AUTH / FAULTS / TXS, end of block, state commitment).
+It never starts a node, opens no socket, holds no key and reads no chain folder. The official release binaries (`validator`, `validator-app`,
+`lyrebird`) are never built or run here. The full node crates (libp2p, tor) are not needed: the five crates above build in about two minutes.
+
+## Licence and attribution
+
+The harness is original code (Apache-2.0, SPDX line in `src/main.rs`). No official file is copied into this repository (`tools/official-harness/NOTICE`).
+The official source is cloned next to it (`tools/official-harness/official`, git-ignored). If a file of it is ever copied here, keep its licence header and
+carry its NOTICE.
+
+## Build
+
+```
+git clone --depth 1 https://github.com/6529-Collections/6529-validator tools/official-harness/official   # 366 MB; any path works if you edit Cargo.toml
+CARGO_TARGET_DIR=/tmp/official-target cargo build --release --manifest-path tools/official-harness/Cargo.toml  # toolchain 1.96.0 (the clone's rust-toolchain.toml)
+```
+
+Disk: the official clone 366 MB, build output 332 MB (`/tmp/official-target`), a `meme-node` release build for the comparison 299 MB. Delete the targets when done.
+Build time: 1 m 53 s for the harness and the official crates on 4 vCPUs.
+
+## Run
+
+Inputs (all public, from this repository and the data branch of the private spec repo): the pinned seed `testdata/state-full/state-snapshot-37414.snap.gz`
+(`6529STATE1`: records key to value, loaded into the official `chain_state::State`), the exported bodies `spec/data/bodies-all/*.txt.gz` (`tools/dump_bodies.py`
+format: a block is `4103 0001 | 4101 0001 | header | 4102 | body`; the dump over-reads the body by the 2 schema bytes, which the harness trims),
+`canonical-chain.txt`, the release schedule `testdata/state-full/schedule-v1-v19.bin` (byte for byte the official `crates/chain-node/release/schedule.bin`), and the
+genesis files (`testdata/genesis/roster`, `genesis.hashes`; the genesis `schedule` file is entry 0 alone, re-encoded from the schedule and checked against the pinned hash).
+
+```
+sh tools/official-harness/run.sh 40709 --quiet                     # blocks 37415..=40709, one line at a mismatch and a summary
+sh tools/official-harness/run.sh 40000 --dump-h 40000 --dump-dir /tmp/ak   # + /tmp/ak/official-ops-40000.jsonl: [key_hex, value_hex|null] per write
+```
+
+`run.sh` takes its inputs from `SRC` (default `/mnt/project-files/scratch/src`, a clone of this repo as `meme-node` and of the spec data branch as `spec-data`) and the binary
+from `HARNESS`; everything is a flag of the binary (see `opts()` in `src/main.rs`): `--snapshot --bodies --schedule --canonical --genesis
+--roster-json --to --tdh-real --tdh-weights --tdh-dummy --identities --waves --dump-h --dump-dir --quiet`. Per block it prints the predicted `state_root`, the header's, MATCH or
+DIFF, the write count and the writes by family (`0c12:71p0d` = 71 puts, 0 deletes). `--dump-h H[,H..]` writes the block's full write set (hex only, no interpretation).
+At the first DIFF or error it stops (and still dumps that block). `--identities FILE --waves FILE` (the private import files, never committed) are accepted and hash-checked by
+the official start check (`chain_exec::import::verify_files`) and handed to system work, where the import step reads them.
+
+## Diff against `meme-node execute`
+
+```
+EXEC_OPS_DUMP_H=40709 EXEC_OPS_DUMP=/tmp/ak/ours-ops-40709.jsonl meme-node execute --data <spec/data> --state-dir <new dir> --from 37414 --to 40709
+python3 scripts/diff_official.py /tmp/ak/official-ops-40709.jsonl /tmp/ak/ours-ops-40709.jsonl --first 10
+sh tools/official-harness/compare.sh 40709            # all three steps
+```
+
+`scripts/diff_official.py` prints `family:key-length` with counts of `equal`, `value-differs`, `only-official`, `only-ours`, `put-vs-delete` and, with `--first N`, the
+first N differing rows as family, category, the first differing byte offset and the two value lengths. Never a key or a value, so no wallet appears. Exit status 1 when the sets differ.
+
+## What it has validated (2026-12-23)
+
+* The seed: the official `State` loaded from the snapshot plus the `Beside` lists folded from the canonical bodies 1..=37414 (`end::history_leaf`, the daily cycle roots)
+  reproduces the real header `state_root` of block 37414 (`08e0f0b4...0847`). So the state loader, the tries, the commitment and the schedule are right.
+* Blocks 37,415..=40,720 (3,306 blocks, 3 days, 4 day rolls, roster fixes, daily TDH applies, the settle, the first AUTH and TXS blocks): the official
+  executor's predicted `state_root` equals the header's for every one (`executed 3307, state_root matched 3306/3307`; the one DIFF is 40,721, below).
+* Write-set comparison with `meme-node execute`: block 40,000: 240 of 240 rows equal. Block 40,709 (1,082 writes, TXS, AUTH, vesting): 1,082 equal and 1 row only in ours
+  (`0c21`, 34-byte key; both reach the real root, so it is a write that does not change the state: the first real finding of the differ).
+* The two private import files (identities 7,217,447 bytes, waves 595,476 bytes, `/mnt/project-files/private/genesis/`, mode 600) pass the official start check against the schedule's hashes.
+
+## What blocks it
+
+1. **TDH day lists.** The official executor reads, per day, the full wallet leaf list (cid, identityTDH, walletTDH, wallet count), the change list, the pair list and the actor list
+   (`chain_exec::tdh::TdhInputs`), checked against the roots in `TdhDay[N]`. The repository holds real wallet-leaf lists for days 20787..20791 only
+   (`tdh-wallet-leaves-own-*`); for 20784..20786 it holds derived per-account weights (`tdh-account-weights-*`, 20786 also all 11,198 wallets, "derived, not checked against chain"),
+   no cids, no change, pair or actor lists for any day. The harness fills the gap with `--tdh-weights` (a leaf per wallet of its own cid) and `--tdh-dummy` (the change list is
+   addresses no record names, no pair joined, no actor): every use is counted and printed (`TDH substitutes used N`). That is enough through block 40,720 and no further:
+   **block 40,721 (the day-roll block after the TDH day 20786 apply) DIFFERS**: the official writes 213 rows; against `meme-node execute`, which reaches the real root, 210 are equal, `0c12`
+   (34-byte key) and `0c16` (2-byte key) are only in the official set and `010d` (the binding scan's singleton) differs in value (official: scan idle, zeros; ours: a live cursor).
+   The most likely cause is the substituted change / pair / actor lists (the binding scan reads the change list), not the executor, but that is not proven: it needs the real lists of
+   days 20785 and 20786 (the validator's own day files `days/20785.bin`, `20786.bin`, and the actor and pair lists), which the Mac export does not hold.
+2. **No later state.** The only state in the repository is the seed 37414. Everything past 40,720 (the identity import at 46,328, the range 43,511..43,520, the waves import, 46,363 and
+   on) needs a state at, or after, the TDH blocker; a kept Watcher snapshot (`~/.meme-watcher/kept-snapshots/<h>/state.snap.gz`, `6529STATE1`) plus the day lists of its day would do:
+   the harness loads any snapshot (`--snapshot`) but needs `--from`-style Beside lists for it (today it folds them from the bodies up to the snapshot height, which works for any height
+   whose bodies 1..=h are in `--bodies` and canonical).
+3. **Signatures are not checked.** BLS verification is a stub that accepts everything (the blocks are the chain's own); `Native` secp256k1 / Ed25519 / P-256 are the official ones.
+   A block that carried a bad signature would not be flagged here.
+4. **Roster lists.** The list of the seed's day (20784) comes from `roster-current-20784.json` (weights and flags) plus the BLS keys in the state's `0c13` records, and is verified with the
+   official `roster::verify_list` against the state's Roster record before the run; every later list is the one the official fix produces.
+
+## Does it replace `meme-node`?
+
+No: it is a second implementation to compare with, offline and on the pinned data. Where it matches the header (37,415..=40,720) it confirms the row-level behaviour of the official
+code for that range; where it cannot be fed (blocker 1) it says nothing. It never touches the private import files beyond reading them in memory.
