@@ -163,3 +163,19 @@ Ordered by how soon and how surely each should turn blocks purple, with the firs
 ## 6. Rule 19 registry (0.3.4)
 
 `data/rule19-ops-registry.json` holds the 213 (code, version) pairs on 199 codes of the public validator 0.31.18 (names, first rule, group; spec TX-CATALOG 13.2), loaded by `tx_types::registry()`. They are **known ops whose per-op work is not modelled yet**: a transaction of such a pair is skipped and counted under `light.compat.work_unknown_txs`; a pair outside the list (a known code with another version, e.g. 0x108 v1 from rule 15) counts only as unknown. `/api/block/<h>/txs` names them from the registry (for example "POOL_SWAP (0x1504, not modelled yet)"). None of this raises a status in section 2.
+
+## 7. Rule 19 op bodies (0.3.6): field lists known, not verified
+
+`data/rule19-op-bodies.json` (spec V107, from the public validator 0.31.18, commit bd0c606) gives, for the 213 pairs of the registry, the ordered body fields with caps, the EIP-712 type string and type hash, the signer flags (`walletKeyOnly`, `principalZeroAllowed`, `principalZeroOnly`, `inGrantList`) and, for 80 of the 127 pairs opened by rules 15..19, the base work in RU. `src/rule19/ops.rs` loads it. The type hash of every type string (227 documented, plus 3 code-derived ones for the channel ops) equals keccak256 of its string: all match, none forced (unit test `every_type_hash_of_the_data_matches_keccak_of_its_type_string`). The 127 pairs of rules 15..19 carry 142 type strings (the proposal ops 0x108 v2 and 0x109 v3 have one per action).
+
+An op code with a field list and no row in section 2 shows on the block page and in `/api/txtypes` as **"Field list known, not verified"** (status key `fields_known`) with its field names. This is its own status: it is neither "understood" nor "not understood yet", and nothing is claimed about what the op does to the ledger. Section 2 and the `Status` counts are unchanged; no executor path of rule 11 or earlier changed, and rules above 11 stay "partly checked" (nothing here is called by `execute`, so no `state_root_mismatch` can come from it). `decode_tolerant` reads a body against a field list and returns the fields it could read, where and why it stopped, and the trailing byte count; the wire layout it assumes is the one of `opschema`, verified only for the older ops.
+
+Open items, recorded here rather than guessed:
+
+* **0x10f +8,200 term**: the extra fee term of the join at the newest rules (fitted to one example, section 2) has no source in the new data; not modelled.
+* **Per-op result codes**: the data lists the handler's result codes by name for most ops, but which one a given input produces, and the failure leaf, is not modelled for any rule 15..19 op.
+* **Handlers with no source in the data**: 0x0142, 0x0702, 0x0512, and 0x0d09 .. 0x0d0c (PAYMENT_HOLD, MIXED_REQUEST, KEY_EPOCH_PROPOSAL, DECISION_EXPORT, DELIVERY_JOB_FUND, DELIVERY_FEE_CLAIM, DELIVERY_JOB_SETTLE): the data has their field lists but no handler entry, so no result codes; their field lists are all we know.
+* **Base work for 47 pairs** of the 127 (`baseWork` absent): their cost is unknown, so a block holding one cannot be priced.
+* **0x1009 SERVING_GRANT v1**: the data has no type string and no body, so no type hash and no field list; it stays "not modelled yet".
+* **Channel ops 0x1010, 0x1012, 0x1013**: the docs and the code disagree (the docs list more fields: voucher keys, `claim` items with `close`, `voucherKeyIndex`). The data carries both strings; both hash correctly to their own value. We use `derivedEncodeType` (the code's string) and its field list, and keep the documented string and hash beside it. Which one the chain signs is not confirmed by any block.
+* Wire layout of the new ops (counts, optionals) is assumed from `opschema`; no rule 15..19 transaction exists in our chain data (it ends at rule 13).

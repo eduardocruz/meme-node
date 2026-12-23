@@ -143,6 +143,7 @@ pub fn lookup(op: u16) -> Option<&'static TxType> {
 
 pub fn unknown_name(op: u16) -> String {
     match registry().iter().find(|r| r.code == op) {
+        Some(r) if !crate::rule19::ops::with_fields(op).is_empty() => format!("{} (0x{op:x}, {})", r.name, crate::rule19::ops::STATUS_TEXT.to_lowercase()),
         Some(r) => format!("{} (0x{op:x}, not modelled yet)", r.name),
         None => format!("Unknown type 0x{op:x}"),
     }
@@ -214,8 +215,26 @@ pub fn types_json(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, txs_total: u64
     let unknown: Vec<Value> = seen
         .iter()
         .filter(|(o, _)| !TYPES.iter().any(|x| x.ops.contains(o)))
-        .map(|(o, n)| json!({"icon": UNKNOWN_ICON, "name": unknown_name(*o), "code": format!("0x{o:x}"), "seen": n}))
+        .map(|(o, n)| {
+            let mut v = json!({"icon": UNKNOWN_ICON, "name": unknown_name(*o), "code": format!("0x{o:x}"), "seen": n});
+            add_fields(&mut v, *o);
+            v
+        })
         .collect();
+    // the ops of rules 15..19 (and older ones) whose field list is known and that have no entry of their own above
+    let fields_known: Vec<Value> = {
+        let mut codes: Vec<u16> = crate::rule19::ops::ops().iter().filter(|o| !o.variants.is_empty()).map(|o| o.code).filter(|c| lookup(*c).is_none()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes
+            .into_iter()
+            .map(|c| {
+                let mut v = json!({"icon": UNKNOWN_ICON, "name": unknown_name(c), "code": format!("0x{c:x}"), "seen": seen.get(&c).copied().unwrap_or(0)});
+                add_fields(&mut v, c);
+                v
+            })
+            .collect()
+    };
     let mut groups: Vec<&str> = vec![];
     for x in TYPES {
         if !groups.contains(&x.group) {
@@ -225,10 +244,22 @@ pub fn types_json(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, txs_total: u64
     let n = |s: Status| TYPES.iter().filter(|x| x.status == s).count();
     json!({
         "groups": groups, "types": items, "unknown": unknown,
-        "totals": {"checked": n(Status::Checked), "understood": n(Status::Understood), "not_yet": n(Status::NotYet), "all": TYPES.len()},
+        "fields_known": fields_known,
+        "totals": {"checked": n(Status::Checked), "understood": n(Status::Understood), "not_yet": n(Status::NotYet), "all": TYPES.len(), "fields_known": fields_known.len()},
         "blocks_scanned": blocks_scanned, "transactions_seen": txs_total, "scan_complete": complete,
-        "legend": {"checked": Status::Checked.plain(), "understood": Status::Understood.plain(), "not_yet": Status::NotYet.plain()},
+        "legend": {"checked": Status::Checked.plain(), "understood": Status::Understood.plain(), "not_yet": Status::NotYet.plain(), "fields_known": crate::rule19::ops::STATUS_TEXT},
     })
+}
+
+/// For an op code that has no entry in `TYPES` but a known field list (rules 15..19, `rule19::ops`): the status `fields_known` ("Field list known, not verified",
+/// distinct from "Not understood yet"), the field names of each version and the type hash. Nothing is said about what the op does.
+fn add_fields(v: &mut Value, code: u16) {
+    if let (Some(f), Some(m)) = (crate::rule19::ops::fields_json(code), v.as_object_mut()) {
+        for k in ["status", "status_text", "versions", "area"] {
+            m.insert(k.to_string(), f[k].clone());
+        }
+        m.insert("fields".into(), f["versions"][0]["fields"].clone());
+    }
 }
 
 /// What one block holds, in plain words. `counts`: op code -> how many; `None` when the Watcher does not hold the block's contents.
@@ -239,8 +270,12 @@ pub fn block_json(height: u64, counts: Option<&BTreeMap<u16, u32>>, unreadable: 
     let mut types: Vec<Value> = counts
         .iter()
         .map(|(o, n)| match lookup(*o) {
-            Some(x) => json!({"code": format!("0x{o:x}"), "icon": x.icon, "name": x.name, "count": n}),
-            None => json!({"code": format!("0x{o:x}"), "icon": UNKNOWN_ICON, "name": unknown_name(*o), "count": n}),
+            Some(x) => json!({"code": format!("0x{o:x}"), "icon": x.icon, "name": x.name, "count": n, "status": x.status.key(), "status_text": x.status.plain()}),
+            None => {
+                let mut v = json!({"code": format!("0x{o:x}"), "icon": UNKNOWN_ICON, "name": unknown_name(*o), "count": n});
+                add_fields(&mut v, *o);
+                v
+            }
         })
         .collect();
     if unreadable > 0 {
@@ -393,5 +428,33 @@ mod tests {
         assert_eq!(v["total"], 3);
         assert_eq!(v["types"][0]["name"], "Send");
         assert_eq!(v["types"][1]["name"], "Unknown type 0x6666");
+        assert!(v["types"][1].get("status").is_none());
+        assert_eq!(v["types"][0]["status"], "checked");
+    }
+
+    #[test]
+    fn rule_19_ops_show_as_field_list_known_with_their_field_names_not_as_not_understood() {
+        // 0x1504 POOL_SWAP has no entry in TYPES: it shows its field names under its own status
+        assert!(lookup(0x1504).is_none());
+        let mut c = BTreeMap::new();
+        c.insert(0x1504u16, 2u32);
+        c.insert(0x1009, 1); // has its own entry (and no type string in the data): unchanged
+        c.insert(0x901, 1);
+        let v = block_json(9, Some(&c), 0);
+        let t = v["types"].as_array().unwrap();
+        let pool = t.iter().find(|x| x["code"] == "0x1504").unwrap();
+        assert_eq!(pool["status"], "fields_known");
+        assert_eq!(pool["status_text"], "Field list known, not verified");
+        assert!(pool["name"].as_str().unwrap().contains("POOL_SWAP") && pool["name"].as_str().unwrap().contains("field list known, not verified"));
+        assert!(pool["fields"].as_array().unwrap().len() > 2);
+        assert_ne!(pool["status"], "not_yet");
+        let no = t.iter().find(|x| x["code"] == "0x1009").unwrap();
+        assert_eq!((no["name"].clone(), no["status"].clone()), ("Publish serving keys".into(), "not_yet".into()));
+        // the list endpoint names them too and keeps the three old totals
+        let l = types_json(&BTreeMap::new(), 0, 0, true);
+        assert!(l["totals"]["fields_known"].as_u64().unwrap() > 100);
+        assert_eq!(l["totals"]["all"], TYPES.len());
+        assert!(l["fields_known"].as_array().unwrap().iter().any(|x| x["code"] == "0x1504" && x["status"] == "fields_known"));
+        assert!(!l["fields_known"].as_array().unwrap().iter().any(|x| x["code"] == "0x901"));
     }
 }
