@@ -182,6 +182,9 @@ struct ReplayDone {
     /// The days of the verified fetched TDH lists the replay had when it loaded its tables: a day that arrives after that runs the replay again (the lists replace derived tables).
     #[serde(default)]
     tdh_days: Vec<u32>,
+    /// Greens an OLDER version's run left that this run has not run over (and did not contradict): they stay on show after this run is done, and over the next restart.
+    #[serde(default)]
+    carried: Vec<[u64; 2]>,
 }
 
 fn merge_runs(v: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
@@ -752,6 +755,7 @@ impl LightNode {
                 // a verified TDH day list (fetched from a peer) that came after the replay loaded its tables: the replay runs again with it
                 let tdh_since = super::tdh_fetch::verified_days(&self.dir).iter().any(|x| !d.tdh_days.contains(x));
                 if ((was_pinned && !waves_since) || (!was_pinned && !pinned_now)) && !tdh_since {
+                    merge_runs(&mut self.replay_stale, &subtract_runs(&d.carried, &d.retracted));
                     self.replay_done = Some(d);
                     self.replay_hint = None;
                     self.replay_wait = None;
@@ -761,7 +765,9 @@ impl LightNode {
             } else {
                 previous = Some(d.version.clone().unwrap_or_else(|| "an older version".into()));
             }
-            merge_runs(&mut self.replay_stale, &d.runs);
+            // what that run itself took back (a block it failed on) is not shown green again by the next version's start
+            merge_runs(&mut self.replay_stale, &subtract_runs(&d.runs, &d.retracted));
+            merge_runs(&mut self.replay_stale, &subtract_runs(&d.carried, &d.retracted));
         }
         let (Some(kept), Some(live), Some(decision)) = (self.cfg.kept_dir.clone(), self.v.exec.as_ref(), decision) else { return };
         let live_pre = live.pre_state_height();
@@ -823,7 +829,8 @@ impl LightNode {
         }
         if opened.is_none() {
             // what an earlier run left is not this version's: its greens stay on show (never flashed back to amber) until this replay runs over them
-            merge_runs(&mut self.replay_stale, &prog_runs);
+            let prog_retracted: Vec<[u64; 2]> = progress.as_ref().and_then(|p| serde_json::from_value(p["retracted"].clone()).ok()).unwrap_or_default();
+            merge_runs(&mut self.replay_stale, &subtract_runs(&prog_runs, &prog_retracted));
             let _ = fs::remove_dir_all(&work);
             let _ = fs::remove_file(super::exec_check::failures_path(&work));
             if want_pinned {
@@ -1050,14 +1057,12 @@ impl LightNode {
 
     /// Record the replay's failures in the live check's list (`exec-failures.json`; nothing there is ever removed).
     fn replay_adopt(&mut self, r: &mut Replay, open_until: Option<u64>) {
-        // the blocks a failure left unchecked (the failed block up to its re-anchor; to the live check's start while it waits) are not green, whatever an older version showed
-        let until = self.replay_goal();
+        // A green is taken back only for a block THIS run really failed on (the ledger it computed differs from the header's). The blocks skipped behind a failed block (up to its
+        // re-anchor, or while it waits for a snapshot) were not contradicted by anything: an older run (or the live check) that recomputed and matched them keeps its green until this
+        // run has run over them (they show purple only where nothing recomputed them). A block this version cannot run at all ("unsupported") is not a contradiction either.
         let mut gone: Vec<[u64; 2]> = vec![];
-        for f in r.ex.failures().iter().filter(|f| f.resolved_at.is_none()) {
-            let hi = f.anchor_height.map(|a| a.saturating_sub(1)).unwrap_or(until);
-            if hi >= f.height {
-                gone.push([f.height, hi]);
-            }
+        for f in r.ex.failures().iter().filter(|f| f.resolved_at.is_none() && f.kind != "unsupported") {
+            gone.push([f.height, f.height]);
         }
         r.retracted.clear();
         merge_runs(&mut r.retracted, &gone);
@@ -1077,15 +1082,14 @@ impl LightNode {
         let _ = r.ex.checkpoint();
         let (to, failures) = (r.ex.height(), r.ex.failures().len() as u64);
         let matched: u64 = r.runs.iter().map(|x| x[1] - x[0] + 1).sum();
-        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone(), seed: Some(r.seed.clone()), waves: self.waves_present(), tdh_days: r.tdh_days.clone() };
+        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone(), seed: Some(r.seed.clone()), waves: self.waves_present(), tdh_days: r.tdh_days.clone(), carried: subtract_runs(&self.replay_stale, &r.retracted) };
         self.log.push(format!("light: the background ledger replay is done: from block {} to {to}, {matched} block(s) recomputed and equal to the header, {failures} failure(s) recorded", r.from + 1));
         let _ = write_atomic(&self.dir.join(REPLAY_DONE_FILE), &serde_json::to_vec(&done).unwrap_or_default());
         drop(r);
         let _ = fs::remove_dir_all(self.dir.join(REPLAY_DIR));
         let _ = fs::remove_file(self.dir.join(REPLAY_PROGRESS_FILE));
         self.replay_done = Some(done);
-        // this version's result replaces the older one
-        self.replay_stale.clear();
+        // this version's result is on show next to what the older results showed and this run did not contradict (never back to amber because a run ended)
         self.replay_recheck_tables();
     }
 
