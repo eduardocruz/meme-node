@@ -1249,6 +1249,30 @@ pub fn queue_drain(ov: &mut Ov, now_ms: u64) -> Result<(), crate::tx_exec::Unsup
     }
 }
 
+/// `EXEC_WAVES_DUMP=1` (docs/EXECUTOR.md 15v): the expiry queue (queue 1) at a block, numbers only (no object ref, no data bytes): the head, the buckets with their counts, the
+/// items by (kind, due day) and whether the head bucket has ended at the block's time. Official `queue::next_due`: an item runs only when `(headBucket + 1) * 86,400,000 <= time`,
+/// i.e. after its whole bucket day is over, however early in the day its `dueTime` is; so while the head bucket is the running day (20788 until slot 53,280, block 49,159) nothing is due.
+pub fn queue_dump(ov: &Ov, now_ms: u64) -> String {
+    let head = ov.get(&key(0x1101, &[&[1]])).filter(|v| v.len() >= 28).map(|v| (u64at(&v, 4), u64at(&v, 12), u64at(&v, 20)));
+    let buckets: Vec<String> = ov.scan(&[0x11, 0x04, 1]).iter().filter(|(k, v)| k.len() == 11 && v.len() >= 12).map(|(k, v)| format!("{}:{}", u64at(k, 3), u64at(v, 4))).collect();
+    let mut by: std::collections::BTreeMap<(u16, u64), usize> = Default::default();
+    for (k, v) in ov.scan(&[0x11, 0x02, 1]) {
+        if k.len() == 19 && v.len() >= 14 {
+            let (kind, due) = (u16::from_be_bytes([v[4], v[5]]), u64at(&v, 6));
+            *by.entry((kind, due / DAY_MS)).or_default() += 1;
+        }
+    }
+    let items: Vec<String> = by.iter().map(|((kind, day), n)| format!("kind {kind:#06x} due-day {day} x{n}")).collect();
+    let state = match head {
+        Some((b, s, p)) if p > 0 => {
+            let ends = (b + 1) * DAY_MS;
+            if ends > now_ms { format!("head bucket {b} seq {s} pending {p}: NOT due, the bucket ends in {} s (item runs only after its day)", (ends - now_ms) / 1000) } else { format!("head bucket {b} seq {s} pending {p}: bucket ENDED {} s ago, due", (now_ms - ends) / 1000) }
+        }
+        _ => "queue empty".to_string(),
+    };
+    format!("queue 1: {state}; buckets [{}]; items [{}]", buckets.join(" "), items.join("; "))
+}
+
 #[cfg(test)]
 mod day_roll_queue_tests {
     use super::*;
@@ -1295,6 +1319,26 @@ mod day_roll_queue_tests {
         let mut ov = Ov { prior: &r, m: Default::default() };
         membership_day(&mut ov, crate::fork_table::HEIGHT_R6, slot6, Some(slot6 - 1));
         assert!(ov.get(&key(0x0118, &[&20_787u32.to_be_bytes()])).is_some());
+    }
+
+    /// 46,363 (day 20788, 00:18:30 UTC): queue 1 holds imported items whose bucket is the RUNNING day 20788 (head (20788, 0, 7)); official `queue::next_due` runs an item only after its whole
+    /// bucket day is over, so nothing is due at 46,363 and the dump says so; after the day ends (slot 53,280, block 49,159) the head bucket is due. Synthetic numbers.
+    #[test]
+    fn queue_dump_says_whether_the_head_bucket_has_ended() {
+        let mut m = BTreeMap::new();
+        m.insert(key(0x1101, &[&[1]]), val(0x1101, &[&20_788u64.to_be_bytes(), &0u64.to_be_bytes(), &7u64.to_be_bytes()]));
+        m.insert(key(0x1104, &[&[1], &20_788u64.to_be_bytes()]), val(0x1104, &[&7u64.to_be_bytes()]));
+        for i in 0..7u64 {
+            m.insert(key(0x1102, &[&[1], &20_788u64.to_be_bytes(), &i.to_be_bytes()]), val(0x1102, &[&0x0f40u16.to_be_bytes(), &(20_788u64 * DAY_MS + 3_600_000).to_be_bytes(), &[0u8; 32]]));
+        }
+        let m = M(m);
+        let ov = Ov { prior: &m, m: Default::default() };
+        let early = queue_dump(&ov, 1_796_084_310_000);
+        assert!(early.contains("pending 7: NOT due"), "{early}");
+        assert!(early.contains("20788:7") && early.contains("kind 0x0f40 due-day 20788 x7"), "{early}");
+        let late = queue_dump(&ov, 20_789 * DAY_MS + 5_000);
+        assert!(late.contains("ENDED 5 s ago, due"), "{late}");
+        assert!(queue_dump(&Ov { prior: &M(BTreeMap::new()), m: Default::default() }, 1).contains("queue empty"));
     }
 
     /// The three ops the Mac found missing at the day-20789 roll block 49159 (real values).
