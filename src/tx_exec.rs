@@ -712,6 +712,27 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
         }
     }
+    // Rule-9 wallet rules (block 54,114): `tx::envelope_writes` of the official chain-exec (tx.rs lines 1662 to 1666) proves, whatever the handler does, the key of the wallet's entry 0 AND of every
+    // NEW_SIGNER entry (role 6): a Receivable marker (`0904 || key address`, empty value) written when absent. The NEW_SIGNER of a first POLICY_SET is the member that step 9 found `needed`, i.e. a
+    // wallet member other than the signer whose Receivable is absent (`wallet::needed`, chain-tx `needs_new_signer`), so the marker is written exactly when it is absent. Its 90 bytes are +4,500 RU,
+    // which the fitted handler work (176,300) already contained (the header RU of block 54,114 is checked): `policy_v2_marker_credit` takes them back out of the handler's fit, so RU is unchanged.
+    let mut policy_v2_marker_credit = 0u64;
+    if policy_v2 && !session {
+        let news = x.signatures.iter().filter(|g| g.role == 6).count();
+        let members: Vec<[u8; 20]> = crate::exec::policy::policy_of(&b).members.iter().filter(|(kind, _)| *kind == 1).filter_map(|(_, id)| <[u8; 20]>::try_from(&id[12..]).ok()).filter(|a| *a != signer20).collect();
+        if news != members.len() {
+            return unsupported(format!("POLICY_SET v2 with {news} NEW_SIGNER entries for {} new wallet members: which member each entry proves is not decoded here", members.len()));
+        }
+        for a in members {
+            let mk = key(0x0904, &[&a]);
+            if ov.get(&mk).is_none() {
+                let before = env_grow;
+                put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+                policy_v2_marker_credit += RU_PER_NEW_BYTE * (env_grow - before);
+                notes.push("NEW_SIGNER's Receivable marker 0904 written (tx::envelope_writes proves every NEW_SIGNER key)".into());
+            }
+        }
+    }
     if let (Some(sk), None) = (skey.as_mut(), stored_rec.as_ref()) {
         if !guess.lanes_used {
             return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
@@ -736,6 +757,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.grant_scopes = c.scopes.clone();
     }
     ctx.hooks.cap_unchecked = true;
+    ctx.hooks.policy_v2_marker_credit = policy_v2_marker_credit;
     // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
     ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
@@ -1146,6 +1168,43 @@ mod tests {
         let mut ov = Ov { prior: m, m: BTreeMap::new() };
         let r = execute_txs(&[tx.to_vec()], &mut ov, 39596, 43548, SLOT_START_MS, Some(43547));
         (r, ov)
+    }
+
+    /// Block 54,114 (POLICY_SET v2 of a bare wallet, NEW_SIGNER entry of role 6): the official `envelope_writes` proves the NEW_SIGNER's key too, so a Receivable marker (`0904 || member`) is written when it
+    /// has none, and the tx's RU is the header's 294,100 either way (the 4,500 RU of the marker come out of the fitted handler work).
+    #[test]
+    fn policy_set_v2_of_54114_proves_the_new_signer_and_keeps_the_header_ru() {
+        let native = native_asset();
+        let tx = hex::decode(std::fs::read_to_string("testdata/tx-54114.hex").unwrap().trim()).unwrap();
+        let w = hex::decode("0000000000000000000000001206204292d706d6e684cf6f425bd89f179041b2").unwrap();
+        let member = hex::decode("239ff0b5449ebde032fc87042f1acfd3760a9f15").unwrap();
+        let mut base = BTreeMap::new();
+        base.insert(key(0x0a05, &[&[1]]), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
+        base.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
+        base.insert(key(0x0202, &[&[0u8; 32], &w, &0u32.to_be_bytes()]), val(0x0202, &[&1u64.to_be_bytes()]));
+        base.insert(key(0x0901, &[&[2], &w, &native]), val(0x0901, &[&10_459_000_000_000_000_000_000u128.to_be_bytes()]));
+        base.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+        base.insert(key(0x0003, &[&[3], &[0u8; 32]]), val(0x0003, &[&295u64.to_be_bytes()]));
+        base.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &58_000u64.to_be_bytes(), &0u128.to_be_bytes()]));
+        base.insert(key(0x0904, &[&w[12..]]), val(0x0904, &[]));
+        fn run<'a>(m: &'a M, tx: &[u8]) -> (anyhow::Result<TxReport>, Ov<'a>) {
+            let mut ov = Ov { prior: m, m: BTreeMap::new() };
+            let r = execute_txs(&[tx.to_vec()], &mut ov, 54114, 58_001, 1_796_319_000_000, Some(58_000));
+            (r, ov)
+        }
+        let m = M(base.clone());
+        let (r, ov) = run(&m, &tx);
+        let absent = r.expect("the tx executes");
+        assert_eq!(absent.used_bytes, 585);
+        assert_eq!(absent.used_ru, 294_100, "the header RU of block 54,114");
+        assert!(ov.m.get(&key(0x0904, &[&member])).is_some_and(|v| v.is_some()), "NEW_SIGNER's Receivable marker is written");
+        assert!(ov.m.get(&key(0x0109, &[&w])).is_some_and(|v| v.is_some()), "the policy row");
+        // the marker already there (a signer proven before): nothing written for it, the same RU
+        base.insert(key(0x0904, &[&member]), val(0x0904, &[]));
+        let m2 = M(base);
+        let (r2, ov2) = run(&m2, &tx);
+        assert_eq!(r2.expect("the tx executes").used_ru, 294_100);
+        assert!(!ov2.m.contains_key(&key(0x0904, &[&member])));
     }
 
     #[test]
