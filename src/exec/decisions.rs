@@ -203,11 +203,10 @@ pub fn leave_list(ex: &mut Exec, slot: u32) -> R {
     Ok(())
 }
 
-/// One vote release (the body of `votes::release` [BIN]): `0609.f0 -= |amount|`, delete the 0607, when the slot is not the last one put 060e[slot] := the last id and the moved 0607 with index := slot,
-/// delete 060e[last], `f1 := last`. `len` is the list length before the release.
-pub fn release_at(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget, idx: u32, eid: &B32, len: u32) -> Result<(), Res> {
-    let (amount, _version, _) = ex.get(&vote_key(voter, dec, eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
-    bud.f0 = bud.f0.checked_sub(amount.unsigned_abs()).ok_or(Res::Internal("f0 underflow"))?;
+/// `votes::remove` (official `decisions/votes.rs`, rule 7 on): the vote at `VoteAt[idx]` leaves the voter's list by swap, `spent` untouched: the 0607 is deleted, when the slot is not the last one put 060e[idx] := the
+/// last id and the moved 0607 with index := idx, delete 060e[last], `f1 := last`. `len` is the list length before it.
+pub fn remove_at(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget, idx: u32, eid: &B32, len: u32) -> Result<(), Res> {
+    ex.get(&vote_key(voter, dec, eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
     ex.del(&vote_key(voter, dec, eid));
     let last = len - 1;
     if idx != last {
@@ -219,6 +218,13 @@ pub fn release_at(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget, 
     ex.del(&vote_at_key(voter, dec, last));
     bud.f1 = last;
     Ok(())
+}
+
+/// One vote release (the body of `votes::release` [BIN]): `0609.f0 -= |amount|`, then `remove_at`. `len` is the list length before the release.
+pub fn release_at(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget, idx: u32, eid: &B32, len: u32) -> Result<(), Res> {
+    let (amount, _version, _) = ex.get(&vote_key(voter, dec, eid)).and_then(|v| vote_dec(v)).ok_or(Res::State("0607 of a listed vote"))?;
+    bud.f0 = bud.f0.checked_sub(amount.unsigned_abs()).ok_or(Res::Internal("f0 underflow"))?;
+    remove_at(ex, voter, dec, bud, idx, eid, len)
 }
 
 /// `votes::walk` (0x103372530 [BIN]): visits `min(f1, cap)` of the voter's votes from the last index down; a vote is released iff the decision status is 3 or 4 or the entry's active byte is not 1
