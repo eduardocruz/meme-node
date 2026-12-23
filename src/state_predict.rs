@@ -124,6 +124,9 @@ pub struct Ctx<'a> {
     /// Rule-6 identity import with its file content taken from the state log of an export (`predict_import`); None = the import is not modelled
     /// (every block before 43511 and any run without that log).
     pub import: Option<&'a crate::predict_import::ImportOracle>,
+    /// Rule-7 waves import (kind 2, blocks 46,328..) with its file content taken from the Waves v1 file (`predict_waves`, docs/EXECUTOR.md 15r); None = the import is not modelled
+    /// (a run without the file: the caller keeps the named gap "waves import file not available").
+    pub waves: Option<&'a crate::predict_waves::WavesPlan>,
     /// Who pays the fee of a principal-bound tx (`tx_exec::FeeCover`).
     pub fee_cover: crate::tx_exec::FeeCover,
     /// model guesses for undecoded steps (`tx_exec::Guess`)
@@ -718,6 +721,20 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             }
         }
     }
+    // the rule-7 waves import (kind 2) runs after the identities import has completed, on what the system steps left (the runner's kind order)
+    if let (Some(plan), Some(h)) = (cx.waves, cx.seq) {
+        if h >= crate::predict_waves::FIRST_CALL {
+            let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
+            let act = crate::state::GENESIS_MS + crate::fork_table::SLOT_R7 * crate::state::SLOT_MS;
+            let step = crate::predict_waves::step(plan, &|k| ov.get(k), h, act, left)?;
+            for (k, v) in step.ops {
+                match v {
+                    Some(v) => ov.put(k, v),
+                    None => ov.del(k),
+                }
+            }
+        }
+    }
     if !walk {
         unit_header(ov);
     } else {
@@ -1052,7 +1069,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
             let mut best: Option<(usize, Vec<(Vec<u8>, Option<Vec<u8>>)>)> = None;
             let mut best_slot: Option<u64> = None;
             for b in cands {
-                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None }) {
+                if let Ok(p) = predict(b, &rec, &Ctx { rosters: &rosters_l, dw: &dw, parent_slot, tdh: tdh.as_ref(), seq: Some(seq), import: None, waves: None, fee_cover: Default::default(), guess: Default::default(), leaves: None }) {
                     let m = p.iter().filter(|(k, v)| actual.get(k) == Some(v)).count();
                     if best.as_ref().map(|x| m > x.0).unwrap_or(true) {
                         best = Some((m, p));

@@ -64,7 +64,7 @@ fn prior() -> Mem {
     m
 }
 fn cx<'a>(rosters: &'a BTreeMap<u64, Vec<[u8; 32]>>, dw: &'a BTreeMap<u64, meme_node::state_predict::DayW>, t: Option<&'a TdhTables>, guess: Guess) -> Ctx<'a> {
-    Ctx { rosters, dw, parent_slot: None, tdh: t, seq: Some(49_180), import: None, fee_cover: Default::default(), guess, leaves: None }
+    Ctx { rosters, dw, parent_slot: None, tdh: t, seq: Some(49_180), import: None, waves: None, fee_cover: Default::default(), guess, leaves: None }
 }
 fn err_text(r: anyhow::Result<impl std::fmt::Debug>) -> String {
     format!("{:#}", r.unwrap_err())

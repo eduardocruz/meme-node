@@ -413,6 +413,25 @@ enum Mode {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// The rule-7 waves import (kind 2) from the "Waves v1" file (docs/EXECUTOR.md update 15r): check the file against the schedule's wavesImportFileHash (rule param 0x0660),
+    /// run the import calls offline and, given a state snapshot taken after them, report per family how many derived rows the snapshot holds equal / different / missing
+    /// (height words masked). With --extract-from it first cuts the file out of an official release binary (read only, never run). Prints counts and hashes only: never a
+    /// row. The file is private; it is only read, and never written inside a git repository.
+    WavesCheck {
+        /// The Waves v1 file (default: $MEME_WAVES_FILE, then ~/.meme-watcher/genesis/waves).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// A 6529STATE1 snapshot file, plain or gzip (for example ~/.meme-watcher/kept-snapshots/47659/state.snap.gz).
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// Cut the file out of an official release binary (read only, never run): finds the copy by its magic bytes `41 1d 00 01`, its length and its keccak256 (the schedule's
+        /// hash), writes it to --out (mode 600; refused inside a git repository or over an existing file) and then checks it.
+        #[arg(long, requires = "out")]
+        extract_from: Option<PathBuf>,
+        /// Where --extract-from writes the file (for example ~/.meme-watcher/genesis/waves).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -808,6 +827,54 @@ fn main() -> Result<ExitCode> {
                 }
                 Err(e) => {
                     eprintln!("identities-check: {e:#}");
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        Mode::WavesCheck { file, snapshot, extract_from, out } => {
+            let mut file = file;
+            if let (Some(bin), Some(out)) = (extract_from, out) {
+                match meme_node::waves_file::extract(&bin, &out, &meme_node::waves_file::FILE_HASH) {
+                    Ok((at, n, copies)) => println!("extracted {n} bytes from offset {at} of the binary ({copies} copy/copies with the schedule's hash); written to {} (mode 600)", out.display()),
+                    Err(e) => {
+                        eprintln!("waves-check: {e:#}");
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+                file = Some(out);
+            }
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".meme-watcher");
+            let file = file.or_else(|| meme_node::waves_file::locate(&[home.clone()]));
+            let Some(file) = file else {
+                eprintln!("no waves import file: give --file, set MEME_WAVES_FILE or put it at ~/.meme-watcher/genesis/waves (waves import file not available)");
+                return Ok(ExitCode::from(2));
+            };
+            let ids = match meme_node::waves_file::identities_of(&[home]) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("waves-check: the identities file does not check out: {e:#}");
+                    return Ok(ExitCode::from(1));
+                }
+            };
+            if ids.is_none() {
+                println!("note: no Identities v1 file found (MEME_IDENTITIES_FILE or ~/.meme-watcher/genesis/identities): rules 2 and 3 (the file's profiles are the identities') are not checked");
+            }
+            let plan = match meme_node::waves_file::plan_from_path(&file, ids.as_ref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("waves-check: {e:#}");
+                    return Ok(ExitCode::from(1));
+                }
+            };
+            println!("file keccak256 equals the schedule's wavesImportFileHash {}", hex::encode(meme_node::waves_file::FILE_HASH));
+            println!("rows by list: {}", meme_node::waves_file::counts(plan.file()).iter().map(|(k, n)| format!("{k}:{n}")).collect::<Vec<_>>().join(" "));
+            match meme_node::predict_waves::waves_check(&plan, snapshot.as_deref()) {
+                Ok(r) => {
+                    print!("{r}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("waves-check: {e:#}");
                     Ok(ExitCode::from(1))
                 }
             }
