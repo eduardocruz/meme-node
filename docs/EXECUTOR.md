@@ -2060,3 +2060,26 @@ MEME_IDENTITIES_FILE=~/.meme-watcher/genesis/identities MEME_WAVES_FILE=~/.meme-
 
 Expected with the fix: `account-weight table source: validator's OWN wallet list` and `state_root matched` past 46,363. If the line still says DERIVED, the binary is not 0.3.34; if it says OWN and 46,363 still mismatches, send the `tdh-dump` lines: the 0d05 / 0d06 inputs (roster weights) and the `0c12` rows of the roll are then the next candidates (Update 15v (c) 1).
 
+
+## Update 15z: greens stay green while a new version's replay re-runs; only a block the new run fails on is taken back; version 0.3.36
+
+### (a) What went wrong (EXACT, from the code; the Mac run is the check)
+
+After an update (0.3.33 to 0.3.34) the background replay starts again from 37,414. It fails at block 46,363 (the open TDH problem of 15x) and, while it waits for a kept snapshot above it, `replay_adopt` listed **everything from the failed block up to the live check's start** as `retracted_ranges`. `watcher_status::apply_exec_report` cut that span out of `green-ranges.json` (`forget_exec_range`), and that cut is saved. So days that were fully green (20790 and others) turned amber, and the part above the live check's start (20791: purple, "skipped behind a failed block") stayed purple until the live check had matched it again. `light.exec.matched_ranges` shrank for the same reason ([47660, 54827] to [47660, 54590]: the live check's own runs start again with the process). Nothing was recomputed wrongly; greens were taken back for blocks nobody had contradicted.
+
+### (b) The rules now (all in `LightNode::replay_adopt` / `replay_open` / `replay_finish`)
+
+1. **Union, persisted.** Matched ranges of every earlier run are kept: the live check's, this version's replay, and what an older version's done or progress file left. `green-ranges.json` is only ever added to, except by (2) and by a fork rollback (`forget_exec_above`).
+2. **Only a failed block is taken back.** `retracted_ranges` now holds exactly the heights of blocks THIS run recomputed and found different from the header (`state_root_mismatch`, `tx_results_mismatch`), never the blocks skipped behind them (up to the re-anchor, or to the live check's start while it waits for a snapshot), and never a block this version merely cannot run (`unsupported`). A block that has not been re-reached yet is never removed.
+3. **Older versions' greens** stay on show until a run of a NEWER version contradicts the block (2). What an older run itself took back (its `retracted`) is not shown green again by the next version.
+4. **They survive the end of a run.** `exec-replay-done.json` has a new field `carried`: the older greens this run did not run over and did not contradict. They are reported again after a restart and after the run is done (before, the done result replaced them, and `matched_ranges` shrank).
+5. **No invented green.** A block is green only if some run recomputed it and its state root equalled the header's (the live check, this version's replay, or an older version's replay or live check). Skipped blocks stay purple/amber unless one of those recomputed them.
+
+Test: `tests/light_exec_seed.rs` `greens_of_an_older_version_stay_green_at_every_step_of_the_new_replay_and_only_a_failed_block_turns_non_green` (synthetic chain: an older version's greens over 10 blocks, the new replay re-runs with block 4 mismatching, `/api/day` cells read at every step: all green until the failure shows, then only block 4 is non-green, also after a restart). The existing test of 15n now expects blocks 5 and 6 (skipped behind block 4) to stay green.
+
+### (c) What the Mac must check after installing 0.3.36
+
+* A day that was fully green before the install is still fully green right after the restart and during the whole re-run (`/api/day?d=20790`: no `a`/`p` cells; `light.exec.matched_ranges` does not lose the top of its range).
+* `light.exec.retracted_ranges` lists single blocks only (for example `[[46363, 46363]]`), not spans.
+* Only a block the new replay reports in `/api/failures` (version 0.3.36, kind mismatch) is non-green.
+* 20791 above the live check's start: green where an earlier run matched it; purple only where no run ever recomputed it.
