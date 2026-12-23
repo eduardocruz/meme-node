@@ -211,6 +211,25 @@ pub const MERGE_ALIASES: u64 = 5_000;
 pub const MERGE_STATEMENT_SLOT: u64 = 3_500;
 pub const MERGE_PER_CAP_WALLET: u64 = 3_700;
 pub const MERGE_PER_MOVED_WALLET: u64 = 2 * 3_700 + 2_400 + 4_000;
+/// 0.3.30, the official start of IDENTITY_MERGE (`chain_tx::merges::start_op_work`: `v6_op_work(read 3,700, absent 2,400, [wallet signer], 13 present + 4 absent reads, 15,300 compute)`) and each entry after entry 0
+/// (`per_entry_in`: AddressBinding present 3,700 + Receivable absent 2,400 + under wallet rules, rule 9, the wallet's AccountPolicy read 3,700). `base_op_work(0x113, 10)` is their sum for the one role-5 entry.
+pub const MERGE_START_WORK: u64 = 95_000;
+pub const MERGE_PER_ENTRY: u64 = 3_700 + 2_400 + 3_700;
+/// The pTDH row (rule 10, `Rules::ptdh`): check 7 reads q's PtdhHolder and check 8 p's, each charged flat at the read price (`merges::ptdh_holder_read`, 3,700 whether present or not); each moved wallet's
+/// `ptdh::mask::bound` reads the wallet's PtdhHolder (present 3,700, absent 2,400) and, when its `inKeys` is not 0, p's too and writes the mask (not modelled: a named gap).
+pub const MERGE_PTDH_READ: u64 = 3_700;
+pub const MERGE_PTDH_ABSENT: u64 = 2_400;
+
+/// The fields of a PtdhHolder (family 0x0816, key holderKind u8 + holder b32) a merge reads: `used` (REP, NIC, wave REP), `grantsOut`, `inKeys`.
+pub struct PtdhHold { pub used: [u64; 3], pub grants_out: u32, pub in_keys: u32 }
+pub fn ptdh_holder(ex: &Exec, kind: u8, id: &B32) -> Result<Option<PtdhHold>, Res> {
+    let Some(v) = ex.get(&key(0x0816, &[&[kind], id])) else { return Ok(None) };
+    let mut r = Rd::val(v).ok_or(Res::State("0816"))?;
+    let mut f = [0u64; 13];
+    for x in f.iter_mut() { *x = r.u64().ok_or(Res::State("0816"))?; }
+    let (grants_out, _narrow, in_keys) = (r.u32().ok_or(Res::State("0816"))?, r.u32().ok_or(Res::State("0816"))?, r.u32().ok_or(Res::State("0816"))?);
+    Ok(Some(PtdhHold { used: [f[7], f[8], f[9]], grants_out, in_keys }))
+}
 /// Stage 7's statement slots (`chain_tx::statements::SLOTS`).
 pub const MERGE_SLOTS: u64 = 64;
 
@@ -319,6 +338,13 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     let r = ex.ctx.actor;
     // meter of the checks: check 5 reads the caps of p's and q's wallets (3,700 a wallet)
     ex.meter_add(MERGE_PER_CAP_WALLET * (dst.wallets as u64 + src.wallets as u64))?;
+    // with the pTDH row (rule 10): check 7 reads q's PtdhHolder (U counts each grant q gave 13 units, `grantsOut`), check 8 reads p's (`usedRep`, `usedNic`, `usedWaveRep` must be 0, else 0x2118); each flat 3,700
+    if ex.ctx.rules.ptdh {
+        ex.meter_add(MERGE_PTDH_READ)?;
+        if ptdh_holder(ex, 1, &from)?.is_some_and(|h| h.grants_out != 0) { return Err(Res::Gap("IDENTITY_MERGE of a source that lent TDH (grantsOut: the P65 walk and its 13 units in U are not modelled)")); }
+        ex.meter_add(MERGE_PTDH_READ)?;
+        if ptdh_holder(ex, 1, &into)?.is_some_and(|h| h.used.iter().any(|u| *u != 0)) { return Err(Res::Gap("IDENTITY_MERGE into a principal with lent TDH in use (MERGE_TDH_LENT 0x2118 not modelled)")); }
+    }
     // 7. U = n_p + 2 n_q + grants (1, the counter absent) + 72; unitFee = base fee x 25,000; the reserve `U x unitFee` is compared to `Balance[ADDRESS r]`
     let units = n_p + 2 * n_q + 1 + MERGE_FIXED_UNITS;
     let unit_fee = ru_fee.checked_mul(MERGE_DEAREST_UNIT as u128).ok_or(Res::Gap("unitFee past 2^128"))?;
@@ -334,6 +360,14 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     let a = ws[0];
     let day = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
     ex.meter_add(MERGE_PER_MOVED_WALLET)?;
+    if ex.ctx.rules.ptdh {
+        // `membership::bind_merged` with the pTDH row: the wallet's PtdhHolder is read; a holder with `inKeys` sets p's receiving-mask bit (p's holder read, the mask write): not modelled
+        match ptdh_holder(ex, 2, &addr_word(&a))? {
+            None => ex.meter_add(MERGE_PTDH_ABSENT)?,
+            Some(h) if h.in_keys == 0 => ex.meter_add(MERGE_PTDH_READ)?,
+            Some(_) => return Err(Res::Gap("IDENTITY_MERGE of a wallet that is the grantee of a TDH lend (p's receiving mask would be written: not modelled)")),
+        }
+    }
     unbind(ex, &from, &a)?;
     log_append(ex, 2, &from, &a)?;
     bind(ex, &a, &into, 5, Z32, day)?;
@@ -366,7 +400,7 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
         eprintln!("[merge-dump] families written (puts/dels): {}", fams.iter().map(|(t, (p, d))| format!("{t:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" "));
         for w in ex.writes.iter().filter(|w| !w.removed) { if let Some(v) = ex.get(&w.key) { eprintln!("[merge-dump] row {} = {}", hex::encode(&w.key), hex::encode(v)); } }
     }
-    ex.note("IDENTITY_MERGE inclusion writes follow the official handler; the base work is fitted to the header RU of block 54,963 [INF]");
+    ex.note("IDENTITY_MERGE inclusion writes and work follow the official handler (no fitted RU since 0.3.30); the real header RU 527,400 of block 54,963 is reproduced term by term (docs/EXECUTOR.md 15t)");
     Ok(())
 }
 

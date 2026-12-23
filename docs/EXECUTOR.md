@@ -1814,6 +1814,111 @@ Block 46,328 (rule 7, slot 50,400) starts the SECOND import: groups, waves, deci
 
 `waves_file::tests` (6): the hash is the rule-7 entry's 0x0660, layout and round trip (schema bytes, the 181-byte header, the lists), broken files refused (cut, schema, version, header count, a bool that is not 0 or 1, an optional word present but zero, a list over its maximum, trailing bytes), the rules the units rest on (rule 2, 3, orders, references, rule 10, rule 11), `extract` from a binary (decoy magic, identities magic, mode 600, refusal over a file and inside a repository), `locate` and `load` (no file = `None`, another file = an error). `predict_waves::tests` (10): the official unit order and counts and the records per unit on a synthetic file with every family (2 groups, 1 member row, 2 waves, 2 decisions, 2 pauses, 3 entries, 3 votes, 1 result, 1 poll, 3 wave REP rows), the plan's aggregates (integrals, places, budgets, totals), the whole import in one call (34 families' counts, the numbering and counters, the cursor, VoteScan), the real-chain layouts (0501 231 B, 0502 120 B, 0401), the canonical GroupDef, calls split by the compute meter ending in the same rows, the gates (before rule 7, kind 1 not complete, another file's cursor, done), an existing category and counters that stay absent, the closed poll, entries, history, votes and ratings byte for byte, and the offline check against a synthetic snapshot (equal with other height words, different, missing; counts only). No real data is in the repository: the synthetic ids are made up.
 
+
+## Update 15s: the Watcher's background replay can start from the state after block 37,414 that ships with the program (Nov 30 and Dec 1 green); version 0.3.29
+
+Until now the background replay (15k, 15n) started from the OLDEST kept snapshot (47,659 on the Mac), so no day before 47,659 could turn green in the installed Watcher, although the CLI replay from the repository's own 37,414 snapshot matches all of 37,415..=46,327 (15p, rules 1..5 and the rule-6 import from the Identities file) and the waves import of 46,328 is implemented (15r). This update lets the Watcher's replay do the same run. Nothing about the ledger model changes: the same `ExecCheck` runs the same blocks; what is new is where the replay starts and where its inputs come from (`src/light/replay_seed.rs`, `LightNode::replay_open`).
+
+### 1. What the CLI replay reads and where the Watcher gets each part
+
+| What the CLI replay reads (`meme-node execute --data D --from 37414`) | Where the Watcher gets it now |
+|---|---|
+| `state-snapshot-37414.snap.gz` (9,281 records) | embedded in the program (`include_bytes!`), written to `light/replay-seed/37414/state.snap.gz` |
+| the resume record the CLI builds by folding blocks 1..=37,414 (`seed-kept`: beside accumulators, header root, slot, day rosters) | `data/replay-seed-37414-resume.json.gz` (23 KB, made once with `meme-node seed-kept --data <spec data> --snapshot testdata/state-full/state-snapshot-37414.snap.gz`; key ids, weights and accumulator peaks only), written next to the snapshot |
+| `tdh-account-weights-20785.json`, `-20786.json`, `-all-20786.json` | embedded from `testdata/consensus/` (they were already in the repository), written to `light/replay-inputs/` |
+| `tdh-wallet-leaves-own-20787.json` (from block 43,543) and `-20788.json` (from the day-20788 item, inside 46,328..=47,659) | `data/tdh-wallet-leaves-own-2078{7,8}.json.gz` (760 KB each, the validator's own public day lists, copied unchanged from the spec data folder), written to `light/replay-inputs/` |
+| `schedule-v1-v5.bin`, the real schedule entries of rules 6..10 | already compiled in (`execute::known_schedule`) |
+| day rosters up to 20784, later rosters | in the resume record; later days from the executor's own `0c17` records and the verifier's roster feed (`replay_offer_rosters`), as for the live check |
+| the blocks 37,415..=47,659 and their headers | `light/bodies` (kept contents) and `light/headers.log` (verified headers); see 2 |
+| the Identities v1 file (43,511..=43,647) | `~/.meme-watcher/genesis/identities`, never in the repository (15p) |
+| the Waves v1 file (46,328..=46,338) | `~/.meme-watcher/genesis/waves`, never in the repository (15r) |
+
+The TDH tables of days 20789 and later are not needed: the replay ends at the live check's start (47,659 on the Mac, day 20788). A file of the same name in `light/` or `light/exec` wins over the bundled one (`TdhTables::load`: the first folder with a name wins). Checked on the real chain with only the bundled files and the blocks (`tests/light_exec_seed.rs::bundled_pinned_seed_real_chain_37415_to_43510`, ignored, `MEME_WATCHER_REAL_BODIES=<spec data>`): 6,096 of 6,096 blocks 37,415..=43,510 match, then 43,511 is the named identity-file gap (88 s). Beyond 43,511 nothing here was run: the files are private and not in this environment.
+
+### 2. The blocks: `keep_bodies_from_height` defaults to 37,415
+
+The kept block contents started at 43,511 (`light::bodies::DEFAULT_KEEP_FROM`). The default is now 37,415. The backfill is unchanged: verified headers at or above that height whose contents are not on disk are taken from `chain/raw` first, then fetched from the connected peer (32 per request, one request per 3 s, only at the tip). The extra blocks 37,415..=43,510 are 6,096 small blocks, about 0.7 KB each compressed, about 4 MB; 37,415 to today is about 50 MB of the 500 MB budget. A `keep_bodies_from_height` or `MEME_WATCHER_KEEP_FROM` the user set above 37,415 still wins; the status then says so. The verified headers must reach back to block 37,415 (`headers.log`); if they do not, the pinned start does not run and the status says "no verified block headers back to block 37415".
+
+### 3. Choosing the start (`replay_seed::decide`, pure and tested)
+
+1. The pinned start needs: the live check starts above 37,414; the identity import file exists and its keccak256 equals the schedule's `importFileHash` (`import_file::hash_matches`); the verified header and the stored block 37,415. All true: **pinned**.
+2. Identity file there but block 37,415 not stored yet and the backfill still has work (or has not planned): **wait**, no replay is started (a replay from a kept snapshot would be this version's final result). Status: state `waiting_for_blocks`, seed `pinned 37414`, plain "Nov 30 and Dec 1: waiting for the saved block contents from block 37415 to arrive".
+3. Anything else (no file, a file that is not the schedule's, no verified headers, the blocks cannot arrive): the replay from the oldest usable kept snapshot **as before** (seed `kept snapshot <height>`), with the sentence in `exec_replay.plain`: with no file exactly "Nov 30 and Dec 1 need the identity import data (a file inside the official app): put it at ~/.meme-watcher/genesis/identities". When there is nothing to replay either, `exec_replay` is `{state: "not_started", seed: "none", plain: <the sentence>}`.
+4. A result of this version from a kept snapshot is no longer final once the pinned start becomes possible (the file was put in place later): the replay runs again from 37,414 ("again: the earlier result was from a kept snapshot, before the identity import data was here"), the earlier greens stay on show until it runs over them. A result from the pinned start is final (a restart does not repeat it, whatever the file says later). Progress is resumed only for the same kind of start.
+5. The pinned replay marks matched blocks green in date order (the replay's runs join the live check's), runs up to the live check's start (47,659 on the Mac: its own matched state root at that block is the kept snapshot's state, so nothing more to compare), records failures in `exec-failures.json` as before and re-anchors on the real kept snapshots above a failed block (the seed folder is never a re-anchor source). Without `genesis/waves` the pinned replay stops at 46,328 with the named gap (Nov 30 green, Dec 1 amber); its result records that the file was missing (`exec-replay-done.json` `waves`), so once the file is there the replay runs again from 37,414 by itself at the next start (or remove `exec-replay-done.json`).
+
+### 4. `/api/status`
+
+`exec_replay` gains `seed` (`pinned 37414`, `kept snapshot <height>`, `none`). `from` is 37,414 for the pinned start. New state `not_started` (see 3). Nothing else changes.
+
+### 5. Tests
+
+`light::replay_seed::tests` (4): the bundled files form a complete kept snapshot (height 37,414, parent slot 41,331) and the bundled tables load; the pure choice (pinned, no file, wrong file, no header, waiting, falling back, nothing to replay). `tests/light_exec_seed.rs` (4 new, on the synthetic chain through `NodeCfg::replay_seed`, a test-only override of the start state and the identity answer): the pinned start runs, turns the blocks green and stays final across a restart; a kept-snapshot result runs again from the pinned start once the file is there; waiting while blocks arrive and the fallback when they cannot; the plain sentence when there is nothing to start from. The older replay tests also assert the new `seed` and sentence. Ignored real-chain test: see 1.
+
+### 6. What the Mac must check after installing 0.3.29
+
+1. Files: `~/.meme-watcher/genesis/identities` (and `genesis/waves` for Dec 1) in place, mode 600 (15p, 15r). Nothing else to copy: no seed, no weight tables, no `touch PINNED`, no deleting `light/exec`.
+2. Stored blocks: `curl -s localhost:<port>/api/status` -> `bodies.first_height` goes down to 37415 and `bodies.backfill.remaining` falls to 0 (the blocks come from `chain/raw` first; the rest from the peer, about 3 s per 32 blocks while at the tip: 6,096 blocks about 10 minutes at worst). A `keep_bodies_from_height` above 37,415 in `config.json` must be removed.
+3. `exec_replay`: `seed` = `pinned 37414`, `from` = 37414, `state` `running` (or `waiting_for_blocks` while the blocks arrive), `at` rising to `to` (the live check's start, 47659); then `done` with `failures` 0 (or the failures that matter). The 15k line "background ledger replay from the bundled start state at height 37414" is in the log. If `seed` is `kept snapshot ...` the plain text says what is missing (identity file, headers, blocks).
+4. `/api/day` for 20787 and 20788: Nov 30 (20787) all `g` (green), and Dec 1 (20788) all `g` once `genesis/waves` is there; without it 20788 stays `a`/`p` and `/api/failures` has one entry at 46,328 "waves import file not available". Any `state_root_mismatch` entry names the first block that differs (send it with `exec_replay`).
+5. `/api/failures`: no new entry below 46,328. A mismatch at 43,511..43,647 means the identity file or the import order (15p), at 46,328..46,338 the waves file (15r).
+6. If the Watcher was already running 0.3.28 with a finished replay: the 0.3.29 replay runs again by itself (a different version), and the earlier greens stay on show meanwhile.
+
+## Update 15t: IDENTITY_MERGE 0x113 at 54,963: the header RU 527,400 reproduced from the official terms, no fitted parameter; version 0.3.30
+
+The Mac replay from the kept snapshot 47,659 matched 47,660..54,962 and stopped at 54,963 on `tx results: RU used predicted 502,800 vs real 527,400` (26,600 too low), with the merge-dump `p gave 46, q gave 0; U = 119; units [leftover:1x (5500 RU) p-rating-read:46x (138000 RU) routes:1x (5000 RU)]`. The 172,000 of 15o/15q was a FIT made while the model had no ratings; it hid two things the public validator (commit bd0c606, read only, never built or run) charges. **Read from the source: `chain-tx/src/work.rs::signatures_work`, `merges.rs::{start_op_work, per_entry_in, per_cap_wallet, per_moved_wallet, ptdh_holder_read}`, `chain-exec/src/handlers/merges.rs::merge`, `merges/mod.rs::{start, run_units}`, `membership.rs::bind_merged`, `ptdh/mask.rs::bound`, `meter.rs`, `tx.rs::run_bounded`.**
+
+### 1. The RU of the 0x113 of block 54,963, term by term (RU = sigWork + opWork + 50 x newStateBytes, `Meter::ru_used`)
+
+| term | RU | source |
+| --- | ---: | --- |
+| sigWork role 0 (secp256k1) | 90,000 | `signatures_work` |
+| sigWork role 5, the source wallet's consent (`ROLE_MERGE_SOURCE`) | 90,000 | `signatures_work` lists it: "each of IDENTITY_MERGE's MERGE_SOURCE entries ... as a co-signer's". The 0.27.1 table (roles 0, 2, 4) was copied into the model and role 5 left out. **This is the 90,000 the fit had absorbed.** |
+| start opWork | 95,000 | `start_op_work`: 13 present reads, 4 absent, 15,300 compute |
+| the role-5 entry | 9,800 | `per_entry_in` under wallet rules (rule 9): AddressBinding 3,700 + Receivable absent 2,400 + AccountPolicy read 3,700 |
+| check 5, the caps (p 1 wallet + q 1 wallet) | 7,400 | `per_cap_wallet` 3,700 a wallet |
+| check 7, q's PtdhHolder (pTDH row: `maxGranteesPerTx` 0x0680 is in the rule-10 entry) | 3,700 | `ptdh_holder_read`, flat |
+| check 8, p's PtdhHolder | 3,700 | same |
+| the moved wallet's PtdhHolder (absent) | 2,400 | `bind_merged` -> `ptdh::mask::bound`, charged as read (`Reads::ru`) |
+| a moved wallet | 13,800 | `per_moved_wallet` |
+| units: leftover 5,500 + routes 5,000 + 46 reads of p's REP ratings x 3,000 | 148,500 | `unit_in` stages 2, 3, 5; the 48 units are all used before the aliases unit |
+| state: 50 x 1,262 bytes | 63,100 | the reserve 151, `0103` 122, `010a` 123, the two BOUND_ADDRESS numbers 2 x 151, MergeWork 296, q's `mergedInto` +32 = 1,026 in the handler; the envelope's new `0202` nonce 146 and the consent wallet's `0904` 90 = 236 |
+| **total** | **527,400** | = the header RU, exactly (`tests/merge_113.rs::the_real_merge_of_54963_costs_527400_term_by_term`) |
+
+Two model errors were behind the 26,600 (and the old fit): (1) role 5 not charged as sigWork, (2) the state-bytes meter. The official `Meter::wrote` counts for each key `max(0, size now - size before the transaction)` and a delete resets the part to 0, so the AddressBinding of q's wallet, unbound and bound again, grows nothing. The model's `Exec::put` counted a deleted key's rewrite as a whole new record: +160 bytes (8,000 RU), which the old fit also hid. `Exec` now follows the official rule (`EXEC_METER_OFFICIAL=0` restores the old counting).
+
+### 2. What changed
+
+* `base_op_work(0x113, 10)` = 95,000 + 9,800 (named `h1xx::MERGE_START_WORK`, `MERGE_PER_ENTRY`); no fitted number is left for the inclusion model (`EXEC_MERGE_INCLUDE=0` keeps its 0.3.23 fit, now 297,250 because the 90,000 of the consent signature is charged by `sig_work`).
+* `nontransfer_model::sig_work` charges role 5 (also valid for the next merge on chain).
+* `h1xx::identity_merge` meters the pTDH row's reads (checks 7 and 8: 3,700 each; each moved wallet's PtdhHolder: 2,400 absent, 3,700 present) and stops with a named Gap where the official handler would do more: q has `grantsOut` (P65 walk, 13 units each in U), p has `usedRep` / `usedNic` / `usedWaveRep` (0x2118), a moved wallet holds `inKeys` (p's receiving mask would be written). `tx_exec` preloads the PtdhHolder rows (family 0x0816: kind 1 principal, kind 2 address).
+* The row changes did not move: the growth is 1,026 bytes for the walk case (1,058 once the aliases unit runs) because the 160 were a counting error, not rows.
+
+### 3. What is still a hypothesis [INF]
+
+* **The sum is exact, so every term is consistent, but a few are not independent**: 9,800 of the role-5 entry vs 6,100 + one more 3,700 read, p holding one wallet (caps 7,400), the moved wallet's PtdhHolder absent (2,400) cannot be told apart from one number. The check is the next merge on chain; no other `0x113` is known. If the Mac shows a different RU, compare the printed `work` (the dump line) with `95,000 + 9,800 + 3,700 x (wallets of p and q) + 7,400 + 2,400 + 13,800 + units`.
+* **The consent wallet's `0904` marker is written** (a fixed part of 1,262): without its 90 bytes the sum is 4,500 short. `EXEC_MERGE_MARKER=0` writes no row and charges the same RU; the state root of 54,963 decides, the row can be read in a snapshot above 54,963.
+* `fees::check`'s 0130 tracking flag stays off (no row written); a 0130 write would add bytes and break the exact sum, which is a point for "off".
+* The wallet's PtdhHolder is read at the pTDH price in `bind_merged`, `ptdh::mask::bound`; both PtdhHolder reads of checks 7 and 8 are flat 3,700 here as in `ptdh_holder_read` (the source reads them present or absent at 3,700 whatever the record).
+
+### 4. After the RU stops (nothing else is known to block, read only)
+
+* 54,963 now ends with `MergeWork[p]` at stage 5, matter 2 (NIC), next 0, `unitsPaid` 71 (not stage 7 / next 43 as in 15o: the 48 units were leftover, routes and 46 reads of p's REP ratings). p's `mergedFrom` is still empty (the aliases unit has not run); the 64 statement slots, the handle unit and the close run in later blocks.
+* The later units are the MERGE_WORK step's (`day_roll::merge_step_run`, the same `merge_ratings::next_unit` as the tx, PR 213 / 215): p's NIC and wave-REP lists (a 3,000 read each when empty, per rating when not), the aliases unit, 64 slots, the handle unit, the close and the clearing. The step starts only after the rating scan's hook gives the merge a place (`merges::queue::meet`); until then nothing moves and the roots stay the same. Open points of 15o / 15q that remain: where the scan meets p or q (unknown block), the wave-raters key (matter 3 list, `070a`), q's MERGING status in the scan's skip, FeeShares and FEE_POOL receiving the units' `unitFee`s in the step's block. A Gap there names the row.
+* If 54,963 still mismatches the ROOT (not the RU), compare the rows of the dump with the snapshot: `0113[p]`, the reserve `0901` kind 5, `0101` of q and p, `0904` of `ce08b02b...`, and the PtdhHolder rows (none is written here).
+
+### 5. Tests
+
+`tests/merge_113.rs`: `the_real_merge_of_54963_costs_527400_term_by_term` (p with 46 REP ratings: work, growth, units, MergeWork stage 5 / NIC, RU 527,400 exactly); the no-ratings test now asserts the official sum (307,300 work, 1,058 bytes, 552,000 RU); `the_meter_counts_each_key_against_its_size_before_the_transaction`. The five vectors of `testdata/executor_prune_walk_verified.json` that re-put a deleted `060e[0]` now expect 186 new bytes (were 356: the 0.29.0 static reading counted the re-put as a new 170-byte record; the official `Meter::wrote` and the exact 527,400 of 54,963 say it is not new; the walk retry has never run on chain, so the vectors cannot arbitrate; `EXEC_METER_OFFICIAL=0` restores 356).
+
+### What the Mac must run
+
+```
+EXEC_CONTINUE=1 EXEC_FACTS=1 EXEC_OFF_TRACE=1 EXEC_MERGE_DUMP=1 meme-node execute --data <spec data> --snapshot <47659 kept snapshot> --state-dir <NEW dir> --from 47659 --to 57812 2>&1 \
+  | grep -E 'ROOT MISMATCH|FIRST DIVERGENCE|tx results|merge-dump|state_root matched'
+```
+* Expected: no `tx results` line at 54,963 (RU 527,400); `[merge-dump] 0x113 ... units run 48 ... stage 5 matter 2 next 0 unitsPaid 71`; `state_root matched` past 54,963 unless a later row differs. A new stop names the next gap (a `merge-ratings` / `IDENTITY_MERGE` gap or a root mismatch at the first block the rows differ).
+
 ## Update 15u: block 46,328 (the waves import's first call): the daily membership record `0118` was missing; the first call's units are right; version 0.3.31
 
 Mac run (0.3.28, both import files, pinned seed 37,414): 8,913 / 8,913 blocks match through 46,327; 46,328 (rule 7 first block, slot 50,400, day 20788) mismatches (predicted `c788f5f0..`, real `aacaed5d..`). Source read again (static, never built or run): `6529-Collections/6529-validator` commit `bd0c606`, `chain-exec/src/{system,membership_day,import/mod,import/waves}.rs`, `consensus/slot.rs`, `chain-state/src/queue.rs`.
