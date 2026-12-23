@@ -2060,3 +2060,36 @@ MEME_IDENTITIES_FILE=~/.meme-watcher/genesis/identities MEME_WAVES_FILE=~/.meme-
 
 Expected with the fix: `account-weight table source: validator's OWN wallet list` and `state_root matched` past 46,363. If the line still says DERIVED, the binary is not 0.3.34; if it says OWN and 46,363 still mismatches, send the `tdh-dump` lines: the 0d05 / 0d06 inputs (roster weights) and the `0c12` rows of the roll are then the next candidates (Update 15v (c) 1).
 
+
+## Update 15y: 46,363 to 47,659 reproduced with the official answer key: five fixes, the pinned-seed replay now matches every block; version 0.3.35
+
+Method (docs/OFFICIAL-ANSWER-KEY.md): our state at 46,362 (replay 37,414 to 46,362, 8,948/8,948 matched) as a `6529STATE1` snapshot; the official block executor started from it
+(`--snapshot`, Beside lists folded from the bodies 1..=46,362: the seed reproduced the real header root of 46,362) ran 46,363..=47,659 with **no substitute list** (the day lists 20787..20791 are the validator's
+own files) and its `state_root` equalled the header's in all 1,297 blocks. Every divergence of `meme-node execute` was then a row-level difference against its write set (`scripts/diff_official.py`, counts and
+key lengths only). The loop (about 20 s per block): `execute --snapshot s46362 --from 46362 --to H` with `EXEC_OPS_DUMP_H=H` against the harness with `--dump-h H`.
+
+1. **46,363: `0d08` (TdhPassed) held the wrong root.** The only differing row of the 240 was `0d08` (key 10 bytes, the first 32 value bytes after the version). The block carries two attests, 50 keys on one day root and
+   2 keys on another; `TdhPassed.dayRoot` is the root that PASSED (official `attest::one`: the first root past the bar; `daily::apply` is gated on `passed(day, round, dayRoot)`), not the last attest of the block,
+   which is what `tdh_items` took. Fix: the passing root is the one the daily item names, `dayRoot = H("6529.TdhDay.v1", keccak256(CE(item)))` (`state_predict::daily_day_root`, checked against the real item: 223f86ec..),
+   and the history pair (`0d08` tail, `0d09`) is read from the attests of that root. The other 239 rows were equal; the predicted families and counts had been equal all along, so only a value could differ.
+2. **46,364: the roster scan starts before the AUTH grants.** `0c16` (RosterScan) `next` was one too high and one `0c12` / `0c15` weight row was missing. Official order inside a block: system work (the roster scan
+   included) first, then the AUTH section's grants. A grant in the block that starts the scan appends a candidate that the scan must not see: it starts on the candidate count BEFORE the block's grants
+   (`predict_sys::scan_pass(.., candidates_at_start, ..)`, `state_predict` keeps the count from before `grants`). Test `a_scan_starting_in_a_block_with_a_grant_starts_on_the_list_before_the_grant`.
+3. **46,377 / 46,379: the off-roster step runs in the block that ends the walk when the system budget has room.** The model deferred it by 8 slots at rule 7 (fitted on 49,210 / 49,218, where the settle chunk used the whole
+   budget). The official best-effort walk runs after the rating, grant and vote scans on `budget - used`, its first unit whenever `used < budget` (`system::run_with_imports`): at 46,377 the settle chunk was
+   1,660,100 and the scans 325,400, 14,500 were left, and the walk took one account (63,200 work, `091f` `next` 1 to 2, `left` 2 to 1; the next account followed at 46,379 on the existing deferred rule). `settle_room`
+   takes `off_in_finish`; `state_predict` asks a dry run of bindings, merge step and roll with the settle chunk's work whether room is left, and the rating scan sees only the settle chunk
+   (`work_split_finishing`). 49,210 (no room) still defers.
+4. **46,380: `0704` with zero raters is deleted by the day-roll reduction too** (`day_roll::add_totals`, as `exec::money::add_totals` since 50,604: the last rater leaving a total deletes the row).
+5. **46,391 / 46,451: a reduction that empties a rater's list deletes `0703`, and matter 3 has jobs.** Official `ratings::lists::remove`: a rater left with no rating loses its RaterBudget (`records::remove`), it is not
+   a zero-count put (day roll and `exec::money`). At 46,451 the scan opened a 0709 job for a rater over its cap on matter 3 (a wave's REP: spent 596, cap 539, six ratings reduced); the model's `[INF, V40.4]` "no job for
+   matter 3" is replaced (`MATTER3_HAS_JOBS = true`, ALL's total counts matter 3 like matter 1, the matter-3 rater count is `070a`, removed when zero as `typed::put` of a default record removes it).
+
+**Result (cloud, 0.3.35):** `execute --from 37414 --to 47659`: `executed 10245, state_root matched 10245/10245; write sets equal to the real commit 2452/10245`. From the valid 47,659 state:
+`--from 47659 --to 54962`: `executed 7303, state_root matched 7303/7303`. 54,963 (the merge) matches. First divergence after that: **54,964**, root mismatch (predicted writes by family
+`0113 p1, 011b p1, 011c p1, 0612 p1, 0708 p1, 0901 p15, 0911 p1, 0912 p16, 0a05 p2, 0a06 p14, 0a07 p1, 0c10 p1, 0c11 p1, 0c12 p15, 0c15 p15, 0c16 p1, 0c19 p1, 0c1a p1`; the log line before it:
+"merge hook: rater 52f9c778 names the merge into 52f9c778: it takes place 1 of the queue"), then the hard stop at **54,965**: `day roll [merge-rest]: a merge ends with 800000000000000 left in its reserve to pay back to the payer (credit_unbound not modelled)`. Not fixed here.
+The official harness started from our 54,962 snapshot reproduces the header root of 54,962 (our state is the real one there) but needs the day-20791 roster list (not held) to execute 54,963.
+Harness changes: `--roster-json` takes a comma list (each list that verifies against its day's Roster record is held; others are skipped), and the canonical list must be the spec repo's `main` copy
+(`spec-main/spec/data/canonical-chain.txt`, 55,541 lines): the data branch's copy stops at height 42,391. Diagnostics: `EXEC_OFF_TRACE=1` also prints the candidate test and the finishing-block room; `EXEC_CAP_TRACE=1` prints
+rater prefix, spent, cap and bound wallets of every matter-1..3 scan step (4 bytes of a principal id, no wallet).

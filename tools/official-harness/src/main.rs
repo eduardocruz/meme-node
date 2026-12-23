@@ -349,7 +349,7 @@ struct Opts {
     schedule: PathBuf,
     canonical: PathBuf,
     genesis: PathBuf,
-    roster_json: PathBuf,
+    roster_json: Vec<PathBuf>,
     to: u64,
     tdh_real: Vec<PathBuf>,
     tdh_weights: Vec<PathBuf>,
@@ -369,7 +369,7 @@ fn opts() -> Opts {
         schedule: PathBuf::new(),
         canonical: PathBuf::new(),
         genesis: PathBuf::new(),
-        roster_json: PathBuf::new(),
+        roster_json: vec![],
         to: 0,
         tdh_real: vec![],
         tdh_weights: vec![],
@@ -397,7 +397,7 @@ fn opts() -> Opts {
                     "--schedule" => o.schedule = v.into(),
                     "--canonical" => o.canonical = v.into(),
                     "--genesis" => o.genesis = v.into(),
-                    "--roster-json" => o.roster_json = v.into(),
+                    "--roster-json" => o.roster_json = list(&v),
                     "--to" => o.to = v.parse().unwrap(),
                     "--tdh-real" => o.tdh_real = list(&v),
                     "--tdh-weights" => o.tdh_weights = list(&v),
@@ -411,7 +411,7 @@ fn opts() -> Opts {
         }
         i += 1;
     }
-    for (n, p) in [("--snapshot", &o.snapshot), ("--bodies", &o.bodies), ("--schedule", &o.schedule), ("--canonical", &o.canonical), ("--genesis", &o.genesis), ("--roster-json", &o.roster_json)] {
+    for (n, p) in [("--snapshot", &o.snapshot), ("--bodies", &o.bodies), ("--schedule", &o.schedule), ("--canonical", &o.canonical), ("--genesis", &o.genesis), ("--roster-json", &o.roster_json[0])] {
         assert!(!p.as_os_str().is_empty(), "{n} is required");
     }
     assert!(o.to > 0, "--to is required");
@@ -467,11 +467,21 @@ fn main() {
     }
 
     let mut held = Held::default();
-    let (day, entries) = roster_from_json(&o.roster_json, &recs);
-    let rec = chain_exec::typed::get::<chain_exec::typed::Roster, _>(&st, &chain_state::keys::roster(day)).unwrap();
-    chain_exec::consensus::roster::verify_list(day, &rec, &entries).unwrap_or_else(|e| panic!("roster list of day {day} does not verify against state: {e:?}"));
-    held.0.insert((day, rec.roster_root), entries);
-    eprintln!("roster list of day {day} verified against the state's Roster record");
+    // every roster list file given (a comma list): the ones that verify against the state's Roster record of their day are held
+    for f in &o.roster_json {
+        let (day, entries) = roster_from_json(f, &recs);
+        let Ok(rec) = chain_exec::typed::get::<chain_exec::typed::Roster, _>(&st, &chain_state::keys::roster(day)) else {
+            eprintln!("roster list of day {day}: no Roster record in the state, skipped");
+            continue;
+        };
+        match chain_exec::consensus::roster::verify_list(day, &rec, &entries) {
+            Ok(_) => {
+                held.0.insert((day, rec.roster_root), entries);
+                eprintln!("roster list of day {day} verified against the state's Roster record");
+            }
+            Err(e) => eprintln!("roster list of day {day} does not verify against state ({e:?}), skipped"),
+        }
+    }
 
     let bls = AcceptAll;
     let mut tdh = TdhStore::default();

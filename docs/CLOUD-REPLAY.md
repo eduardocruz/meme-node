@@ -79,3 +79,11 @@ Work on a copy of the state dir if it must stay byte-identical (the store replay
   47,659 snapshot (26 MB) and its state dir are kept only to show the mechanics (`snaps/tainted-47659-diverged-at-46363.snap.gz`, `state-a`).
 
 Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 s per try), then the saved states and snapshots at 47,659 / 54,962 follow with the commands above.
+
+## Results (0.3.35, 2026-12-23): the pinned-seed replay is valid to 54,962
+
+* **37,414 to 47,659** (about 180 s): `executed 10245, state_root matched 10245/10245; write sets equal to the real commit 2452/10245`. The five fixes that got 46,363..47,659 right are in docs/EXECUTOR.md 15y; they were found
+  with the official answer key (docs/OFFICIAL-ANSWER-KEY.md), whose executor, run from our state at 46,362, matches all 1,297 headers of 46,363..=47,659 with no substitute list.
+* **47,659 to 54,962** from the snapshot of the valid 47,659 state (325 s, `EXEC_ROSTERS_FROM` = its `exec-resume.json`): `executed 7303, state_root matched 7303/7303`. 54,963 (the merge) matches too.
+* **54,963 on**: 54,964 root mismatch and 54,965 `day roll [merge-rest] ... credit_unbound not modelled`, left as they were (EXECUTOR.md 15y has the predicted families).
+* Valid states kept (private, never committed): `scratch/state-valid-47659`, `scratch/snaps/valid-47659.snap.gz`, `scratch/state-valid-54962`, `scratch/snaps/valid-54962.snap.gz`.
