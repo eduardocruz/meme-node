@@ -350,6 +350,8 @@ struct Opts {
     canonical: PathBuf,
     genesis: PathBuf,
     roster_json: Vec<PathBuf>,
+    roster_resume: Option<PathBuf>,
+    roster_resume_days: Vec<u32>,
     to: u64,
     tdh_real: Vec<PathBuf>,
     tdh_weights: Vec<PathBuf>,
@@ -370,6 +372,8 @@ fn opts() -> Opts {
         canonical: PathBuf::new(),
         genesis: PathBuf::new(),
         roster_json: vec![],
+        roster_resume: None,
+        roster_resume_days: vec![],
         to: 0,
         tdh_real: vec![],
         tdh_weights: vec![],
@@ -398,6 +402,8 @@ fn opts() -> Opts {
                     "--canonical" => o.canonical = v.into(),
                     "--genesis" => o.genesis = v.into(),
                     "--roster-json" => o.roster_json = list(&v),
+                    "--roster-resume" => o.roster_resume = Some(v.into()),
+                    "--roster-resume-days" => o.roster_resume_days = v.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect(),
                     "--to" => o.to = v.parse().unwrap(),
                     "--tdh-real" => o.tdh_real = list(&v),
                     "--tdh-weights" => o.tdh_weights = list(&v),
@@ -480,6 +486,44 @@ fn main() {
                 eprintln!("roster list of day {day} verified against the state's Roster record");
             }
             Err(e) => eprintln!("roster list of day {day} does not verify against state ({e:?}), skipped"),
+        }
+    }
+
+    // roster lists of days the Mac export does not hold, rebuilt from OUR executor's resume file (keys, weights, activity) and the state's 0c13 records;
+    // each is held only if the official verify_list accepts it against the state's Roster record
+    if let Some(rp) = &o.roster_resume {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(rp).unwrap()).unwrap();
+        let h32 = |s: &str| -> B32 { hex::decode(s).unwrap().try_into().unwrap() };
+        let acct_of = |k: &B32| -> B32 {
+            let mut rk = vec![0x0c, 0x13];
+            rk.extend(k);
+            recs.get(&rk).unwrap_or_else(|| panic!("no 0c13 record for a roster key"))[4..36].try_into().unwrap()
+        };
+        for &day in &o.roster_resume_days {
+            let ids: Vec<B32> = v["rosters"][day.to_string()].as_array().unwrap().iter().map(|x| h32(x.as_str().unwrap())).collect();
+            let prev: std::collections::BTreeSet<B32> = v["rosters"][(day - 1).to_string()].as_array().map(|a| a.iter().map(|x| acct_of(&h32(x.as_str().unwrap()))).collect()).unwrap_or_default();
+            let dw = &v["dw"][day.to_string()];
+            let mut w = BTreeMap::new();
+            let mut act = BTreeMap::new();
+            for x in dw["w"].as_array().unwrap() { w.insert(h32(x[0].as_str().unwrap()), x[1].as_u64().unwrap()); }
+            for x in dw["act"].as_array().unwrap() { act.insert(h32(x[0].as_str().unwrap()), x[1].as_u64().unwrap()); }
+            let mut entries = vec![];
+            for k in &ids {
+                let mut rk = vec![0x0c, 0x13];
+                rk.extend(k);
+                let rec = recs.get(&rk).unwrap_or_else(|| panic!("no 0c13 record for a roster key"));
+                let account = acct_of(k);
+                let first = !prev.contains(&account);
+                let weight = w[k];
+                let active = !first && act.get(k).copied().unwrap_or(0) > 0;
+                entries.push(RosterEntry { key_id: *k, pubkey: rec[36..84].try_into().unwrap(), account, weight, first, active });
+            }
+            entries.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+            let Ok(rec) = chain_exec::typed::get::<chain_exec::typed::Roster, _>(&st, &chain_state::keys::roster(day)) else { eprintln!("resume roster of day {day}: no Roster record, skipped"); continue };
+            match chain_exec::consensus::roster::verify_list(day, &rec, &entries) {
+                Ok(_) => { held.0.insert((day, rec.roster_root), entries); eprintln!("roster list of day {day} rebuilt from the resume file and verified against the state's Roster record"); }
+                Err(e) => eprintln!("resume roster of day {day} does not verify ({e:?}), skipped"),
+            }
         }
     }
 

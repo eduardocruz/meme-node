@@ -98,3 +98,9 @@ From the snapshot of our state at 46,362 (replay 37,414 to 46,362; `examples/sta
 Flags used: `--snapshot s46362.snap.gz --canonical <spec-main>/spec/data/canonical-chain.txt` (the data branch's copy ends at height 42,391; the snapshot's chain is folded from the bodies 1..=46,362) and
 `--roster-json` with the roster lists of days 20784, 20786, 20787, 20788 (a comma list since this version; lists that do not verify against the state are skipped). The first use (46,363, 46,364, 46,377, 46,380, 46,391,
 46,451) found five differences in `meme-node execute`, all in docs/EXECUTOR.md 15y. A snapshot of our 54,962 state reproduces the header root of 54,962 in the harness; 54,963 needs the day-20791 roster list.
+
+## Update (0.3.37): the day-20791 roster list is rebuilt from our own state; the harness runs 54,963..=55,539
+
+`--roster-resume <exec-resume.json> --roster-resume-days 20791` (`ROSTER_RESUME=...` for `run-from.sh`): the list of a day the export does not hold is rebuilt from the resume file of OUR executor (key ids, weights, activity) and the state's `0c13`
+records (account, pubkey), `first` = the account is not in the previous day's roster, and is used only if the official `roster::verify_list` accepts it against the state's Roster record. From our 54,962 snapshot the official executor then
+matches the header `state_root` of all 577 blocks 54,963..=55,539 (the first 0x113 IDENTITY_MERGE at 54,963, the queue at 54,964 / 54,965, the reserve's payback). It found the two differences of docs/EXECUTOR.md 16a.

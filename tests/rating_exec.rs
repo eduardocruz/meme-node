@@ -75,7 +75,12 @@ fn ru_of(i: &serde_json::Value) -> u64 {
         match rater {
             "listed" | "first" | "first_no_budget" => {
                 s = run(&s, ctx(400, 90_000), &body_k(tk, matter, &T1, &seed_cat, "", 4, 0)).1;
-                if rater != "listed" { s = run(&s, ctx(401, 90_000), &body_k(tk, matter, &T1, &seed_cat, "", 0, 400)).1; }
+                if rater != "listed" {
+                    s = run(&s, ctx(401, 90_000), &body_k(tk, matter, &T1, &seed_cat, "", 0, 400)).1;
+                    // The official `ratings::lists::remove` deletes the RaterBudget of a rater left with no rating (answer key, block 46,391), so removing leaves no 0703. The vector's
+                    // "first in the matter with 0703 present" (evidence: model) prices a record that is there, so it is put back, empty, as the pre-0.3.35 handler left it.
+                    s.insert(key(0x0703, &[&ME, &[if wave { 3 } else { matter as u8 }]]), RaterBudget { spent: 0, count: 0, rater_index: 0 }.enc());
+                }
                 if rater == "first_no_budget" { drop_prefix(&mut s, 0x0703); }
                 if scan_new { drop_prefix(&mut s, 0x0708); }
             }
