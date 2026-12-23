@@ -753,6 +753,12 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // plain sentence when blocks are only partly checked and no update is needed (null otherwise)
     v["partial_verification_note"] = if partial_only { crate::light::compat::PARTIAL_PLAIN.into() } else { Value::Null };
     v["partially_verified_blocks"] = compat["partially_verified_blocks"].as_u64().unwrap_or(0).into();
+    // blocks accepted on header, signature and block maker only because their body layout is newer than this version understands
+    v["layout_newer_blocks"] = compat["layout_newer_blocks"].as_u64().unwrap_or(0).into();
+    v["layout_newer_note"] = match (compat["layout_newer_blocks"].as_u64().unwrap_or(0), compat["last_layout_newer_height"].as_u64()) {
+        (n, Some(h)) if n > 0 => crate::light::compat::layout_plain(h).into(),
+        _ => Value::Null,
+    };
     v["unknown_tx_blocks"] = compat["unknown_tx_blocks"].as_u64().unwrap_or(0).into();
     v["first_unsupported_height"] = compat["first_unsupported_height"].clone();
     v["first_unsupported_reason"] = match (&compat["first_unsupported_reason"], &proto) {

@@ -404,7 +404,9 @@ impl LightVerifier {
             (None, RootState::Match) => {}
         }
         let parsed = if an.problem.is_none() { an.body.as_ref() } else { None };
-        if let Some(b) = parsed {
+        // A body whose layout is newer than this build understands (rule above `compat::KNOWN_BODY_RULE`): its context section is not read either.
+        let layout_newer = an.degraded.is_some();
+        if let Some(b) = parsed.filter(|_| !layout_newer) {
             if h.height > 0 {
                 match b.sections.iter().find(|s| s.0 == 1) {
                     Some((_, it)) if it.len() == 1 && it[0].len() == 128 => {
@@ -464,6 +466,14 @@ impl LightVerifier {
         }
         // what this build cannot understand in the block: it is accepted on what can be checked and counted as partial
         let mut partial: Vec<String> = an.notes.clone();
+        if let Some(d) = &an.degraded {
+            partial.push(d.clone());
+            self.compat.layout_newer_blocks += 1;
+            self.compat.first_layout_newer_height.get_or_insert(h.height);
+            self.compat.last_layout_newer_height = Some(h.height);
+            // the tx ids of this block cannot be trusted: the tx-history accumulator has a hole from here on
+            self.compat.acc_gap_since.get_or_insert(h.height);
+        }
         if body_unchecked {
             let why = if partial.is_empty() { "body not understood".to_string() } else { partial.join("; ") };
             self.rec(&mut rep, "body_root", Ck::Skip, format!("{why}: the body root cannot be recomputed, the body is not bound to the signed header"));
@@ -471,7 +481,9 @@ impl LightVerifier {
             self.rec(&mut rep, "body_root", Ck::Pass, "");
         }
         let has_txs = body.sections.iter().any(|(sid, it)| *sid == SECTION_TXS && !it.is_empty());
-        if has_txs {
+        if layout_newer {
+            self.rec(&mut rep, "results_root", Ck::Skip, "body layout not understood: the results root cannot be checked");
+        } else if has_txs {
             self.tx_blocks += 1;
             self.rec(&mut rep, "results_root", Ck::Skip, "block carries transactions: the results root needs execution");
         } else {
@@ -567,7 +579,7 @@ impl LightVerifier {
             for r in &partial {
                 // an op of the registry that is open at this rule is known by name (its work is not modelled): never an update matter
                 let known_op = r.strip_prefix("unknown tx type ").and_then(crate::tx_types::parse_type_key).is_some_and(|(c, v)| crate::tx_types::registry_op_at_rule(c, v, h.rule).is_some());
-                let upd = if r.starts_with("unknown tx type ") { !known_op } else { compat::reason_requires_update(r) };
+                let upd = if an.degraded.as_ref() == Some(r) { false } else if r.starts_with("unknown tx type ") { !known_op } else { compat::reason_requires_update(r) };
                 self.compat.note_with(Some(h.height), r, upd);
             }
             rep.partial = partial;

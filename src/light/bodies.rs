@@ -371,7 +371,7 @@ impl Backfill {
         let mut out = vec![];
         for (h, raw) in idx {
             if let Some((_, root)) = self.missing.get(&h) {
-                if BlockMessage::parse(&raw).ok().is_some_and(|m| m.header.height == h && m.root == *root && m.body_root_matches().unwrap_or(false)) {
+                if BlockMessage::parse(&raw).ok().is_some_and(|m| m.header.height == h && m.root == *root && m.body_acceptable()) {
                     self.missing.remove(&h);
                     self.local_hits += 1;
                     out.push((h, raw));
@@ -431,7 +431,7 @@ impl Backfill {
             if first_seen.is_none() && span.contains(&h) {
                 first_seen = Some(h);
             }
-            if self.missing.get(&h).is_some_and(|(_, r)| *r == m.root) && m.body_root_matches().unwrap_or(false) {
+            if self.missing.get(&h).is_some_and(|(_, r)| *r == m.root) && m.body_acceptable() {
                 self.missing.remove(&h);
                 self.fetched += 1;
                 out.push((h, raw.clone()));

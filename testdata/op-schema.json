@@ -587,6 +587,34 @@
      "bytesN",
      32
     ]
+   ],
+   [
+    "ballots",
+    [
+     "uint",
+     8
+    ]
+   ],
+   [
+    "threshold",
+    [
+     "int",
+     64
+    ]
+   ],
+   [
+    "holdMs",
+    [
+     "uint",
+     64
+    ]
+   ],
+   [
+    "maxWinners",
+    [
+     "uint",
+     32
+    ]
    ]
   ]
  },

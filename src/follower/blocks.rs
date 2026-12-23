@@ -140,6 +140,12 @@ impl BlockMessage {
         Ok(body::body_root(&b.sections)? == self.header.body_root)
     }
 
+    /// Is this body good enough to store or to take from a peer: its root matches, or the block is of a rule whose body layout this build does not
+    /// know (`light::compat::KNOWN_BODY_RULE`), where a body that cannot be checked is kept like any other (the header, signed by the block maker, is what binds the block).
+    pub fn body_acceptable(&self) -> bool {
+        self.body_root_matches().unwrap_or(false) || crate::light::compat::layout_unknown_for(self.header.rule)
+    }
+
     /// A block from a chain-export record (`bodies-all/*.txt.gz`: header bytes and body bytes): `(message, raw bytes as the network carries them)`.
     /// [verified on the 5,000 blocks 0..=4999 of `bodies-0-4999.txt.gz`] The export's `body` is `body_len` bytes read from just after the `4102` tag, so it
     /// is the real body followed by the first 2 bytes beyond the message (the genesis record: `0001000000003ed8` = the 6-byte body `000100000000` + `3ed8`).

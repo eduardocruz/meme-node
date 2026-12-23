@@ -124,7 +124,7 @@ impl Refetch {
             let Some(raw) = self.local.get(&self.next) else { break };
             let ok = BlockMessage::parse(raw).ok().filter(|m| m.header.height == self.next && m.header.parent == self.anchor && self.roots.get(&m.header.height) == Some(&m.root))
                 // the block root covers the header only: the body must also hash to the header's body root (a flipped byte on disk must not reach the executor)
-                .filter(|m| m.body_root_matches().unwrap_or(false));
+                .filter(|m| m.body_acceptable());
             let Some(m) = ok else {
                 self.local.remove(&self.next);
                 break;
@@ -228,7 +228,7 @@ impl Refetch {
                 self.fail(format!("block {} from the peer is not the block this node verified (its root differs from the logged header)", m.header.height));
                 bail!("{}", self.failed.clone().unwrap_or_default());
             }
-            if !m.body_root_matches().unwrap_or(false) {
+            if !m.body_acceptable() {
                 self.fail(format!("block {} from the peer has a body that does not match its header's body root", m.header.height));
                 bail!("{}", self.failed.clone().unwrap_or_default());
             }
