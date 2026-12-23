@@ -1,0 +1,18 @@
+[package]
+name = "official-harness"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+chain-block = { path = "official/crates/chain-block" }
+chain-exec = { path = "official/crates/chain-exec" }
+chain-state = { path = "official/crates/chain-state" }
+chain-tx = { path = "official/crates/chain-tx" }
+chain-econ = { path = "official/crates/chain-econ" }
+flate2 = "1"
+serde_json = "1"
+hex = "0.4"
