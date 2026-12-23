@@ -84,6 +84,9 @@ pub struct Ctx {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Hooks {
+    /// 0x113: the block's base fee for RU (`unitFee = base fee x 25,000`) and the currency in force (the reserve's asset); None = the handler cannot price the reserve (a Gap).
+    pub merge_ru_fee: Option<u128>,
+    pub merge_currency: B32,
     /// TDH weight of an address for `tdh::as_read` (proposal approvals); None = 0.
     pub tdh_weight: BTreeMap<Addr, u64>,
     /// 0x608 `TdhInputs::leaf_under` (V76.4): the node holds the TDH day lists of the poll's snapshot day (and the root matches). false = the node cannot answer, which is never a tx result.
@@ -224,8 +227,11 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x10e => 20000,
         0x10f if r6 => 52300,
         0x110 if r6 => 56800,
-        // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
-        0x113 if rule >= 10 => 387_250,
+        // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 (0.3.23; 172,000 from 0.3.24, see below) since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
+        // 0.3.24: the handler meters what the official source prices (`merges::start`, check 5's cap reads 3,700 a wallet, 13,800 a moved wallet, each unit run in the transaction: 5,500 + 5,000 + 3 x 3,000 + 5,000 + 42 x 3,500 =
+        // 171,500) and writes the reserve and MergeWork rows, so the FITTED rest is 172,000 (header RU 527,400 = sigWork 90,000 + 172,000 + 192,700 + 50 x (1,218 + 146 + 90)). The official start is 95,000 + 9,800 for the
+        // role-5 entry (`chain_tx::merges::start_op_work`, `per_entry_in`) = 104,800, so ~67,200 RU (~51,500 once the two PtdhHolder reads of checks 7 and 8 and a moved wallet's mask are counted) are NOT explained: [INF]
+        0x113 if rule >= 10 => if h1xx::merge_inclusion() { 172_000 } else { 387_250 },
         // rule 10 PROFILE_STATEMENT_SET / REMOVE [BIN 0.31.1]: `work::base_op_work_at` calls `v6_op_work(a, b, kinds [0, 1], 2, 2, 0, 10,300)` = 10,300 + 2a + max(4a + 3b, 5a + 2b)
         // with a = 3,700 (read) and b = 2,400 = 41,000; the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635, each a new 173-byte 0106 row = 8,650) cost 139,650 = 90,000 + 41,000 + 8,650
         0x131 | 0x132 if rule >= 10 => 41_000,
