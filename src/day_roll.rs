@@ -431,6 +431,31 @@ fn merging(ov: &Ov, rater: &B32, p: &Principal) -> bool {
     let Some(mut r) = Rd::val(&v) else { return false };
     matches!((r.b32(), r.b32()), (Some(f), Some(i)) if f == *rater || i == *rater)
 }
+/// Official `merges::queue::runs` (rule version 10 on: IDENTITY_MERGE is defined and membership is native): the merge step runs before the rating scan in every block and reads `MergeDueQueue` (0x011c)
+/// first, 3,700 when the row exists, else 2,400 (`queue::step`: `used = read | absent`), and the rating scan prices each rater with the hook (below). `EXEC_MERGE_HOOK=0` restores 0.3.22 (A / B).
+pub fn merges_run(slot: u64) -> bool {
+    slot >= crate::fork_table::SLOT_R10 && std::env::var("EXEC_MERGE_HOOK").as_deref() != Ok("0")
+}
+const HOOK_READ: u64 = 3_700;
+const HOOK_ABSENT: u64 = 2_400;
+/// The merge step's own work in a block with an empty queue (nothing to unit): the `MergeDueQueue` read. A queue with places is not modelled (named gap at its first unit, `merge_queue_busy`).
+pub fn merge_step_cost(ov: &Ov, slot: u64) -> u64 {
+    if !merges_run(slot) {
+        return 0;
+    }
+    if ov.get(&key(0x011c, &[])).is_some() { HOOK_READ } else { HOOK_ABSENT }
+}
+/// Official `merges::queue::hook_price` + `meet` at rule version 10: `(price added to the rater's check, passed over)`. A rater no merge names costs one absent read; a rater a keyed `MergeWork[x]` names
+/// (x itself, or the identity a MERGING x merged into) costs a read plus, while the merge has no place in the queue (`duePlace` 0), a queue read, is passed over, and `meet` gives the merge its place (a write, not modelled: gap).
+fn keyed_hook(ov: &Ov, rater: &B32, p: &Principal) -> Result<(u64, bool), RollGap> {
+    let named = if p.status == 3 { p.merged_into } else { Some(*rater) };
+    let Some(mw) = named.and_then(|n| ov.get(&key(0x0113, &[&n]))).filter(|v| v.len() >= 90) else { return Ok((HOOK_ABSENT, false)) };
+    let due_place = u64::from_be_bytes(mw[82..90].try_into().unwrap());
+    if due_place == 0 {
+        return gap("merge-meet", format!("the rating scan meets rater {} named by a merge with no place in the queue: `merges::queue::meet` appends it (not modelled)", hex::encode(&rater[..4])));
+    }
+    Ok((HOOK_READ, true))
+}
 fn matter3_count(ov: &Ov) -> u32 {
     ov.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0)
 }
@@ -678,8 +703,8 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         let Some(rater) = rater_at(ov, scan.matter, i) else { return gap("0707-absent", format!("0707[matter {}, {i}] is absent", scan.matter)) };
         let Some(p) = ov.get(&key(0x0101, &[&rater])).and_then(|v| Principal::dec(&v)) else { return gap("rater-principal", format!("0101 of the rater at 0707[{}, {i}] is absent", scan.matter)) };
         // official `ratings::scan::step_merges` at a rule set without the keyed merges: a MERGING rater or one the merge under way names is passed over (no wallets read, no job)
-        let passed = merging(ov, &rater, &p);
-        let price = meter::scan_step_price(if passed { 0 } else { p.wallets as u64 });
+        let (hook, passed) = if merges_run(inp.slot) { keyed_hook(ov, &rater, &p)? } else { (0, merging(ov, &rater, &p)) };
+        let price = meter::scan_step_price(if passed { 0 } else { p.wallets as u64 }) + hook;
         if taken && used + price > budget {
             break;
         }
@@ -1392,6 +1417,27 @@ mod tests {
         let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000 - 60_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap();
         assert_eq!(out.scan_steps, 3);
         assert_eq!(out.spent, 3 * 17_800);
+    }
+
+    /// docs/EXECUTOR.md 15m: from rule version 10 the merge step runs before the rating scan and the scan prices every rater with the hook: one absent read (2,400) when no merge names it.
+    /// 53,301 (rule 8): 3 steps of 17,800 fit in 60,000 left; 59,100 (rule 10): steps of 20,200, so 2.
+    #[test]
+    fn from_rule_10_a_rating_scan_step_pays_the_merge_hook_and_the_merge_step_reads_its_queue() {
+        let m = state(&[1; 6], &[10; 6], 20788, 20789);
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 100, 6, &[1; 6]);
+        let go = |slot: u64| {
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            run(&mut ov, &RollIn { slot, applied: 20789, used: 2_000_000 - 60_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap()
+        };
+        let (old, new) = (go(53_301), go(59_100));
+        assert_eq!((old.scan_steps, old.spent), (3, 3 * 17_800));
+        assert_eq!((new.scan_steps, new.spent), (2, 2 * (17_800 + 2_400)));
+        // the merge step's own read: absent 2,400 without a MergeDueQueue row (0x011c), 3,700 with one; none before rule 10
+        let mut with = Mem::default();
+        with.0.insert(key(0x011c, &[]), W::rec(0x011c).u64(0).u64(0).done());
+        assert_eq!((merge_step_cost(&Ov { prior: &m, m: Default::default() }, 59_100), merge_step_cost(&Ov { prior: &with, m: Default::default() }, 59_100)), (2_400, 3_700));
+        assert_eq!(merge_step_cost(&Ov { prior: &m, m: Default::default() }, crate::fork_table::SLOT_R10 - 1), 0);
     }
 
     #[test]

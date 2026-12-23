@@ -603,11 +603,12 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let room = crate::predict_settle::off_call_candidate(ov, applied, slot) && {
         let mut dry = crate::predict_sys::Ov { prior: ov.prior, m: ov.m.clone() };
         let (_, bs) = bind_scan(&mut dry, applied, SYSTEM_BUDGET, slot >= RULE6_SLOT);
+        let mstep = crate::day_roll::merge_step_cost(&dry, slot) as u32;
         let r = crate::day_roll::run(
             &mut dry,
-            &crate::day_roll::RollIn { slot, applied, used: bs, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
+            &crate::day_roll::RollIn { slot, applied, used: bs + mstep, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
         );
-        let used = r.as_ref().ok().map(|r| bs as u64 + r.spent as u64);
+        let used = r.as_ref().ok().map(|r| bs as u64 + mstep as u64 + r.spent as u64);
         if std::env::var("EXEC_OFF_TRACE").is_ok() && !quiet() {
             eprintln!("[off-roster] slot {slot}: candidate for the deferred call; bindings {bs}, roll {:?}, system budget {SYSTEM_BUDGET} -> room {}", r.as_ref().map(|r| r.spent).ok(), used.is_some_and(|u| u < SYSTEM_BUDGET as u64));
         }
@@ -630,8 +631,10 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
     // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
+    let mstep_cost = crate::day_roll::merge_step_cost(ov, slot) as u32;
     let roll_used = {
-        let mut u = walk_before_scan.saturating_add(bind_spent) as i64;
+        // the merge step (rule version 10 on) runs after the bindings and before the rating scan and reads MergeDueQueue first (day_roll::merge_step_cost)
+        let mut u = walk_before_scan.saturating_add(bind_spent).saturating_add(mstep_cost) as i64;
         if let Some((h, delta, no_off)) = *crate::block_facts::SWEEP.lock().unwrap() {
             if Some(h) == cx.seq {
                 if no_off {
@@ -661,7 +664,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let probe_here = std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()) == cx.seq && cx.seq.is_some();
     let knob = |n: &str| -> i64 { if probe_here { std::env::var(n).ok().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) } else { 0 } };
     let adj = |v: u32, d: i64| -> u32 { (v as i64 + d).clamp(0, u32::MAX as i64) as u32 };
-    let (bind_spent, roll_spent) = (adj(bind_spent, knob("EXEC_BIND_SPENT_DELTA")), adj(roll.spent, knob("EXEC_ROLL_SPENT_DELTA")));
+    let (bind_spent, roll_spent) = (adj(bind_spent, knob("EXEC_BIND_SPENT_DELTA")), adj(roll.spent, knob("EXEC_ROLL_SPENT_DELTA")).saturating_add(mstep_cost));
     let walk_for_scan = if probe_here && std::env::var("EXEC_WALK_DONE").as_deref() == Ok("1") { 0 } else { walk_after_scan };
     let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_for_scan + bind_spent + roll_spent));
     if old16.is_some() {
