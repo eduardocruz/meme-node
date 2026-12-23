@@ -103,6 +103,8 @@ pub struct Hooks {
     pub entry_ordinal: Option<u32>,
     /// 0x606 `vote::approve` probe knobs (docs/EXECUTOR.md 14zg); None = read `EXEC_APPROVE_*` from the environment (default: the modelled behaviour).
     pub approve: Option<vote::ApproveOpts>,
+    /// POLICY_SET v2 (block 54,114): RU of the NEW_SIGNER's Receivable marker the envelope already wrote; the handler's fitted work (176,300, which contained it) is reduced by it, so the tx's RU stays the header's.
+    pub policy_v2_marker_credit: u64,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {

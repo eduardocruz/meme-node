@@ -206,6 +206,15 @@ pub fn fee(tx_bytes: u128, ru: u128) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Block 54,114: the signature list is the wallet key (role 0, keyType 1, 65 bytes) and one NEW_SIGNER entry (role 6, keyType 5 = P-256: 64-byte signature, the 33-byte compressed key as proof).
+    #[test]
+    fn the_new_signer_entry_of_block_54114_is_a_p256_key_entry() {
+        let tx = unhex(std::fs::read_to_string("testdata/tx-54114.hex").unwrap().trim()).unwrap();
+        let x = parse_tx(&tx).unwrap();
+        let e = &x.signatures[1];
+        assert_eq!((e.role, e.key_type, e.sig.len(), e.proof.len()), (6, 5, 64, 33));
+    }
+
     fn sample() -> Vec<u8> {
         let txt = std::fs::read_to_string("testdata/blocks-dump.txt").unwrap();
         let v: serde_json::Value = serde_json::from_str(txt.lines().next().unwrap()).unwrap();
