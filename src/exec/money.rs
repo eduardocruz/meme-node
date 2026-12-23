@@ -317,8 +317,11 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
                 }
                 ex.del(&key(0x0707, &[&[matter], &lastr.to_be_bytes()]));
                 if matter == 1 { scan_put(ex, lastr, r2, &rest) } else { scan_put(ex, r1, lastr, &rest) }
+                // official `ratings::lists::remove`: the rater left with no rating loses its RaterBudget (46,391, official answer key)
+                ex.del(&bk);
+            } else {
+                ex.put(bk, bud.enc());
             }
-            ex.put(bk, bud.enc());
         }
     }
     Ok(())
