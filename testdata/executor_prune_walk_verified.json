@@ -520,7 +520,7 @@
    "evidence": "BIN",
    "source": "static, 0.29.0 x86_64 slice, verified (V97)",
    "verdict": "confirmed",
-   "verdict_note": "extra_work 20,500 = 1 x 7,900 + 1 x 12,600, reads 3 (credit read once), new_bytes 356 (0607 186 + 060e 170: the re-put of the deleted 060e[0] is a new record again), ru 243,200, write order unchanged. Conditions the original left out: f2 := height only because the original f1 (1) <= maxVotesPerVoter (1); the walk reads are unmetered.",
+   "verdict_note": "extra_work 20,500 = 1 x 7,900 + 1 x 12,600, reads 3 (credit read once), new_bytes 186 (0607 186; 0.3.30: the re-put of the deleted 060e[0] is NOT new, the official `Meter::wrote` counts max(0, size now - size before the transaction) per key, which block 54,963 confirms; the 0.29.0 static reading said 356 = + 060e 170, EXEC_METER_OFFICIAL=0), ru 234,700, write order unchanged. Conditions the original left out: f2 := height only because the original f1 (1) <= maxVotesPerVoter (1); the walk reads are unmetered.",
    "why": "maxVotesPerVoter 1, budget f1 1 f2 5, the listed vote's entry has active byte 3, endedHeight 9 >= 5: Room::test refuses 0x260d, votes::walk examines 1 and releases 1 (deletes its 0607 and 060e), sets f2 := height 100 (the whole list was covered), charge_walk = 1 x 7,900 + 1 x 12,600 = 20,500, second Room::test passes; the credit read (3 x 3,700) is paid once (BIN vote::set 0x1033c4993..0x1033c4aaa, votes::walk, charge_walk)",
    "input": {
     "ctx": {
@@ -609,8 +609,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 243200,
+    "new_bytes": 186,
+    "ru": 234700,
     "writes": [
      {
       "fam": "0607",
@@ -767,8 +767,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 243200,
+    "new_bytes": 186,
+    "ru": 234700,
     "writes": [
      {
       "fam": "0607",
@@ -2497,8 +2497,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 243200,
+    "new_bytes": 186,
+    "ru": 234700,
     "writes": [
      {
       "fam": "0607",
@@ -2650,8 +2650,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 243200,
+    "new_bytes": 186,
+    "ru": 234700,
     "writes": [
      {
       "fam": "0607",
@@ -3079,8 +3079,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 243200,
+    "new_bytes": 186,
+    "ru": 234700,
     "writes": [
      {
       "fam": "0607",
@@ -3531,8 +3531,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 263700,
+    "new_bytes": 186,
+    "ru": 255200,
     "writes": [
      {
       "fam": "0607",
@@ -3710,8 +3710,8 @@
     "code": 0,
     "detail": 0,
     "reads": 3,
-    "new_bytes": 356,
-    "ru": 259000,
+    "new_bytes": 186,
+    "ru": 250500,
     "writes": [
      {
       "fam": "0607",
