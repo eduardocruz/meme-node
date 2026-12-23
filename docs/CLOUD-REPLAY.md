@@ -97,3 +97,8 @@ Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 
 * Valid states kept (private, never committed): `scratch/state-f` (55,539) and `scratch/snaps/valid-55539.snap.gz`, besides the 47,659 and 54,962 ones.
 * **Where it stops:** 55,540..57,775 has no bodies in `replay-data` (the Mac export of that gap is not in the spec repo's `data/chain-exports` branch yet; main and the branch are at the same commits as before). `execute` cannot run past 55,539
   until it does; re-sync with `bash scripts/cloud_replay.sh data` and resume from `snaps/valid-55539.snap.gz` (`SNAPSHOT=... EXEC_ROSTERS_FROM=state-f/exec-resume.json bash scripts/cloud_replay.sh run 55539 <to> g`).
+
+## Results (0.3.38, 2026-12-23): rules 12..19 wired; the data still ends at 55,539
+
+From the valid 54,962 snapshot (`SNAPSHOT=$WORK/snaps/valid-54962.snap.gz EXTRA_ENV=EXEC_ROSTERS_FROM=<state-valid-54962>/exec-resume.json bash scripts/cloud_replay.sh run 54962 55539 <label>`): `executed 577, state_root matched 577/577` (25 s), as in 0.3.37.
+`run 55539 57800` stops before executing anything: `canonical blocks 1..=55539 not all found in the body chunks` (55,540..57,775 are not in the replay data; the Watcher export 66,797..110,586 has no state to start from). Nothing past 55,539 can be shown as verified until the Mac exports the gap.

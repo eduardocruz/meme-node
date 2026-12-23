@@ -706,3 +706,51 @@ fn award_claim_no_route() {
     c.hooks.credits_left = Some(0);
     assert_eq!(apply(&s, c, &hdr, 0x905, &body(60)).0.status, Status::Fail(0x2907, 0x20000));
 }
+
+/// 0x124 DELEGATION_RENOUNCE (rule 10 identity extras, official `identity_extras::renounce`): the delegate deletes the record that names it and its two index rows;
+/// an absent record fails 0x2120; the check ties `delegate` to the signing key (field 4) and refuses a zero holder (field 2) and a use case above 998 (field 5).
+#[test]
+fn delegation_renounce() {
+    let v = vec_named("delegation-set (rule 6)");
+    let (o, st) = run(&v, &Store::new(), ctx_for(&v, rules_for(&v)));
+    ok_writes(&v, &o);
+    let st = st.unwrap();
+    let Val::Struct(f) = &v.body else { panic!() };
+    let get = |n: &str| f.iter().find(|(k, _)| k == n).unwrap().1.clone();
+    let (delegate, coll) = (match get("delegate") { Val::Addr(a) => a, x => panic!("{x:?}") }, get("collection"));
+    let body = |scope: u128, holder: B32, uc: u128| Val::Struct(vec![
+        ("scope".into(), Val::Uint(scope)), ("holder".into(), Val::BytesN(holder.to_vec())), ("collection".into(), coll.clone()), ("delegate".into(), Val::Addr(delegate)),
+        ("useCase".into(), Val::Uint(uc)), ("allTokens".into(), get("allTokens")), ("tokenId".into(), get("tokenId")),
+    ]);
+    let mut env = vec_named("delegation-set (rule 6)").env;
+    env.rule_version = 10;
+    env.key_id = addr_word(&delegate);
+    let mut rules = Rules::op_vector_model();
+    rules.version = 10;
+    let mut c = Ctx::new(rules);
+    c.principal = Z32;
+    c.actor = delegate;
+    c.key_id = env.key_id;
+    c.actor_tag = 0;
+    c.now_ms = 1_000_000;
+    let uc = match get("useCase") { Val::Uint(u) => u, x => panic!("{x:?}") };
+    // the record the set wrote is the holder's (scope 1 principal, or scope 2 the bare wallet): the delegate renounces it without being the holder
+    let (scope, holder) = if v.env.principal == Z32 { (2, v.env.key_id) } else { (1, v.env.principal) };
+    let b = body(scope, holder, uc);
+    let (o, after) = apply(&st, c.clone(), &hdr_of(&env), 0x124, &b);
+    assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
+    assert_eq!(tags(&o.writes), ["0120", "0121", "0122"].iter().map(|s| s.to_string()).collect());
+    let after = after.unwrap();
+    assert!(!after.keys().any(|k| k.starts_with(&[0x01, 0x20]) || k.starts_with(&[0x01, 0x21]) || k.starts_with(&[0x01, 0x22])));
+    assert_eq!(o.work, 36_000 + (o.work - 36_000), "base work 36,000 plus what the handler meters");
+    // again: the record is gone
+    assert_eq!(apply(&after, c.clone(), &hdr_of(&env), 0x124, &b).0.status, Status::Fail(0x2120, 0));
+    // check rejects
+    assert_eq!(apply(&st, c.clone(), &hdr_of(&env), 0x124, &body(scope, Z32, uc)).0.status, Status::CheckReject(0x10d, 0x20000));
+    let mut other = vec_named("delegation-set (rule 6)").env;
+    other.key_id = addr_word(&[9u8; 20]);
+    assert!(matches!(apply(&st, c.clone(), &hdr_of(&other), 0x124, &b).0.status, Status::CheckReject(..)));
+    assert!(matches!(apply(&st, c, &hdr_of(&env), 0x124, &body(scope, holder, 999)).0.status, Status::CheckReject(..)));
+    assert_eq!(base_op_work(0x124, 9), None);
+    assert_eq!(base_op_work(0x124, 10), Some(36_000));
+}

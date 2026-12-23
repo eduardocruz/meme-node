@@ -2143,3 +2143,13 @@ day's roster) and holds it only because the official `roster::verify_list` accep
 
 **Result (cloud, 0.3.37):** `execute --from 37414 --to 55539` (continuous, from the pinned seed): see docs/CLOUD-REPLAY.md "Results (0.3.37)". From the valid 54,962 snapshot: `executed 577, state_root matched 577/577` (54,963..=55,539).
 55,540..57,775 has no bodies in the data (the Mac export of that gap has not arrived), so the replay stops there for want of input, not for a model gap.
+
+## Update 16b (0.3.38): rules 12..19 wired, the official opWork table, 0x124 DELEGATION_RENOUNCE (docs/TX-WORK.md)
+
+* **No stop at "header rule N" for rules 12..19.** `light::exec_check::EXEC_RULE`, `tx_exec::block_rule` and the schedule `execute::run` builds (`known_schedule`) now reach `fork_table::MAX_RULE` = 19; the entries of rules 12..19 are the public
+  validator's (`fork_table::SCHEDULE_V19`). Every `>= 10` behaviour of an op that has a handler applies to rules 11..19 as before ([INF] for the flags the later definitions add); an op without a handler ends in a named `unsupported:`
+  that now carries the official base work of that op at the block's rule (or says the rule set does not accept it). Block-end and system steps of rules 17..19 are not part of this change.
+* **Official opWork, in bulk.** `tools/official-harness/src/bin/workdump.rs` dumps `chain_tx::work::base_op_work_in` for the 19 schedule entries (`data/official-op-work.json`); `tests/official_work.rs` compares `exec::base_op_work` with it.
+  Fixed: 0x105 / 0x106 (rule 9+: 32,700; the 54,114 fit became `meter_add(154,300)`, same 294,100), 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x903 (rule 11+), 0x303 (rule 18+). Kept (replay-verified, handlers meter the difference): 0x101 / 0x103 from rule 8, 0x113.
+* **0x124 DELEGATION_RENOUNCE** (rule 10, base work 36,000): handler, check, schema, routing, unit test. Not yet seen in our state range.
+* **Replay:** `execute` from the valid 54,962 snapshot to 55,539: `executed 577, state_root matched 577/577` (unchanged). Past 55,539 the replay data has no bodies (55,540..57,775) and no state for the Watcher's export (66,797..110,586).
