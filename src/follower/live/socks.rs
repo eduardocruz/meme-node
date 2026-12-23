@@ -3,7 +3,7 @@
 //!
 //! * The onion host is sent to the proxy as a domain name (ATYP 3). Nothing is resolved locally.
 //! * No listener: `listen_on` always refuses (the follower accepts nothing inbound).
-//! * Every dial goes through `policy::check`; any address that is not onion3 is refused as a clearnet dial.
+//! * Every dial goes through `policy::check`; any address that is not onion3 is refused here (a direct dial is the other transport's, and only when the switch is on).
 use crate::follower::policy::{check, Action};
 use futures::future::{BoxFuture, FutureExt, Pending};
 use libp2p::core::transport::{DialOpts, ListenerId, TransportError, TransportEvent};
@@ -114,8 +114,7 @@ impl Transport for SocksTransport {
 
     fn dial(&mut self, addr: Multiaddr, _opts: DialOpts) -> Result<Self::Dial, TransportError<Self::Error>> {
         let Some((host, port)) = onion_target(&addr) else {
-            // Not an onion3 address: this is a clearnet dial, which policy forbids.
-            debug_assert!(!check(Action::DialClearnet).allowed);
+            // Not an onion3 address: the direct transports handle those (when switched on); this one never does.
             return Err(TransportError::MultiaddrNotSupported(addr));
         };
         if !check(Action::DialOnion).allowed {

@@ -2,6 +2,7 @@
 //! polling loop that pulls new blocks each slot. Every received block is verified (`check::check_block`: header,
 //! body root, BLS proposal signature and RANDAO reveal) before it is stored. Nothing is ever sent except
 //! `chain-status` and `chain-blocks` requests (and the libp2p identify/ping/gossipsub housekeeping).
+use super::dialplan::{self, Attempt, Dialer, Outcome};
 use super::net::{self, FollowBehaviourEvent, FollowSwarm};
 use crate::follower::blocks::{BlockMessage, BlocksRequest, BlocksResponse};
 use crate::follower::check::{check_block, sanitize_pubkeys, Pubkeys, Verdict};
@@ -78,6 +79,9 @@ pub struct Config {
     pub status_port: Option<u16>,
     /// Checkpoint and status line every this many seconds in the follow loop (light mode).
     pub status_every_secs: u64,
+    /// Fallback to the direct internet (docs/FOLLOWER.md section 7): after a whole round of onion dials failed, dial each peers-file machine's own
+    /// `/ip4/<ip>/tcp/...` addresses. Off here (`meme-node follow` stays Tor only); `meme-watcher` turns it on unless `MEME_WATCHER_CLEARNET=0`.
+    pub clearnet: bool,
 }
 
 /// The made-up onion host the loopback benchmark peer is dialed under. It is not a valid onion address, so a run with it
@@ -105,6 +109,7 @@ impl Config {
             catchup_pace: CATCHUP_PACE,
             status_port: None,
             status_every_secs: 30,
+            clearnet: false,
         }
     }
 }
@@ -118,25 +123,6 @@ pub struct Summary {
     pub top: Option<u64>,
     pub polls: u64,
     pub gossip_msgs: usize,
-}
-
-/// One address per line, `#` comments. Only `/onion3/...[/p2p/<id>]` is accepted; anything else is an error
-/// (the message names the line number, never the content).
-pub fn parse_peers(text: &str) -> Result<Vec<Multiaddr>> {
-    let mut out: Vec<Multiaddr> = Vec::new();
-    for (i, l) in text.lines().enumerate() {
-        let l = l.split('#').next().unwrap_or("").trim();
-        if l.is_empty() {
-            continue;
-        }
-        let a: Multiaddr = l.parse().map_err(|_| anyhow!("peers file line {}: not a multiaddr", i + 1))?;
-        ensure!(super::socks::onion_target(&a).is_some(), "peers file line {}: only /onion3/<host>:<port> addresses are dialed (Tor only)", i + 1);
-        if !out.contains(&a) {
-            out.push(a);
-        }
-    }
-    ensure!(!out.is_empty(), "the peers file has no address");
-    Ok(out)
 }
 
 /// Check the SOCKS address: loopback only, and not the default Tor ports (9050, 9150), which belong to other Tor clients.
@@ -168,6 +154,8 @@ struct Session {
     cfg: Config,
     sum: Summary,
     stop: bool,
+    /// Seconds to add to the next backoff (the computer slept during the last dial).
+    extra_backoff: u64,
     light: Option<LightNode>,
     status_json: Arc<Mutex<String>>,
     last_status: std::time::Instant,
@@ -219,7 +207,8 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         guard_path(p)?;
     }
     outside_git(&cfg.peers_file)?;
-    let mut peers = parse_peers(&std::fs::read_to_string(&cfg.peers_file).context("reading the peers file")?)?;
+    let mut peers = dialplan::parse_machines(&std::fs::read_to_string(&cfg.peers_file).context("reading the peers file")?)?;
+    ensure!(!dialplan::round_plan(&peers, &[], cfg.clearnet).is_empty(), "the peers file has no address this run may dial (onion addresses over Tor, or direct ones with the fallback on)");
     let dir = DataDir::open(&cfg.data_dir)?;
     let mut log = SessionLog::open(&dir, "follow")?;
     let keys = match &cfg.pubkeys {
@@ -236,7 +225,7 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         }
     };
     if cfg.catchup_pace < Duration::from_secs(1) {
-        ensure!(peers.iter().all(|a| a.to_string().contains(BENCH_ONION)), "--catchup-pace below one second is only allowed for the loopback benchmark peer");
+        ensure!(peers.iter().all(|m| m.onion.as_ref().is_some_and(|a| a.to_string().contains(BENCH_ONION))), "--catchup-pace below one second is only allowed for the loopback benchmark peer");
     }
     let store = BlockStore::open(&dir)?;
     let status_json = Arc::new(Mutex::new(String::new()));
@@ -253,8 +242,8 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         light = Some(n);
     }
     log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
-    let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags)?;
-    let mut s = Session { learned: Vec::new(), last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, light, status_json, last_status: std::time::Instant::now() };
+    let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags, cfg.clearnet)?;
+    let mut s = Session { learned: Vec::new(), last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, extra_backoff: 0, light, status_json, last_status: std::time::Instant::now() };
     s.light_flush(true);
     if s.cfg.gossip {
         for t in ChainTopic::ALL {
@@ -262,54 +251,44 @@ pub async fn run(cfg: Config) -> Result<Summary> {
         }
         s.log.line("gossip: subscribed to the 3 chain topics, every message is reported Ignore");
     }
-    s.log.line(&format!("stage {:?}, {} peer addresses, socks on loopback", s.cfg.stage, peers.len()));
+    s.log.line(&format!("stage {:?}, {} peers, socks on loopback, direct-internet fallback {}", s.cfg.stage, peers.len(), if s.cfg.clearnet { "on" } else { "off" }));
 
     // The executor's catch-up from blocks already on disk needs no peer: run it now, before the first dial.
     s.pump_local_all().await;
     let mut failures = 0u32;
     let mut dialed = 0u32;
+    let mut round = 0u32;
     // Light mode keeps dialing for as long as the process lives (a bad Tor connection or a sleeping computer must not end the follower and with it the
     // executor); other modes stop after `max_dials`.
-    while s.light.is_some() || dialed < s.cfg.max_dials {
+    // One round = every onion address (the file's machines, then the learned ones), and only when all of those failed and the fallback is on, each machine's
+    // direct addresses, tcp first (`dialplan`). The first session that connects ends the walk.
+    loop {
         if s.stop {
             break;
         }
-        // The dial list is re-read before every round over it, so a peers file updated while the follower runs (new onion addresses of
+        // The dial list is re-read before every round, so a peers file updated while the follower runs (new onion addresses of
         // restarted validators) is used without a restart; a file that cannot be read or parsed keeps the last good list.
-        if dialed > 0 && dialed as usize % peers.len() == 0 {
-            match std::fs::read_to_string(&s.cfg.peers_file).map_err(anyhow::Error::from).and_then(|t| parse_peers(&t)) {
+        if round > 0 {
+            match std::fs::read_to_string(&s.cfg.peers_file).map_err(anyhow::Error::from).and_then(|t| dialplan::parse_machines(&t)) {
                 Ok(p) => {
                     if p != peers {
-                        s.log.line(&format!("peers file changed: now {} addresses", p.len()));
+                        s.log.line(&format!("peers file changed: now {} peers", p.len()));
                     }
                     peers = p;
                 }
                 Err(e) => s.log.line(&format!("peers file not re-read, keeping the last list: {e:#}")),
             }
         }
-        let n = peers.len() + s.learned.len();
-        let k = dialed as usize % n;
-        let addr = if k < peers.len() { peers[k].clone() } else { s.learned[k - peers.len()].clone() };
-        dialed += 1;
-        s.log.line(&format!("dial attempt {dialed}"));
-        let (t0, w0) = (Instant::now(), std::time::SystemTime::now());
-        let res = s.on_peer(addr).await;
-        // a sleeping computer: the monotonic clock stops or the wall clock jumps; Tor circuits need minutes to recover afterwards (only logged, Tor is not touched)
-        let jump = std::time::SystemTime::now().duration_since(w0).unwrap_or_default().as_secs() as i64 - t0.elapsed().as_secs() as i64;
-        let mut extra = 0;
-        if jump.abs() > 60 {
-            s.log.line(&format!("the clock jumped about {jump} s during this attempt (the computer slept or woke): Tor circuits need a few minutes to work again; waiting a little longer before the next dial"));
-            extra = 30;
-        }
-        match res {
-            Ok(()) => break,
-            Err(e) => {
-                failures += 1;
-                s.log.line(&format!("peer session ended: {e:#}"));
-                let back = Duration::from_secs((5u64 << failures.min(6)).min(300) + extra);
-                s.log.line(&format!("backoff {} s (the executor goes on with blocks already on disk)", back.as_secs()));
-                s.sleep_pumping(back).await;
+        round += 1;
+        let plan = dialplan::round_plan(&peers, &s.learned, s.cfg.clearnet);
+        let max = if s.light.is_some() { None } else { Some(s.cfg.max_dials) };
+        match dialplan::drive(&mut s, &plan, &mut failures, &mut dialed, max).await {
+            Outcome::AllFailed => {
+                if plan.is_empty() {
+                    s.sleep_pumping(Duration::from_secs(30)).await;
+                }
             }
+            Outcome::Done(_) | Outcome::Stopped | Outcome::Limit => break,
         }
     }
     s.sum.top = s.top().map(|t| t.0);
@@ -320,6 +299,34 @@ pub async fn run(cfg: Config) -> Result<Summary> {
 
 fn topic_suffix(t: &str) -> &str {
     t.rsplit('/').next().unwrap_or(t)
+}
+
+impl Dialer for Session {
+    async fn dial(&mut self, n: u32, a: &Attempt) -> Result<()> {
+        self.log.line(&format!("dial attempt {n} ({})", a.describe()));
+        let (t0, w0) = (Instant::now(), std::time::SystemTime::now());
+        let res = self.on_peer(a).await;
+        // a sleeping computer: the monotonic clock stops or the wall clock jumps; Tor circuits need minutes to recover afterwards (only logged, Tor is not touched)
+        let jump = std::time::SystemTime::now().duration_since(w0).unwrap_or_default().as_secs() as i64 - t0.elapsed().as_secs() as i64;
+        if jump.abs() > 60 {
+            self.log.line(&format!("the clock jumped about {jump} s during this attempt (the computer slept or woke): Tor circuits need a few minutes to work again; waiting a little longer before the next dial"));
+            self.extra_backoff = 30;
+        }
+        res
+    }
+
+    async fn failed(&mut self, _a: &Attempt, e: &anyhow::Error, back: Duration) {
+        self.log.line(&format!("peer session ended: {e:#}"));
+        let back = if back.is_zero() && self.extra_backoff == 0 { back } else { back + Duration::from_secs(std::mem::take(&mut self.extra_backoff)) };
+        if !back.is_zero() {
+            self.log.line(&format!("backoff {} s (the executor goes on with blocks already on disk)", back.as_secs()));
+            self.sleep_pumping(back).await;
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop
+    }
 }
 
 impl Session {
@@ -531,10 +538,12 @@ impl Session {
         }
     }
 
-    async fn on_peer(&mut self, addr: Multiaddr) -> Result<()> {
-        net::dial(&mut self.swarm, addr)?;
+    async fn on_peer(&mut self, a: &Attempt) -> Result<()> {
+        net::dial(&mut self.swarm, a.addr.clone(), self.cfg.clearnet)?;
         let peer = self.wait(None, DIAL_WAIT, "the connection", |e| if let Ev::Connected(p) = e { Some(*p) } else { None }).await?;
-        self.log.line("connected (Noise + yamux over Tor)");
+        crate::watcher_status::set_transport(a.kind.is_direct());
+        // Which way worked, with the machine's index only: no IP, onion or PeerId in the log.
+        self.log.line(&format!("connected (Noise + yamux), transport that worked: {}", a.describe()));
         let (agent, proto, protocols, listen) = self
             .wait(Some(peer), IDENTIFY_WAIT, "identify", |e| match e {
                 Ev::Identified { peer: p, agent, proto, protocols, listen } if *p == peer => Some((agent.clone(), proto.clone(), protocols.clone(), listen.clone())),
@@ -941,20 +950,6 @@ pub fn ensure_allowed(p: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn peers_file_rules() {
-        let a = "a".repeat(56);
-        let ok = parse_peers(&format!("# comment\n\n/onion3/{a}:6529\n/onion3/{a}:6529 # again\n")).unwrap();
-        assert_eq!(ok.len(), 1);
-        assert!(parse_peers("/ip4/127.0.0.1/tcp/4001").is_err());
-        assert!(parse_peers("/dns4/example.org/tcp/4001").is_err());
-        assert!(parse_peers("nonsense").is_err());
-        assert!(parse_peers("# nothing").is_err());
-        // The error never echoes the line.
-        let e = parse_peers("/ip4/203.0.113.9/tcp/4001").unwrap_err().to_string();
-        assert!(!e.contains("203.0.113.9"));
-    }
 
     #[test]
     fn socks_rules() {
