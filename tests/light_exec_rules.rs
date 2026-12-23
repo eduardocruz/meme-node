@@ -106,7 +106,7 @@ fn expected_root(seed_dir: &Path, work: &Path, height: u64, slot: u64, rule: u32
     }
     let mut disk = DiskState::open(&copy, DiskCfg { fsync: false, ..DiskCfg::default() }).unwrap();
     let r = Resume::load(&copy).unwrap();
-    let cx = Ctx { rosters: &r.rosters, dw: &r.dw, parent_slot: r.parent_slot, tdh: None, seq: Some(height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
+    let cx = Ctx { rosters: &r.rosters, dw: &r.dw, parent_slot: r.parent_slot, tdh: None, seq: Some(height), import: None, waves: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
     let (ops, _) = predict_tx(&body, &DiskView(&disk), &cx).unwrap();
     disk.apply_commit(height, &ops).unwrap();
     let (mut th, mut td, mut b32) = (r.th, r.td, r.b32);
