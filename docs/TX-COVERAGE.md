@@ -159,3 +159,7 @@ Ordered by how soon and how surely each should turn blocks purple, with the firs
 * Executor status: reading `src/tx_exec.rs` (the routed list is the `matches!` at the transaction loop, plus the bare-transfer branch), `src/exec/run.rs` (handlers), `testdata/op-schema.json` (ops that parse), `docs/EXECUTOR.md` (which blocks matched; 14zi / 14zj: all 2,718 blocks 55,058..57,775 match), `docs/OPS-RUST.md` and `docs/OPS-GAPS.md` (handler status).
 * Binary: the Transactions page source (`groups()`, `extrasEntries`, `tdhGroup`, `rulesGroup`) from the embedded wallet JavaScript; op ids from the id stores in `Registry::build` (x86_64 0x1035b83c0..0x1035c8790); handler addresses from `llvm-nm`. No function was executed.
 * Redacted: no transaction ids, principals, wallets, handles, IPs or onion addresses appear; only block heights, op codes and public function addresses.
+
+## 6. Rule 19 registry (0.3.4)
+
+`data/rule19-ops-registry.json` holds the 213 (code, version) pairs on 199 codes of the public validator 0.31.18 (names, first rule, group; spec TX-CATALOG 13.2), loaded by `tx_types::registry()`. They are **known ops whose per-op work is not modelled yet**: a transaction of such a pair is skipped and counted under `light.compat.work_unknown_txs`; a pair outside the list (a known code with another version, e.g. 0x108 v1 from rule 15) counts only as unknown. `/api/block/<h>/txs` names them from the registry (for example "POOL_SWAP (0x1504, not modelled yet)"). None of this raises a status in section 2.

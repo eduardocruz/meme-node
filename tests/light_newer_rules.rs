@@ -284,7 +284,7 @@ fn rule_newer_than_the_schedule_is_flagged() {
 fn rule_6_block_passes_the_rule_check_and_is_partial() {
     let c = Chain::new();
     let mut v = c.verifier();
-    assert_eq!(v.max_rule(), 11);
+    assert_eq!(v.max_rule(), 19);
     assert_eq!(v.rd.rule_at(47_519), 5);
     assert_eq!(v.rd.rule_at(47_520), 6);
     let (tip_h, tip_slot) = (43_510u64, 47_519u64);
@@ -366,15 +366,63 @@ fn rule_9_block_passes_the_rule_check_and_is_partial() {
     assert!(v2.on_block(&m8).failures.iter().any(|f| f.check == "rule"));
 }
 
-/// Rule 11 (first header 57,776, slot 61,920) is in the table: its rule check passes. Rule 12 is not: "newer than this build" (Skip, partial), never a failure.
+/// Rules 12 to 19 are in the table (slots 67,680 .. 110,880): the rule check passes at and after each activation slot, the block is only partly verified
+/// (state root not recomputed: the new end-of-block queues are not modelled), and never a `rule` or `state_root` failure. A header that claims the
+/// next rule one slot too early is a plain `rule` failure. Rule 20 is "newer than this build" (Skip, partial).
 #[test]
-fn rule_12_stays_newer_than_the_schedule() {
+fn rules_12_to_19_pass_the_rule_check_and_are_partial() {
+    let c = Chain::new();
+    for (rule, slot) in [(12u32, 67_680u64), (13, 70_560), (14, 73_440), (15, 76_320), (16, 79_200), (17, 93_600), (18, 99_360), (19, 110_880)] {
+        let mut v = c.verifier();
+        assert_eq!((v.rd.rule_at(slot - 1), v.rd.rule_at(slot)), (rule - 1, rule));
+        let (tip_h, tip_slot) = (60_000u64, slot - 1);
+        v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+        let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![]), None, true);
+        let rep = v.on_block(&m);
+        assert!(rep.accepted, "rule {rule}: {rep:?}");
+        assert_eq!(skips(&rep, "rule"), 0, "rule {rule}");
+        assert!(rep.failures.iter().all(|f| f.check != "rule" && f.check != "state_root" && f.check != "exec_root"), "rule {rule}: {:?}", rep.failures);
+        assert!(rep.partial.iter().any(|p| p.contains(&format!("rule {rule}")) && p.contains("not recomputed")), "rule {rule}: {:?}", rep.partial);
+        assert_eq!(v.compat.acc_gap_since, Some(tip_h + 1));
+        assert!(v.compat.needs_update);
+        // the same block one slot earlier is still the previous rule: the claim is refused by the rule check
+        let mut early = c.verifier();
+        early.tip = Some(Tip { height: tip_h, slot: tip_slot - 1, root: TIP_ROOT });
+        let (m2, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot - 1, rule, plain_body(slot - 1, rule, &TIP_ROOT, vec![]), None, true);
+        assert!(early.on_block(&m2).failures.iter().any(|f| f.check == "rule"), "rule {rule} one slot early");
+    }
+}
+
+/// Under rule 19 a transaction of a registry op (0x1504 POOL_SWAP v1, 0x0a01 FEE_SPONSOR_SET v1) is skipped and counted as "work unknown"; a code that is not in the
+/// registry (0xfff0) is counted as unknown only. Before the op's first rule (0x1504 under rule 18) it is unknown too. None of them is a failure.
+#[test]
+fn registry_ops_are_skipped_and_counted_as_work_unknown_not_failed() {
+    let c = Chain::new();
+    for (rule, slot, want_work) in [(19u32, 110_880u64, 2u64), (18, 99_360, 1)] {
+        let mut v = c.verifier();
+        let (tip_h, tip_slot) = (60_000u64, slot - 1);
+        v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
+        let txs = section(6, &[unknown_tx(0x1504), unknown_tx(0x0a01), unknown_tx(0xfff0)]);
+        let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, rule, plain_body(slot, rule, &TIP_ROOT, vec![txs]), Some([0x77; 32]), false);
+        let rep = v.on_block(&m);
+        assert!(rep.accepted, "rule {rule}: {rep:?}");
+        assert_eq!(v.hard_refusals, 0);
+        assert!(real_failures(&rep).is_empty(), "rule {rule}: {:?}", rep.failures);
+        assert_eq!((v.compat.unknown_txs, v.compat.work_unknown_txs), (3, want_work), "rule {rule}");
+        assert_eq!(v.compat.unknown_tx_types.get("0xfff0 v1"), Some(&1));
+        assert!(rep.failures.iter().all(|f| f.check != "state_root" && f.check != "exec_root"));
+    }
+}
+
+/// Rule 20 does not exist in the table: "newer than this build" (Skip, partial), never a failure.
+#[test]
+fn rule_20_stays_newer_than_the_schedule() {
     let c = Chain::new();
     let mut v = c.verifier();
-    let (tip_h, tip_slot) = (55_000u64, 59_159u64);
+    let (tip_h, tip_slot) = (60_000u64, 119_999u64);
     v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
-    let slot = 59_161;
-    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 12, plain_body(slot, 12, &TIP_ROOT, vec![]), None, true);
+    let slot = 120_001;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 20, plain_body(slot, 20, &TIP_ROOT, vec![]), None, true);
     let rep = v.on_block(&m);
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 1);
