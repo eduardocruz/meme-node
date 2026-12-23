@@ -395,6 +395,24 @@ enum Mode {
         #[arg(long)]
         snapshot: PathBuf,
     },
+    /// The rule-6 identity import from the "Identities v1" file (docs/EXECUTOR.md update 15p): check the file against the schedule's importFileHash, run the 137 import
+    /// calls offline and, given a state snapshot taken after them, report per family how many derived identity rows the snapshot holds equal / different / missing
+    /// (height words masked). Prints counts and hashes only: never a row, a wallet, a handle or a rating. The file is private; it is only read.
+    IdentitiesCheck {
+        /// The Identities v1 file (default: $MEME_IDENTITIES_FILE, then ~/.meme-watcher/genesis/identities).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// A 6529STATE1 snapshot file, plain or gzip (for example ~/.meme-watcher/kept-snapshots/47659/state.snap.gz).
+        #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// Cut the file out of an official release binary (read only, never run): finds the copy by its magic bytes, length and keccak256 (the schedule's hash),
+        /// writes it to --out (mode 600; refused inside a git repository or over an existing file) and then checks it.
+        #[arg(long, requires = "out")]
+        extract_from: Option<PathBuf>,
+        /// Where --extract-from writes the file (for example ~/.meme-watcher/genesis/identities).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -760,6 +778,39 @@ fn main() -> Result<ExitCode> {
             println!("bundle (checkable half): {} {}", if s.bundle_checkable_ok { "PASS" } else { "FAIL" }, s.bundle);
             println!("{:.1} s", t0.elapsed().as_secs_f64());
             Ok(if bad == 0 && c.equal_days == c.days && (d.bounds.is_none() || (s.history_ok && s.floors_ok)) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Mode::IdentitiesCheck { file, snapshot, extract_from, out } => {
+            let mut file = file;
+            if let (Some(bin), Some(out)) = (extract_from, out) {
+                match meme_node::import_file::extract(&bin, &out, &meme_node::predict_import::FILE_HASH) {
+                    Ok((at, n, copies)) => println!("extracted {n} bytes from offset {at} of the binary ({copies} copy/copies with the schedule's hash); written to {} (mode 600)", out.display()),
+                    Err(e) => {
+                        eprintln!("identities-check: {e:#}");
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+                file = Some(out);
+            }
+            let file = file.or_else(|| {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".meme-watcher");
+                meme_node::import_file::locate(&[home])
+            });
+            let Some(file) = file else {
+                eprintln!("no identity import file: give --file, set MEME_IDENTITIES_FILE or put it at ~/.meme-watcher/genesis/identities");
+                return Ok(ExitCode::from(2));
+            };
+            match meme_node::import_file::identities_check(&file, snapshot.as_deref()) {
+                Ok(r) => {
+                    println!("file keccak256 equals the schedule's importFileHash {}", hex::encode(meme_node::predict_import::FILE_HASH));
+                    print!("{r}");
+                    println!("units equal the chain's count: {}", r.units == meme_node::predict_import::COUNT);
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("identities-check: {e:#}");
+                    Ok(ExitCode::from(1))
+                }
+            }
         }
         Mode::OpsVsSnapshot { ops, snapshot } => {
             let b = std::fs::read(&snapshot)?;

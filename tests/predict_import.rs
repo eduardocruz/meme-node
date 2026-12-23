@@ -20,8 +20,12 @@ fn commits() -> Option<BTreeMap<u64, Vec<meme_node::statestore::Op>>> {
 
 fn run(c: &BTreeMap<u64, Vec<meme_node::statestore::Op>>, derive_split: bool) -> (BTreeMap<u16, (usize, usize, usize)>, Vec<u64>, usize) {
     let o = ImportOracle::from_commits(c);
-    assert_eq!(o.units.len() as u64, COUNT, "the oracle holds every unit of the file");
     assert_eq!(o.pid_mismatches(), 0, "principal id derived for every identity");
+    run_with(&o, c, derive_split)
+}
+
+fn run_with(o: &ImportOracle, c: &BTreeMap<u64, Vec<meme_node::statestore::Op>>, derive_split: bool) -> (BTreeMap<u16, (usize, usize, usize)>, Vec<u64>, usize) {
+    assert_eq!(o.units.len() as u64, COUNT, "the oracle holds every unit of the file");
     let mut state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut total: BTreeMap<u16, (usize, usize, usize)> = BTreeMap::new();
     let mut bad_calls = vec![];
@@ -32,7 +36,7 @@ fn run(c: &BTreeMap<u64, Vec<meme_node::statestore::Op>>, derive_split: bool) ->
         let left = if h <= 43_516 { SYSTEM_WORK - 47 * 42_400 } else { SYSTEM_WORK };
         let walk = (43_544..=43_559).contains(&h);
         let force = if derive_split && !walk { None } else { Some(o.log_units[&h]) };
-        let st = step(&o, &|k| state.get(k).cloned(), h, START_MS, left, force);
+        let st = step(o, &|k| state.get(k).cloned(), h, START_MS, left, force);
         split_ok += (st.units == o.log_units[&h]) as usize;
         if std::env::var("IMPORT_DIAG").is_ok() {
             // structure of the differences only: family, first differing byte offset, lengths (no values)
@@ -90,4 +94,27 @@ fn units_per_call_follow_the_meters() {
     let (_, _, split_ok) = run(&c, true);
     eprintln!("units per call derived by the meters equal the real call: {split_ok}/137 (43544..43559 use the real count)");
     assert_eq!(split_ok, 137);
+}
+
+/// The real file against the real commits: with `MEME_IDENTITIES_FILE` (the Identities v1 file, private, never in a repo) and `MEME_DATA` (the run-5 log), the
+/// units the FILE yields in the official order write, call by call, exactly what the 137 real commits wrote. Skips without both. Prints counts only.
+#[test]
+fn the_file_gives_the_real_write_set() {
+    let Some(c) = commits() else { return };
+    let Some(p) = std::env::var_os("MEME_IDENTITIES_FILE") else {
+        eprintln!("MEME_IDENTITIES_FILE not set: skipped");
+        return;
+    };
+    let mut f = meme_node::import_file::oracle_from_path(std::path::Path::new(&p)).expect("the file is the schedule's file");
+    let l = ImportOracle::from_commits(&c);
+    let same = f.units.iter().zip(&l.units).filter(|(a, b)| a == b).count();
+    eprintln!("units from the file {} (log {}), equal in place {same}", f.units.len(), l.units.len());
+    // the walk blocks 43544..43559 take the real count of units (as in `run`)
+    f.log_units = l.log_units.clone();
+    let (total, bad, split_ok) = run_with(&f, &c, true);
+    for (fam, (p, r, e)) in &total {
+        eprintln!("family {fam:04x}: predicted {p}, real {r}, equal {e}");
+    }
+    eprintln!("calls with a differing write set: {} (first {:?}); units per call as the meters give them: {split_ok}/137", bad.len(), bad.first());
+    assert!(bad.is_empty());
 }

@@ -41,6 +41,7 @@ pub mod header;
 pub mod release;
 pub mod replay;
 pub mod report;
+pub mod import_file;
 pub mod predict_import;
 pub mod predict_settle;
 pub mod predict_sys;
