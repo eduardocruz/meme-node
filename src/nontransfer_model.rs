@@ -25,10 +25,12 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
     crate::exec::base_op_work(op, rule)
 }
 
-/// `work::signatures_work` 0x103348cf0: roles 0, 2, 4 only; key type 1 = 90000, 2 = 20000, anything else has no sigWork (reject).
+/// `work::signatures_work` 0x103348cf0: roles 0, 2, 4 and (0.3.30) 5; key type 1 = 90000, 2 = 20000, anything else has no sigWork (reject).
+/// Role 5 is IDENTITY_MERGE's MERGE_SOURCE entry: the public validator's `chain_tx::work::signatures_work` (commit bd0c606) lists it beside role 0, the co-signers (2), the joiner (4) and the sponsor, "each a
+/// secp256k1 signature's as a co-signer's" (P61, rule version 10). Before 0.3.30 it was left out [INF], and the 90,000 RU of the consent signature were hidden in the fitted base work of 0x113.
 pub fn sig_work(sigs: &[Signature]) -> Result<u64> {
     let mut t = 0;
-    for s in sigs.iter().filter(|s| matches!(s.role, 0 | 2 | 4)) {
+    for s in sigs.iter().filter(|s| matches!(s.role, 0 | 2 | 4 | 5)) {
         t += match s.key_type {
             1 => SIG_SECP256K1,
             2 => SIG_OTHER,
