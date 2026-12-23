@@ -595,8 +595,9 @@ fn manifest_for_another_platform_is_refused() {
 #[test]
 fn status_sentences_are_plain_language() {
     let t = |s: &str, l: Option<&str>, m: Option<&str>| update::plain_text(s, "0.2.0", l, m);
-    assert_eq!(t("up-to-date", None, None), "You have the newest version (0.2.0).");
-    assert_eq!(t("available", Some("0.3.0"), None), "A newer version is available: 0.3.0.");
+    assert_eq!(t("up-to-date", None, None), "You're up to date (version 0.2.0).");
+    assert!(t("available", Some("0.3.0"), None).starts_with("A newer version is available (0.3.0). To get it,"));
+    assert_eq!(t("check-failed", None, Some("this computer could not reach the update server")), "Couldn't check: this computer could not reach the update server. Nothing was changed.");
     assert_eq!(t("updating", None, None), "Updating...");
     assert_eq!(t("rolled-back", None, None), "Went back to the previous version. Restart Meme Watcher to use it.");
     assert_eq!(t("update-failed", None, Some("no network")), "Update failed, kept the old version (no network).");
@@ -606,4 +607,80 @@ fn status_sentences_are_plain_language() {
         let x = t(s, Some("0.3.0"), None).to_lowercase();
         assert!(!["sha", "signature", "manifest", "ed25519", "tar.gz"].iter().any(|w| x.contains(w)), "{x}");
     }
+}
+
+/// Every outcome of a manual check maps to one plain sentence plus a time, for the page's "Check for update" button.
+#[test]
+fn check_outcomes_map_to_plain_words_with_a_time() {
+    use meme_node::update::check_outcome;
+    let k = key(1);
+    let e = env("0.2.0", &k);
+    // the release list answers 404 (a private or missing repo): the same thing Eduardo's Mac saw
+    let v = check_outcome("0.2.0", &update::check(&e.o), 1_700_000_000);
+    assert_eq!((v["ok"].clone(), v["state"].clone()), (false.into(), "check-failed".into()));
+    assert!(v["plain"].as_str().unwrap().starts_with("Couldn't check: the place where updates are published could not be found"), "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("HTTP 404"));
+    // no release published yet
+    e.srv.set_releases(vec![]);
+    let v = check_outcome("0.2.0", &update::check(&e.o), 1_700_000_000);
+    assert_eq!((v["ok"].clone(), v["state"].clone()), (true.into(), "up-to-date".into()));
+    assert_eq!(v["plain"], "You're up to date (version 0.2.0). No newer release has been published yet.");
+    assert!(v["checked"].as_str().unwrap().starts_with("2023-11-14T"));
+    // up to date with a release of the same version
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.2.0", b"x", Mods::default())]);
+    let v = check_outcome("0.2.0", &update::check(&e.o), 1_700_000_000);
+    assert_eq!(v["plain"], "You're up to date (version 0.2.0).");
+    // a newer signed release
+    e.srv.set_releases(vec![publish(&e.srv, &k, "0.3.0", b"x", Mods::default())]);
+    let v = check_outcome("0.2.0", &update::check(&e.o), 1_700_000_000);
+    assert_eq!((v["ok"].clone(), v["state"].clone(), v["latest"].clone()), (true.into(), "available".into(), "0.3.0".into()));
+    assert!(v["plain"].as_str().unwrap().starts_with("A newer version is available (0.3.0)."));
+    // a release signed by a key this build does not trust
+    e.srv.set_releases(vec![publish(&e.srv, &key(9), "0.3.0", b"x", Mods::default())]);
+    let v = check_outcome("0.2.0", &update::check(&e.o), 1_700_000_000);
+    assert_eq!((v["ok"].clone(), v["state"].clone()), (false.into(), "check-failed".into()));
+    assert!(v["plain"].as_str().unwrap().starts_with("Couldn't check: the update on offer is not signed by a key this version trusts"), "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("unknown key"));
+}
+
+#[test]
+fn failure_reasons_are_said_in_plain_words() {
+    use meme_node::update::plain_reason;
+    let cases = [
+        ("release repo not found or private: eduardocruz/meme-node (HTTP 404). Set X", "the place where updates are published could not be found"),
+        ("HTTP 404", "the place where updates are published could not be found"),
+        ("request failed: io: Connection refused", "could not reach the update server"),
+        ("download failed: timed out", "could not reach the update server"),
+        ("HTTP 403 rate limit exceeded", "limiting requests"),
+        ("HTTP 503", "having problems"),
+        ("bad signature: refusing", "not signed by a key this version trusts"),
+        ("signed by unknown key abcd: refusing", "not signed by a key this version trusts"),
+        ("no release keys are embedded in this binary: refusing every update", "not signed by a key this version trusts"),
+        ("release list is not JSON", "not in the expected form"),
+        ("manifest is for target \"linux-x86_64\", this is macos-aarch64", "no update has been published for this kind of computer"),
+        ("this executable is not named meme-watcher (x)", "cannot update itself"),
+        ("something nobody planned for", "something unexpected went wrong"),
+    ];
+    for (raw, want) in cases {
+        let p = plain_reason(raw);
+        assert!(p.contains(want), "{raw} -> {p}");
+        assert!(!p.ends_with('.'), "{p}");
+        assert!(!["http", "sha256", "manifest", "ed25519", "tar.gz"].iter().any(|w| p.to_lowercase().contains(w)), "{p}");
+    }
+    // the 404 sentence tells the person what it means
+    assert!(plain_reason("HTTP 404").contains("no update has been published"));
+}
+
+/// An unreachable update server is reported (and recorded) in plain words, never as silence.
+#[test]
+fn an_unreachable_server_is_recorded_as_a_plain_failure() {
+    let k = key(1);
+    let mut e = env("0.2.0", &k);
+    e.o.api_base = "http://127.0.0.1:1".into();
+    let v = update::check_now(&e.o);
+    assert_eq!((v["ok"].clone(), v["state"].clone()), (false.into(), "check-failed".into()));
+    assert!(v["plain"].as_str().unwrap().starts_with("Couldn't check: "), "{v}");
+    let st = update::read_status(&e.o.data_dir);
+    assert_eq!(st["state"], "check-failed");
+    assert!(st["plain"].as_str().unwrap().starts_with("Couldn't check: "));
 }
