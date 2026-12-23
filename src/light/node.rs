@@ -21,8 +21,12 @@ use std::time::Instant;
 #[derive(Clone, Debug)]
 pub struct NodeCfg {
     pub checkpoint_every: u64,
-    /// Bodies kept below the finalized height.
+    /// Bodies kept below the finalized height (the recent window).
     pub keep_bodies: u64,
+    /// First height whose full block contents are kept for good (compressed segments in `light/bodies/`, `bodies.rs`). None = off: only the recent window is kept.
+    pub keep_bodies_from: Option<u64>,
+    /// Size at which the kept contents are reported as over budget (nothing is deleted automatically).
+    pub bodies_budget: u64,
     /// Directory with a state snapshot and commit log for the state-root check (read only).
     pub state_dir: Option<PathBuf>,
     /// Opt in to the executor level (docs/LIGHT-MODE.md): the directory `meme-node execute --save-resume` wrote (a store at height N and
@@ -38,11 +42,15 @@ pub struct NodeCfg {
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, keep_bodies_from: None, bodies_budget: super::bodies::BUDGET_BYTES, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None }
     }
 }
 
 const REJECTED_CAP: usize = 100;
+/// Blocks run from disk per pass of the executor's catch-up (the rest goes on in later passes, so the follower is never held up for long).
+const DISK_CHUNK: u64 = 2_048;
+/// Blocks older than the recent window are moved into the compressed segments in batches of at least this many (one write each).
+const COMPACT_BATCH: usize = 64;
 /// An in-memory checkpoint of the verifier every this many accepted blocks, and how many are kept: the points a branch switch can return to.
 const RING_EVERY: u64 = 8;
 const RING_KEEP: usize = 6;
@@ -72,6 +80,11 @@ pub struct LightNode {
     hdr_len: u64,
     refetch: Option<super::refetch::Refetch>,
     recent: VecDeque<(u64, PathBuf)>,
+    /// Compressed segments of the blocks older than the recent window (`keep_bodies_from`).
+    bodies: super::bodies::BodyStore,
+    backfill: Option<super::bodies::Backfill>,
+    /// The executor did not advance from this height when last run from disk: not tried again until the tip moves.
+    disk_stuck: Option<(u64, u64)>,
     chain_scan: Option<Instant>,
     roster_logged: std::collections::BTreeSet<String>,
     since_ckpt: u64,
@@ -182,8 +195,11 @@ impl LightNode {
             })
             .collect();
         recent.sort();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
+        let bodies = super::bodies::BodyStore::open(&dir);
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0 };
         n.refresh_fin();
+        // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
+        n.prune_recent(true);
         // older points a branch switch can return to: the ring files of the previous run (never above the state the node resumed from)
         n.load_ring_files();
         // the state the node resumed from is the newest point a branch switch can return to
@@ -248,29 +264,196 @@ impl LightNode {
         if ex.halted().is_some() || from >= tip {
             return false;
         }
-        if !self.recent.iter().any(|(h, _)| *h == from + 1) {
+        if self.body_for(from + 1).is_none() {
             self.plan_refetch();
             return false;
         }
         let mut n = 0u64;
-        let ex = self.v.exec.as_mut().expect("exec");
-        for (h, p) in self.recent.iter().filter(|(h, _)| *h > from && *h <= tip) {
-            let Ok(raw) = fs::read(p) else { break };
+        for h in from + 1..=tip.min(from + DISK_CHUNK) {
+            let Some(raw) = self.body_for(h) else { break };
             let Ok(m) = BlockMessage::parse(&raw) else { break };
-            if m.header.height != *h {
+            if m.header.height != h {
                 break;
             }
+            let ex = self.v.exec.as_mut().expect("exec");
             ex.on_block(&m.header, &m.root, &m.body);
             n += 1;
             if ex.halted().is_some() {
                 break;
             }
         }
+        let ex = self.v.exec.as_mut().expect("exec");
         if n > 0 || from < tip {
-            self.log.push(format!("light: executor caught up {n} block(s) from recent/ (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
+            self.log.push(format!("light: executor caught up {n} block(s) from disk (pre-state {from}, tip {tip}, executor now at {}{})", ex.height(), ex.halted().map(|w| format!(", halted: {w}")).unwrap_or_default()));
         }
         // the run met a failed block: is there a snapshot above it?
         self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip))
+    }
+
+    /// The full block message (header, body, votes) of `height` if this computer holds it: the recent window first, then the compressed segments.
+    pub fn body_for(&mut self, height: u64) -> Option<Vec<u8>> {
+        if let Some((_, p)) = self.recent.iter().find(|(h, _)| *h == height) {
+            if let Ok(b) = fs::read(p) {
+                return Some(b);
+            }
+        }
+        self.bodies.get(height)
+    }
+
+    fn body_held(&self, height: u64) -> bool {
+        self.recent.iter().any(|(h, _)| *h == height) || self.bodies.contains(height)
+    }
+
+    /// The recent window keeps the newest `keep_bodies` blocks below the finalized height. Older files: with `keep_bodies_from` set, those at or above it are moved into
+    /// the compressed segments (in batches of `COMPACT_BATCH`, or all of them when `force`), and a file is removed only after its block reads back from the segment;
+    /// those below it, and all of them when the setting is off, are removed as before.
+    fn prune_recent(&mut self, force: bool) {
+        let floor = self.fin_height.unwrap_or(0).saturating_sub(self.cfg.keep_bodies);
+        let keep_from = self.cfg.keep_bodies_from.unwrap_or(u64::MAX);
+        while self.recent.front().is_some_and(|(h, _)| *h < floor && *h < keep_from) {
+            if let Some((_, p)) = self.recent.pop_front() {
+                let _ = fs::remove_file(p);
+            }
+        }
+        let due = self.recent.iter().take_while(|(h, _)| *h < floor).count();
+        if due == 0 || (!force && due < COMPACT_BATCH) {
+            return;
+        }
+        let mut batch: Vec<(u64, Vec<u8>)> = vec![];
+        for (h, p) in self.recent.iter().take(due) {
+            match fs::read(p) {
+                Ok(b) => batch.push((*h, b)),
+                Err(e) => {
+                    self.log.push(format!("light: could not read {} to move it into the saved blocks: {e}", p.display()));
+                    break;
+                }
+            }
+        }
+        if let Err(e) = self.bodies.append(&batch) {
+            self.log.push(format!("light: ERROR saving {} block(s) into light/bodies: {e:#}; the files stay in recent/", batch.len()));
+            return;
+        }
+        let mut moved = 0;
+        for (h, _) in &batch {
+            if !self.bodies.contains(*h) {
+                break;
+            }
+            if let Some((_, p)) = self.recent.pop_front() {
+                let _ = fs::remove_file(p);
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            self.log.push(format!("light: moved {moved} block(s) from recent/ into the saved blocks (light/bodies)"));
+        }
+    }
+
+    /// What the page and /api/status say about the saved block contents.
+    pub fn bodies_report(&self) -> super::bodies::BodiesReport {
+        let rt = super::bodies::recent_totals(&self.dir.join("recent"));
+        let mut r = super::bodies::BodiesReport::build(self.cfg.keep_bodies_from, self.cfg.bodies_budget, self.bodies.totals(), self.bodies.range(), rt, self.backfill.as_ref().map(|b| b.report()));
+        if self.cfg.keep_bodies_from.is_some() && self.backfill.is_none() {
+            r.backfill = Some(super::bodies::BackfillReport { state: "waiting", plain: "Waiting to see which blocks are missing.".into(), ..Default::default() });
+        }
+        r
+    }
+
+    /// Plan the backfill once: the verified blocks at or above `keep_bodies_from` whose contents are not on disk.
+    fn backfill_plan(&mut self) {
+        let Some(k) = self.cfg.keep_bodies_from else { return };
+        if self.backfill.is_some() {
+            return;
+        }
+        let hdrs = super::bodies::header_index(&self.dir.join("headers.log"), self.hdr_len, k);
+        let b = super::bodies::Backfill::plan(hdrs, |h| self.body_held(h));
+        let r = b.report();
+        self.log.push(format!("light: saved block contents: {} verified block(s) from height {k} are missing on this computer; {}", r.wanted_total, if r.wanted_total == 0 { "nothing to fetch".to_string() } else { "fetching them again from the connected peer when the node is at the tip (passive, read only)".to_string() }));
+        self.backfill = Some(b);
+    }
+
+    /// True while contents are still being fetched again.
+    pub fn backfill_active(&self) -> bool {
+        self.cfg.keep_bodies_from.is_some() && self.backfill.as_ref().is_none_or(|b| b.active())
+    }
+
+    /// The peer's chain-status says it serves block bodies only from this slot on (when it reports one).
+    pub fn set_peer_oldest_body_slot(&mut self, s: Option<u64>) {
+        if let Some(b) = self.backfill.as_mut() {
+            b.set_oldest_body_slot(s);
+        }
+    }
+
+    /// `(slot, count)` of the next passive by-range request for missing contents, if one is due. Only while the node is at the tip (`behind` false) and the
+    /// executor's own catch-up is not asking the peer; the first calls look in the local raw store (`chain/raw`) instead of the network.
+    pub fn backfill_next(&mut self, behind: bool) -> Option<(u64, u32)> {
+        self.cfg.keep_bodies_from?;
+        if behind || self.refetch_active() || self.v.tip.is_none() {
+            return None;
+        }
+        self.backfill_plan();
+        let raw = self.dir.parent().map(|p| p.join("chain").join("raw"));
+        let b = self.backfill.as_mut()?;
+        if !b.local_pass_over() {
+            let got = raw.map(|r| b.take_local(&r)).unwrap_or_default();
+            self.backfill_store(got);
+            return None;
+        }
+        self.backfill.as_mut()?.next_request(Instant::now())
+    }
+
+    /// The answer to the request of `backfill_next`.
+    pub fn backfill_deliver(&mut self, items: &[Vec<u8>]) {
+        let Some(b) = self.backfill.as_mut() else { return };
+        let got = b.accept(items);
+        self.backfill_store(got);
+    }
+
+    pub fn backfill_error(&mut self) {
+        if let Some(b) = self.backfill.as_mut() {
+            b.note_error();
+        }
+    }
+
+    fn backfill_store(&mut self, got: Vec<(u64, Vec<u8>)>) {
+        if got.is_empty() {
+            return;
+        }
+        if let Err(e) = self.bodies.append(&got) {
+            self.log.push(format!("light: ERROR saving fetched block contents: {e:#}"));
+            return;
+        }
+        // the executor may be waiting for exactly these blocks
+        self.disk_stuck = None;
+    }
+
+    /// Run up to `max` blocks of the executor's catch-up that are saved on disk (recent window or segments). Returns how many were run. A pass that did not move the executor
+    /// is not repeated until the tip moves.
+    fn run_from_disk(&mut self, max: usize) -> usize {
+        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        let Some(ex) = self.v.exec.as_ref() else { return 0 };
+        let from = ex.height();
+        if self.refetch.is_some() || ex.halted().is_some() || ex.skipping() || from >= tip || self.disk_stuck == Some((from, tip)) {
+            return 0;
+        }
+        let mut blocks = vec![];
+        for h in from + 1..=tip.min(from + max as u64) {
+            let Some(m) = self.body_for(h).and_then(|raw| BlockMessage::parse(&raw).ok()).filter(|m| m.header.height == h) else { break };
+            blocks.push(m);
+        }
+        if blocks.is_empty() {
+            self.disk_stuck = Some((from, tip));
+            return 0;
+        }
+        let n = blocks.len();
+        self.feed_exec(&blocks);
+        if self.v.exec.as_ref().map(|e| e.height()) == Some(from) {
+            self.disk_stuck = Some((from, tip));
+        } else if let Some(ex) = self.v.exec.as_ref() {
+            if ex.height() >= tip {
+                self.log.push(format!("light: the executor is at the tip again (height {}), run from the saved blocks on disk", ex.height()));
+            }
+        }
+        n
     }
 
     /// Start re-fetching the blocks between the executor's height and the verifier's tip. Needs every one of them in the verified header log.
@@ -339,7 +522,8 @@ impl LightNode {
     /// The follower calls this while it is dialing, backing off or idle, so a bad Tor connection never stops the executor.
     pub fn refetch_pump_local(&mut self, max: usize) -> usize {
         self.exec_tick();
-        self.refetch_use_local(max)
+        let n = self.refetch_use_local(max);
+        if n == 0 { self.run_from_disk(max) } else { n }
     }
 
     /// Where the executor's catch-up stands and where its next blocks come from (see `status::ExecCatchup`).
@@ -859,13 +1043,7 @@ impl LightNode {
         }
         self.after_feed();
         self.refresh_fin();
-        let fin_h = self.fin_height.unwrap_or(0);
-        let floor = fin_h.saturating_sub(self.cfg.keep_bodies);
-        while self.recent.front().is_some_and(|(h, _)| *h < floor) {
-            if let Some((_, p)) = self.recent.pop_front() {
-                let _ = fs::remove_file(p);
-            }
-        }
+        self.prune_recent(false);
         self.since_ckpt += 1;
         self.verified_this_run += 1;
         if self.since_ckpt >= self.cfg.checkpoint_every {
@@ -905,6 +1083,7 @@ impl LightNode {
             return Ok(());
         }
         self.hdr.sync_data().ok();
+        self.prune_recent(true);
         if let Some(s) = self.v.state.as_mut() {
             s.checkpoint()?;
         }
@@ -973,6 +1152,7 @@ impl LightNode {
             exec_catchup: self.exec_catchup(),
             unsupported: self.v.compat.headline(),
             compat: self.v.compat.clone(),
+            bodies: self.bodies_report(),
         }
     }
 
@@ -1045,4 +1225,80 @@ pub fn rebuild_ring_checkpoint(data: &Path, light: &Path, to: u64) -> Result<u64
     })();
     let _ = fs::remove_dir_all(&root);
     result
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    fn fresh(name: &str, keep_from: Option<u64>) -> (PathBuf, LightNode) {
+        let d = std::env::temp_dir().join(format!("keep-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("light").join("recent")).unwrap();
+        let n = LightNode::open(&d, NodeCfg { keep_bodies_from: keep_from, ..Default::default() }).unwrap();
+        (d, n)
+    }
+    fn put(d: &Path, n: &mut LightNode, h: u64) {
+        let p = d.join("light").join("recent").join(format!("{h:012}-aabbccdd.bin"));
+        fs::write(&p, vec![(h % 251) as u8; 500]).unwrap();
+        n.recent.push_back((h, p));
+    }
+
+    #[test]
+    fn pruning_keeps_the_contents_at_or_above_the_start_height_and_drops_the_rest() {
+        let (d, mut n) = fresh("prune", Some(1_000));
+        for h in 900..1_400 {
+            put(&d, &mut n, h);
+        }
+        n.fin_height = Some(1_300);
+        n.prune_recent(false);
+        // below the start height: gone as before; the 64-block window above the finalized height minus 64 stays in recent/; the rest is in the segments
+        for h in 900..1_000 {
+            assert!(n.body_for(h).is_none(), "height {h} is below the start height and outside the window");
+        }
+        for h in 1_000..1_400 {
+            assert_eq!(n.body_for(h), Some(vec![(h % 251) as u8; 500]), "height {h} must still be readable");
+        }
+        assert_eq!(n.recent.front().map(|x| x.0), Some(1_236), "the window is {} blocks below the finalized height", n.cfg.keep_bodies);
+        assert!(n.bodies.contains(1_000) && n.bodies.contains(1_235) && !n.bodies.contains(1_236));
+        let files = fs::read_dir(d.join("light").join("recent")).unwrap().count();
+        assert_eq!(files, 164, "only the window is left as files");
+        let r = n.bodies_report();
+        assert_eq!((r.bodies_kept, r.first_height, r.last_height), (400, Some(1_000), Some(1_399)));
+        assert_eq!(r.bytes_on_disk, n.bodies.totals().1 + 164 * 500, "size accounting: segment bytes plus the recent files");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn with_the_setting_off_the_old_window_applies() {
+        let (d, mut n) = fresh("off", None);
+        for h in 900..1_400 {
+            put(&d, &mut n, h);
+        }
+        n.fin_height = Some(1_300);
+        n.prune_recent(true);
+        assert!(n.body_for(1_235).is_none() && n.body_for(1_236).is_some());
+        assert_eq!(n.bodies.totals(), (0, 0));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_per_file_layout_of_an_older_run_moves_into_segments_at_start_and_survives_a_restart() {
+        let (d, mut n) = fresh("migrate", Some(1_000));
+        for h in 1_000..1_200 {
+            put(&d, &mut n, h);
+        }
+        n.fin_height = Some(1_150);
+        let v: Vec<u64> = n.recent.iter().map(|x| x.0).collect();
+        assert_eq!(v.len(), 200);
+        n.prune_recent(true);
+        assert!(n.bodies.contains(1_000) && n.bodies.contains(1_085) && !n.bodies.contains(1_086), "heights below fin-64 = 1086 move");
+        drop(n);
+        // a new run reads the segments and the remaining files, and finds every block
+        let mut n2 = LightNode::open(&d, NodeCfg { keep_bodies_from: Some(1_000), ..Default::default() }).unwrap();
+        for h in 1_000..1_200 {
+            assert_eq!(n2.body_for(h), Some(vec![(h % 251) as u8; 500]), "height {h}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
 }
