@@ -242,47 +242,29 @@ fn set_bal(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
 /// q without leftover, grants, ratings, handle, routes, policy; p without ratings. Stage 2 (leftover, 5,500), stage 3 (routes, 5,000; the GRANT counter of q absent), the free moves of stage 4,
 /// stage 5's three first units of a matter with no rating of p (3,000 each) and the aliases unit (5,000), then stage 7's statement slots (3,500, a present row deleted), one unit each.
 /// Returns the units run and their RU; `mw` is written back by the caller.
-fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64) -> Result<(u64, u64), Res> {
+fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, stats: &mut crate::merge_ratings::Stats) -> Result<(u64, u64), Res> {
     let (mut ran, mut ru_total) = (0u64, 0u64);
     while ran < max_units {
         if ex.ctx.max_work.saturating_sub(ex.ru()) < room { break; }
-        let ru = match mw.stage {
-            2 => {
-                if ex.balance(1, &mw.from, &mw.asset) != 0 { return Err(Res::Gap("IDENTITY_MERGE: q holds a leftover balance (stage 2 moves it; not modelled)")); }
-                mw.stage = 3; mw.next = 1;
-                MERGE_LEFTOVER
+        let ru = if (2..=5).contains(&mw.stage) {
+            // stages 2 to 5 (leftover, routes, q's ratings moved into p's list, p's ratings walked, the aliases unit) with the free moves that lead to the unit: `merge_ratings::next_unit` (docs/EXECUTOR.md 15q)
+            match crate::merge_ratings::next_unit(ex, mw, stats) {
+                Ok(Some(ru)) => ru,
+                Ok(None) => return Err(Res::Gap("IDENTITY_MERGE: a merge unit past stage 5 reached through the free moves")),
+                Err(g) => return Err(Res::Gap(g.0)),
             }
-            3 => {
-                // the GRANT counter of q absent (next 1) and no P65 grants: the routes unit; q's default route, FeeSpend and AccountPolicy deleted when present
-                ex.del(&key(0x0907, &[&mw.from, &Z32]));
-                ex.del(&key(0x0130, &[&mw.from]));
-                mw.stage = 4; mw.matter = 1; mw.next = 0;
-                MERGE_ROUTES
+        } else {
+            match mw.stage {
+                7 if mw.next.max(1) <= MERGE_SLOTS => {
+                    let slot = mw.next.max(1);
+                    ex.del(&super::statements::statement_key(&mw.from, slot as u8));
+                    mw.next = slot + 1;
+                    stats.units.entry("statement").or_default().0 += 1;
+                    stats.units.entry("statement").or_default().1 += MERGE_STATEMENT_SLOT;
+                    MERGE_STATEMENT_SLOT
+                }
+                _ => return Err(Res::Gap("IDENTITY_MERGE: the units past the statement slots (handle, close) are not run by the transaction")),
             }
-            4 => {
-                // q gave no rating of any matter (checked by the caller): the walk moves through the three matters at no cost (a free move is no unit)
-                if mw.matter < 3 { mw.matter += 1; } else { mw.stage = 5; mw.matter = 1; mw.next = 0; }
-                continue;
-            }
-            5 if (1..=3).contains(&mw.matter) => {
-                // p gave no rating of this matter (checked by the caller): the matter's first unit is a unit of a rating read's price
-                mw.matter = if mw.matter == 3 { 0 } else { mw.matter + 1 };
-                MERGE_RATING_READ
-            }
-            5 => {
-                let mut dst = ex.principal(&mw.into).ok_or(Res::State("merge: destination"))?;
-                dst.merged_from.push(mw.from);
-                ex.put_principal(&mw.into, &dst);
-                mw.stage = 7; mw.matter = 0; mw.next = 0;
-                MERGE_ALIASES
-            }
-            7 if mw.next.max(1) <= MERGE_SLOTS => {
-                let slot = mw.next.max(1);
-                ex.del(&super::statements::statement_key(&mw.from, slot as u8));
-                mw.next = slot + 1;
-                MERGE_STATEMENT_SLOT
-            }
-            _ => return Err(Res::Gap("IDENTITY_MERGE: the units past the statement slots (handle, close) are not run by the transaction")),
         };
         ex.meter_add(ru)?;
         ex.put(merge_work_key(&mw.into), mw.enc());
@@ -320,15 +302,15 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     if let Some(j) = ex.get(&key(0x0709, &[])).and_then(|v| Rd::val(v)?.b32()) {
         if j == into || j == from { return Err(Res::Gap("IDENTITY_MERGE while a reduction of p's or q's ratings runs (0x2705 not modelled)")); }
     }
-    // 5. neither side has given a rating or spent budget (the units of stages 4 and 5 walk them)
-    for x in [&into, &from] {
+    // 5. ratings of either side are walked by stages 4 and 5 (`merge_ratings`, docs/EXECUTOR.md 15q): U counts them (n_p + 2 n_q, matters 1, 2 and 3 of RaterBudget.count)
+    let count_of = |ex: &Exec, x: &B32| -> Result<u64, Res> {
+        let mut n = 0u64;
         for m in 1..=3u8 {
-            if let Some(v) = ex.get(&key(0x0703, &[x, &[m]])) {
-                let bud = RaterBudget::dec(v).ok_or(Res::State("0703"))?;
-                if bud.count != 0 || bud.spent != 0 { return Err(Res::Gap("IDENTITY_MERGE of a side that gave ratings (stages 4 and 5 walk them: not modelled)")); }
-            }
+            if let Some(v) = ex.get(&key(0x0703, &[x, &[m]])) { n += RaterBudget::dec(v).ok_or(Res::State("0703"))?.count as u64; }
         }
-    }
+        Ok(n)
+    };
+    let (n_p, n_q) = (count_of(ex, &into)?, count_of(ex, &from)?);
     // q's GRANT counter (kind 7), validator authorization, policy and PtdhHolder-free shape
     if ex.has(&key(0x0003, &[&[7], &from])) { return Err(Res::Gap("IDENTITY_MERGE of a source that granted (stage 3 revokes each grant: not modelled)")); }
     if src.grants != 0 || src.session_keys != 0 { return Err(Res::Gap("IDENTITY_MERGE of a source with grants or session keys")); }
@@ -338,7 +320,7 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     // meter of the checks: check 5 reads the caps of p's and q's wallets (3,700 a wallet)
     ex.meter_add(MERGE_PER_CAP_WALLET * (dst.wallets as u64 + src.wallets as u64))?;
     // 7. U = n_p + 2 n_q + grants (1, the counter absent) + 72; unitFee = base fee x 25,000; the reserve `U x unitFee` is compared to `Balance[ADDRESS r]`
-    let units = 1 + MERGE_FIXED_UNITS;
+    let units = n_p + 2 * n_q + 1 + MERGE_FIXED_UNITS;
     let unit_fee = ru_fee.checked_mul(MERGE_DEAREST_UNIT as u128).ok_or(Res::Gap("unitFee past 2^128"))?;
     let amount = unit_fee.checked_mul(units as u128).ok_or(Res::Gap("reserve past 2^128"))?;
     let rk = addr_word(&r);
@@ -363,7 +345,8 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     ex.put(merge_work_key(&into), mw.enc());
     // effects 4 and 5: the units (each starts while `unitRoom` of maxWork remains) and the return
     let room = MERGE_DEAREST_UNIT + 800 * 50;
-    let (ran, _) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room)?;
+    let mut stats = crate::merge_ratings::Stats::default();
+    let (ran, _) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
     if ran > 0 {
         let covered = ran.min(mw.units_paid);
         let back = unit_fee * covered as u128;
@@ -377,6 +360,7 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     if std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1") {
         eprintln!("[merge-dump] 0x113 at block {}: p {} q {} wallet {} U {units} unitFee {unit_fee} reserve {amount} units run {ran} MergeWork stage {} matter {} next {} unitsPaid {} payer balance {} -> {}",
             ex.ctx.height, hex::encode(&into[..4]), hex::encode(&from[..4]), hex::encode(a), mw.stage, mw.matter, mw.next, mw.units_paid, bal_r, ex.balance(2, &rk, &cur));
+        eprintln!("[merge-dump] 0x113 ratings: p gave {n_p}, q gave {n_q}; U = {n_p} + 2 x {n_q} + 1 + {MERGE_FIXED_UNITS} = {units}; the transaction's units: {}", stats.line());
         let mut fams: BTreeMap<u16, (u32, u32)> = BTreeMap::new();
         for w in &ex.writes { let e = fams.entry(w.tag).or_default(); if w.removed { e.1 += 1 } else { e.0 += 1 } }
         eprintln!("[merge-dump] families written (puts/dels): {}", fams.iter().map(|(t, (p, d))| format!("{t:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" "));
