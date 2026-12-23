@@ -1956,3 +1956,44 @@ MEME_IDENTITIES_FILE=~/.meme-watcher/genesis/identities MEME_WAVES_FILE=~/.meme-
 ```
 
 Compare 46,329..46,338 with the kept snapshot 47,659 by family counts: the sum over the 11 calls of the dump's per-family puts must equal `meme-node waves-check --snapshot ~/.meme-watcher/kept-snapshots/47659/state.snap.gz` column "rows written" (15r, step 3: `rows written per family`), and the real census of the same blocks (`census-state-log-44852-46426.tsv`: 0108 / 0401 / 0402 in the first blocks, then 0404, 0004 / 0005, 0501 / 0502, 0601, 0603, 0701 ...) per block. A block whose unit count differs from the census (units are the sum of its section's families; e.g. one 0401 put = one group unit) names the call whose compute left is wrong; the dump's `left` and `used` give the number the meter needs to change.
+
+## Update 15v: block 46,363 (the day-20788 TDH apply): no queue item fires there; what the block does, what is exact and what is open; per-block diagnostics; version 0.3.32
+
+Mac run (0.3.31, both import files, pinned seed 37,414): 8,948 blocks 37,415..=46,362 match (46,328 and the 11 import calls included); **FIRST DIVERGENCE at 46,363** (slot_start_ms 1,796,084,310,000, epoch 6,304; predicted `b29a48b0..`, real `883dd4c8..`); every later block to 47,659 mismatches (1,297). Predicted writes of 46,363 by family: `0001:p1 0911:p1 0912:p1 0922:p1 0923:p52 0924:p52 0a05:p2 0a06:p13 0a07:p1 0c10:p1 0c11:p1 0d03:p1/d1 0d05:p2 0d06:p2 0d07:p52 0d08:p1 0d09:p1/d1 0d0a:p1 0d0b:p52`. Source: `6529-Collections/6529-validator` commit `bd0c606` (static read only, never built or run): `chain-state/src/queue.rs`, `chain-exec/src/{items,daily,attest,awards,system}.rs`.
+
+### (a) No queue item fires at 46,363 (EXACT, official source)
+
+The task hypothesis was a queue-1 item (HOLD_END / decision close / expiry) due 35 blocks after the import start. It is refuted by the queue's own rule. `queue::next_due` (`chain-state/src/queue.rs`, module doc "Running"): the head item runs only `while pending > 0 && (headBucket + 1) * 86,400,000 <= now`, i.e. **after the whole bucket day is over**, whatever the item's `dueTime` is inside the day (the bucket is `max(dueTime / 86,400,000, headBucket)`). Block 46,363 is at 00:18:30 UTC of day 20788 (1,796,084,310 s = 20,788 x 86,400 + 1,110), so a head bucket 20788 (the head seen during the import was `(20788, 0, 7)`: 7 pending items, all in the running day) ends only at slot 53,280, the day-20789 roll (block 49,159). The model's `queue_drain` already uses this rule (`(hb + 1) * DAY_MS > now_ms` returns) and would stop with `unsupported: queue::run: item .. is due` if an item were due, which it does not at 46,363. The census of 46,328..46,426 has no `10xx` / queue item-run family either (V74: "no 10xx family in 46328..46426"). So the queue, the decisions' expiry and the hold ends are NOT the cause; do not look there for 46,363. (They matter at 49,159, where the 7 items of bucket 20788 first run: `queue::run: item 0 of bucket 20788 is due` would be the first stop of a replay past 49,158 from the pinned seed; the replays from the 47,659 snapshot already passed 49,159 because the real state had the items run by the chain.)
+
+### (b) What 46,363 is (EXACT as a description)
+
+46,363 is **the block that carries the TDH_DAILY_APPLY of day 20788** (apply 46,363, scans from 46,364: V40 / V74) together with 52 attestations: `0d03 + 0001 + 0d08 + 0d09` (the day's header, Meta.tdhCycleCurrent, the passed root, the history), `0d07 / 0d0b / 0d0a` (key roots of the round, 52 new keys), `0922 / 0923 / 0924` (the award marks of day 20788: `AttestDay`, `KeyAttestAt` x 52, `KeyAttest` x 52, `awards::mark_attested`), `0d05 / 0d06` (the tally of the root and of the agree root), `0d03 / 0d09` deletes of day 20786 (`TdhDay[N - 2]`, `TdhHistory[N - 2]`), plus the always-written `0a05..0a07` fee shares, `0c10 / 0c11` randao rows and the settle walk step `0911 / 0912`. The same shape appeared at the apply of day 20787 (about block 43,546, rule 6) and matched. It is a TDH block, not a waves block: nothing in `daily::apply` or `attest::one` reads a wave, a decision, a poll or a vote. 52 is the number of roster keys that signed (52 x `0923`, `0924`, `0d07`, `0d0b`), not a wave or decision entry count.
+
+### (c) What differs from every earlier apply block, and the candidates (HYPOTHESES, none can be checked offline)
+
+Everything the model writes at the apply block matched at day 20787 and, from the 47,659 snapshot, at day 20789's apply (49,193..49,203). What is new at 46,363 is only the **state it runs on**: it is the first apply after the two imports and after the 46,328 roll, with a replay-derived pre-state. A root difference with all earlier blocks matching therefore comes from one of:
+
+1. **A pre-state row the replay holds differently from the chain** that this block reads, written by the roll or the imports (rows the model never compares until a block reads them): the roster / key rows of round 20788 (`0c12 / 0c13 / 0c15`, which decide `active` and the tally weights `0d05 / 0d06`; the tally counts `e.active` weight only, `attest::one`), the settle cursor and day totals (`0911 / 0912`, whose first steps for the new day are in this block's neighbourhood), the binding scan row `010d` (the apply deletes `TdhDay[N-2]` only when `max(scanDay, finishedDay) >= N - 2`: official `daily::apply`; this model deletes unconditionally, and the dump prints whether the gate holds), the attest clean list `0d0c`.
+2. **A value the model derives from the day's weights table** (`tdh-wallet-leaves-own-20788`: the tally totals, `dwd.act`) that differs from the node's own at the apply: the totals of `0d05 / 0d06` (2 puts each) are the only values in the block that are sums of derived weights.
+3. **An op the real commit has and the model lacks (or the reverse)**: unknown until the family counts of the real commit of 46,363 are looked at (item 1 of the Mac steps). 46,328 showed exactly this kind of miss (`0118`, `1104`), and the model's family list for 46,363 is the first thing to compare.
+
+None of the three has a source behind it that this repository can check; no value was changed in the executor in this update. (Changing a guess here would only move the next mismatch.)
+
+### (d) Diagnostics added (EXEC_WAVES_DUMP=1; numbers only, no row, no key bytes, no file content)
+
+* `predict_sys::queue_dump`: queue 1's head, the bucket counts, the items by (kind, due day) and whether the head bucket has ended ("NOT due, the bucket ends in N s" / "ENDED N s ago, due"). Printed for the blocks of the range below and for **every block where the head bucket has ended** (the first one is 49,159 when it is reached).
+* `state_predict::waves_dump_block`: per block `[waves-dump] block H: slot, time_ms, queue 1 ...` and `[waves-dump] block H: tdh items N (attestations A, apply day D, applied day before P), binding scan (scanDay, finishedDay) .., N-2 delete gate holds true|false, tdh ops <family:pP/dD ..>, 0922 rows N, 0d0c pairs N`. Blocks printed: `EXEC_DUMP_RANGE=from-to` (default 46,360-46,366, the apply and its neighbours; the existing first-13-blocks dump of the import calls is unchanged).
+* Tests: `queue_dump_says_whether_the_head_bucket_has_ended` (synthetic head, 7 items, early and late time).
+
+### (e) The Mac steps (nothing is installed or deleted by them)
+
+```
+MEME_IDENTITIES_FILE=~/.meme-watcher/genesis/identities MEME_WAVES_FILE=~/.meme-watcher/genesis/waves \
+  EXEC_CONTINUE=1 EXEC_FACTS=1 EXEC_WAVES_DUMP=1 EXEC_DUMP_RANGE=46360-46366 \
+  target/release/meme-node execute --data <spec data> --from 37414 --to 47659 --state-dir <NEW dir> 2>&1 \
+  | grep -E 'waves-dump|ROOT MISMATCH|FIRST DIVERGENCE|state_root matched'
+```
+
+1. From the census of the real commits (`census-state-log-44852-46426.tsv`, the file 14zk used) print the line of **46,363** (family:puts/deletes) and put it beside the predicted list above (the `ROOT MISMATCH` / `FIRST DIVERGENCE` line of 46,363 and the `tdh ops` line). Any family or count that differs names the missing / extra op; if they are equal, the difference is a VALUE (candidates 1 and 2): then print, from the kept snapshot of 47,659 or the real state log, the real values of `0d05`, `0d06` (totals), `0d08`, `0911` and `0912` of 46,363 against the predicted ones (numbers only).
+2. The dump's `binding scan` and `N-2 delete gate` numbers: if the gate says `false` at 46,363, the real chain did NOT delete `0d03 / 0d09` of day 20786 in this block and the model's `d1` of both is the extra op.
+3. The queue line must say `NOT due` for 46,360..46,366 (it confirms (a) on the real replay state).
