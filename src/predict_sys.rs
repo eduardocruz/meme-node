@@ -1088,6 +1088,113 @@ pub fn membership_day(ov: &mut Ov, height: u64, slot: u64, parent_slot: Option<u
     }
 }
 
+
+// ---- the pTDH grant scan record `0x081b` PtdhScan (rule 10 on; docs/EXECUTOR.md 15l) --------------------------------------------------------------------------------------------
+// Official source (`chain-exec/src/ptdh/scan.rs`, `consensus/slot.rs`, `ptdh/settle.rs`, commit bd0c606): the rule set that first has the pTDH row (rule 10) writes the singleton `PtdhScan` in SLOT processing at its
+// activation slot (`activate_row`: `finishedDay = lapseDay = settleCursor = Meta.tdhCycleCurrent`, `lentNext = groupTail = 2^32 - 1`, the rest 0); then every block's grant scan (`scan::run`, free steps only
+// while no grant exists) and grant settle (`settle::run`) move its cursors. Layout (`typed/ptdh.rs`, 49 bytes after the 4-byte header): grantors u32, scanDay u32, phase u8, next u32, finishedDay u32,
+// lapseDay u32, lapseNext u32, settleCursor u32, settleNext u32, startMs u64, lentNext u32, groupTail u32.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PtdhScan {
+    pub grantors: u32,
+    pub scan_day: u32,
+    pub phase: u8,
+    pub next: u32,
+    pub finished_day: u32,
+    pub lapse_day: u32,
+    pub lapse_next: u32,
+    pub settle_cursor: u32,
+    pub settle_next: u32,
+    pub start_ms: u64,
+    pub lent_next: u32,
+    pub group_tail: u32,
+}
+
+impl PtdhScan {
+    /// `scan::activate_row`.
+    pub fn activation(day: u32) -> PtdhScan {
+        PtdhScan { grantors: 0, scan_day: 0, phase: 0, next: 0, finished_day: day, lapse_day: day, lapse_next: 0, settle_cursor: day, settle_next: 0, start_ms: 0, lent_next: u32::MAX, group_tail: u32::MAX }
+    }
+    pub fn dec(v: &[u8]) -> Option<PtdhScan> {
+        if v.len() != 53 || v[..4] != [0x08, 0x1b, 0, 1] {
+            return None;
+        }
+        Some(PtdhScan { grantors: u32at(v, 4), scan_day: u32at(v, 8), phase: v[12], next: u32at(v, 13), finished_day: u32at(v, 17), lapse_day: u32at(v, 21), lapse_next: u32at(v, 25), settle_cursor: u32at(v, 29), settle_next: u32at(v, 33), start_ms: u64at(v, 37), lent_next: u32at(v, 45), group_tail: u32at(v, 49) })
+    }
+    pub fn enc(&self) -> Vec<u8> {
+        val(0x081b, &[&self.grantors.to_be_bytes(), &self.scan_day.to_be_bytes(), &[self.phase], &self.next.to_be_bytes(), &self.finished_day.to_be_bytes(), &self.lapse_day.to_be_bytes(), &self.lapse_next.to_be_bytes(), &self.settle_cursor.to_be_bytes(), &self.settle_next.to_be_bytes(), &self.start_ms.to_be_bytes(), &self.lent_next.to_be_bytes(), &self.group_tail.to_be_bytes()])
+    }
+}
+
+fn ptdh_gap(what: &str) -> Result<(), crate::tx_exec::Unsupported> {
+    Err(crate::tx_exec::Unsupported(format!("pTDH grant scan / settle (rule 10): {what}; only the empty-book steps are modelled (no grant exists: no 0818 / 0819 / 081a / 081c / 081d row)")))
+}
+
+/// Any pTDH book row: a grant list, a grantor, a reduce or a lent-cut queue entry (families 0x0818, 0x0819, 0x081a, 0x081c, 0x081d). The free steps below are exact only while none exists.
+fn ptdh_book_rows(ov: &Ov) -> bool {
+    [0x0818u16, 0x0819, 0x081a, 0x081c, 0x081d].iter().any(|f| !ov.scan(&f.to_be_bytes()).is_empty())
+}
+
+/// `scan::activate_row` in the block that holds the activation slot (the record is absent): `applied` is `Meta.tdhCycleCurrent` before the block. Env `EXEC_PTDH_SCAN=0` leaves the record out (0.3.21).
+pub fn ptdh_activate(ov: &mut Ov, slot: u64, applied: u32) {
+    if std::env::var("EXEC_PTDH_SCAN").as_deref() == Ok("0") || crate::fork_table::rule_at_slot(slot) < 10 {
+        return;
+    }
+    let k = key(0x081b, &[]);
+    if ov.get(&k).is_none() {
+        ov.put(k, PtdhScan::activation(applied).enc());
+    }
+}
+
+/// `ptdh::scan::run` with an empty book (the system step after the rating scan): while `Meta.tdhCycleCurrent` (`applied`) is above `finishedDay` and the binding scan has finished it, a scan starts (`scanDay` N,
+/// phase 1, `startMs` the block time), its lapse walk finds every day's list empty (`lapseDay` -> N), phase 2 has no grantor (`grantors` 0), no P69 queue exists at rules 10 and 11 [INF: `signer::defined`, rule 14+],
+/// so phase 3 ends at once: `finishedDay` N, phase 0. Every step is free (no unit runs), so it costs no budget. Needs `PtdhScan` present (`ptdh_activate`).
+pub fn ptdh_grant_scan(ov: &mut Ov, applied: u32, now_ms: u64) -> Result<(), crate::tx_exec::Unsupported> {
+    let k = key(0x081b, &[]);
+    let Some(mut sc) = ov.get(&k).and_then(|v| PtdhScan::dec(&v)) else { return Ok(()) };
+    let old = sc.clone();
+    let bound = ov.get(&key(0x010d, &[])).filter(|b| b.len() >= 21).map(|b| u32at(&b, 17)).unwrap_or(0);
+    if sc.phase == 0 && applied > sc.finished_day && bound >= applied {
+        if ptdh_book_rows(ov) || sc.grantors != 0 {
+            return ptdh_gap("a grant scan would start with grants on the book");
+        }
+        sc.scan_day = applied;
+        sc.start_ms = now_ms;
+        sc.lapse_day = sc.lapse_day.max(applied);
+        sc.finished_day = applied;
+        sc.next = 0;
+        sc.phase = 0;
+    } else if sc.phase != 0 {
+        return ptdh_gap("a grant scan is under way");
+    }
+    if sc != old {
+        ov.put(k, sc.enc());
+    }
+    Ok(())
+}
+
+/// `ptdh::settle::run` with an empty book (after the roster scan, the clean-up and the queue): while `settleCursor` is at or below `VoteScan.finishedDay` its day's SETTLE list has no entry, so the cursor moves up one
+/// day at a time (free steps); a nonzero `settleNext` is a unit, not modelled.
+pub fn ptdh_settle(ov: &mut Ov) -> Result<(), crate::tx_exec::Unsupported> {
+    let k = key(0x081b, &[]);
+    let Some(mut sc) = ov.get(&k).and_then(|v| PtdhScan::dec(&v)) else { return Ok(()) };
+    let fin = ov.get(&key(0x0612, &[])).filter(|v| v.len() >= 21).map(|v| u32at(&v, 17)).unwrap_or(0);
+    let old = sc.clone();
+    if sc.settle_next != 0 {
+        return ptdh_gap("a settle unit is under way");
+    }
+    if sc.settle_cursor <= fin {
+        if ptdh_book_rows(ov) {
+            return ptdh_gap("the settle cursor passes a day with grants on the book");
+        }
+        sc.settle_cursor = fin + 1;
+    }
+    if sc != old {
+        ov.put(k, sc.enc());
+    }
+    Ok(())
+}
+
 const DAY_MS: u64 = 86_400_000;
 
 /// `queue::run` [BIN, STATE-FAMILIES-DECODED 1.3] for the day gate only: a bucket is drained after its whole UTC day has ended. A head bucket with no item left (`headSeq >= count`) is
@@ -1167,6 +1274,79 @@ mod day_roll_queue_tests {
         membership_day(&mut ov, 49_158, slot - 1, Some(slot - 2));
         queue_drain(&mut ov, crate::state::GENESIS_MS + (slot - 1) * crate::state::SLOT_MS).unwrap();
         assert!(ov.m.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ptdh_scan_tests {
+    use super::*;
+    use crate::state_predict::View;
+    use std::collections::BTreeMap;
+    struct M(BTreeMap<Vec<u8>, Vec<u8>>);
+    impl View for M {
+        fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+            self.0.get(k).cloned()
+        }
+        fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+            self.0.iter().filter(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
+    }
+    fn vote_scan(fin: u32) -> Vec<u8> {
+        val(0x0612, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &[0u8], &0u32.to_be_bytes(), &fin.to_be_bytes()])
+    }
+    fn bind(fin: u32) -> Vec<u8> {
+        let mut v = val(0x010d, &[&[0u8; 13]]);
+        v.extend(fin.to_be_bytes());
+        v
+    }
+
+    /// Block 54,903 (slot 59,040, the first rule-10 slot): the record is written by activation (the three cursors at the applied day 20790) and the settle then moves `settleCursor` to 20791 (VoteScan finished 20790).
+    #[test]
+    fn rule_10_activation_writes_ptdh_scan_and_the_settle_moves_its_cursor() {
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0612, &[]), vote_scan(20_790));
+        let m = M(m);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        // the last rule-9 slot writes nothing
+        ptdh_activate(&mut ov, 59_039, 20_790);
+        assert!(ov.m.is_empty());
+        ptdh_activate(&mut ov, 59_040, 20_790);
+        assert_eq!(hex::encode(ov.get(&key(0x081b, &[])).unwrap()), concat!("081b0001", "00000000", "00000000", "00", "00000000", "00005136", "00005136", "00000000", "00005136", "00000000", "0000000000000000", "ffffffff", "ffffffff"));
+        ptdh_settle(&mut ov).unwrap();
+        let sc = PtdhScan::dec(&ov.get(&key(0x081b, &[])).unwrap()).unwrap();
+        assert_eq!((sc.finished_day, sc.lapse_day, sc.settle_cursor, sc.phase, sc.lent_next, sc.group_tail), (20_790, 20_790, 20_791, 0, u32::MAX, u32::MAX));
+        // a second block changes nothing; a present record is never re-activated
+        let before = ov.m.clone();
+        ptdh_activate(&mut ov, 59_041, 20_791);
+        ptdh_settle(&mut ov).unwrap();
+        assert_eq!(ov.m, before);
+    }
+
+    /// The day after the apply (Meta 20791, binding scan finished it): the empty grant scan starts and ends in the block.
+    #[test]
+    fn the_empty_grant_scan_runs_once_the_day_is_applied_and_bound() {
+        let mut m = BTreeMap::new();
+        m.insert(key(0x081b, &[]), PtdhScan::activation(20_790).enc());
+        m.insert(key(0x010d, &[]), bind(20_790));
+        let m = M(m);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        ptdh_grant_scan(&mut ov, 20_791, 1_796_345_000_000).unwrap(); // not bound yet
+        assert!(ov.m.is_empty());
+        ov.put(key(0x010d, &[]), bind(20_791));
+        ptdh_grant_scan(&mut ov, 20_791, 1_796_345_000_000).unwrap();
+        let sc = PtdhScan::dec(&ov.get(&key(0x081b, &[])).unwrap()).unwrap();
+        assert_eq!((sc.scan_day, sc.finished_day, sc.lapse_day, sc.phase, sc.start_ms), (20_791, 20_791, 20_791, 0, 1_796_345_000_000));
+        // a grant on the book is a named gap
+        ov.put(key(0x0819, &[&[1], &20_792u32.to_be_bytes()]), val(0x0819, &[&1u32.to_be_bytes()]));
+        assert!(ptdh_grant_scan(&mut ov, 20_792, 1).is_ok()); // nothing starts at 20,792 before it is applied and bound
+        ov.put(key(0x010d, &[]), bind(20_792));
+        assert!(ptdh_grant_scan(&mut ov, 20_792, 1).is_err());
+    }
+
+    #[test]
+    fn the_scan_record_round_trips() {
+        let sc = PtdhScan { grantors: 1, scan_day: 2, phase: 3, next: 4, finished_day: 5, lapse_day: 6, lapse_next: 7, settle_cursor: 8, settle_next: 9, start_ms: 10, lent_next: u32::MAX, group_tail: 11 };
+        assert_eq!(PtdhScan::dec(&sc.enc()), Some(sc));
     }
 }
 
