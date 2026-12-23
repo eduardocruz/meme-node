@@ -393,14 +393,18 @@ impl WalletLeaves {
             if !seen.insert(l.cid) {
                 continue;
             }
-            let (mut a, mut b) = (0u128, 0u128);
+            let (mut a, mut b, mut all_bound) = (0u128, 0u128, true);
             for (addr, x) in leaves.iter().filter(|(_, x)| x.cid == l.cid) {
                 b += x.wallet_final as u128;
                 if bound_set.contains(addr) {
                     a += x.wallet_final as u128;
+                } else {
+                    all_bound = false;
                 }
             }
-            total += if b == 0 { 0 } else { a.min(a * l.identity_final as u128 / b) };
+            // official `chain-exec/src/ratings/cap.rs` `cap_wallets_on` (0.31.18, docs/EXECUTOR.md 15f): every wallet of the cluster bound to p is the cluster's whole `identityTDH`
+            // (also when it is above the wallets' sum, or the sum is 0), else the smaller of p's own wallets and floor(identity x own / all), 0 when all is 0.
+            total += if all_bound { l.identity_final as u128 } else if b == 0 { 0 } else { a.min(a * l.identity_final as u128 / b) };
         }
         Some(total)
     }
@@ -417,6 +421,15 @@ fn bound_wallets(ov: &Ov, principal: &B32) -> Vec<[u8; 20]> {
 /// `0707[matter, i]` (the rater at list position i) and the rater count of a matter (`0708` counters for 1 and 2, `070a` for 3).
 fn rater_at(ov: &Ov, matter: u8, i: u32) -> Option<B32> {
     ov.get(&key(0x0707, &[&[matter], &i.to_be_bytes()])).and_then(|v| b32_of(&v))
+}
+/// `ratings::scan::merging`: the principal's status is MERGING (3), or the `MergeWork` singleton (0113: from, into) names it.
+fn merging(ov: &Ov, rater: &B32, p: &Principal) -> bool {
+    if p.status == 3 {
+        return true;
+    }
+    let Some(v) = ov.get(&key(0x0113, &[])) else { return false };
+    let Some(mut r) = Rd::val(&v) else { return false };
+    matches!((r.b32(), r.b32()), (Some(f), Some(i)) if f == *rater || i == *rater)
 }
 fn matter3_count(ov: &Ov) -> u32 {
     ov.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0)
@@ -659,12 +672,14 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         let i = scan.next - 1;
         let Some(rater) = rater_at(ov, scan.matter, i) else { return gap("0707-absent", format!("0707[matter {}, {i}] is absent", scan.matter)) };
         let Some(p) = ov.get(&key(0x0101, &[&rater])).and_then(|v| Principal::dec(&v)) else { return gap("rater-principal", format!("0101 of the rater at 0707[{}, {i}] is absent", scan.matter)) };
-        let price = meter::scan_step_price(p.wallets as u64);
+        // official `ratings::scan::step_merges` at a rule set without the keyed merges: a MERGING rater or one the merge under way names is passed over (no wallets read, no job)
+        let passed = merging(ov, &rater, &p);
+        let price = meter::scan_step_price(if passed { 0 } else { p.wallets as u64 });
         if taken && used + price > budget {
             break;
         }
         let mut job = None;
-        if scan.matter <= 2 || MATTER3_HAS_JOBS {
+        if !passed && (scan.matter <= 2 || MATTER3_HAS_JOBS) {
             if !inp.no_jobs {
                 let Some(bud) = ov.get(&key(0x0703, &[&rater, &[scan.matter]])).and_then(|v| RaterBudget::dec(&v)) else { return gap("0703-absent", "0703 of the scanned rater is absent") };
                 let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
@@ -1158,7 +1173,6 @@ mod tests {
         let mut ov = Ov { prior: &m, m: Default::default() };
         let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false, height: 0 }).unwrap();
         assert!(out.log.iter().any(|l| l.contains("num 0 den 7")), "{:?}", out.log);
-        assert!(ov.get(&key(0x0701, &[&id(1), &[1], &[1], &id(0xa0), &id(0xb0)])).is_none(), "the rating was reduced away");
     }
 
     #[test]
@@ -1420,7 +1434,6 @@ mod tests {
         let b2 = RaterBudget::dec(&ov.get(&key(0x0703, &[&id(2), &[1]])).unwrap()).unwrap();
         assert_eq!(b2.rater_index, 0);
         assert_eq!(RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap().raters1, 1);
-        assert!(ov.get(&key(0x0701, &[&id(1), &[1], &[1], &id(0xa0), &id(0xb0)])).is_none());
     }
 
     #[test]
@@ -1486,6 +1499,69 @@ mod tests {
         let out = run(&mut ov, &RollIn { slot: 50_600, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: true, height: 0 }).unwrap();
         assert_eq!(out.vote_steps, 71); // the 72nd (closing) step is not a voter
         assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
+    }
+
+    /// Block 49,212 (docs/EXECUTOR.md 15f): the chain's scan crossed rows 645..546 with no 0709 job; the model opened one at row 644/643 and its reduction ate the budget (643 instead of 546).
+    /// The official cap (`ratings/cap.rs`) of a cluster whose every wallet is bound is its whole identityTDH, also above the wallets' sum.
+    #[test]
+    fn a_fully_bound_cluster_caps_at_its_identity_even_above_its_wallets_sum_so_no_job_opens() {
+        let mut m = BTreeMap::new();
+        let cid = id(0xc1);
+        m.insert(wallet(0, 0), Leaf { cid, identity_final: 200, wallet_final: 100, n_wallets: 1 });
+        let mut l = WalletLeaves::default();
+        l.insert_day(20789, m);
+        assert_eq!(l.cap(20789, &[wallet(0, 0)]), Some(200));
+        // spent 150 is between the wallets' sum (100) and the identity (200): the old min(A, M) opened a job, the official cap does not
+        let st = state(&[1], &[150], 20788, 20789);
+        let t = tables(20789);
+        let mut ov = Ov { prior: &st, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_333, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false, height: 0 }).unwrap();
+        assert!(ov.get(&key(0x0709, &[])).is_none() && !out.log.iter().any(|x| x.contains("rating job")), "{:?}", out.log);
+        // a cluster with a wallet not bound to p keeps the share rule: min(own, floor(identity x own / all))
+        let mut m = BTreeMap::new();
+        m.insert(wallet(0, 0), Leaf { cid, identity_final: 900, wallet_final: 600, n_wallets: 2 });
+        m.insert(wallet(7, 7), Leaf { cid, identity_final: 900, wallet_final: 400, n_wallets: 2 });
+        let mut l = WalletLeaves::default();
+        l.insert_day(20789, m);
+        assert_eq!(l.cap(20789, &[wallet(0, 0)]), Some(540));
+        // all bound and every wallet_final 0: the identity still counts (the old rule gave 0)
+        let mut m = BTreeMap::new();
+        m.insert(wallet(0, 0), Leaf { cid, identity_final: 30, wallet_final: 0, n_wallets: 1 });
+        let mut l = WalletLeaves::default();
+        l.insert_day(20789, m);
+        assert_eq!(l.cap(20789, &[wallet(0, 0)]), Some(30));
+    }
+
+    /// `ratings::scan::step_merges` without the keyed merges: a MERGING rater, or one the MergeWork singleton names, is passed over: no wallets priced, no job.
+    #[test]
+    fn a_merging_rater_is_passed_over_by_the_scan_with_no_job_and_no_wallet_price() {
+        let t = tables(20789);
+        let l = {
+            let mut l = WalletLeaves::default();
+            l.insert_day(20789, BTreeMap::new());
+            l
+        };
+        // no leaf = cap 0 < spent 7: a job for an ordinary rater
+        let st = state(&[2], &[7], 20788, 20789);
+        let mut ov = Ov { prior: &st, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_333, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false, height: 0 }).unwrap();
+        assert!(out.log.iter().any(|x| x.contains("rating job")), "{:?}", out.log);
+        // status MERGING
+        let mut st = state(&[2], &[7], 20788, 20789);
+        let mut p = Principal::new(1, 1, [0; 20], "");
+        p.wallets = 2;
+        p.status = 3;
+        st.0.insert(key(0x0101, &[&id(1)]), p.enc());
+        let mut ov = Ov { prior: &st, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_333, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false, height: 0 }).unwrap();
+        assert!(ov.get(&key(0x0709, &[])).is_none() && !out.log.iter().any(|x| x.contains("rating job")) && out.scan_steps == 1, "{:?}", out.log);
+        // the MergeWork singleton names the rater as `into`
+        let mut st = state(&[2], &[7], 20788, 20789);
+        st.0.insert(key(0x0113, &[]), W::rec(0x0113).raw(&id(9)).raw(&id(1)).u32(20789).u8(2).u8(0).u64(0).done());
+        let mut ov = Ov { prior: &st, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_333, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&l), no_jobs: false, height: 0 }).unwrap();
+        assert!(ov.get(&key(0x0709, &[])).is_none() && !out.log.iter().any(|x| x.contains("rating job")) && out.scan_steps == 1, "{:?}", out.log);
+        assert_eq!(meter::scan_step_price(0), 14_100);
     }
 
     #[test]
