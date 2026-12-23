@@ -4,6 +4,7 @@ use super::member::*;
 use super::rec::*;
 use super::{fail, Body, Exec, Res, R};
 use crate::hash::B32;
+use std::collections::BTreeMap;
 
 /// `keys::handle` 0x1032b7da0: `0105 || u32 BE len || handle bytes` (STATE-FAMILIES-A 0105; the record is `123 + h` bytes, not `119 + h`).
 pub fn handle_key(h: &str) -> Vec<u8> { key(0x0105, &[&(h.len() as u32).to_be_bytes(), h.as_bytes()]) }
@@ -155,13 +156,13 @@ pub fn join(ex: &mut Exec, b: &Body) -> R {
     bind(ex, &w, &pid, 8, Z32, cycle)
 }
 
-/// 0x113 IDENTITY_MERGE (rule 10, 0.31.1). [INF] throughout: the handler was not read; the effects are the net diff of the one real merge (block 54,963, spec run 32, snapshots 53358 -> 55057):
+/// 0.3.23 model of 0x113 (`EXEC_MERGE_INCLUDE=0`): the NET effect of the merge between snapshots 53358 and 55057 written at inclusion. [INF] throughout: the handler was not read; the effects are the net diff of the one real merge (block 54,963, spec run 32, snapshots 53358 -> 55057):
 /// the source principal `from` (one wallet A, no handle) goes to status 4 with `merged_into` = the signer's principal (0101 60 -> 92 bytes), the destination's 0101 grows by one `merged_from`
 /// entry (67 -> 99 bytes), the wallet moves: `0102|A` = destination, via 5, no cid, bound_cycle = Meta cycle, index = the destination's next slot (0x5137, 1), 0103 and 010a move, and the
 /// membership log gets two changes (remove kind 2, bind kind 1: 0117 changes +2, wallets +-0 in the snapshot diff). Everything else is a named Gap (several wallets, a handle to keep,
 /// a state `unbind` does not cover, a source that is not a plain active principal, a full destination, an existing 011c row). Work: `base_op_work(0x113)` fitted to RU 527,400; maxWork 4,077,500 follows the wallet's
 /// `maxUnits` 48 and is not checked. The stepped merge (0x114, MERGE_RUNNING) is not wired.
-pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
+pub fn identity_merge_final(ex: &mut Exec, b: &Body) -> R {
     let into = ex.ctx.principal;
     if into == Z32 { return Err(Res::Gap("IDENTITY_MERGE signed by a bare wallet (no destination principal)")); }
     let from = b.b32("from");
@@ -192,6 +193,196 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     if ex.has(&k) { return Err(Res::Gap("IDENTITY_MERGE with an existing 011c row (the counter update is not decoded)")); }
     ex.put(k, W::rec(0x011c).u64(1).u64(1).done());
     ex.note("IDENTITY_MERGE effects, order and work are fitted to the single real merge (block 54,963) [INF]");
+    Ok(())
+}
+
+
+/// Whether 0x113 writes what the official handler writes AT INCLUSION (default) or the net effect of the whole merge (`EXEC_MERGE_INCLUDE=0`, 0.3.23).
+pub fn merge_inclusion() -> bool { std::env::var("EXEC_MERGE_INCLUDE").map_or(true, |v| v != "0") }
+
+/// `chain_tx::merges::DEAREST_UNIT` (`unitFee = base fee for RU x 25,000`) and `FIXED_UNITS` (72) of `units_most`.
+pub const MERGE_DEAREST_UNIT: u64 = 25_000;
+pub const MERGE_FIXED_UNITS: u64 = 72;
+/// Official `bindings::merge::work` prices of the units a transaction runs for a merge of one wallet with no ratings, grants, leftover or statements.
+pub const MERGE_LEFTOVER: u64 = 5_500;
+pub const MERGE_ROUTES: u64 = 5_000;
+pub const MERGE_RATING_READ: u64 = 3_000;
+pub const MERGE_ALIASES: u64 = 5_000;
+pub const MERGE_STATEMENT_SLOT: u64 = 3_500;
+pub const MERGE_PER_CAP_WALLET: u64 = 3_700;
+pub const MERGE_PER_MOVED_WALLET: u64 = 2 * 3_700 + 2_400 + 4_000;
+/// Stage 7's statement slots (`chain_tx::statements::SLOTS`).
+pub const MERGE_SLOTS: u64 = 64;
+
+/// `MergeWorkKeyed` (0x0113 keyed by `into`, official `typed::MergeWorkKeyed`): from, into, day u32, stage, matter, next u64, duePlace u64, mergeId, unitFee u128, unitsPaid u64, reservePayer (20), reserveAsset (32).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeWork {
+    pub from: B32, pub into: B32, pub day: u32, pub stage: u8, pub matter: u8, pub next: u64, pub due_place: u64,
+    pub merge_id: B32, pub unit_fee: u128, pub units_paid: u64, pub payer: Addr, pub asset: B32,
+}
+impl MergeWork {
+    pub fn enc(&self) -> Vec<u8> {
+        W::rec(0x0113).raw(&self.from).raw(&self.into).u32(self.day).u8(self.stage).u8(self.matter).u64(self.next).u64(self.due_place)
+            .raw(&self.merge_id).u128(self.unit_fee).u64(self.units_paid).raw(&self.payer).raw(&self.asset).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<MergeWork> {
+        let mut r = Rd::val(v)?;
+        Some(MergeWork { from: r.b32()?, into: r.b32()?, day: r.u32()?, stage: r.u8()?, matter: r.u8()?, next: r.u64()?, due_place: r.u64()?, merge_id: r.b32()?, unit_fee: r.u128()?, units_paid: r.u64()?, payer: r.addr()?, asset: r.b32()? })
+    }
+}
+pub fn merge_work_key(into: &B32) -> Vec<u8> { key(0x0113, &[into]) }
+
+/// Official `held_money` / `money` moves on the kind rows (`Balance[(kind, holder, asset)]`, a record at 0 is deleted).
+fn set_bal(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
+    let k = key(0x0901, &[&[kind], holder, asset]);
+    if amount == 0 { ex.del(&k); } else { ex.set_balance(kind, holder, asset, amount); }
+}
+
+/// The units a transaction runs of a merge (`merges::run_units`, `bindings::merge::unit_in` under `Form::Native`), for the shapes whose units are fully read from the official source:
+/// q without leftover, grants, ratings, handle, routes, policy; p without ratings. Stage 2 (leftover, 5,500), stage 3 (routes, 5,000; the GRANT counter of q absent), the free moves of stage 4,
+/// stage 5's three first units of a matter with no rating of p (3,000 each) and the aliases unit (5,000), then stage 7's statement slots (3,500, a present row deleted), one unit each.
+/// Returns the units run and their RU; `mw` is written back by the caller.
+fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64) -> Result<(u64, u64), Res> {
+    let (mut ran, mut ru_total) = (0u64, 0u64);
+    while ran < max_units {
+        if ex.ctx.max_work.saturating_sub(ex.ru()) < room { break; }
+        let ru = match mw.stage {
+            2 => {
+                if ex.balance(1, &mw.from, &mw.asset) != 0 { return Err(Res::Gap("IDENTITY_MERGE: q holds a leftover balance (stage 2 moves it; not modelled)")); }
+                mw.stage = 3; mw.next = 1;
+                MERGE_LEFTOVER
+            }
+            3 => {
+                // the GRANT counter of q absent (next 1) and no P65 grants: the routes unit; q's default route, FeeSpend and AccountPolicy deleted when present
+                ex.del(&key(0x0907, &[&mw.from, &Z32]));
+                ex.del(&key(0x0130, &[&mw.from]));
+                mw.stage = 4; mw.matter = 1; mw.next = 0;
+                MERGE_ROUTES
+            }
+            4 => {
+                // q gave no rating of any matter (checked by the caller): the walk moves through the three matters at no cost (a free move is no unit)
+                if mw.matter < 3 { mw.matter += 1; } else { mw.stage = 5; mw.matter = 1; mw.next = 0; }
+                continue;
+            }
+            5 if (1..=3).contains(&mw.matter) => {
+                // p gave no rating of this matter (checked by the caller): the matter's first unit is a unit of a rating read's price
+                mw.matter = if mw.matter == 3 { 0 } else { mw.matter + 1 };
+                MERGE_RATING_READ
+            }
+            5 => {
+                let mut dst = ex.principal(&mw.into).ok_or(Res::State("merge: destination"))?;
+                dst.merged_from.push(mw.from);
+                ex.put_principal(&mw.into, &dst);
+                mw.stage = 7; mw.matter = 0; mw.next = 0;
+                MERGE_ALIASES
+            }
+            7 if mw.next.max(1) <= MERGE_SLOTS => {
+                let slot = mw.next.max(1);
+                ex.del(&super::statements::statement_key(&mw.from, slot as u8));
+                mw.next = slot + 1;
+                MERGE_STATEMENT_SLOT
+            }
+            _ => return Err(Res::Gap("IDENTITY_MERGE: the units past the statement slots (handle, close) are not run by the transaction")),
+        };
+        ex.meter_add(ru)?;
+        ex.put(merge_work_key(&mw.into), mw.enc());
+        ran += 1;
+        ru_total += ru;
+    }
+    Ok((ran, ru_total))
+}
+
+/// 0x113 IDENTITY_MERGE (rule 10): what the OFFICIAL handler writes at inclusion (public validator `chain-exec/src/handlers/merges.rs`, `merges/mod.rs`, `bindings/merge.rs`, commit bd0c606),
+/// for the one shape seen on chain (block 54,963: one wallet moves, `maxUnits` 48): the reserve `U x unitFee` is held from entry 0's address account (`Balance` kind 5 under `mergeId`), q's wallet moves to p
+/// (`via` 5, `boundCycle` the Meta cycle, log UNBIND then BIND), q is MERGING (status 3, 0 wallets, `mergedInto` p) and `MergeWork[p]` (0x0113 keyed by p, 198 bytes) is written; then up to `maxUnits` units
+/// run (stage 2, the routes unit, three first units of stage 5, the aliases unit that gives p's `mergedFrom` q, then q's statement slots one unit each) and the return pays the units run from the reserve back to
+/// the payer, `unitsPaid` lowered. With `maxUnits` 48 and U = 73 the merge is NOT over (6 units + 42 slots run; 22 slots, the handle unit and the close are left): q stays MERGING, `MergeWork[p]` stays with
+/// `next` 43 and `duePlace` 0, the reserve keeps 25 `unitFee`, and no 011c row exists until the rating scan meets p or q (`merges::queue::meet`). The whole merge ends later in the MERGE_WORK step, status 4.
+pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
+    if !merge_inclusion() { return identity_merge_final(ex, b); }
+    let into = ex.ctx.principal;
+    if into == Z32 { return Err(Res::Gap("IDENTITY_MERGE signed by a bare wallet (no destination principal)")); }
+    if ex.ctx.actor_tag != 1 { return Err(Res::Gap("IDENTITY_MERGE signed by other than a wallet of the destination")); }
+    let from = b.b32("from");
+    if from == into { return Err(Res::Gap("IDENTITY_MERGE of a principal into itself (result code not decoded)")); }
+    if b.u("keepHandle") != 0 { return Err(Res::Gap("IDENTITY_MERGE keepHandle (the handle move is not decoded)")); }
+    let src = ex.principal(&from).ok_or(Res::Gap("IDENTITY_MERGE: the source principal is absent (result code not decoded)"))?;
+    let dst = ex.principal(&into).ok_or(Res::State("merge: destination principal"))?;
+    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() || !src.merged_from.is_empty() || !src.handle.is_empty() || src.kind != dst.kind {
+        return Err(Res::Gap("IDENTITY_MERGE of anything but two active principals of one kind, a source without handle or earlier merges (result codes not decoded)"));
+    }
+    let ws = bound_wallets(ex, &from);
+    if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet and stepped merge are not decoded)")); }
+    if dst.wallets >= ex.ctx.rules.max_wallets { return Err(Res::Gap("IDENTITY_MERGE into a full principal (MERGE_OVER_CAP code not decoded)")); }
+    // 1. MergeWork[p] and MergeWork[q] absent (0x2114), and no singleton
+    if ex.has(&merge_work_key(&into)) || ex.has(&merge_work_key(&from)) || ex.has(&key(0x0113, &[])) { return Err(Res::Gap("IDENTITY_MERGE while a merge is under way (MERGE_RUNNING not modelled)")); }
+    // 2. a rating reduction of p or q (0x2705)
+    if let Some(j) = ex.get(&key(0x0709, &[])).and_then(|v| Rd::val(v)?.b32()) {
+        if j == into || j == from { return Err(Res::Gap("IDENTITY_MERGE while a reduction of p's or q's ratings runs (0x2705 not modelled)")); }
+    }
+    // 5. neither side has given a rating or spent budget (the units of stages 4 and 5 walk them)
+    for x in [&into, &from] {
+        for m in 1..=3u8 {
+            if let Some(v) = ex.get(&key(0x0703, &[x, &[m]])) {
+                let bud = RaterBudget::dec(v).ok_or(Res::State("0703"))?;
+                if bud.count != 0 || bud.spent != 0 { return Err(Res::Gap("IDENTITY_MERGE of a side that gave ratings (stages 4 and 5 walk them: not modelled)")); }
+            }
+        }
+    }
+    // q's GRANT counter (kind 7), validator authorization, policy and PtdhHolder-free shape
+    if ex.has(&key(0x0003, &[&[7], &from])) { return Err(Res::Gap("IDENTITY_MERGE of a source that granted (stage 3 revokes each grant: not modelled)")); }
+    if src.grants != 0 || src.session_keys != 0 { return Err(Res::Gap("IDENTITY_MERGE of a source with grants or session keys")); }
+    if ex.has(&key(0x0109, &[&from])) || ex.has(&key(0x0c12, &[&from])) { return Err(Res::Gap("IDENTITY_MERGE of a source with a policy or a validator authorization (the routes unit deletes them)")); }
+    let (ru_fee, cur) = (ex.ctx.hooks.merge_ru_fee.ok_or(Res::Gap("IDENTITY_MERGE: the block's base fee for RU is not known to the handler"))?, ex.ctx.hooks.merge_currency);
+    let r = ex.ctx.actor;
+    // meter of the checks: check 5 reads the caps of p's and q's wallets (3,700 a wallet)
+    ex.meter_add(MERGE_PER_CAP_WALLET * (dst.wallets as u64 + src.wallets as u64))?;
+    // 7. U = n_p + 2 n_q + grants (1, the counter absent) + 72; unitFee = base fee x 25,000; the reserve `U x unitFee` is compared to `Balance[ADDRESS r]`
+    let units = 1 + MERGE_FIXED_UNITS;
+    let unit_fee = ru_fee.checked_mul(MERGE_DEAREST_UNIT as u128).ok_or(Res::Gap("unitFee past 2^128"))?;
+    let amount = unit_fee.checked_mul(units as u128).ok_or(Res::Gap("reserve past 2^128"))?;
+    let rk = addr_word(&r);
+    let bal_r = ex.balance(2, &rk, &cur);
+    if bal_r < amount { return Err(Res::Gap("IDENTITY_MERGE: the payer's address balance is below the reserve (0x1007 not modelled)")); }
+    // effect 1: the reserve (`held_money::hold`): Balance[ADDRESS r] -> Balance[(5, mergeId, cur)]
+    let merge_id = object_id(&ex.ctx.tx_id, 0, 0x113);
+    set_bal(ex, 2, &rk, &cur, bal_r - amount);
+    set_bal(ex, 5, &merge_id, &cur, amount);
+    // effect 3: step 1 (`merges::start`): q's wallet moves to p (`via` 5, `boundCycle` the merge's day), the log takes UNBIND then BIND, per moved wallet 13,800 RU
+    let a = ws[0];
+    let day = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
+    ex.meter_add(MERGE_PER_MOVED_WALLET)?;
+    unbind(ex, &from, &a)?;
+    log_append(ex, 2, &from, &a)?;
+    bind(ex, &a, &into, 5, Z32, day)?;
+    let mut s2 = ex.principal(&from).ok_or(Res::State("merge: source"))?;
+    s2.status = 3;
+    s2.merged_into = Some(into);
+    ex.put_principal(&from, &s2);
+    let mut mw = MergeWork { from, into, day, stage: 2, matter: 0, next: 0, due_place: 0, merge_id, unit_fee, units_paid: units, payer: r, asset: cur };
+    ex.put(merge_work_key(&into), mw.enc());
+    // effects 4 and 5: the units (each starts while `unitRoom` of maxWork remains) and the return
+    let room = MERGE_DEAREST_UNIT + 800 * 50;
+    let (ran, _) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room)?;
+    if ran > 0 {
+        let covered = ran.min(mw.units_paid);
+        let back = unit_fee * covered as u128;
+        let held = ex.balance(5, &merge_id, &cur);
+        set_bal(ex, 5, &merge_id, &cur, held - back);
+        let now_r = ex.balance(2, &rk, &cur);
+        set_bal(ex, 2, &rk, &cur, now_r + back);
+        mw.units_paid -= covered;
+        ex.put(merge_work_key(&into), mw.enc());
+    }
+    if std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1") {
+        eprintln!("[merge-dump] 0x113 at block {}: p {} q {} wallet {} U {units} unitFee {unit_fee} reserve {amount} units run {ran} MergeWork stage {} matter {} next {} unitsPaid {} payer balance {} -> {}",
+            ex.ctx.height, hex::encode(&into[..4]), hex::encode(&from[..4]), hex::encode(a), mw.stage, mw.matter, mw.next, mw.units_paid, bal_r, ex.balance(2, &rk, &cur));
+        let mut fams: BTreeMap<u16, (u32, u32)> = BTreeMap::new();
+        for w in &ex.writes { let e = fams.entry(w.tag).or_default(); if w.removed { e.1 += 1 } else { e.0 += 1 } }
+        eprintln!("[merge-dump] families written (puts/dels): {}", fams.iter().map(|(t, (p, d))| format!("{t:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" "));
+        for w in ex.writes.iter().filter(|w| !w.removed) { if let Some(v) = ex.get(&w.key) { eprintln!("[merge-dump] row {} = {}", hex::encode(&w.key), hex::encode(v)); } }
+    }
+    ex.note("IDENTITY_MERGE inclusion writes follow the official handler; the base work is fitted to the header RU of block 54,963 [INF]");
     Ok(())
 }
 

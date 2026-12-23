@@ -532,6 +532,18 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // the source principal, its wallets (0102 / 0103 / 010a rows, 0114), the destination's slots and counter, the log head, Meta, and the rows `unbind` checks for a Gap
             let from = b.b32("from");
             want.extend([ekey(0x0101, &[&from]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x011c, &[]), ekey(0x0918, &[&from]), ekey(0x0109, &[&from]), ekey(0x0c12, &[&from])]);
+            // the rows the official handler and its first units read: MergeWork of both sides and the singleton, a running reduction, the six RaterBudgets, q's GRANT counter, its leftover, routes, fee allowance,
+            // the payer's address balance (the reserve is held from it) and q's 64 statement slots
+            want.extend([ekey(0x0113, &[&e.principal]), ekey(0x0113, &[&from]), ekey(0x0113, &[]), ekey(0x0709, &[]), ekey(0x0003, &[&[7], &from]), ekey(0x0901, &[&[1], &from, &native]), ekey(0x0907, &[&from, &[0u8; 32]]), ekey(0x0130, &[&from]),
+                ekey(0x0901, &[&[2], &addr_word(&signer20), &native])]);
+            for x in [&from, &e.principal] {
+                for m in 1..=3u8 {
+                    want.push(ekey(0x0703, &[x, &[m]]));
+                }
+            }
+            for slot in 1..=64u8 {
+                want.push(crate::exec::statements::statement_key(&from, slot));
+            }
             for kv in ov.scan(&ekey(0x0103, &[&from])) {
                 let w: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
                 want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0c12, &[&addr_word(&w)])]);
@@ -737,6 +749,24 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             notes.push("IDENTITY_JOIN: the joiner's Receivable marker 0904 written (envelope prove_joiner; 90 bytes)".into());
         }
     }
+    // IDENTITY_MERGE (rule 10, block 54,963; official `signer::merge_signers`: "the signers handed on are every address after entry 0, whose Receivable the envelope writes when it has none"):
+    // the role-5 consent wallet of the source is proven like a co-signer, so `0904 || its address` (empty value, 90 bytes = 4,500 RU) is written when absent. The base work of 0x113 is fitted to the header
+    // RU of 54,963 WITH this write (the consent wallet is a legacy-import wallet, kind 7, whose first signature this probably is); `EXEC_MERGE_MARKER=0` writes no marker and adds the 4,500 RU to the
+    // fit instead (the marker existed). Which holds is read off the Mac replay: the real 0904 row of that wallet at the next kept snapshot.
+    let mut merge_marker_extra = 0u64;
+    if op == 0x113 && !session {
+        let c = crate::tx::recover_signer(&x.signatures[1].sig, &d.tx_id).map_err(|er| InvalidTx(format!("merge consent signature: {er}")))?;
+        let cw: [u8; 20] = hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("merge consent signer is not an address".into()))?;
+        if std::env::var("EXEC_MERGE_MARKER").map_or(true, |v| v != "0") {
+            let mk = key(0x0904, &[&cw]);
+            if ov.get(&mk).is_none() {
+                put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+                notes.push("IDENTITY_MERGE: the source wallet's Receivable marker 0904 written (envelope prove of a later entry; 90 bytes)".into());
+            }
+        } else {
+            merge_marker_extra = 4_500;
+        }
+    }
     // Rule-9 wallet rules (block 54,114): `tx::envelope_writes` of the official chain-exec (tx.rs lines 1662 to 1666) proves, whatever the handler does, the key of the wallet's entry 0 AND of every
     // NEW_SIGNER entry (role 6): a Receivable marker (`0904 || key address`, empty value) written when absent. The NEW_SIGNER of a first POLICY_SET is the member that step 9 found `needed`, i.e. a
     // wallet member other than the signer whose Receivable is absent (`wallet::needed`, chain-tx `needs_new_signer`), so the marker is written exactly when it is absent. Its 90 bytes are +4,500 RU,
@@ -782,6 +812,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.grant_scopes = c.scopes.clone();
     }
     ctx.hooks.cap_unchecked = true;
+    ctx.hooks.merge_ru_fee = Some(prices.1);
+    ctx.hooks.merge_currency = native;
     ctx.hooks.policy_v2_marker_credit = policy_v2_marker_credit;
     // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
     ctx.hooks.entry_ordinal = Some(*ordinal);
@@ -827,7 +859,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let rating_extra = if op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
     let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
-    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra);
+    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
