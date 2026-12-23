@@ -1,6 +1,6 @@
 //! The follower's libp2p stack: Noise + yamux over the Tor SOCKS5 transport (and, only when the direct-internet fallback is on, plain tcp and
-//! tcp+tls+websocket for dialing a bootstrap peer's clearnet address; never a listener), identify, ping, two outbound-only
-//! request-response protocols (`chain-status`, `chain-blocks`) and, only with `--gossip`, a gossipsub instance
+//! tcp+tls+websocket for dialing a bootstrap peer's clearnet address; never a listener), identify, ping, three outbound-only
+//! request-response protocols (`chain-status`, `chain-blocks`, `chain-tdh-lists`) and, only with `--gossip`, a gossipsub instance
 //! that subscribes to the three chain topics and reports every message as Ignore. It keeps no mesh, emits no IHAVE and
 //! serves no IWANT: nothing is re-broadcast, relayed or answered.
 //!
@@ -32,6 +32,7 @@ pub struct FollowBehaviour {
     pub ping: ping::Behaviour,
     pub status: request_response::Behaviour<FrameCodec>,
     pub blocks: request_response::Behaviour<FrameCodec>,
+    pub tdh_lists: request_response::Behaviour<FrameCodec>,
     pub gossip: Toggle<gossipsub::Behaviour>,
 }
 
@@ -110,6 +111,7 @@ pub fn build_swarm(keypair: identity::Keypair, socks: SocketAddr, gossip: bool, 
                 // Outbound only: this peer never serves a request.
                 status: request_response::Behaviour::with_codec(FrameCodec::STATUS, [(protocol(&tags, ChainProtocol::Status), ProtocolSupport::Outbound)], rr()),
                 blocks: request_response::Behaviour::with_codec(FrameCodec::BLOCKS, [(protocol(&tags, ChainProtocol::Blocks), ProtocolSupport::Outbound)], rr()),
+                tdh_lists: request_response::Behaviour::with_codec(FrameCodec::TDH_LISTS, [(protocol(&tags, ChainProtocol::TdhLists), ProtocolSupport::Outbound)], rr()),
                 gossip: gossip.into(),
             })
         })?
@@ -163,6 +165,12 @@ pub fn send_status(swarm: &mut FollowSwarm, peer: &PeerId) -> Result<OutboundReq
 pub fn send_blocks(swarm: &mut FollowSwarm, peer: &PeerId, req: &BlocksRequest) -> Result<OutboundRequestId> {
     gate(Action::Request(Outbound::ChainBlocks))?;
     Ok(swarm.behaviour_mut().blocks.send_request(peer, req.encode_frame()?))
+}
+
+/// One `chain-tdh-lists` request (41 bytes): a chunk of a TDH day's list; the answer is verified against the on-chain root by the caller (`light::tdh_fetch`).
+pub fn send_tdh_lists(swarm: &mut FollowSwarm, peer: &PeerId, req: &crate::follower::tdh_lists::ListsRequest) -> Result<OutboundRequestId> {
+    gate(Action::Request(Outbound::ChainTdhLists))?;
+    Ok(swarm.behaviour_mut().tdh_lists.send_request(peer, req.encode_frame()))
 }
 
 /// Subscribe to one chain topic (passive receive). Fails when gossip was not switched on.

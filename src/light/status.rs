@@ -89,6 +89,8 @@ pub struct Status {
     /// The background ledger replay over stored blocks (None when there is nothing to replay).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec_replay: Option<ExecReplay>,
+    /// The verified TDH day lists fetched from a peer (`tdh_fetch`): days held, the day being fetched, days that failed, one plain line.
+    pub tdh_tables: super::tdh_fetch::TdhReport,
     /// One line for people (menu, log) when `needs_update`.
     pub unsupported: Option<String>,
     pub compat: super::compat::Compat,
