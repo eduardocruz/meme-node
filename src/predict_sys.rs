@@ -587,13 +587,14 @@ pub fn scan_pace(walk_work: Option<u32>) -> u32 {
 /// Roster-scan pass (V11.3): starts when the applied day is newer than the last scanned day and 010d is idle for it; then descending index.
 /// The pace is derived (V13.2): n = min(remaining, max(1, floor(B / 20,000))) with B = 2,000,000 minus the work the settlement walk spent in this block
 /// (`walk_work`, None when no walk ran).
-pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], k10d_post: Option<&Vec<u8>>, walk_work: Option<u32>) -> u32 {
+pub fn scan_pass(ov: &mut Ov, cx: &Ctx, applied: u32, f16: &mut [u32; 5], candidates_at_start: u32, k10d_post: Option<&Vec<u8>>, walk_work: Option<u32>) -> u32 {
     let mut processed = 0u32;
     let b10 = k10d_post.cloned().or_else(|| ov.prior.get(&key(0x010d, &[])));
     let idle = b10.map(|b| u32at(&b, 4) == 0 && u32at(&b, 17) == applied).unwrap_or(false);
     if f16[0] == 0 && idle && applied > f16[2] {
         f16[0] = applied;
-        f16[1] = f16[3];
+        // the scan starts on the list as it stood before the block's AUTH grants (system work runs first, official `system::run_with_imports`)
+        f16[1] = candidates_at_start.min(f16[3]);
     }
     if f16[0] != 0 {
         let mut n = scan_pace(walk_work);
@@ -969,6 +970,35 @@ mod tests {
         assert_eq!(scan_pace(Some(1_653_900)), 17); // 37886: the walk ends with 1,653,900
         assert_eq!(scan_pace(None), 100); // 37887, 37888: no walk, the whole 2,000,000
         assert_eq!(scan_pace(Some(2_000_000)), 1); // at least the first candidate
+    }
+
+    /// 46,364 (official answer key): system work, the roster scan included, runs before the AUTH grants. A scan that starts in a block whose grant adds a candidate
+    /// starts on the list as it stood before the grant, so the new candidate is not scanned and `next` ends one lower than a start on the grown list.
+    #[test]
+    fn a_scan_starting_in_a_block_with_a_grant_starts_on_the_list_before_the_grant() {
+        struct P(Vec<u8>);
+        impl View for P {
+            fn get(&self, k: &[u8]) -> Option<Vec<u8>> { (k == key(0x010d, &[]).as_slice()).then(|| self.0.clone()) }
+            fn scan(&self, _: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> { vec![] }
+        }
+        let mut b10 = vec![0x01, 0x0d, 0, 1];
+        b10.extend([0u8; 17]);
+        b10[17..21].copy_from_slice(&20_788u32.to_be_bytes());
+        let prior = P(b10);
+        let rosters = BTreeMap::new();
+        let dw = BTreeMap::new();
+        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot: None, tdh: None, seq: Some(1), import: None, waves: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
+        // [scanDay, next, finishedDay, candidates, oldest]: 311 candidates before the grant, 312 after it
+        let mut f16 = [0u32, 0, 20_787, 312, 20_782];
+        let mut ov = Ov { prior: &prior, m: Default::default() };
+        let n = scan_pass(&mut ov, &cx, 20_788, &mut f16, 311, None, Some(2_020_500));
+        assert_eq!(n, 1);
+        assert_eq!(f16, [20_788, 310, 20_787, 312, 20_782]);
+        // without a grant in the block the start is the whole list
+        let mut f16 = [0u32, 0, 20_787, 311, 20_782];
+        let mut ov = Ov { prior: &prior, m: Default::default() };
+        scan_pass(&mut ov, &cx, 20_788, &mut f16, 311, None, Some(2_020_500));
+        assert_eq!(f16, [20_788, 310, 20_787, 311, 20_782]);
     }
 
     #[test]
