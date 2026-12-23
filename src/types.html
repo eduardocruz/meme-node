@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Every kind of transaction</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#667085;--line:#e3e6ec;--ok:#1a9e55;--bad:#d92d20;--warn:#d98a00;--blue:#2f6fed}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1319;--card:#171d27;--fg:#e6e9ef;--mut:#98a2b3;--line:#283040;--ok:#3ccb7f;--bad:#ff6b5e;--warn:#f2b441;--blue:#6e9bff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;margin:0 0 4px}a{color:var(--blue)}
+.sub{color:var(--mut);margin-bottom:16px}
+button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+details.g{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:0 12px}details.g>summary{cursor:pointer;padding:10px 0;font-weight:600;list-style:revert}details.g>summary small{font-weight:400;color:var(--mut);margin-left:6px}
+.txg{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;margin:4px 0 14px}.txr{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 11px;display:flex;gap:10px;align-items:flex-start}.txr .ic{font-size:22px;line-height:1.1}.txr b{display:block}.txr small{color:var(--mut);display:block}.txr .ds{display:block;margin:2px 0}
+.tb{display:inline-block;border-radius:99px;padding:0 8px;font-size:12px;font-weight:600;color:#fff;margin:2px 0}.tb.checked{background:var(--ok)}.tb.understood{background:var(--warn)}.tb.not_yet{background:var(--mut)}.tb.fields_known{background:var(--mut);opacity:.85}
+</style></head><body><main>
+<p><a href="/" id="back">&larr; Back to Meme Watcher</a></p>
+<h1>Every kind of transaction</h1>
+<div class="sub" id="intro">Loading...</div>
+<div id="app" role="region" aria-live="polite"></div>
+</main>
+<script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const nf=x=>x==null?'n/a':Number(x).toLocaleString('en-US');
+function seenText(x,T){
+  if(x.seen==null)return x.counted_under?`counted under "${x.counted_under}"`:'';
+  if(x.seen>0)return x.seen===1?'seen once':'seen '+nf(x.seen)+' times';
+  return T.blocks_scanned?'none seen':'';
+}
+function row(x,T){
+  const s=seenText(x,T),codes=(x.pairs&&x.pairs.length?x.pairs:x.codes||[]).join(', ');
+  return `<div class="txr"><span class="ic" aria-hidden="true">${esc(x.icon)}</span><div><b>${esc(x.name)}</b><span class="tb ${esc(x.status)}">${esc(x.status_text)}</span>${x.description?`<span class="ds">${esc(x.description)}</span>`:''}${s?`<small>${esc(s)}</small>`:''}${x.note?`<small>${esc(x.note)}</small>`:''}${codes?`<small>Code: ${esc(codes)}</small>`:''}</div></div>`}
+function parts(c){const a=[];if(c.checked)a.push(nf(c.checked)+' checked');if(c.understood)a.push(nf(c.understood)+' understood');if(c.fields_known)a.push(nf(c.fields_known)+' fields known');if(c.not_yet)a.push(nf(c.not_yet)+' not understood yet');return a.join(', ')}
+let OPEN={};
+function draw(T){
+  const t=T.totals;
+  document.getElementById('intro').textContent=`${nf(t.kinds)} kinds of transaction in ${T.groups.length} groups, covering all ${nf(t.pairs)} (code, version) pairs the network knows. Click a group to open it. `+
+    (T.descriptions_available?'':'Plain descriptions are not available yet, so only names are shown. ')+
+    (T.blocks_scanned?`Counts come from the ${nf(T.blocks_scanned)} blocks whose contents are on this computer${T.scan_complete?'':' (still counting)'}.`:'No block contents are on this computer yet, so there are no counts.');
+  document.getElementById('app').innerHTML=T.groups.map((g,i)=>`<details class="g" data-i="${i}"${OPEN[g.name]?' open':''}><summary>${esc(g.name)}<small>${nf(g.count)} ${g.count===1?'kind':'kinds'}${parts(g.counts)?' ('+esc(parts(g.counts))+')':''}</small></summary><div class="txg">${g.items.map(x=>row(x,T)).join('')}</div></details>`).join('');
+  for(const d of document.querySelectorAll('details.g'))d.addEventListener('toggle',()=>{OPEN[T.groups[+d.dataset.i].name]=d.open});
+}
+let T=null;
+async function load(){
+  try{T=await (await fetch('/api/typespage')).json();draw(T)}catch(_){if(!T)document.getElementById('intro').textContent='Could not load the list right now.'}
+  setTimeout(load,60000);
+}
+load();
+</script></body></html>

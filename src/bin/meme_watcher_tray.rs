@@ -162,7 +162,18 @@ mod mac {
                         let _ = Command::new("open").arg(dashboard_url(&status, port)).spawn();
                     }
                     "check-updates" => {
-                        let _ = Command::new(core_bin()).args(words("MEME_WATCHER_UPDATE_ARGS", "update --check")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                        // Never silent: run the check, wait for it, and show the same plain sentence the page shows ("You're up to date (version X)." /
+                        // "Couldn't check: ..."), read from update/status.json which the check writes on success and on failure. The menu keeps it as a line too.
+                        std::thread::spawn(move || {
+                            let since = meme_node::watcher_status::now_secs();
+                            let (ran, output) = match Command::new(core_bin()).args(words("MEME_WATCHER_UPDATE_ARGS", "update --check")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+                                Ok(o) => (o.status.success(), format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
+                                Err(e) => (false, format!("the check could not be started ({e})")),
+                            };
+                            let status = std::fs::read(home().join(".meme-watcher/update/status.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                            let text = update_check_notice(status.as_ref(), since, ran, &output);
+                            let _ = Command::new("osascript").arg("-e").arg(notification_script(&text)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                        });
                     }
                     "install-update" => {
                         // `meme-watcher update` verifies the signature and swaps the binaries (and re-signs the app). Then the
