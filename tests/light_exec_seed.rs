@@ -615,6 +615,7 @@ fn a_branch_switch_never_goes_below_the_finalized_height_or_deeper_than_the_limi
 /// range shown green above the checkpoint is forgotten.
 #[test]
 fn a_branch_switch_reseeds_an_executor_that_ran_the_losing_blocks() {
+    let _g = DAY_VIEW.lock().unwrap_or_else(|e| e.into_inner());
     let kp = keys();
     let (h0, slot0, n) = (49_160u64, 53_290u64, 20u64);
     let (dir, sd, kept, ow) = (tmp("fk-ex-node"), tmp("fk-ex-seed"), tmp("fk-ex-kept"), tmp("fk-ex-o"));
@@ -1146,15 +1147,15 @@ fn a_block_the_new_version_cannot_match_turns_non_green_even_when_an_older_repla
     assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "kept until the new replay has run over them");
     assert_eq!(run_replay(&mut b), "done");
     let ex = b.status().exec.unwrap();
-    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 7, h0 + 10]], "the failed block and the ones skipped behind it are not green");
-    assert_eq!(ex.retracted_ranges, vec![[h0 + 4, h0 + 5]]);
+    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 6], [h0 + 7, h0 + 10]].iter().fold(vec![], |mut v: Vec<[u64; 2]>, r| { match v.last_mut() { Some(l) if l[1] + 1 == r[0] => l[1] = r[1], _ => v.push(*r) } v }), "only the failed block is taken back: the blocks skipped behind it were not contradicted");
+    assert_eq!(ex.retracted_ranges, vec![[h0 + 4, h0 + 4]]);
     assert_eq!(ex.failures.len(), 1);
     assert_eq!(ex.failures[0].version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     drop(b);
     // a restart keeps both facts
     let b2 = rig.open();
     let ex = b2.status().exec.unwrap();
-    assert_eq!((ex.matched_ranges, ex.retracted_ranges), (vec![[h0 + 1, h0 + 3]], vec![[h0 + 4, h0 + 5]]));
+    assert_eq!((ex.matched_ranges, ex.retracted_ranges), (vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 6]], vec![[h0 + 4, h0 + 4]]));
     drop(b2);
     rig.done();
 }
@@ -1371,4 +1372,84 @@ fn bundled_pinned_seed_real_chain_37415_to_43510() {
     for d in [light, work] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Greens stay on show while a new version's replay re-runs (docs/EXECUTOR.md update 15z): the day view (`/api/day`) is read at every step.
+
+/// The day view's green ranges are one per process: the tests that touch them (same heights) run one at a time.
+static DAY_VIEW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The `/api/day` cell of block `height` (slot `slot`): 'g', 'a', 'p', ...
+fn day_cell(slot: u64, height: u64) -> char {
+    let d = meme_node::watcher_status::day_json(meme_node::watcher_status::chain_day(slot));
+    let (st, hs) = (d["st"].as_str().unwrap().to_string(), d["h"].as_array().unwrap().clone());
+    let i = hs.iter().position(|x| x.as_u64() == Some(height)).expect("the block is in the day grid");
+    st.as_bytes()[i] as char
+}
+
+/// What the follower does after every verifier step: publish the status report (the day view's green ranges come from it).
+fn publish(n: &meme_node::light::LightNode) {
+    let report = serde_json::json!({"exec": serde_json::to_value(n.status().exec).unwrap()});
+    meme_node::watcher_status::set_light(meme_node::watcher_status::Light { report, ..Default::default() });
+}
+
+#[test]
+fn greens_of_an_older_version_stay_green_at_every_step_of_the_new_replay_and_only_a_failed_block_turns_non_green() {
+    let _g = DAY_VIEW.lock().unwrap_or_else(|e| e.into_inner());
+    meme_node::watcher_status::forget_exec_range(0, u64::MAX);
+    let rig = replay_rig("rp-keep", 6, Some(4));
+    let h0 = rig.h0;
+    // the day grid knows the blocks (rule 8: every cell is amber `a` until a recompute matched it)
+    for (m, _) in &rig.blocks {
+        meme_node::watcher_status::note_block(m);
+    }
+    let cells = |_: ()| -> Vec<char> { rig.blocks.iter().map(|(m, _)| day_cell(m.header.slot, m.header.height)).collect() };
+    { let c0 = cells(()); assert!(c0.iter().all(|c| *c == 'a'), "nothing recomputed yet: nothing is green {c0:?}"); }
+    // an OLDER version's replay recomputed and matched 1..=6 (and the live check of the session before matched 7..=10: it is the 0.3.23 process that is gone)
+    let done = serde_json::json!({"from": h0, "to": h0 + 6, "matched": 6, "failures": 0, "runs": [[h0 + 1, h0 + 6]], "version": "0.3.23"});
+    std::fs::write(rig.dir.join("light").join(meme_node::light::node::REPLAY_DONE_FILE), done.to_string()).unwrap();
+    meme_node::watcher_status::note_exec_range(h0 + 1, h0 + 10);
+    assert!(cells(()).iter().all(|c| *c == 'g'));
+    // the update: the new version starts (the live check restarts, the replay runs again from the oldest snapshot)
+    let mut b = rig.open();
+    publish(&b);
+    let bad = h0 + 4;
+    let mut bad_seen_at: Option<usize> = None;
+    let mut step = 0usize;
+    loop {
+        // the failure is known to the page as soon as the status carries it: from then on (and not before) the block is non-green
+        if bad_seen_at.is_none() && b.status().exec.as_ref().unwrap().retracted_ranges.contains(&[bad, bad]) {
+            bad_seen_at = Some(step);
+        }
+        let c = cells(());
+        for (i, ch) in c.iter().enumerate() {
+            let h = h0 + 1 + i as u64;
+            if h == bad && bad_seen_at.is_some() {
+                assert_ne!(*ch, 'g', "step {step}: the block the new run failed on is not green");
+            } else {
+                assert_eq!(*ch, 'g', "step {step}: block {h} (older greens stay until the new run contradicts them): {c:?}");
+            }
+        }
+        let st = b.status();
+        if st.exec_replay.as_ref().map(|r| r.state) == Some("done") || step > 400 {
+            break;
+        }
+        b.replay_tick(1);
+        publish(&b);
+        step += 1;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(bad_seen_at.is_some(), "the new run failed on block 4");
+    let c = cells(());
+    assert_eq!(c.iter().filter(|x| **x != 'g').count(), 1, "only the failed block is non-green: {c:?}");
+    assert_ne!(c[3], 'g');
+    // a restart (the same version again) keeps it that way
+    drop(b);
+    let b2 = rig.open();
+    publish(&b2);
+    let c = cells(());
+    assert_eq!(c.iter().filter(|x| **x != 'g').count(), 1, "{c:?}");
+    drop(b2);
+    rig.done();
 }
