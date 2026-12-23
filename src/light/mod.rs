@@ -7,6 +7,7 @@ pub mod exec_check;
 pub mod node;
 pub mod persist;
 pub mod refetch;
+pub mod replay_seed;
 pub mod refdata;
 pub mod rosters;
 pub mod state_check;

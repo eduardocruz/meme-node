@@ -31,7 +31,7 @@ pub struct WatcherConfig {
     /// Direct-internet fallback for bootstrap peers when every onion dial failed (docs/FOLLOWER.md section 7). Absent = on. `false` = Tor only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearnet: Option<bool>,
-    /// First height whose full block contents are kept on this computer (`light/bodies`). Absent = 43,511 (Nov 30 UTC). `0` = off: only the newest 64 blocks.
+    /// First height whose full block contents are kept on this computer (`light/bodies`). Absent = 37,415 (the first block after the start state that ships with the program; before 0.3.29: 43,511). `0` = off: only the newest 64 blocks.
     /// `MEME_WATCHER_KEEP_FROM` wins over this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_bodies_from_height: Option<u64>,

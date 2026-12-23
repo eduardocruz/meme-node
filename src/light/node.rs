@@ -38,11 +38,13 @@ pub struct NodeCfg {
     /// Optional, read only: the validator's `chain/` folder (or `chain/<id>`). Only `lists/roster` is opened, and only to fill a day roster the executor lacks when the
     /// roster feed cannot supply it; a roster is used only if its root is a vote field x of that day (or equals the snapshot's 0c17). Off by default.
     pub validator_chain: Option<PathBuf>,
+    /// Tests only: a synthetic start state for the background replay's pinned seed and the answer about the identity import data (`replay_seed::Override`). None = the bundled state.
+    pub replay_seed: Option<super::replay_seed::Override>,
 }
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, keep_bodies_from: None, bodies_budget: super::bodies::BUDGET_BYTES, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, keep_bodies_from: None, bodies_budget: super::bodies::BUDGET_BYTES, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None, replay_seed: None }
     }
 }
 
@@ -112,6 +114,10 @@ pub struct LightNode {
     replay_open_at: Option<Instant>,
     /// The last "no replay" line, so the periodic look does not repeat it.
     replay_note: Option<String>,
+    /// One plain sentence while the pinned start (37,414) is wanted but not possible (the identity import data or the stored blocks are missing); shown with the replay's status.
+    replay_hint: Option<String>,
+    /// Set while the pinned start waits for the saved blocks to arrive (no replay is running then).
+    replay_wait: Option<String>,
 }
 
 /// Directory (under `light/`) of the replay's own executor store: a second store, never the live one. Its failures list is `light/exec-replay-failures.json`.
@@ -146,6 +152,8 @@ struct Replay {
     previous: Option<String>,
     /// Ranges the failures of this replay left unchecked (see `ReplayDone::retracted`).
     retracted: Vec<[u64; 2]>,
+    /// Where it started from: `pinned 37414` (the bundled state, `replay_seed`) or `kept snapshot <height>`.
+    seed: String,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -161,6 +169,12 @@ struct ReplayDone {
     /// Block ranges this replay found unchecked (a failed block up to its re-anchor): they are not green, whatever an older version showed.
     #[serde(default)]
     retracted: Vec<[u64; 2]>,
+    /// Where the replay started from (`pinned 37414` or `kept snapshot <height>`); None: before 0.3.29 (a kept snapshot).
+    #[serde(default)]
+    seed: Option<String>,
+    /// The Waves v1 file was on this computer when the replay finished (a pinned result without it is not final once the file is there: block 46,328 could not run).
+    #[serde(default)]
+    waves: bool,
 }
 
 fn merge_runs(v: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
@@ -294,7 +308,7 @@ impl LightNode {
             .collect();
         recent.sort();
         let bodies = super::bodies::BodyStore::open(&dir);
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None };
         n.refresh_fin();
         // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
         n.prune_recent(true);
@@ -649,31 +663,79 @@ impl LightNode {
         self.replay_open_at = Some(Instant::now() + REPLAY_REOPEN);
         let ver = super::exec_check::BUILD_VERSION;
         let mut previous: Option<String> = None;
+        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        // where the replay starts: the bundled state at 37,414 when the identity import data and the blocks from 37,415 are here, else the oldest usable kept snapshot (`replay_seed::decide`)
+        let decision = match (self.cfg.kept_dir.is_some(), self.v.exec.as_ref()) {
+            (true, Some(live)) => Some(self.replay_decide(live.pre_state_height(), tip)),
+            _ => None,
+        };
         // a result of THIS version is final; the result of another version (or of one that did not record its version) is only kept on show until this version's replay has run over it
         if let Some(d) = fs::read_to_string(self.dir.join(REPLAY_DONE_FILE)).ok().and_then(|t| serde_json::from_str::<ReplayDone>(&t).ok()) {
             if d.version.as_deref() == Some(ver) {
-                self.replay_done = Some(d);
-                return;
+                // a result from a kept snapshot is not final once the pinned start has become possible (the identity import data was put in place after it): it runs again from 37,414
+                let pinned_now = decision.as_ref().is_some_and(|x| matches!(x.choice, super::replay_seed::Choice::Pinned | super::replay_seed::Choice::Wait));
+                let was_pinned = d.seed.as_deref() == Some(super::replay_seed::pinned_label(self.pinned_height()).as_str());
+                // a pinned result that ran without the waves file (46,328 was a named gap) runs again when the file has come since
+                let waves_since = was_pinned && !d.waves && self.waves_present();
+                if (was_pinned && !waves_since) || (!was_pinned && !pinned_now) {
+                    self.replay_done = Some(d);
+                    self.replay_hint = None;
+                    self.replay_wait = None;
+                    return;
+                }
+                previous = Some(if was_pinned { "the pinned start, before the waves import data was here".to_string() } else { "a kept snapshot, before the identity import data was here".to_string() });
+            } else {
+                previous = Some(d.version.clone().unwrap_or_else(|| "an older version".into()));
             }
-            previous = Some(d.version.clone().unwrap_or_else(|| "an older version".into()));
             merge_runs(&mut self.replay_stale, &d.runs);
         }
-        let (Some(kept), Some(live)) = (self.cfg.kept_dir.clone(), self.v.exec.as_ref()) else { return };
+        let (Some(kept), Some(live), Some(decision)) = (self.cfg.kept_dir.clone(), self.v.exec.as_ref(), decision) else { return };
         let live_pre = live.pre_state_height();
-        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        self.replay_hint = decision.hint.clone();
+        self.replay_wait = None;
+        let (want_pinned, kept_pick) = match decision.choice {
+            super::replay_seed::Choice::Pinned => (true, None),
+            super::replay_seed::Choice::Kept(h) => (false, Some(h)),
+            super::replay_seed::Choice::Wait => {
+                let line = decision.hint.clone().unwrap_or_default();
+                self.replay_wait = Some(line.clone());
+                self.replay_say(format!("light: background ledger replay waits: {line}"));
+                return;
+            }
+            super::replay_seed::Choice::Nothing => {
+                self.replay_say(format!("light: no background ledger replay: no kept snapshot below the live check's start ({live_pre}) has its next block stored on this computer ({} kept){}", super::exec_check::list_kept(&kept).len(), decision.hint.as_deref().map(|h| format!("; {h}")).unwrap_or_default()));
+                return;
+            }
+        };
         let work = self.dir.join(REPLAY_DIR);
-        let tdh_dirs = vec![self.dir.clone(), self.dir.join("exec"), self.cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
-        // the progress of an earlier run: only the one of THIS version is gone on from (its store is where it stopped); any other starts again from the oldest usable snapshot
+        let pinned_seed = super::replay_seed::pinned_label(self.pinned_height());
+        let mut tdh_dirs = vec![self.dir.clone(), self.dir.join("exec"), self.cfg.exec_dir.clone().unwrap_or_default()];
+        if want_pinned && self.cfg.replay_seed.is_none() {
+            // the bundled TDH inputs come after the user's own folders: a file the user put there wins
+            match super::replay_seed::install_inputs(&self.dir) {
+                Ok(d) => tdh_dirs.push(d),
+                Err(e) => {
+                    self.replay_say(format!("light: background ledger replay not started: the bundled TDH inputs cannot be written: {e:#}"));
+                    return;
+                }
+            }
+        }
+        tdh_dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus"));
+        // the progress of an earlier run: only the one of THIS version and of the same kind of start is gone on from (its store is where it stopped); any other starts again
         let progress = fs::read_to_string(self.dir.join(REPLAY_PROGRESS_FILE)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let prog_runs: Vec<[u64; 2]> = progress.as_ref().and_then(|p| serde_json::from_value(p["runs"].clone()).ok()).unwrap_or_default();
         let prog_ver = progress.as_ref().and_then(|p| p["version"].as_str().map(String::from));
-        let resumable = progress.is_some() && prog_ver.as_deref() == Some(ver) && work.join(crate::execute::RESUME_FILE).exists();
+        let prog_pinned = progress.as_ref().and_then(|p| p["seed"].as_str()).is_some_and(|x| x == pinned_seed);
+        let same_kind = prog_pinned == want_pinned;
+        let resumable = progress.is_some() && prog_ver.as_deref() == Some(ver) && same_kind && work.join(crate::execute::RESUME_FILE).exists();
         let mut opened = None;
         let mut runs = vec![];
+        let mut seed = if want_pinned { pinned_seed.clone() } else { String::new() };
         if resumable {
             match ExecCheck::open_from_kept(&work, &kept, tip, tdh_dirs.clone()) {
                 Ok(ex) => {
                     merge_runs(&mut runs, &prog_runs);
+                    seed = progress.as_ref().and_then(|p| p["seed"].as_str().map(String::from)).unwrap_or(seed);
                     opened = Some(ex);
                 }
                 Err(e) => self.replay_say(format!("light: the background replay's store of the earlier run cannot be used ({e:#}); it is removed and the replay starts again from the oldest usable kept snapshot")),
@@ -690,27 +752,88 @@ impl LightNode {
             merge_runs(&mut self.replay_stale, &prog_runs);
             let _ = fs::remove_dir_all(&work);
             let _ = fs::remove_file(super::exec_check::failures_path(&work));
-            let list = super::exec_check::list_kept(&kept);
-            let Some(pick) = list.iter().find(|k| k.height < live_pre && k.height < tip && self.body_available(k.height + 1)) else {
-                self.replay_say(format!("light: no background ledger replay: no kept snapshot below the live check's start ({live_pre}) has its next block stored on this computer ({} kept)", list.len()));
-                return;
-            };
-            match ExecCheck::open_from_kept_exact(&work, &kept, pick.height, tdh_dirs) {
-                Ok(ex) => opened = Some(ex),
-                Err(e) => {
-                    self.replay_say(format!("light: background ledger replay not started: {e:#}"));
-                    return;
+            if want_pinned {
+                let root = match &self.cfg.replay_seed {
+                    Some(o) => Ok(o.dir.clone()),
+                    None => super::replay_seed::install_seed(&self.dir),
+                };
+                let started = root.and_then(|root| ExecCheck::open_from_kept_exact(&work, &root, self.pinned_height(), tdh_dirs));
+                match started {
+                    Ok(ex) => {
+                        seed = pinned_seed.clone();
+                        opened = Some(ex);
+                    }
+                    Err(e) => {
+                        self.replay_say(format!("light: background ledger replay not started: the bundled start state at {} cannot be used: {e:#}", self.pinned_height()));
+                        return;
+                    }
+                }
+            } else {
+                let Some(pick) = kept_pick else { return };
+                match ExecCheck::open_from_kept_exact(&work, &kept, pick, tdh_dirs) {
+                    Ok(ex) => {
+                        seed = format!("kept snapshot {pick}");
+                        opened = Some(ex);
+                    }
+                    Err(e) => {
+                        self.replay_say(format!("light: background ledger replay not started: {e:#}"));
+                        return;
+                    }
                 }
             }
         }
-        let Some(ex) = opened else { return };
-        let from = ex.pre_state_height();
+        let Some(mut ex) = opened else { return };
+        // the replay re-anchors on the REAL kept snapshots above a failed block, whatever it was seeded from
+        ex.set_kept_dir(Some(kept.clone()));
+        if seed.is_empty() {
+            seed = format!("kept snapshot {}", ex.pre_state_height());
+        }
+        let from = if want_pinned { self.pinned_height() } else { ex.pre_state_height() };
         let again = previous.as_ref().map(|p| format!(" (again: this version is {ver}, the earlier result was from {p})")).unwrap_or_default();
-        self.log.push(format!("light: background ledger replay from the kept snapshot at height {} (the live check starts at {live_pre}, the tip is {tip}): the stored blocks are run in small steps, no peer needed{again}", ex.height()));
+        let what = if want_pinned { format!("the bundled start state at height {} (seed {})", self.pinned_height(), seed) } else { format!("the kept snapshot at height {}", ex.height()) };
+        self.log.push(format!("light: background ledger replay from {what} (the live check starts at {live_pre}, the tip is {tip}): the stored blocks are run in small steps, no peer needed{again}"));
         self.replay_note = None;
-        let r = Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None, retracted: vec![], previous };
+        let r = Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None, retracted: vec![], previous, seed };
         self.replay_progress(&r);
         self.replay = Some(r);
+    }
+
+    /// The Waves v1 file is on this computer (`~/.meme-watcher/genesis/waves`, `MEME_WAVES_FILE`).
+    fn waves_present(&self) -> bool {
+        crate::waves_file::locate(&[self.dir.clone(), self.dir.join("exec"), self.cfg.exec_dir.clone().unwrap_or_default()]).is_some()
+    }
+
+    /// The height of the pinned start state (the bundled one, or the test override).
+    fn pinned_height(&self) -> u64 {
+        self.cfg.replay_seed.as_ref().map(|o| o.height).unwrap_or(super::replay_seed::HEIGHT)
+    }
+
+    /// What `replay_seed::decide` looks at, read from this computer (the header log is read only when the identity import data is there).
+    fn replay_decide(&self, live_pre: u64, tip: u64) -> super::replay_seed::Decision {
+        use super::replay_seed as rs;
+        let dirs = vec![self.dir.clone(), self.dir.join("exec"), self.cfg.exec_dir.clone().unwrap_or_default()];
+        let pinned = self.pinned_height();
+        let identities = match &self.cfg.replay_seed {
+            Some(o) => o.identities.clone(),
+            None => rs::identities(&dirs),
+        };
+        let mut first_header = false;
+        if identities == rs::Identities::Ready && live_pre > pinned && tip > pinned {
+            first_header = super::refetch::verified_roots(&self.dir.join("headers.log"), self.hdr_len, pinned, pinned + 1).is_ok_and(|m| m.contains_key(&(pinned + 1)));
+        }
+        let list = self.cfg.kept_dir.as_ref().map(|k| super::exec_check::list_kept(k)).unwrap_or_default();
+        let facts = rs::Facts {
+            pinned,
+            identities,
+            live_pre,
+            tip,
+            first_header,
+            first_block: self.body_available(pinned + 1),
+            bodies_arriving: self.backfill_active(),
+            keep_from_above: self.cfg.keep_bodies_from.filter(|k| *k > pinned + 1),
+            kept: list.iter().map(|k| (k.height, self.body_available(k.height + 1))).collect(),
+        };
+        rs::decide(&facts)
     }
 
     /// One "no replay" line per distinct text (the periodic look at `replay_open` must not repeat itself).
@@ -723,7 +846,7 @@ impl LightNode {
 
     /// The replay's runs so far and the version that made them (`REPLAY_PROGRESS_FILE`): a restart of the same version goes on from its store, another version starts again.
     fn replay_progress(&self, r: &Replay) {
-        let doc = serde_json::json!({"version": super::exec_check::BUILD_VERSION, "from": r.from, "runs": r.runs, "retracted": r.retracted});
+        let doc = serde_json::json!({"version": super::exec_check::BUILD_VERSION, "from": r.from, "runs": r.runs, "retracted": r.retracted, "seed": r.seed});
         let _ = write_atomic(&self.dir.join(REPLAY_PROGRESS_FILE), doc.to_string().as_bytes());
     }
 
@@ -876,7 +999,7 @@ impl LightNode {
         let _ = r.ex.checkpoint();
         let (to, failures) = (r.ex.height(), r.ex.failures().len() as u64);
         let matched: u64 = r.runs.iter().map(|x| x[1] - x[0] + 1).sum();
-        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone() };
+        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone(), seed: Some(r.seed.clone()), waves: self.waves_present() };
         self.log.push(format!("light: the background ledger replay is done: from block {} to {to}, {matched} block(s) recomputed and equal to the header, {failures} failure(s) recorded", r.from + 1));
         let _ = write_atomic(&self.dir.join(REPLAY_DONE_FILE), &serde_json::to_vec(&done).unwrap_or_default());
         drop(r);
@@ -921,6 +1044,12 @@ impl LightNode {
     }
 
     fn replay_status(&self) -> Option<status::ExecReplay> {
+        let ver = super::exec_check::BUILD_VERSION;
+        // one more sentence when the pinned start (Nov 30, Dec 1) is wanted but not possible yet
+        let hint = |plain: String| match &self.replay_hint {
+            Some(h) => format!("{plain}. {h}"),
+            None => plain,
+        };
         if let Some(r) = &self.replay {
             let (at, to) = (r.ex.height(), self.replay_goal());
             let matched: u64 = self.replay_own_runs().iter().map(|x| x[1] - x[0] + 1).sum();
@@ -936,9 +1065,18 @@ impl LightNode {
                 "stopped" => plain.push_str(&format!(" (stopped: {})", r.stopped.as_deref().unwrap_or(""))),
                 _ => {}
             }
-            return Some(status::ExecReplay { state, from: r.from, at, to, matched, failures, version: super::exec_check::BUILD_VERSION, again_of: r.previous.clone(), plain });
+            return Some(status::ExecReplay { state, from: r.from, at, to, matched, failures, version: ver, again_of: r.previous.clone(), seed: r.seed.clone(), plain: hint(plain) });
         }
-        self.replay_done.as_ref().map(|d| status::ExecReplay { state: "done", from: d.from, at: d.to, to: d.to, matched: d.matched, failures: d.failures, version: super::exec_check::BUILD_VERSION, again_of: None, plain: format!("Recomputed the ledger from block {} to {}: {} block(s) equal to the network's, {} could not be checked", d.from + 1, d.to, d.matched, d.failures) })
+        if let Some(d) = &self.replay_done {
+            let seed = d.seed.clone().unwrap_or_else(|| format!("kept snapshot {}", d.from));
+            return Some(status::ExecReplay { state: "done", from: d.from, at: d.to, to: d.to, matched: d.matched, failures: d.failures, version: ver, again_of: None, seed, plain: hint(format!("Recomputed the ledger from block {} to {}: {} block(s) equal to the network's, {} could not be checked", d.from + 1, d.to, d.matched, d.failures)) });
+        }
+        // no replay yet: the pinned start waits for the saved blocks, or is wanted and cannot start (the sentence says what is missing)
+        let line = self.replay_wait.clone().or_else(|| self.replay_hint.clone())?;
+        let state = if self.replay_wait.is_some() { "waiting_for_blocks" } else { "not_started" };
+        let to = self.replay_goal();
+        let seed = if self.replay_wait.is_some() { super::replay_seed::pinned_label(self.pinned_height()) } else { "none".to_string() };
+        Some(status::ExecReplay { state, from: self.pinned_height(), at: self.pinned_height(), to, matched: 0, failures: 0, version: ver, again_of: None, seed, plain: line })
     }
 
     /// Where the executor's catch-up stands and where its next blocks come from (see `status::ExecCatchup`).
