@@ -90,3 +90,11 @@ first N differing rows as family, category, the first differing byte offset and 
 
 No: it is a second implementation to compare with, offline and on the pinned data. Where it matches the header (37,415..=40,720) it confirms the row-level behaviour of the official
 code for that range; where it cannot be fed (blocker 1) it says nothing. It never touches the private import files beyond reading them in memory.
+
+## Update (0.3.35): running from a snapshot of our own state; the blocker of 40,721 is gone from 46,363 on
+
+From the snapshot of our state at 46,362 (replay 37,414 to 46,362; `examples/state_to_snapshot.rs`) the harness runs 46,363..=47,659 with `TDH substitutes used 0`: the day lists 20787..20791 are the validator's own
+(`--tdh-real tdh-wallet-leaves-own-<day>.json`), the change / pair / actor lists are only read by the daily apply of a day whose own list is not held (none here), and every `state_root` equals the header's (1,297 of 1,297).
+Flags used: `--snapshot s46362.snap.gz --canonical <spec-main>/spec/data/canonical-chain.txt` (the data branch's copy ends at height 42,391; the snapshot's chain is folded from the bodies 1..=46,362) and
+`--roster-json` with the roster lists of days 20784, 20786, 20787, 20788 (a comma list since this version; lists that do not verify against the state are skipped). The first use (46,363, 46,364, 46,377, 46,380, 46,391,
+46,451) found five differences in `meme-node execute`, all in docs/EXECUTOR.md 15y. A snapshot of our 54,962 state reproduces the header root of 54,962 in the harness; 54,963 needs the day-20791 roster list.

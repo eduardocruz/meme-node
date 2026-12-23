@@ -39,6 +39,10 @@ fn room_rule_on() -> bool {
 /// Could the deferred off-roster call run in this block if the system steps before it leave room? True for an idle walk, nothing older to settle, an account pending, a finish observed in this run
 /// and the block inside the call window but not at its last slot (that one runs the call whatever the room, the old rule). `state_predict::sys_items` then asks the roll whether room is left.
 pub fn off_call_candidate(ov: &Ov, applied: u32, slot: u64) -> bool {
+    if std::env::var("EXEC_OFF_TRACE").is_ok() {
+        let p = ov.prior.get(&key(0x0910, &[])).map(|p| (u32at(&p, 16), u32at(&p, 4)));
+        eprintln!("[off-roster] slot {slot}: candidate test: window {} finish {:?} idle/finished {:?} older-0911 {:?} pending {:?}", in_call_window(slot), *FINISH_SLOT.lock().unwrap(), p, ov.prior.scan(&[0x09, 0x11]).first().map(|(k, _)| u32at(k, 2)), p.map(|p| off_roster_pending(ov.prior, p.1)));
+    }
     if slot < crate::fork_table::SLOT_R7 || !room_rule_on() || !in_call_window(slot) || finish_slot_is(slot.wrapping_sub(OFF_ROSTER_DELAY)) {
         return false;
     }
@@ -128,13 +132,25 @@ pub fn work_split(walk_work: Option<u32>, off_work: u32, off_only: bool) -> (u32
     if off_only { (0, off_work) } else { (w, w) }
 }
 
+/// Rule 7 and above, the off-roster step inside the block that ENDS the walk (46,377, official answer key): the best-effort walk runs after the rating, grant and vote scans, so the rating scan sees the
+/// settle chunk only (`w - off_work`) and the steps after the walk see both.
+pub fn work_split_finishing(walk_work: Option<u32>, off_work: u32) -> (u32, u32) {
+    let w = walk_work.unwrap_or(0);
+    (w.saturating_sub(off_work), w)
+}
+
+/// Whether the walk of a rule-7 block ended in this block and deferred its off-roster step (`settle_room` records the slot).
+pub fn finished_here(slot: u64) -> bool {
+    finish_slot_is(slot)
+}
+
 pub fn settle(ov: &mut Ov, applied: u32, rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
-    settle_room(ov, applied, rule6, slot, false)
+    settle_room(ov, applied, rule6, slot, false, false)
 }
 
 /// `room`: the rating, vote and binding steps of this block left system budget over (`state_predict::sys_items` asks the roll). The official best-effort walk runs on exactly that room
 /// (`off_roster::walk_with`: `used < min(share, room)`, its first unit too), so the deferred call is made in the first block after the finish that has room, and at the latest at the old +8 slot.
-pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: bool) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
+pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: bool, off_in_finish: bool) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -143,7 +159,9 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     // Rule 7 and above (block 49,210 / 49,218, docs/EXECUTOR.md 14zn [INF]): the off-roster step is NOT part of the block in which the walk ends; the chain runs it in a later idle call, in the
     // 49,210 / 49,218 case 8 slots later (same slot % 8). `defer` = that rule; `off_only` = this block is such a call (idle walk, nothing older to settle, the next off-roster account's key-0 record is behind the
     // finished day, and a walk finish was predicted in this run exactly OFF_ROSTER_DELAY slots earlier). Before rule 7 the step stays inside the finishing block (37,886, 40,721, 43,557).
-    let defer = slot >= crate::fork_table::SLOT_R7;
+    // `off_in_finish`: the walk ends in this block and the steps before the best-effort walk left room, so the official walk takes its first off-roster account in the same block (46,377); the caller
+    // finds that out from a first call (`finished_here`) and a dry run of the system steps, then calls again with the flag
+    let defer = slot >= crate::fork_table::SLOT_R7 && !off_in_finish;
     let mut off_only = false;
     let d_t: u32 = if !pre_idle {
         u32at(&pre10, 8)
@@ -728,7 +746,7 @@ mod defer_tests {
             let run_room = |slot: u64, room: bool| {
                 let view = M(m.clone());
                 let mut ov = Ov { prior: &view, m: Default::default() };
-                let r = settle_room(&mut ov, 20789, true, slot, room);
+                let r = settle_room(&mut ov, 20789, true, slot, room, false);
                 (r, ov.m)
             };
             let finish = slot_ok - 8;

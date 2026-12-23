@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs the official executor from a snapshot of OUR state (docs/OFFICIAL-ANSWER-KEY.md, update 0.3.35). $1 = snapshot file, $2 = last height, rest = extra harness flags.
+#   sh tools/official-harness/run-from.sh s46362.snap.gz 47659 --quiet --dump-h 46377 --dump-dir /tmp/ak
+# Inputs come from the environment (no path of a private file is written here): SPEC_MAIN (spec repo main clone, for canonical-chain.txt), REPLAY_DATA (bodies, own TDH lists, roster lists),
+# GENESIS_DIR (the two private import files, never committed), MEME (this clone), HARNESS (the built binary).
+set -e
+MEME=${MEME:-$(cd "$(dirname "$0")/../.." && pwd)}
+SPEC_MAIN=${SPEC_MAIN:-/mnt/project-files/scratch/src/spec-main}
+REPLAY_DATA=${REPLAY_DATA:-/mnt/project-files/scratch/replay-data}
+GENESIS_DIR=${GENESIS_DIR:-/mnt/project-files/private/genesis}
+SNAP=$1; TO=$2; shift 2
+M=$MEME/testdata; S=$REPLAY_DATA
+R=""; for d in 20784 20786 20787 20788; do R="$R,$S/roster-current-$d.json"; done
+T=""; for d in 20787 20788 20789 20790 20791; do T="$T,$S/tdh-wallet-leaves-own-$d.json"; done
+exec ${HARNESS:-/tmp/claude-0/official-target/release/official-harness} \
+  --snapshot "$SNAP" --bodies $S/bodies-all --schedule $M/state-full/schedule-v1-v19.bin --canonical $SPEC_MAIN/spec/data/canonical-chain.txt \
+  --genesis $M/genesis --roster-json "${R#,}" --tdh-real "${T#,}" --tdh-dummy \
+  --identities $GENESIS_DIR/identities --waves $GENESIS_DIR/waves --to $TO "$@"

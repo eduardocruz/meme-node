@@ -593,6 +593,9 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             return Err(crate::tx_exec::Unsupported(format!("day roll [tdh-weights]: a grant / Rejoin of the block writes the weight of applied day {applied}: {}", crate::day_roll::weights_need(applied))).into());
         }
     }
+    // the official block runs SYSTEM work (the roster scan included) before the AUTH section's grants: a scan that STARTS in this block takes the candidate count
+    // from before the block's grants (46,364: a grant joins the list at index 0x136 and the scan, starting on the 0x136 candidates, handles 0x135)
+    let candidates_before_grants = f16[3];
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
     ptdh_activate(ov, slot, applied);
@@ -617,14 +620,40 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         }
         used.is_some_and(|u| u < SYSTEM_BUDGET as u64)
     };
-    let (walk_work, off_work, walk_order, off_only) = match crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room) {
+    let saved_ops = ov.m.clone();
+    let mut sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, false);
+    let mut off_in_finish = false;
+    // Rule 7, the block that ENDS the walk (46,377, official answer key): the best-effort walk runs in the same block when the steps before it (settle chunk, bindings, merge step, rating and vote scans)
+    // leave room (`used < budget`; its first unit always runs). 49,210 left none and its off-roster step came 8 slots later. The first call recorded the finish; ask the dry run for the room.
+    if let (Some((w, o, _, false)), true) = (&sr, crate::predict_settle::finished_here(slot)) {
+        if *o == 0 {
+            let w = *w;
+            let mut dry = crate::predict_sys::Ov { prior: ov.prior, m: ov.m.clone() };
+            let (_, bs) = bind_scan(&mut dry, applied, SYSTEM_BUDGET.saturating_sub(w), slot >= RULE6_SLOT);
+            let mstep = crate::day_roll::merge_step_run(&mut dry, slot, (w + bs) as u64).unwrap_or(0) as u32;
+            let r = crate::day_roll::run(
+                &mut dry,
+                &crate::day_roll::RollIn { slot, applied, used: w + bs + mstep, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
+            );
+            let used = r.as_ref().ok().map(|r| w as u64 + bs as u64 + mstep as u64 + r.spent as u64);
+            if std::env::var("EXEC_OFF_TRACE").is_ok() && !quiet() {
+                eprintln!("[off-roster] slot {slot}: the walk ends here; settle {w}, bindings {bs}, roll {:?}, budget {SYSTEM_BUDGET} -> room for the off-roster step {}", r.as_ref().map(|r| r.spent).ok(), used.is_some_and(|u| u < SYSTEM_BUDGET as u64));
+            }
+            if used.is_some_and(|u| u < SYSTEM_BUDGET as u64) {
+                ov.m = saved_ops;
+                sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, true);
+                off_in_finish = true;
+            }
+        }
+    }
+    let (walk_work, off_work, walk_order, off_only) = match sr {
         Some((w, o, ord, only)) => (Some(w), o, ord, only),
         None => (None, 0, vec![], false),
     };
     // A deferred off-roster call (rule 7, 49,218) is the best-effort walk of `system::run_with_imports`: it runs AFTER the rating, grant and vote scans on the room they left (official
     // `off_roster::walk_with`), and there is no settle chunk (no P_BASE) in such a block. So its work is not already spent when the rating scan runs (docs/EXECUTOR.md 15g); it is, for the roster scan and
     // `attest::clean`, which run after it.
-    let (walk_before_scan, walk_after_scan) = crate::predict_settle::work_split(walk_work, off_work, off_only);
+    let (walk_before_scan, walk_after_scan) = if off_in_finish { crate::predict_settle::work_split_finishing(walk_work, off_work) } else { crate::predict_settle::work_split(walk_work, off_work, off_only) };
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
     let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(if off_only { 0 } else { walk_work.unwrap_or(0) - off_work }), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
@@ -669,7 +698,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let adj = |v: u32, d: i64| -> u32 { (v as i64 + d).clamp(0, u32::MAX as i64) as u32 };
     let (bind_spent, roll_spent) = (adj(bind_spent, knob("EXEC_BIND_SPENT_DELTA")), adj(roll.spent, knob("EXEC_ROLL_SPENT_DELTA")).saturating_add(mstep_cost));
     let walk_for_scan = if probe_here && std::env::var("EXEC_WALK_DONE").as_deref() == Ok("1") { 0 } else { walk_after_scan };
-    let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_for_scan + bind_spent + roll_spent));
+    let scanned = scan_pass(ov, cx, applied, &mut f16, candidates_before_grants, b10.as_ref(), Some(walk_for_scan + bind_spent + roll_spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
         for x in f16 {
@@ -1016,8 +1045,15 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
             k.extend((day - 2).to_be_bytes());
             ov.insert(k, None);
         }
-        if let Some((a, bb, c, _, e)) = attest.last() {
-            if let Some(last_d) = items.1.iter().rev().find(|x| x.len() >= 87 && x[0] == 0 && x[1] == 2).map(|x| x[42..74].to_vec()) {
+        // TdhPassed[a||b] (0d08) and TdhHistory[day] (0d09) carry the root that PASSED, which is the root the daily item names
+        // (attest::passing / daily::apply: the apply is gated on `passed(day, round, dayRoot)`), not the last attest of the block:
+        // block 46,363 has two attests (50 keys on the item's root, then 2 keys on another root) and 0d08 holds the first.
+        // A block whose item matches none of its attests (the root passed in an earlier block) falls back to the last attest.
+        let want = daily_day_root(&it[2..286]);
+        let at = attest.iter().rev().find(|x| x.2 == want).or_else(|| attest.last());
+        if let Some((a, bb, c, _, e)) = at {
+            let of_c = |x: &&Vec<u8>| x.len() >= 87 && x[0] == 0 && x[1] == 2 && x[10..42] == c[..];
+            if let Some(last_d) = items.1.iter().rev().find(of_c).map(|x| x[42..74].to_vec()) {
                 let mut k08 = vec![0x0d, 0x08];
                 k08.extend(a.to_be_bytes());
                 k08.extend(bb.to_be_bytes());
@@ -1036,6 +1072,11 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
         }
     }
     ov.into_iter().collect()
+}
+
+/// `dayRoot = H("6529.TdhDay.v1", bytes32 keccak256(CE(item)))` of a daily-apply item body (the 284 bytes after the kind; attest.rs `day_root`).
+pub fn daily_day_root(body: &[u8]) -> B32 {
+    crate::hash::k(&[&crate::hash::t("6529.TdhDay.v1"), &crate::hash::k(&[body])])
 }
 
 /// Sum of the weights of the committee seated for `slot` (day roster, mix of epoch-2); None when roster, weights or mix are unknown.
@@ -1263,6 +1304,14 @@ fn put_tally(ov: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>, prior: &dyn View, k: V
 #[cfg(test)]
 mod tally_tests {
     use super::*;
+    /// The 284-byte item of the TdhDailyApply of day 20788 (block 46,363; public chain data) and the root of its 50-key attest, which passed.
+    /// The block's second attest (2 keys, root 421f8294..) did not: 0d08 must hold the first (official answer key, 2026-12-23).
+    #[test]
+    fn the_day_root_of_the_daily_item_is_the_root_the_block_attested_first() {
+        let item = hex::decode("00005134000000006b0e0e00e8b260b3ed1fd294ecc40c35eca110a58aea19a60df896a7a0851c6b95805de5000000000194d6d577de84f242c1ccce9281c5107b963b7e0b1892051c9c0aee90afbf7ff68ebd7e000000006b0e0dff294b344aeb05713c51423256bf676118f8dc566a9abcedb68301281eeeafaa5200002bbb000028070000000083a6e2c78c325a2e6d45ccc4cf49ed101a55d6558067e0ad5438525e1440b2c6848ecebb0001fc1ff1cca382993cd7a492122acf37420200f3f59a4dd2a7703bb9d0178ffdc056d4000000089bd96e9365bf39b1ad46fbcc6c8afae9ca609aedaa1a133391983a921eab6449000000004031518f5f82d991d298b304282f5d8fdded79771a2e481ac55d3666676687af00000000").unwrap();
+        assert_eq!(item.len(), 284);
+        assert_eq!(&daily_day_root(&item)[..4], &[0x22, 0x3f, 0x86, 0xec]);
+    }
     struct E;
     impl View for E {
         fn get(&self, _: &[u8]) -> Option<Vec<u8>> { None }

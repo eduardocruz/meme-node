@@ -35,8 +35,9 @@ pub fn roll_day(slot: u64) -> u32 {
 /// [INF] k = the `reads()` count of one vote-scan step: V54.5 leaves the `scan::unit_price` branch open; k = 1 gives 17,800, the number the spec uses
 /// for the 25 reduction commits (V54.3 b). A different k changes the voters per commit only in commits with a large leftover.
 pub const VOTE_SCAN_K: u64 = 1;
-/// [INF, V40.4] "no 0709 job is ever for matter 3": the third scan matter (`070a` count, V41) only moves its cursor.
-pub const MATTER3_HAS_JOBS: bool = false;
+/// Block 46,451 (official answer key): a rater over its cap on matter 3 (a wave's REP) gets a 0709 job like on matters 1 and 2 (rater d1445798.., spent 596, cap 539, six wave ratings reduced).
+/// This replaces the [INF, V40.4] reading "no 0709 job is ever for matter 3".
+pub const MATTER3_HAS_JOBS: bool = true;
 /// [INF, V39.3 / V40.4] matter 2 -> 3 sets `scanNext := 070a[3]` (the one-u32 family), matter 3 -> end rewrites `0708 := (scanDay 0, scanMatter 0, finishedDay := scanDay)`.
 pub const MATTER_LAST: u8 = 3;
 /// [BIN, V74.4] `reduce_one` / `lists::remove` never touch `updatedHeight` (neither the reduced rating nor the one moved into the freed slot): the code has no height argument.
@@ -656,7 +657,8 @@ fn waves_import_complete(ov: &Ov) -> Option<bool> {
 
 fn add_totals(ov: &mut Ov, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i128, draters: i64) -> Result<(), RollGap> {
     let mut cats = vec![*cat];
-    if matter == 1 {
+    // official `lists::RatingKey::totals`: ALL's total counts REP and a wave's REP (matter 3)
+    if matter == 1 || matter == 3 {
         cats.push([0xff; 32]);
     }
     for c in cats {
@@ -667,7 +669,12 @@ fn add_totals(ov: &mut Ov, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i
         let (Some(sum), Some(raters)) = (sum, raters) else { return gap("reduce_one", "0704 total overflow (arithmetic error of add_totals)") };
         t.sum = sum;
         t.raters = raters;
-        ov.put(kk, t.enc());
+        // the last rater leaving a totals row deletes it, as in `exec::money::add_totals` (block 50,604; official answer key at 46,380: the reduction that removes a rating deletes the row too)
+        if t.raters == 0 && draters < 0 {
+            ov.del(kk);
+        } else {
+            ov.put(kk, t.enc());
+        }
     }
     Ok(())
 }
@@ -726,7 +733,7 @@ fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> 
     bud.spent = bud.spent.saturating_sub(old.unsigned_abs());
     bud.count = last;
     if bud.count == 0 {
-        let c = if matter == 1 { scan.raters1 } else { scan.raters2 };
+        let c = match matter { 1 => scan.raters1, 2 => scan.raters2, _ => ov.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0) };
         let lastr = c.saturating_sub(1);
         if bud.rater_index != lastr {
             let lk = key(0x0707, &[&[matter], &lastr.to_be_bytes()]);
@@ -740,7 +747,16 @@ fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> 
             }
         }
         ov.del(key(0x0707, &[&[matter], &lastr.to_be_bytes()]));
-        if matter == 1 { scan.raters1 = lastr } else { scan.raters2 = lastr }
+        match matter {
+            1 => scan.raters1 = lastr,
+            2 => scan.raters2 = lastr,
+            // `RaterCount[3]`: a zero count is the default record, which `typed::put` removes
+            _ if lastr == 0 => ov.del(key(0x070a, &[&[3]])),
+            _ => ov.put(key(0x070a, &[&[3]]), W::rec(0x070a).u32(lastr).done()),
+        }
+        // official `ratings::lists::remove`: a rater left with no rating loses its RaterBudget (`records::remove`), not a zero-count put (46,391, official answer key)
+        ov.del(bk);
+        return Ok(());
     }
     ov.put(bk, bud.enc());
     Ok(())
@@ -896,6 +912,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
                 let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
                 let cap = lv.cap(applied, &bound_wallets(ov, &rater)).unwrap_or(0);
                 let Ok(cap) = u64::try_from(cap) else { return gap("cap-overflow", format!("cap {cap} does not fit the u64 numerator of a 0709 job")) };
+                if std::env::var("EXEC_CAP_TRACE").is_ok() { eprintln!("[cap-trace] rater {} matter {} spent {} cap {} bound {} wallets {}", hex::encode(&rater[..4]), scan.matter, bud.spent, cap, bound_wallets(ov, &rater).len(), p.wallets); }
                 if cap < bud.spent {
                     job = Some(ReduceJob { rater, matter: scan.matter, next: bud.count, num: cap, den: bud.spent });
                 }
@@ -1769,7 +1786,8 @@ mod tests {
         let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20788, used: 0, tdh: None, leaves: None, no_jobs: false, height: 0 }).unwrap();
         assert_eq!(out.reduce_steps, 1);
         assert!(ov.get(&key(0x0709, &[])).is_none());
-        assert!(ov.get(&key(0x0703, &[&id(1), &[1]])).map(|v| RaterBudget::dec(&v).unwrap().count == 0).unwrap());
+        // official `lists::remove`: a rater left with no rating loses its RaterBudget (46,391)
+        assert!(ov.get(&key(0x0703, &[&id(1), &[1]])).is_none());
         // swap-with-last: id(2) moved into list slot 0 and its 0703.raterIndex follows; raters1 is 1
         assert_eq!(rater_at(&ov, 1, 0), Some(id(2)));
         assert!(ov.get(&key(0x0707, &[&[1], &1u32.to_be_bytes()])).is_none());
@@ -1817,20 +1835,55 @@ mod tests {
     }
 
     #[test]
-    fn scan_ends_in_the_spec_shape_and_a_third_matter_moves_only_its_cursor() {
-        // V40.4: after matter 2 the scan walks matter 3 (070a count, no job), then 0708 := (scanDay 0, scanMatter 0, scanNext 0, finishedDay := scanDay)
+    fn scan_ends_in_the_spec_shape_and_a_third_matter_is_checked_like_the_others() {
+        // V40.4: after matter 2 the scan walks matter 3 (070a count; 46,451: a rater over its cap gets a job there too), then 0708 := (scanDay 0, scanMatter 0, scanNext 0, finishedDay := scanDay)
         let mut m = state(&[1], &[10], 20788, 20789);
         m.0.insert(key(0x0708, &[]), RatingScan { raters1: 0, raters2: 0, scan_day: 20789, matter: 2, next: 0, finished_day: 20788 }.enc());
         m.0.insert(key(0x070a, &[&[3]]), W::rec(0x070a).u32(2).done());
         for i in 0..2u32 {
             m.0.insert(key(0x0707, &[&[3], &i.to_be_bytes()]), W::rec(0x0707).raw(&id(1)).done());
         }
+        // since 46,451 a matter-3 rater is checked against its cap like the others (a rater within its cap, no job)
+        m.0.insert(key(0x0703, &[&id(1), &[3]]), RaterBudget { spent: 0, count: 1, rater_index: 0 }.enc());
+        let leaves = leaves_for(20789, 100, 1, &[1]);
         let t = tables(20789);
         let mut ov = Ov { prior: &m, m: Default::default() };
-        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: 0, tdh: Some(&t), leaves: None, no_jobs: false, height: 0 }).unwrap();
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap();
         assert_eq!(out.scan_steps, 2);
         let s = RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap();
         assert_eq!((s.scan_day, s.matter, s.next, s.finished_day), (0, 0, 0, 20789));
+    }
+
+    /// 46,451 (official answer key): a rater over its cap on matter 3 gets a 0709 job, and a reduction to zero of a wave's REP counts in ALL's total and in `RaterCount[3]`.
+    #[test]
+    fn a_matter_3_rater_over_its_cap_gets_a_job_and_a_wave_rating_reduced_to_zero_leaves_the_matter_3_list() {
+        let mut m = state(&[1], &[10], 20788, 20789);
+        m.0.insert(key(0x0708, &[]), RatingScan { raters1: 0, raters2: 0, scan_day: 20789, matter: 3, next: 1, finished_day: 20788 }.enc());
+        m.0.insert(key(0x070a, &[&[3]]), W::rec(0x070a).u32(1).done());
+        m.0.insert(key(0x0707, &[&[3], &0u32.to_be_bytes()]), W::rec(0x0707).raw(&id(1)).done());
+        m.0.insert(key(0x0703, &[&id(1), &[3]]), RaterBudget { spent: 596, count: 1, rater_index: 0 }.enc());
+        let (tk, t, c) = (2u8, id(0xa0), id(0xb0));
+        m.0.insert(key(0x0706, &[&id(1), &[3], &0u32.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&t).raw(&c).done());
+        m.0.insert(key(0x0701, &[&id(1), &[3], &[tk], &t, &c]), Rating { value: 596, updated: 9, via_grant: None, index: 0 }.enc());
+        m.0.insert(key(0x0702, &[&[tk], &t, &[3], &c, &id(1)]), vec![0x07, 0x02, 0, 1]);
+        for cc in [c, [0xff; 32]] {
+            m.0.insert(key(0x0704, &[&[tk], &t, &[3], &cc]), Total { sum: 596, raters: 1, ..Default::default() }.enc());
+        }
+        // cap = 100 (one wallet of 100) < spent 596
+        let leaves = leaves_for(20789, 100, 1, &[1]);
+        let t = tables(20789);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: 0, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap();
+        // the job opened on the one rater and its single rating was reduced in the same call: 596 x 100 / 596 = 100, in the category's total and in ALL's
+        assert_eq!((out.scan_steps, out.reduce_steps), (1, 1));
+        assert!(ov.get(&key(0x0709, &[])).is_none());
+        let r = Rating::dec(&ov.get(&key(0x0701, &[&id(1), &[3], &[2], &id(0xa0), &id(0xb0)])).unwrap()).unwrap();
+        assert_eq!(r.value, 100);
+        for cc in [id(0xb0), [0xff; 32]] {
+            let t = Total::dec(&ov.get(&key(0x0704, &[&[2], &id(0xa0), &[3], &cc])).unwrap()).unwrap();
+            assert_eq!((t.sum, t.raters), (100, 1));
+        }
+        assert_eq!(RaterBudget::dec(&ov.get(&key(0x0703, &[&id(1), &[3]])).unwrap()).unwrap().spent, 100);
     }
 
     #[test]
