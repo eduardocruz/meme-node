@@ -94,6 +94,20 @@ pub fn install_seed(light: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+/// The bundled validator-own wallet list of `day` (`tdh-wallet-leaves-own-<day>.json`, days 20787 and 20788; public, root-checked) as JSON text. The CLI `execute` falls back to these when its
+/// data folder has no such file, so a replay never silently prices day 20788 with the Ethereum-derived substitute (docs/EXECUTOR.md 15x).
+pub fn bundled_own_list(day: u32) -> Option<String> {
+    let name = format!("tdh-wallet-leaves-own-{day}.json");
+    let (_, bytes, gz) = INPUTS.iter().find(|i| i.0 == name)?;
+    let raw = if *gz { gunzip(bytes).ok()? } else { bytes.to_vec() };
+    String::from_utf8(raw).ok()
+}
+
+/// The days that have a bundled own list.
+pub fn bundled_own_days() -> Vec<u32> {
+    INPUTS.iter().filter_map(|i| i.0.strip_prefix("tdh-wallet-leaves-own-")?.strip_suffix(".json")?.parse().ok()).collect()
+}
+
 /// Write the bundled TDH inputs to `light/replay-inputs/` and return that folder.
 pub fn install_inputs(light: &Path) -> Result<PathBuf> {
     let dir = light.join(INPUTS_DIR);

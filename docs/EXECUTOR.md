@@ -2030,3 +2030,33 @@ HYPOTHESIS / NOT SEEN ON A WIRE: that a real peer's answer is framed as the `u32
 ### (c) What the Mac must check
 
 See docs/FOLLOWER.md "What the Mac must check for the TDH day lists".
+
+## Update 15x: block 46,363 (the day-20788 TDH apply): the CLI replay priced day 20788 with the Ethereum-derived table; fix and per-field diagnostic `EXEC_TDH_DUMP`; version 0.3.34
+
+### (a) What reads which input at the apply block (EXACT, from this repository's code)
+
+The item of the block body (`TdhDailyApply`, 286 bytes) is copied, not computed: `0d03[day]` = item bytes 6..286, `0001` = day, `0d08` / `0d09` take their (c, d, e) from the last attestation of the block. So **the item's roots and counts (wallet_root, token_root, token_count, changes / pairs / actors) never enter a write value computed from our tables**; a wrong token list cannot move the state root of 46,363. The only values of the block that are computed from a weights table are the two tallies: `0d05[a||b||c]` = (total, weight with f=1, weight with f=2, 0) and `0d06[a||b||agree]` = total, each the sum, over the signer keys of the group, of the key's ACTIVE weight (`Ctx::dw[day].act`, built from the state's roster rows `0c12 / 0c13 / 0c15`, whose weights were written earlier with `TdhTables::weight_of(day)`), 2 + 2 puts. Everything else (`0d07` x 52 = c, agree, f; `0d0b` x 52 = key; `0d0a`, `0922`, `0923` x 52, `0924` x 52, `0d0c`) is key / count bookkeeping. `0c12` weight leaves are written by the roll and the join / grant steps with the day's table (`TdhTables::weight_of`); `WalletLeaves` (`cap::cap`) only feeds the rating scan.
+
+### (b) Which table is wrong, and why (EXACT as to the cause in this repository; the Mac run itself is the check)
+
+`execute` (the CLI the Mac runs) looked for `tdh-wallet-leaves-own-<day>.json` only in `--data` and `testdata/consensus`. The validator-own day-20787 / 20788 lists are bundled in the repository only as `data/tdh-wallet-leaves-own-<day>.json.gz`, which the Watcher writes to `light/replay-inputs/` (`replay_seed::install_inputs`) but the CLI never read. A CLI run whose data folder had no plain own-20788 file therefore kept `tdh-account-weights[-all]-20788.json` (written by hand from public Ethereum RPC: 4 wallets and 1,958 TDH on one identity more than the chain: 96,602 vs 94,644), and the 0c12 weight records of that identity (313 of 314 equal in the 47,659 comparison; one differs) and the `0d05 / 0d06` tallies in which it is a signer's weight came out different. All other pieces (the item copied from the body, the family list and counts: 240 ops equal) were already right, which is exactly the picture of a value-only mismatch.
+
+0.3.34: `TdhTables::apply_own_leaves` and `WalletLeaves::load` fall back to the bundled own lists (`replay_seed::bundled_own_list`, days 20787 and 20788, root-checked: `the_real_day_20788_wallet_list_hashes_to_the_chain_root`) for a day with no file in the folders; a file in the folders still wins. `EXEC_NO_BUNDLED_OWN=1` switches the fallback off (to reproduce the old behavior). `execute` prints `[execute] note: own_leaves: the validator's own day-20788 wallet list (bundled) defines the account weights (11195 wallets, total ...)`. Whether this closes 46,363 on the real replay is NOT verified here (no Mac data in this environment): if the Mac's earlier run already read a plain own-20788 file, the cause is elsewhere and the dump below says where.
+
+The identity weights as sums over the chain's bound wallets (post-import `0101 / 0103 / 0105` rows) were NOT implemented: the official definition of `identity_final` (TDH of every wallet of the identity with the rating caps, from the day's consolidation) is not read in this repository's inputs; the validator's own wallet list already carries `identity_final` and `n_wallets` per wallet for the chain's own consolidation, which is what the replay uses. [INF] The release note "from 1 Dec the TDH uses consolidations of the 6529 chain" is the reason the Ethereum-derived day-20788 table fails by one identity.
+
+### (c) Diagnostic `EXEC_TDH_DUMP=1` (numbers and public roots; no wallet, no key)
+
+At every block with a kind-1 item `execute` prints (`execute::tdh_dump_lines`): the source of the day's account table (`validator's OWN wallet list` / `Ethereum-DERIVED` / `NO table`) and of the wallet-leaf list, the table's account count and total, then one line per item field, `body` value against `ours`, `equal` / `DIFFERENT` / `not computable`: day, cycle_ts, tdh_rule_id, cutoff_number, cutoff_hash, cutoff_timestamp, wallet_root, wallet_count, identity_count, total_tdh (all from the wallet list: root recomputed with the official leaf hash, identity_count = distinct cid, total = one `identity_final` per cid), token_root / token_count / changes / pairs / actors (from `tdh-daily-item-derived-<day>.json` when the folder has one, else `not computable here`: the token list is not served by peers), and the size of the roster weights `dw` of the neighbouring days (keys, sum of weights, sum of active weights). Reading it: source OWN and every wallet-list field equal means the table is the chain's and the mismatch is not the table; source DERIVED names the table.
+
+### (d) The Mac command (nothing is installed or deleted)
+
+```
+MEME_IDENTITIES_FILE=~/.meme-watcher/genesis/identities MEME_WAVES_FILE=~/.meme-watcher/genesis/waves \
+  EXEC_CONTINUE=1 EXEC_TDH_DUMP=1 \
+  target/release/meme-node execute --data <spec data> --from 37414 --to 46400 --state-dir <NEW dir> 2>&1 \
+  | grep -E 'tdh-dump|own_leaves|ROOT MISMATCH|FIRST DIVERGENCE|state_root matched'
+```
+
+Expected with the fix: `account-weight table source: validator's OWN wallet list` and `state_root matched` past 46,363. If the line still says DERIVED, the binary is not 0.3.34; if it says OWN and 46,363 still mismatches, send the `tdh-dump` lines: the 0d05 / 0d06 inputs (roster weights) and the `0c12` rows of the roll are then the next candidates (Update 15v (c) 1).
+
