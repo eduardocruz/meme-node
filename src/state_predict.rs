@@ -592,6 +592,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
+    ptdh_activate(ov, slot, applied);
     queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     day_roll_cursor(ov, cx.parent_slot, slot);
@@ -623,6 +624,10 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
     let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(if off_only { 0 } else { walk_work.unwrap_or(0) - off_work }), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
+    // the pTDH grant scan (rule 10 on) runs after the binding step and the rating scan; with an empty book it is free steps only (docs/EXECUTOR.md 15l)
+    if std::env::var("EXEC_PTDH_SCAN").as_deref() != Ok("0") {
+        ptdh_grant_scan(ov, applied, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
+    }
     // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
     // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
     let roll_used = {
@@ -692,6 +697,9 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
                 }
             }
         }
+    }
+    if std::env::var("EXEC_PTDH_SCAN").as_deref() != Ok("0") {
+        ptdh_settle(ov).map_err(anyhow::Error::from)?;
     }
     // the rule-6 identity import runs after the system steps and takes what they left of the block's budget (V31.2)
     if let (Some(oracle), Some(h)) = (cx.import, cx.seq) {
