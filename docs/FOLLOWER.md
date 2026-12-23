@@ -14,8 +14,9 @@ The follower is its own process with its own data directory, its own Tor client 
 libp2p identity. It follows the chain and listens; it holds no validator key and speaks no duty.
 
 In scope (phase 1, passive follower):
-- Connect over Tor only, to the built-in bootstrap peers (7 entries, public release data, each with an onion3
-  address on virtual port 6529) and to peers learned from them.
+- Connect over Tor to the built-in bootstrap peers (7 entries, public release data, each with an onion3
+  address on virtual port 6529) and to peers learned from them. Since 0.3.7, and only when every onion dial of a round failed,
+  fall back to the bootstrap peers' own tcp addresses over the normal internet (section 6b; Eduardo's decision card, 2026-12-23).
 - `chain-status` polling and `chain-blocks` catch-up to learn the head and fetch missing blocks.
 - Passive receive of the three chain gossip topics (`chain-block`, `chain-tx`, `chain-tdh-attest`).
 - Local verification with the existing `meme-node` code: framing, block root, body root, results root, proposer
@@ -44,7 +45,7 @@ The follower **must never**:
 1. Publish to any gossip topic, relay or forward a message as an Accept verdict it did not verify, or answer any request.
 2. Open, accept or write `chain-votes`, `chain-keep` or `chain-home-block`, or send any `/sync/*` request.
 3. Hold, load or sign with a BLS key; send a `PeerKeyStatement`; claim to be a validator or a roster member.
-4. Dial or listen on clearnet (no TCP 4001, QUIC, `tls/ws`; the bootstrap rows' clearnet addresses are ignored).
+4. Listen on clearnet, or dial it except as the section 6b fallback (a bootstrap row's own `/ip4/<ip>/tcp/<port>` and `/tcp/<port>/tls/ws` addresses from the peers file, switch on, after a whole round of onion dials failed). Never QUIC, never an address learned from the wire, never a hostname.
 5. Start an onion service. Phase 1 has no inbound at all.
 6. Run, attach to or reconfigure `validator`, `validator-app` or `lyrebird`, or use their data folders.
 7. Read, list or create anything named `keys`, `signer`, `secrets` or `tor` under the operator's validator
@@ -66,7 +67,7 @@ and the key list; data dir and peers file must also sit outside any git work tre
 
 Redaction: IPv4 addresses, onion3 hosts and `12D3KooW...` PeerIds are replaced by `<ip>`, `<onion>`, `<peer>`
 (`policy::redact`) before any text leaves the process (the session log redacts every line it writes). The dial list
-is a local file given with `--peers` (one `/onion3/<host>:6529` multiaddr per line, optional trailing `/p2p/<id>`),
+is a local file given with `--peers` (one `/onion3/<host>:6529` multiaddr per line, optional trailing `/p2p/<id>`; or the `spec/data/bootstrap.txt` row layout, see section 6b),
 built by hand from the spec repository's `spec/data/bootstrap.txt`; it is never read from or written to this repository.
 The file is re-read before each round over its addresses (a file that cannot be read keeps the last good list), so new
 onion addresses can be put in it while the follower runs. onion3 addresses a connected peer announces in its identify
@@ -307,6 +308,41 @@ capture from the follower itself, which is step 5 and 6 above.
 What would help from the Mac without touching the validator (all optional, public routes or static analysis only): none of the open items needs it. They need a live
 capture from the follower itself, which is step 5 and 6 above.
 
+## 6b. Direct-internet fallback (0.3.7, approved 2026-12-23, never run on a real network)
+
+Why: from 2026-12-05 the seven onion addresses refused every dial straight away (`Connection refused`), so the Watcher sat at "Waiting for
+peers". The official client dials onion addresses only when it has Tor and the clearnet addresses otherwise (`dials_release_addr`,
+`crates/node-net/src/hosts.rs` in the 6529-validator repository; untrusted data, read only). Eduardo approved letting the Watcher dial the
+peers' normal addresses as a fallback.
+
+Peers file: either the older bare `/onion3/<host>:6529` lines, or one row per machine as in `spec/data/bootstrap.txt`: a PeerId, an onion3
+address and clearnet multiaddrs, separated by whitespace (the QUIC ones are read and skipped). The row's PeerId is pinned on every dial.
+Only `/ip4/<ip>/tcp/<port>` and `/ip4/<ip>/tcp/<port>/tls/ws` are dialed (IPv4 only because the log redaction knows IPv4 only; no hostnames, so
+no DNS lookups). Clearnet addresses learned from an identify record are ignored, as before.
+
+Order (`src/follower/live/dialplan.rs`): one round = the onion address of every machine, then the learned onions, and only if all of those
+failed and the switch is on, each machine's direct addresses, `tcp/4001` first, then `tcp/443/tls/ws`. The first session that connects ends the
+walk, so a working onion means no direct dial at all. Backoff is the same as before (10 s doubling to 300 s after each failure, the same wait
+added after a sleeping computer), except that a machine's two own direct addresses are tried back to back, because a refused port answers at
+once. The peers file is re-read before every round. Direct dials go from the Watcher's own process, not through Tor, and use the throwaway
+identity, so the peers see the computer's IP address; the page says so (below).
+
+Switch: `MEME_WATCHER_CLEARNET=0` (or `off`, `false`, `no`) turns it off, `1` turns it on; otherwise the `"clearnet": false` key of
+`~/.meme-watcher/config.json`; the default is on. `meme-node follow` (the research command) stays Tor only. With the switch off the swarm is
+built without the tcp and websocket transports at all, and `policy::check_with(DialClearnet, false)` refuses. Still true with it on: no
+listener, nothing published or relayed, only `chain-status` and `chain-blocks` requests, inbound refused.
+
+Logs and status: a session log line reads `dial attempt 9 (machine 3, direct internet (tcp))` and, once connected, `transport that worked:
+machine 3, direct internet (tcp)`. Only the machine index (0-6) and the transport kind are written; the existing redaction still replaces any
+IP, onion or PeerId inside an error text. `/api/status` has `transport` (`"onion"`, `"direct internet"` or `null` while no peer is connected)
+and `transport_note`, which for a direct connection is: "Connected over the normal internet, so the other computers can see your IP address."
+The page shows that sentence under the version line while the connection is direct.
+
+Checked: unit tests for parsing, ordering (onion first, tcp before websocket, learned onions never get direct addresses, switch off means no direct
+attempt) and the fallback walk with fake dialers, the policy switch, the status words. Not checked: a real dial (no network from the build host).
+The `tls/ws` address is dialed with the platform's normal certificate roots; whether the validators present a certificate that passes is unknown,
+so it may fail even when reachable, and then only `tcp/4001` can work.
+
 ## 7. Code map (`src/follower/`)
 
 | File | Contents |
@@ -314,7 +350,7 @@ capture from the follower itself, which is step 5 and 6 above.
 | `mod.rs` | module overview |
 | `check.rs` | `check_block`: network id, body root, empty results root, proposal signature and RANDAO reveal (Verified / NoKey / Bad) |
 | `store.rs` | data dir, `guard_path` and `outside_git`, block store, redacted session log (no network code) |
-| `live/` | feature `live`: `socks.rs` (SOCKS5 + onion3-only transport), `codec.rs` (SyncCodec for request-response), `net.rs` (swarm, gated sends), `run.rs` (the `follow` session) |
+| `live/` | feature `live`: `socks.rs` (SOCKS5 + onion3-only transport), `dialplan.rs` (peers file as machines, dial order, onion-first fallback walk), `codec.rs` (SyncCodec for request-response), `net.rs` (swarm, gated sends), `run.rs` (the `follow` session) |
 | `frame.rs` | `u32` SyncCodec frame, list framing, `u16` stream framing |
 | `ids.rs` | protocol ids, topics, identify string, agent rule, ChainTag and TDH network id derivations, message id |
 | `status.rs` | Status codec and chain-status request/response frames |

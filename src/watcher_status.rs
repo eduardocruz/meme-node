@@ -115,6 +115,32 @@ static STATE: AtomicU8 = AtomicU8::new(0);
 /// Open peer connections (a count; the follower dials one peer at a time today).
 static PEERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// How the current peer connection runs: 0 unknown, 1 onion (Tor), 2 direct internet (the clearnet fallback).
+static TRANSPORT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_transport(direct: bool) {
+    TRANSPORT.store(if direct { 2 } else { 1 }, Ordering::SeqCst);
+}
+
+/// `onion` or `direct internet` while a peer is connected, `None` otherwise.
+pub fn transport_label() -> Option<&'static str> {
+    transport_of(PEERS.load(Ordering::SeqCst), TRANSPORT.load(Ordering::SeqCst))
+}
+
+fn transport_of(peers: u32, t: u8) -> Option<&'static str> {
+    if peers == 0 {
+        return None;
+    }
+    match t {
+        1 => Some("onion"),
+        2 => Some("direct internet"),
+        _ => None,
+    }
+}
+
+/// The one sentence the page shows when the connection is direct (it tells the peers the user's IP address).
+pub const DIRECT_NOTE: &str = "Connected over the normal internet, so the other computers can see your IP address.";
+
 pub fn peer_connected() {
     PEERS.fetch_add(1, Ordering::SeqCst);
 }
@@ -698,6 +724,10 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
     v["exec_catchup"] = light.as_ref().map(|l| l.report["exec_catchup"].clone()).unwrap_or(Value::Null);
     v["peers_connected"] = PEERS.load(Ordering::SeqCst).into();
+    // plain words: how the peer connection runs (null while no peer is connected); the note is only there for a direct connection
+    let tl = transport_label();
+    v["transport"] = tl.map(Value::from).unwrap_or(Value::Null);
+    v["transport_note"] = if tl == Some("direct internet") { DIRECT_NOTE.into() } else { Value::Null };
     v["fork_last"] = FORK_LAST.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["fork_stall"] = FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()).clone().map(Value::from).unwrap_or(Value::Null);
     v["state_root_check"] = exec["state"].as_str().unwrap_or("off").into();
@@ -906,6 +936,15 @@ mod tests {
     }
 
     #[test]
+    fn transport_words() {
+        assert_eq!(transport_of(0, 2), None, "no peer, no transport");
+        assert_eq!(transport_of(1, 0), None);
+        assert_eq!(transport_of(1, 1), Some("onion"));
+        assert_eq!(transport_of(2, 2), Some("direct internet"));
+        assert!(DIRECT_NOTE.starts_with("Connected over the normal internet") && DIRECT_NOTE.contains("IP address"));
+    }
+
+    #[test]
     fn the_catch_up_source_and_peer_count_reach_the_status() {
         let d = std::env::temp_dir().join(format!("wcatch-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -914,6 +953,7 @@ mod tests {
         let v = status_json(Some(&d), 6540, "meme-watcher");
         assert_eq!((v["exec_catchup"]["source"].as_str(), v["exec_catchup"]["next"].as_u64(), v["exec_catchup"]["local_blocks"].as_u64()), (Some("waiting_for_peer"), Some(150), Some(50)));
         assert!(v["peers_connected"].is_u64());
+        assert!(v.get("transport").is_some() && v.get("transport_note").is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 
