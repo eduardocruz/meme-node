@@ -522,6 +522,8 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGa
     let dump = std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1");
     let mut ran = false;
     let mut units = 0u32;
+    let mut stats = crate::merge_ratings::Stats::default();
+    let mut stage_after = String::new();
     while head < tail {
         let left = budget.saturating_sub(used);
         let atk = key(0x011b, &[&head.to_be_bytes()]);
@@ -552,6 +554,12 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGa
         let ru;
         let mut ended = false;
         match mw.stage {
+            // stages 2 to 5 (leftover, routes, q's ratings moved into p's list, p's ratings walked, the aliases unit), shared with the transaction's units (docs/EXECUTOR.md 15q)
+            2..=5 => match crate::merge_ratings::next_unit(ov, &mut mw, &mut stats) {
+                Ok(Some(r)) => ru = r,
+                Ok(None) => return gap("merge-unit", "stage 5's free moves led past the aliases unit"),
+                Err(g) => return gap("merge-ratings", g.0),
+            },
             7 if mw.next.max(1) <= crate::exec::h1xx::MERGE_SLOTS => {
                 let slot_n = mw.next.max(1);
                 ov.del(crate::exec::statements::statement_key(&mw.from, slot_n as u8));
@@ -577,11 +585,12 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGa
                 ended = true;
                 ru = 5_000;
             }
-            st => return gap("merge-unit", format!("a queued merge at stage {st}, matter {}, next {} (only stages 7 and 8 are modelled)", mw.matter, mw.next)),
+            st => return gap("merge-unit", format!("a queued merge at stage {st}, matter {}, next {} (stage 6 does not exist; stages 2 to 5, 7 and 8 are modelled)", mw.matter, mw.next)),
         }
         used += ru + STEP_PER_UNIT;
         ran = true;
         units += 1;
+        stage_after = if ended { ", the merge ended (q MERGED, MergeWork deleted)".to_string() } else { format!(", MergeWork[{}] after: stage {} matter {} next {} unitsPaid {}", hex::encode(&mw.into[..4]), mw.stage, mw.matter, mw.next, mw.units_paid.saturating_sub(1)) };
         if !ended {
             let paid = mw.units_paid.min(1);
             pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee * paid as u128)?;
@@ -598,7 +607,8 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGa
         }
     }
     if dump && units > 0 {
-        eprintln!("[merge-dump] MERGE_WORK step at slot {slot}: {units} units, used {used} RU (budget {budget}, share {share}), queue head {head} tail {tail}");
+        eprintln!("[merge-dump] MERGE_WORK step at slot {slot}: {units} units, used {used} RU (budget {budget}, share {share}), queue head {head} tail {tail}{}", stage_after);
+        if stats.total_units() > 0 { eprintln!("[merge-dump] MERGE_WORK step at slot {slot} walk: {}", stats.line()); }
     }
     Ok(used)
 }
@@ -1637,6 +1647,61 @@ mod tests {
         assert_eq!(u128::from_be_bytes(ov.get(&[0x0a, 0x07]).unwrap()[20..36].try_into().unwrap()), 25 * fee);
         // an empty queue costs the read alone
         assert_eq!(merge_step_run(&mut ov, slot, 0).unwrap(), 3_700);
+    }
+
+    /// docs/EXECUTOR.md 15q: q gave three REP ratings (and p none): the queue step moves them one unit each (22,000 + the step's 5,000), a block with 70,000 RU of room runs two units (the first always,
+    /// a second while 30,000 remain), the next block continues where `MergeWork` stopped (the third rating, then p's walk, 3,000 + 5,000 a unit), and the reserve pays one `unitFee` a unit into FEE_POOL.
+    #[test]
+    fn a_walk_of_three_ratings_spans_two_blocks_of_the_merge_step() {
+        use crate::exec::h1xx::MergeWork;
+        use crate::merge_ratings::tests as mr;
+        let (p, q, payer, fee) = (id(0xa1), id(0xb2), [0xea; 20], 25_000_000u128);
+        let (cur, mid) = (crate::tx_exec::native_asset(), id(0x5f));
+        let mut base = mr::base();
+        let rate_targets = [id(0x71), id(0x72), id(0x73)];
+        // base() uses P = [0xa1; 32] and Q = [0xb2; 32], the same ids as `id(0xa1)` / `id(0xb2)`
+        assert_eq!((p, q), ([0xa1; 32], [0xb2; 32]));
+        for (i, t) in rate_targets.iter().enumerate() { mr::rate(&mut base, &q, 1, t, 100 * (i as i64 + 1), 7 + i as u64); }
+        let mut mw = mr::mw(4, 1);
+        mw.due_place = 1;
+        mw.merge_id = mid;
+        mw.unit_fee = fee;
+        mw.units_paid = 100;
+        mw.payer = payer;
+        mw.asset = cur;
+        base.insert(key(0x0113, &[&p]), mw.enc());
+        base.insert(key(0x0901, &[&[5], &mid, &cur]), W::rec(0x0901).u128(100 * fee).done());
+        base.insert(key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur]), W::rec(0x0901).u128(1_000).done());
+        let mut v7 = vec![0u8; 36];
+        v7[..4].copy_from_slice(&[0x0a, 0x07, 0, 1]);
+        base.insert(vec![0x0a, 0x07], v7);
+        base.insert(key(0x011b, &[&0u64.to_be_bytes()]), crate::predict_sys::val(0x011b, &[&p]));
+        base.insert(key(0x011c, &[]), crate::predict_sys::val(0x011c, &[&0u64.to_be_bytes(), &1u64.to_be_bytes()]));
+        let m = Mem(base);
+        let slot = crate::fork_table::SLOT_R10 + 100;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let count = |ov: &Ov, x: &B32| RaterBudget::dec(&ov.get(&key(0x0703, &[x, &[1]])).unwrap_or_default()).map(|b| b.count).unwrap_or(0);
+        // block 1: 70,000 RU of room: the queue read 3,700, two units of 27,000
+        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000).unwrap();
+        assert_eq!(used, 3_700 + 2 * 27_000);
+        assert_eq!((count(&ov, &q), count(&ov, &p)), (1, 2));
+        let mw1 = MergeWork::dec(&ov.get(&key(0x0113, &[&p])).unwrap()).unwrap();
+        assert_eq!((mw1.stage, mw1.matter, mw1.units_paid), (4, 1, 98));
+        // block 2: the third rating, the free moves, then p's walk (p holds three ratings now): units 4 and 5 are 3,000 + 5,000 each
+        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000).unwrap();
+        assert_eq!(used, 3_700 + 27_000 + 2 * 8_000);
+        assert_eq!((count(&ov, &q), count(&ov, &p)), (0, 3));
+        let mw2 = MergeWork::dec(&ov.get(&key(0x0113, &[&p])).unwrap()).unwrap();
+        assert_eq!((mw2.stage, mw2.matter, mw2.next, mw2.units_paid), (5, 1, 1, 95));
+        // p's ratings are q's, with q's updatedHeight, at p's indices 0, 1, 2
+        for (i, t) in rate_targets.iter().enumerate() {
+            let r = Rating::dec(&ov.get(&key(0x0701, &[&p, &[1], &[1], t, &[0xca; 32]])).unwrap()).unwrap();
+            assert_eq!((r.value, r.updated), (100 * (i as i64 + 1), 7 + i as u64), "target {i}");
+        }
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur])), 1_000 + 5 * fee);
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[5], &mid, &cur])), 95 * fee);
+        // q left the REP rater list, p is its only rater
+        assert_eq!(RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap().raters1, 1);
     }
 
     #[test]
