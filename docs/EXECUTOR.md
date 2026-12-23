@@ -2117,3 +2117,29 @@ Test: `tests/light_exec_seed.rs` `greens_of_an_older_version_stay_green_at_every
 * `light.exec.retracted_ranges` lists single blocks only (for example `[[46363, 46363]]`), not spans.
 * Only a block the new replay reports in `/api/failures` (version 0.3.36, kind mismatch) is non-green.
 * 20791 above the live check's start: green where an earlier run matched it; purple only where no run ever recomputed it.
+
+
+## Update 16a: 54,963 to 55,539 reproduced: the off-roster call waits for room (no +8 slot), the merge's reserve is paid back to its payer; the official harness runs 54,963 on; version 0.3.37
+
+Method as 15y (docs/OFFICIAL-ANSWER-KEY.md): the official executor from our valid 54,962 snapshot, diffed row by row against `meme-node execute`. The harness could not run 54,963 (the day-20791 roster list is not held); it now
+rebuilds it (`--roster-resume <exec-resume.json> --roster-resume-days 20791`: key ids, weights and activity of OUR executor, the account and pubkey of each key from the state's `0c13` records, `first` = account not in the previous
+day's roster) and holds it only because the official `roster::verify_list` accepts it against the state's Roster record (it did). With it the official executor's `state_root` equals the header in all 577 blocks 54,963..=55,539.
+
+1. **54,964 (root mismatch): the best-effort off-roster walk has no latest slot.** The only rows the official block wrote and ours did not were `091f` (the walk record), one `0916` (the account's key-0 bucket), one `0920` and the
+   `0901` rows of its settle (7 rows of 96; every value we wrote was equal). The walk takes an account in any block that has an account to take (`may_take`: `left` > 0 and `next` < `count`, `left` set by the finish's `top_up`) and room
+   (`off_roster::walk_with`: `used < min(share, room)`). The model ran the deferred call "exactly 8 slots after the finish whatever the room" (fitted on 49,210 / 49,218, where room happened to appear at +8). The walk of day 20790
+   finished at 54,955 (slot 59,092, `left` 0 to 1); the day rolls of 54,956..54,963 left no room (the rating scan's day-roll jobs used 2,013,700..2,022,800 of the 2,000,000 budget each), and the call came at 54,964 (slot +9).
+   The forced +8 call made a wrong write at 54,963 in a continuous replay (a replay from the 54,962 snapshot had no finish in memory and so missed it at 54,964: two different failures of one rule). Now `predict_settle`: a candidate block is
+   any block after the observed finish (or any block when none was observed, a seed: the state's `left` > 0 and the pending test decide, as the official code does) and the call is made in the first one with room; no +8 rule
+   (`EXEC_OFF_CALL=slot8` is gone). 49,210 / 49,218 still match (room first appears at 49,218 there).
+2. **54,965: the merge's last unit pays the rest of the reserve back to the payer (`merge-rest`, `credit_unbound`).** Official `merges::queue::step` point 4: the ending unit pays its own `unitFee`, then the clearing's, then
+   `reserve::end` = `held_money::pay_out`: the reserve's record `Balance[(5, mergeId, asset)]` is debited whole (the record goes at 0) and `money::credit_unbound(reservePayer, asset, rest, height)` credits `Balance[(2, ADDRESS word of the
+   payer, asset)]` (a record at 0 is written again; a payer's first credit also assigns its ADDRESS number: `0004` NumberToId, `0005` IdToNumber, both carrying the block height, and the `0003` kind-3 counter + 1). At 54,965 the
+   rest is 800,000,000,000,000 (8e14). `day_roll::reserve_end` / `credit_unbound` / `assign_address_number`; `merge_step_run` takes the block height. Test `the_ending_merge_pays_the_rest_of_its_reserve_back_to_the_payer`. At 54,965
+   the 82 write rows that matter equal the official block's; ours also lists 64 deletes of `0106` statement slots the official write set does not (deletes of absent rows, no state change: the same kind of difference as 40,709's `0c21`).
+3. **`rating_ru_vectors` (tests/rating_exec.rs) was a test artifact, not a wrong handler.** The vector "new rating, rater's first in the matter (0707) with 0703 present" (evidence: model, not official) was seeded by giving the rater a
+   rating and removing it; since 0.3.35 the removal deletes the rater's RaterBudget as the official `ratings::lists::remove` does (46,391), so the seed left 0703 absent and priced one more record (203,050 against 197,100: 5,950 RU =
+   119 new bytes x 50). The test now puts the empty 0703 back after the removal, so the vector prices what it names; no handler and no real-chain result changed.
+
+**Result (cloud, 0.3.37):** `execute --from 37414 --to 55539` (continuous, from the pinned seed): see docs/CLOUD-REPLAY.md "Results (0.3.37)". From the valid 54,962 snapshot: `executed 577, state_root matched 577/577` (54,963..=55,539).
+55,540..57,775 has no bodies in the data (the Mac export of that gap has not arrived), so the replay stops there for want of input, not for a model gap.

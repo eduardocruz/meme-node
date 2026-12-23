@@ -12,7 +12,10 @@ SNAP=$1; TO=$2; shift 2
 M=$MEME/testdata; S=$REPLAY_DATA
 R=""; for d in 20784 20786 20787 20788; do R="$R,$S/roster-current-$d.json"; done
 T=""; for d in 20787 20788 20789 20790 20791; do T="$T,$S/tdh-wallet-leaves-own-$d.json"; done
+# ROSTER_RESUME=<exec-resume.json of our own state at the snapshot's height> ROSTER_RESUME_DAYS=20791: a roster list the Mac export does not hold is rebuilt from our executor's keys / weights / activity and the
+# state's 0c13 records, and held only if the official `roster::verify_list` accepts it against the state's Roster record (the day-20791 list: 54,963 on).
+RR=""; [ -n "${ROSTER_RESUME:-}" ] && RR="--roster-resume $ROSTER_RESUME --roster-resume-days ${ROSTER_RESUME_DAYS:-20791}"
 exec ${HARNESS:-/tmp/claude-0/official-target/release/official-harness} \
   --snapshot "$SNAP" --bodies $S/bodies-all --schedule $M/state-full/schedule-v1-v19.bin --canonical $SPEC_MAIN/spec/data/canonical-chain.txt \
   --genesis $M/genesis --roster-json "${R#,}" --tdh-real "${T#,}" --tdh-dummy \
-  --identities $GENESIS_DIR/identities --waves $GENESIS_DIR/waves --to $TO "$@"
+  --identities $GENESIS_DIR/identities --waves $GENESIS_DIR/waves --to $TO $RR "$@"
