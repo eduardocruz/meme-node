@@ -565,7 +565,10 @@ impl LightVerifier {
             partial.dedup();
             self.compat.partially_verified_blocks += 1;
             for r in &partial {
-                self.compat.note(Some(h.height), r);
+                // an op of the registry that is open at this rule is known by name (its work is not modelled): never an update matter
+                let known_op = r.strip_prefix("unknown tx type ").and_then(crate::tx_types::parse_type_key).is_some_and(|(c, v)| crate::tx_types::registry_op_at_rule(c, v, h.rule).is_some());
+                let upd = if r.starts_with("unknown tx type ") { !known_op } else { compat::reason_requires_update(r) };
+                self.compat.note_with(Some(h.height), r, upd);
             }
             rep.partial = partial;
         }
@@ -582,7 +585,7 @@ impl LightVerifier {
     fn stop_unreadable(&mut self, mut rep: BlockReport, height: u64, why: String) -> BlockReport {
         self.compat.unreadable_blocks += 1;
         self.compat.note(Some(height), &why);
-        self.compat.stopped_at = Some(height);
+        self.compat.stop_at(Some(height));
         rep.unsupported = Some(why);
         rep
     }

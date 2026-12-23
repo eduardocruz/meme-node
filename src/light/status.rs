@@ -55,6 +55,9 @@ pub struct Status {
     pub rosters: super::rosters::FeedStatus,
     /// This build met chain data newer than it understands (docs/LIGHT-MODE.md, newer chain rules). Blocks are then only partly verified, or verification is stopped.
     pub needs_update: bool,
+    /// Of `needs_update`: the cause is a version this build does not know (a newer rule, an unreadable format, an unknown transaction type). When false, blocks are only
+    /// partly verified because known work is not modelled yet (ledger recomputation, no state snapshot) and no update is needed.
+    pub update_required: bool,
     /// Plain language: how many blocks are fully verified (state recomputed) and how many only partly, and why. Always present.
     pub verification_summary: String,
     /// While the executor is catching up to the tip: where it is and where its next blocks come from (`local` = already on disk and being run now,

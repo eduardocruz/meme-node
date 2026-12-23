@@ -166,6 +166,7 @@ pub fn live_inputs() -> crate::live_status::Inputs {
         verified,
         tip_slot: l.as_ref().and_then(|l| l.tip_slot),
         peer_head_slot: l.as_ref().and_then(|l| l.peer_head_slot),
+        blocks_per_minute: None,
     }
 }
 static NOTE: Mutex<Option<String>> = Mutex::new(None);
@@ -685,7 +686,11 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     let proto = PROTOCOL.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let compat = light.as_ref().map(|l| l.report["compat"].clone()).unwrap_or(Value::Null);
     let light_headline = light.as_ref().and_then(|l| l.report["unsupported"].as_str().map(str::to_string));
-    let needs_update = compat["needs_update"].as_bool().unwrap_or(false) || proto.is_some();
+    // `needs_update` / state `needs_update` only when the cause is a version this build does not know (a newer rule, an unreadable format, an unknown
+    // transaction type, the peer's protocol). Blocks that are only partly verified because known work is not modelled yet (ledger recomputation,
+    // no state snapshot) are `partially_verified`, in plain words, and need no update.
+    let needs_update = compat["update_required"].as_bool().unwrap_or(false) || proto.is_some();
+    let partial_only = !needs_update && compat["needs_update"].as_bool().unwrap_or(false);
     let (state, error) = if needs_update && matches!(st, Follower::Running | Follower::Failed) {
         let why = proto.as_ref().map(|p| format!("Needs update: the peer's protocol is newer than this build: {p}")).or(light_headline).unwrap_or_else(|| "Needs update: new chain rules".into());
         ("needs_update", Some(why))
@@ -696,6 +701,9 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     v["product"] = product.into();
     v["state"] = state.into();
     v["needs_update"] = needs_update.into();
+    v["update_required"] = needs_update.into();
+    // plain sentence when blocks are only partly checked and no update is needed (null otherwise)
+    v["partial_verification_note"] = if partial_only { crate::light::compat::PARTIAL_PLAIN.into() } else { Value::Null };
     v["partially_verified_blocks"] = compat["partially_verified_blocks"].as_u64().unwrap_or(0).into();
     v["unknown_tx_blocks"] = compat["unknown_tx_blocks"].as_u64().unwrap_or(0).into();
     v["first_unsupported_height"] = compat["first_unsupported_height"].clone();
@@ -1014,7 +1022,7 @@ mod tests {
         let t = crate::watcher_tray::WatcherStatus::parse(&status_json(Some(&d), 6540, "meme-watcher").to_string()).unwrap();
         assert_eq!((t.verified_height, t.finalized_height, t.head_height), (Some(100), Some(0), Some(100)));
         // newer chain rules: the light verifier's compat report turns the state into needs_update, update_available stays
-        let compat = json!({"needs_update": true, "partially_verified_blocks": 7, "unknown_tx_blocks": 7, "first_unsupported_height": 39500, "first_unsupported_reason": "unknown tx type 0x0a01 v1", "stopped_at": null});
+        let compat = json!({"needs_update": true, "update_required": true, "partially_verified_blocks": 7, "unknown_tx_blocks": 7, "first_unsupported_height": 39500, "first_unsupported_reason": "unknown tx type 0x0a01 v1", "stopped_at": null});
         set_light(Light { verified: Some(39500), finalized: Some(39400), head: Some(39500), tip_slot: Some(43146), peer_head_slot: Some(43146), report: json!({"mode": "light", "compat": compat, "unsupported": "Needs update: new chain rules seen, blocks are only partially verified: unknown tx type 0x0a01 v1"}) });
         let v = status_json(Some(&d), 6540, "meme-watcher");
         assert_eq!(v["state"], "needs_update");
@@ -1025,6 +1033,13 @@ mod tests {
         let t = crate::watcher_tray::WatcherStatus::parse(&v.to_string()).unwrap();
         assert_eq!((t.state, t.first_unsupported_height), (crate::watcher_tray::WatchState::NeedsUpdate, Some(39500)));
         assert_eq!(t.update_available.as_deref(), Some("0.3.0"));
+        // partly verified because known work is not modelled (no state snapshot, rules whose state is not recomputed): plain note, state stays, no update asked for
+        let compat = json!({"needs_update": true, "update_required": false, "partially_verified_blocks": 7, "unknown_tx_blocks": 0, "first_unsupported_height": 39500, "first_unsupported_reason": "rule 6 is in the schedule but its state root is not recomputed for this block: no state snapshot", "stopped_at": null});
+        set_light(Light { verified: Some(39500), finalized: Some(39400), head: Some(39500), tip_slot: Some(43146), peer_head_slot: Some(43146), report: json!({"mode": "light", "compat": compat, "unsupported": "Blocks are still being checked for signatures and block makers; the full ledger check is not available for these blocks yet (no update needed). Detail: x"}) });
+        let v = status_json(Some(&d), 6540, "meme-watcher");
+        assert_eq!((v["state"].as_str(), v["needs_update"].as_bool(), v["update_required"].as_bool(), v["partially_verified_blocks"].as_u64()), (Some("synced"), Some(false), Some(false), Some(7)));
+        assert!(v["partial_verification_note"].as_str().unwrap().contains("no update needed"));
+        assert!(v["error"].is_null());
         // a follower that failed on the peer's protocol also reads needs_update; without it the old behaviour stands
         set_light(Light { verified: Some(1), finalized: Some(0), head: Some(1), tip_slot: Some(1), peer_head_slot: Some(1), report: json!({"mode": "light"}) });
         assert_eq!(status_json(Some(&d), 6540, "meme-watcher")["needs_update"], false);
