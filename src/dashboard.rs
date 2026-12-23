@@ -30,6 +30,22 @@ fn version_json(c: &Config) -> Value {
     json!({"version": v["version"], "git_sha": v["git_sha"], "build_date": v["build_date"], "target": v["target"], "product": v["product"], "update": update})
 }
 
+/// One manual update check for the page's button (`GET /api/update-check`). It reads the public release list over HTTPS and
+/// records the outcome in `<home>/update/status.json`; it never installs anything. Always returns JSON with a plain-words `plain`.
+fn update_check_json(c: &Config) -> Value {
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_guard) = BUSY.try_lock() else {
+        return json!({"ok": false, "state": "checking", "plain": "A check is already running. The result will show here in a moment.", "checked": null});
+    };
+    let Some(home) = c.home.clone() else {
+        return json!({"ok": false, "state": "check-failed", "plain": "Couldn't check: this page is not running inside Meme Watcher, so it cannot look for updates. Nothing was changed.", "checked": null});
+    };
+    match crate::update::Options::for_current(Some(home), None, None, None) {
+        Ok(o) => crate::update::check_now(&o),
+        Err(e) => crate::update::check_outcome(crate::version::VERSION, &Err(e), crate::watcher_status::now_secs()),
+    }
+}
+
 /// The forward-replay summary (`summary.json`, docs/EXECUTOR.md Update 7) read from `<watcher home>/dashboard-data/`, with plain-language lines. `{"available": false, "why": ...}` when the file is absent or unreadable.
 pub fn replay_json(dir: &std::path::Path) -> Value {
     let none = |why: &str| json!({"available": false, "why": why});
@@ -119,6 +135,7 @@ pub fn serve(c: Config) -> Result<()> {
                 None => ("404 Not Found", "text/plain", "not found".into()),
             },
             ["GET", p, ..] if p.starts_with("/api/failures") => ("200 OK", "application/json", crate::watcher_status::failures_json().to_string()),
+            ["GET", p, ..] if p.starts_with("/api/update-check") => ("200 OK", "application/json", update_check_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/version") => ("200 OK", "application/json", version_json(&c).to_string()),
             ["GET", p, ..] if p.starts_with("/api/report") => match build(&c) {
                 Ok(v) => ("200 OK", "application/json", v.to_string()),
@@ -142,6 +159,21 @@ mod tests {
         for needle in ["bgrid i.p{background:#8b5cf6}", "class=\"sw purple\"", "c.p", "k==='p'", "x.purple", "failuresCard", "/api/failures", "doesn't know this block's ledger rule yet"] {
             assert!(PAGE.contains(needle), "page lacks {needle}");
         }
+    }
+    #[test]
+    fn the_page_has_a_check_for_update_button_that_always_shows_a_result() {
+        for needle in ["id=\"updbtn\"", "Check for update", "/api/update-check", "checkUpdate", "b.disabled=true", "b.disabled=false", "Checking for a newer version...", "Couldn't check:", "Last checked", "r.text()", "JSON.parse", "AbortController", "role=\"status\""] {
+            assert!(PAGE.contains(needle), "page lacks {needle}");
+        }
+        // the button is re-enabled in a `finally`, so no outcome (fetch error, non-JSON, timeout) can leave it stuck or silent
+        assert!(PAGE.contains("finally{window._chk=false;b.disabled=false}"));
+    }
+    #[test]
+    fn the_update_check_route_answers_json_with_a_plain_sentence_even_without_a_home() {
+        let c = Config { blocks: "x".into(), api: "x".into(), pubkeys: "x".into(), consensus: crate::consensus::report::Inputs { blocks: "x".into(), api: "x".into(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }, port: 0, product: "meme-watcher", home: None };
+        let v = update_check_json(&c);
+        assert_eq!(v["ok"], false);
+        assert!(v["plain"].as_str().unwrap().starts_with("Couldn't check:"));
     }
     #[test]
     fn the_block_route_takes_only_a_height_and_txs() {
