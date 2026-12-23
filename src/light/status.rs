@@ -67,6 +67,8 @@ pub struct Status {
     /// One line for people (menu, log) when `needs_update`.
     pub unsupported: Option<String>,
     pub compat: super::compat::Compat,
+    /// Saved block contents (`bodies.rs`): how many blocks, how many bytes, from which height, the budget and the backfill's progress.
+    pub bodies: super::bodies::BodiesReport,
 }
 
 fn proc_kb(key: &str) -> Option<u64> {

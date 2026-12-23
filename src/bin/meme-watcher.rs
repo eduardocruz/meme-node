@@ -213,7 +213,7 @@ fn fetch_status(port: u16) -> Option<String> {
 }
 
 /// Start the follower on its own thread and runtime when it is configured and compiled in; record its state for /api/status.
-fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, peers: Option<PathBuf>, pubkeys: Option<PathBuf>, poll_secs: u64, clearnet: bool) {
+fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, peers: Option<PathBuf>, pubkeys: Option<PathBuf>, poll_secs: u64, clearnet: bool, keep_from: Option<u64>) {
     use meme_node::watcher_status::{set_follower, set_follower_dir, Follower};
     let dir = home.join("follower");
     let kept_dir = home.join("kept-snapshots");
@@ -224,7 +224,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
     };
     #[cfg(not(feature = "live"))]
     {
-        let _ = (socks, peers, pubkeys, poll_secs, dir, kept_dir, clearnet);
+        let _ = (socks, peers, pubkeys, poll_secs, dir, kept_dir, clearnet, keep_from);
         set_follower(Follower::Off, Some("this build has no live follower (build with --features live)".into()));
     }
     #[cfg(feature = "live")]
@@ -242,7 +242,7 @@ fn start_follower(home: &std::path::Path, socks: Option<std::net::SocketAddr>, p
                 // Light mode (docs/LIGHT-MODE.md): every block is verified as it arrives, state on disk, checkpoint and resume.
                 // Opt-in executor level (docs/LIGHT-MODE.md): MEME_WATCHER_EXEC_DIR = a directory written by `meme-node execute --save-resume`. Off when unset.
                 let exec_dir = std::env::var("MEME_WATCHER_EXEC_DIR").ok().filter(|d| !d.is_empty()).map(PathBuf::from);
-                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, kept_dir: Some(kept_dir), validator_chain: std::env::var("MEME_WATCHER_VALIDATOR_CHAIN").ok().filter(|d| !d.is_empty()).map(PathBuf::from), ..Default::default() });
+                cfg.light = Some(meme_node::light::NodeCfg { exec_dir, kept_dir: Some(kept_dir), keep_bodies_from: keep_from, validator_chain: std::env::var("MEME_WATCHER_VALIDATOR_CHAIN").ok().filter(|d| !d.is_empty()).map(PathBuf::from), ..Default::default() });
                 let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
                 set_follower(Follower::Running, None);
                 rt.block_on(run(cfg))?;
@@ -357,7 +357,9 @@ fn main() -> Result<ExitCode> {
             let peers = peers.or_else(|| Some(home.join("peers.txt")).filter(|p| p.is_file()));
             let clearnet = meme_node::watcher_config::clearnet_enabled(std::env::var("MEME_WATCHER_CLEARNET").ok().as_deref(), &cfg);
             eprintln!("[follower] direct-internet fallback {} (MEME_WATCHER_CLEARNET=0 turns it off)", if clearnet { "on" } else { "off" });
-            start_follower(&home, socks, peers, pubkeys, poll_secs, clearnet);
+            let keep_from = meme_node::light::bodies::keep_from_height(std::env::var("MEME_WATCHER_KEEP_FROM").ok().as_deref(), cfg.keep_bodies_from_height);
+            eprintln!("[follower] keeping the contents of blocks {} (MEME_WATCHER_KEEP_FROM or keep_bodies_from_height in config.json; 0 = only the newest 64)", keep_from.map(|h| format!("from height {h}")).unwrap_or_else(|| "off".into()));
+            start_follower(&home, socks, peers, pubkeys, poll_secs, clearnet, keep_from);
             // plain-language live status for the pages: <home>/live-status.json every 15 s and on each new block
             meme_node::live_status::spawn_writer(home.clone());
             let consensus = meme_node::consensus::report::Inputs { blocks: "testdata/blocks-dump.txt".into(), api: "testdata/node-json.txt".into(), scan: None, canonical: None, oracle: None, anchor: None, rosters: None, roster: None, day: 0 }.with_fixture_defaults();
