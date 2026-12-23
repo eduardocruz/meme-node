@@ -4,7 +4,8 @@
 //! Hard rules encoded here:
 //! * never publish to any gossip topic, never open `chain-votes`, `chain-keep` or `chain-home-block`;
 //! * never send anything on a protocol that is not in the allow list below;
-//! * Tor only: no clearnet dial is allowed;
+//! * Tor first; a direct (clearnet) dial of a bootstrap peer's tcp address is allowed only as the fallback switched on by
+//!   `MEME_WATCHER_CLEARNET` (default on, Eduardo's decision card of 2026-12-23), never from an address learned off the wire;
 //! * IPs, onion addresses and PeerIds are redacted before they reach any log or note.
 use super::ids::ChainTopic;
 use std::net::Ipv4Addr;
@@ -57,8 +58,13 @@ const fn no(why: &'static str) -> Verdict {
     Verdict { allowed: false, why }
 }
 
-/// Phase-1 (passive follower) policy.
+/// Phase-1 (passive follower) policy with the direct-internet fallback off: Tor only.
 pub fn check(a: Action) -> Verdict {
+    check_with(a, false)
+}
+
+/// The same policy; `clearnet` says whether the operator allows the direct-internet fallback (only `DialClearnet` changes).
+pub fn check_with(a: Action, clearnet: bool) -> Verdict {
     match a {
         Action::Request(Outbound::ChainStatus) => yes("read-only head poll"),
         Action::Request(Outbound::ChainBlocks) => yes("read-only block fetch"),
@@ -73,6 +79,7 @@ pub fn check(a: Action) -> Verdict {
         Action::SubscribeGeneral => no("general topics are out of scope and add scoring exposure"),
         Action::PublishGeneral => no("the follower never publishes"),
         Action::SignAnything => no("the follower holds no BLS key and signs nothing"),
+        Action::DialClearnet if clearnet => yes("direct internet fallback to a bootstrap peer's tcp address, switched on"),
         Action::DialClearnet => no("Tor only"),
         Action::DialOnion => yes("Tor only"),
         Action::AcceptInbound => no("no onion service in phase 1"),
@@ -155,6 +162,15 @@ mod tests {
             Action::SubscribeGeneral,
         ] {
             assert!(!check(a).allowed, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn clearnet_dial_only_with_the_switch_and_nothing_else_changes() {
+        assert!(!check(Action::DialClearnet).allowed);
+        assert!(check_with(Action::DialClearnet, true).allowed);
+        for a in [Action::AcceptInbound, Action::SignAnything, Action::OpenChainVotes, Action::Publish(ChainTopic::ALL[0]), Action::Request(Outbound::Peers)] {
+            assert!(!check_with(a, true).allowed, "{a:?}");
         }
     }
 

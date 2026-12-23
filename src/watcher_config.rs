@@ -28,6 +28,19 @@ pub struct WatcherConfig {
     /// Update check interval in hours (0 = off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_check_hours: Option<u64>,
+    /// Direct-internet fallback for bootstrap peers when every onion dial failed (docs/FOLLOWER.md section 7). Absent = on. `false` = Tor only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearnet: Option<bool>,
+}
+
+/// Whether the direct-internet fallback is on: `MEME_WATCHER_CLEARNET` (`0`/`false`/`off`/`no` = off, `1`/`true`/`on`/`yes` = on) wins, then the
+/// `clearnet` key of `config.json`, then the default, which is on (Eduardo's decision card of 2026-12-23). Anything unreadable falls back to the default.
+pub fn clearnet_enabled(env: Option<&str>, cfg: &WatcherConfig) -> bool {
+    match env.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "false" | "off" | "no") => false,
+        Some("1" | "true" | "on" | "yes") => true,
+        _ => cfg.clearnet.unwrap_or(true),
+    }
 }
 
 impl WatcherConfig {
@@ -96,6 +109,18 @@ pub fn tray_args(env: Option<&str>, cfg: &WatcherConfig) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn clearnet_switch_order() {
+        let mut c = WatcherConfig::default();
+        assert!(clearnet_enabled(None, &c), "default on");
+        assert!(!clearnet_enabled(Some("0"), &c));
+        assert!(!clearnet_enabled(Some(" OFF "), &c));
+        c.clearnet = Some(false);
+        assert!(!clearnet_enabled(None, &c));
+        assert!(!clearnet_enabled(Some("garbage"), &c), "unreadable env falls through to the file");
+        assert!(clearnet_enabled(Some("1"), &c), "env beats the file");
+    }
+
     fn tmp(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mw-config-{n}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -138,7 +163,7 @@ mod tests {
 
     #[test]
     fn env_overrides_the_file_and_the_default_stays_six_hours() {
-        let cfg = WatcherConfig { schema: 1, socks: Some("127.0.0.1:9150".into()), peers: None, auto_check_hours: None };
+        let cfg = WatcherConfig { schema: 1, socks: Some("127.0.0.1:9150".into()), peers: None, auto_check_hours: None, clearnet: None };
         assert_eq!(tray_args(Some("--auto-check-hours 1"), &cfg), ["--auto-check-hours", "1"]);
         assert_eq!(tray_args(None, &cfg), ["--socks", "127.0.0.1:9150", "--auto-check-hours", "6"]);
         assert_eq!(tray_args(None, &WatcherConfig::default()), ["--auto-check-hours", "6"]);

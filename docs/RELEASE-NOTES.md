@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.7
+
+- **Connects over the normal internet when Tor cannot reach the peers.** If every onion dial of a round fails, the Watcher now tries each peer's own internet address (tcp first), with the same waiting between tries. The page tells you when this happens ("Connected over the normal internet, so the other computers can see your IP address."), and `/api/status` has a `transport` field (`onion` or `direct internet`). Still read-only: it publishes and relays nothing. Turn it off with `MEME_WATCHER_CLEARNET=0` or `"clearnet": false` in `~/.meme-watcher/config.json`. Details: `docs/FOLLOWER.md` section 6b.
+
 ## What's new in 0.2.0
 
 - **Now understands the new network rules 8 and 9.** From block 49,159 (2 December 2026) the chain runs rule 8, and from 3 December 2026 (slot 56,160, day 20,790) rule 9. Version 0.1.0 reported "rule 8 is newer than this build" and could not check the rule field of those blocks; 0.2.0 knows rules 8 and 9 and checks them. What this means exactly: for rule-8 and rule-9 blocks it does the same checks as for rules 6 and 7 (block format and parent link, proposer signature, random-number reveal, votes, finality and fork choice, and that the block's rule matches the rule schedule). It does **not** recompute the chain state fingerprint for rules 6 to 9, so those blocks are still counted as "partially verified" and the status can still read "needs update" until the state rules are modelled. A block that claims rule 10 or later is still reported as newer than this build.
