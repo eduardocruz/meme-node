@@ -1413,3 +1413,7 @@ Market clearing (stage 5a, rule 14), the writes of queue items beyond HOLD_END /
 10. **Pool step**: the "greatest-ratio taker" test and the invariant check come from the public source, not the spec text; the swap list/Pool/Swap record reads and writes and the per-wallet limit are not modelled. Market clearing is not implemented (the price rule `max(last delivering ask, first returned bid)` and the draw are described, but not enough to write it without guessing).
 11. **Rule 20** is announced; `matches!(version, 19 | 20)` already appears in the source for the outbox and AI payments. `outbox_item_on_append` accepts 19 and 20; re-check every fact against the commit that introduces rule 20.
 12. **Slot processing order inside a slot** (the 12 sub-steps in `SLOT_STEPS`) is as listed in the spec; whether any of them depends on the activation slot of the block rather than its own slot is not stated.
+
+## Update 15c: rule 19 op bodies as data (`src/rule19/ops.rs`); version 0.3.6
+
+`data/rule19-op-bodies.json` (spec V107) is loaded by `rule19::ops`: ordered body fields, signer flags, base work (80 of 127 pairs of rules 15..19), type strings and type hashes (all match keccak256 of their string), a tolerant body decoder, and the block page / `/api/txtypes` status "Field list known, not verified". Nothing is executed from it. Open items: `docs/TX-COVERAGE.md` section 7.
