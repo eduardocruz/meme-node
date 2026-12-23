@@ -320,11 +320,20 @@ address and clearnet multiaddrs, separated by whitespace (the QUIC ones are read
 Only `/ip4/<ip>/tcp/<port>` and `/ip4/<ip>/tcp/<port>/tls/ws` are dialed (IPv4 only because the log redaction knows IPv4 only; no hostnames, so
 no DNS lookups). Clearnet addresses learned from an identify record are ignored, as before.
 
-Order (`src/follower/live/dialplan.rs`): one round = the onion address of every machine, then the learned onions, and only if all of those
-failed and the switch is on, each machine's direct addresses, `tcp/4001` first, then `tcp/443/tls/ws`. The first session that connects ends the
-walk, so a working onion means no direct dial at all. Backoff is the same as before (10 s doubling to 300 s after each failure, the same wait
-added after a sleeping computer), except that a machine's two own direct addresses are tried back to back, because a refused port answers at
-once. The peers file is re-read before every round. Direct dials go from the Watcher's own process, not through Tor, and use the throwaway
+Order (`src/follower/live/dialplan.rs`), changed in 0.3.9: one round goes machine by machine. For each machine the onion address first and, when
+that dial failed and the switch is on, at once that machine's direct addresses, `tcp/4001` first, then `tcp/443/tls/ws`; then the next machine;
+the learned onions last. The first session that connects ends the walk, so a machine whose onion works is never dialed directly. Backoff is
+10 s doubling to 300 s, the same wait added after a sleeping computer, but a machine's own addresses (onion, tcp, websocket) are tried back
+to back (a refused port answers at once) and the whole machine counts as one failure; the wait comes after its last address. (0.3.7 and 0.3.8
+dialed every onion of the round first. With one backoff per dial, 7 onion dials took about 15 minutes, so the fallback had not started 10
+minutes in. A peers file with bare onion lines has no direct address at all, so the fallback never had anything to dial; the log now says so.)
+
+Making the peers file (the Watcher ships no peer addresses and the repository holds none): copy the rows of the spec repository's
+`spec/data/bootstrap.txt` into `~/.meme-watcher/peers.txt` (or the file named by `--peers` / `MEME_WATCHER_PEERS`), one machine per line,
+dropping only blank lines you do not want. A row is whitespace-separated: the PeerId (`12D3KooW...`), the `/onion3/<host>:6529` address and the
+machine's multiaddrs (`/ip4/<ip>/tcp/4001`, `/ip4/<ip>/tcp/443/tls/ws`; the `udp/.../quic-v1` ones may stay, they are read and skipped).
+`#` starts a comment. The file is re-read before every round, so an edit needs no restart, and the log line `peers file changed: now N peers`
+confirms it. Bare `/onion3/...` lines still work but give the fallback nothing to dial. The peers file is re-read before every round. Direct dials go from the Watcher's own process, not through Tor, and use the throwaway
 identity, so the peers see the computer's IP address; the page says so (below).
 
 Switch: `MEME_WATCHER_CLEARNET=0` (or `off`, `false`, `no`) turns it off, `1` turns it on; otherwise the `"clearnet": false` key of

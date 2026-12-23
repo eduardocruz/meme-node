@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.9
+
+- **The internet fallback now starts after the first refused onion, not after all seven.** Before, the Watcher tried every onion address with a growing wait (about 15 minutes in all) before it tried any normal internet address, so it looked as if the fallback did nothing. Now, for each peer, a refused onion is followed at once by that peer's own internet address. It only helps if `~/.meme-watcher/peers.txt` has one row per peer with the internet addresses as well (PeerId, onion and `/ip4/...`, the layout of the spec repository's `spec/data/bootstrap.txt`); with only onion lines the log says there is nothing to dial. How to make the file: `docs/FOLLOWER.md` section 6b.
+
 ## What's new in 0.3.8
 
 - **"Check for update" now always tells you what happened.** The Watcher page has a "Check for update" button. While it works the button is greyed out and the line next to it says "Checking for a newer version...". It then shows one plain sentence and when the check was made: "You're up to date (version X).", "A newer version is available (Y)" with what to do (choose "Install update" in the menu bar app, then restart), or "Couldn't check: ..." with the reason in plain words (no internet, the update server is busy, the update is not signed by a trusted key, or "the place where updates are published could not be found (it does not exist or is not public), so no update has been published for this version yet"). A network error or an unreadable answer shows a plain message too, never silence.
