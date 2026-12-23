@@ -31,6 +31,10 @@ pub struct WatcherConfig {
     /// Direct-internet fallback for bootstrap peers when every onion dial failed (docs/FOLLOWER.md section 7). Absent = on. `false` = Tor only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearnet: Option<bool>,
+    /// First height whose full block contents are kept on this computer (`light/bodies`). Absent = 43,511 (Nov 30 UTC). `0` = off: only the newest 64 blocks.
+    /// `MEME_WATCHER_KEEP_FROM` wins over this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_bodies_from_height: Option<u64>,
 }
 
 /// Whether the direct-internet fallback is on: `MEME_WATCHER_CLEARNET` (`0`/`false`/`off`/`no` = off, `1`/`true`/`on`/`yes` = on) wins, then the
@@ -163,7 +167,7 @@ mod tests {
 
     #[test]
     fn env_overrides_the_file_and_the_default_stays_six_hours() {
-        let cfg = WatcherConfig { schema: 1, socks: Some("127.0.0.1:9150".into()), peers: None, auto_check_hours: None, clearnet: None };
+        let cfg = WatcherConfig { schema: 1, socks: Some("127.0.0.1:9150".into()), peers: None, auto_check_hours: None, clearnet: None, keep_bodies_from_height: None };
         assert_eq!(tray_args(Some("--auto-check-hours 1"), &cfg), ["--auto-check-hours", "1"]);
         assert_eq!(tray_args(None, &cfg), ["--socks", "127.0.0.1:9150", "--auto-check-hours", "6"]);
         assert_eq!(tray_args(None, &WatcherConfig::default()), ["--auto-check-hours", "6"]);
