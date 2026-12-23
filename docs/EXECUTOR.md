@@ -2182,3 +2182,12 @@ instead; the state never occurs after the identity import's last unit.
 ### (d) Still uncoded in these steps
 the P65 walk of the routes unit and `ptdh::own::scan_cut`; a voter with a PtdhHolder (vote credit); the validator authorization (`0c12`) of a merging q; the GRANT revocations of a merge (stage 3 per grant); the transaction side's stages 7 and 8 (`h1xx::merge_units` still stops past the statement slots: it needs `merges::settle` for the ending case);
 the off-roster walk's grant-scan interplay (`votes_first`: a vote scan that started past `grantScanWaitMs` runs before the grant scan; coded only for the empty book); everything in (a) from rule 12 on.
+## Update 16b (0.3.38): rules 12..19 wired, the official opWork table, 0x124 DELEGATION_RENOUNCE (docs/TX-WORK.md)
+
+* **No stop at "header rule N" for rules 12..19.** `light::exec_check::EXEC_RULE`, `tx_exec::block_rule` and the schedule `execute::run` builds (`known_schedule`) now reach `fork_table::MAX_RULE` = 19; the entries of rules 12..19 are the public
+  validator's (`fork_table::SCHEDULE_V19`). Every `>= 10` behaviour of an op that has a handler applies to rules 11..19 as before ([INF] for the flags the later definitions add); an op without a handler ends in a named `unsupported:`
+  that now carries the official base work of that op at the block's rule (or says the rule set does not accept it). Block-end and system steps of rules 17..19 are not part of this change.
+* **Official opWork, in bulk.** `tools/official-harness/src/bin/workdump.rs` dumps `chain_tx::work::base_op_work_in` for the 19 schedule entries (`data/official-op-work.json`); `tests/official_work.rs` compares `exec::base_op_work` with it.
+  Fixed: 0x105 / 0x106 (rule 9+: 32,700; the 54,114 fit became `meter_add(154,300)`, same 294,100), 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x903 (rule 11+), 0x303 (rule 18+). Kept (replay-verified, handlers meter the difference): 0x101 / 0x103 from rule 8, 0x113.
+* **0x124 DELEGATION_RENOUNCE** (rule 10, base work 36,000): handler, check, schema, routing, unit test. Not yet seen in our state range.
+* **Replay:** `execute` from the valid 54,962 snapshot to 55,539: `executed 577, state_root matched 577/577` (unchanged). Past 55,539 the replay data has no bodies (55,540..57,775) and no state for the Watcher's export (66,797..110,586).

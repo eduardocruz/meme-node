@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 /// missing TDH table or wallet leaves), and the block then stays partially verified with that reason.
 /// Rule 11 (from block 57,776, slot 61,920, the sponsorship day) is modelled as rule 10 [INF]: the executor takes every `>= 10` behaviour for it, and the schedule entry
 /// (part of the state commitment) is searched against the header's state root at the first rule-11 block (docs/EXECUTOR.md 14zj).
-pub const EXEC_RULE: u32 = 11;
+pub const EXEC_RULE: u32 = crate::fork_table::MAX_RULE;
 /// Schedule entries found by `adopt_rule_entry` (one `<version> <hex>` per line), kept next to the store so a restart still has them.
 pub const RULE_ENTRIES_FILE: &str = "rule-entries.txt";
 /// Snapshots kept for re-anchoring (`<home>/kept-snapshots/<height>/`), and how many blocks apart they are taken.
@@ -1201,8 +1201,9 @@ mod sched_tests {
     fn the_watcher_schedule_reaches_the_executor_rule() {
         let s = schedule_with_rule6().unwrap();
         let known11 = crate::fork_table::entry(11).is_some();
-        assert_eq!(EXEC_RULE, 11);
-        assert_eq!(s.iter().map(|e| e.version).max(), Some(if known11 { 11 } else { 10 }));
+        assert_eq!(EXEC_RULE, 19);
+        assert!(known11);
+        assert_eq!(s.iter().map(|e| e.version).max(), Some(19), "rules 12..19 come from the public validator's schedule (fork_table::SCHEDULE_V19)");
         let cli = crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 10);
         assert_eq!(crate::state::schedule_root(&s, 59_195), crate::state::schedule_root(&cli, 59_195));
         // a block before rule 10 does not see the entry

@@ -156,6 +156,7 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         }
         0x701 => check_rating(h, b, r),
         0x120 | 0x121 => check_delegation(h, op, b),
+        0x124 => check_renounce(h, b),
         0x301 => check_grant(h, b, r),
         _ => Err((0xffff, 0)),
     }
@@ -195,6 +196,23 @@ fn check_rating(h: &Hdr, b: &Body, r: &Rules) -> Chk {
         return e(FIELD, if cat != Z32 { 4 } else { 5 }, 0);
     }
     if b.i("value").unsigned_abs() <= r.max_rating as u128 { Ok(()) } else { e(BOUND, 6, 0) }
+}
+
+/// 0x124 DELEGATION_RENOUNCE `Op::check` (official `identity_extras::check_renounce`, v0.31.18): the holder's fields (scope 1 or 2, a non-zero holder, an address word for scope 2),
+/// the collection (field 3), the delegate = the signing wallet (field 4), then `check_record_fields` with `useCase::revocable` (1..=998, field 5), `allTokens` (field 6), `tokenId` (field 7).
+/// Unlike the revoker, the renouncer need not be the holder: no tie of `holder` to the principal or the key.
+fn check_renounce(h: &Hdr, b: &Body) -> Chk {
+    let scope = b.u("scope");
+    if scope != 1 && scope != 2 { return e(ENUM, 1, 0); }
+    let holder = b.b32("holder");
+    if holder == Z32 || (scope == 2 && holder[..12] != [0u8; 12]) { return e(FIELD, 2, 0); }
+    if !nz(&b.addr("collection")) { return e(FIELD, 3, 0); }
+    if h.key_id[..12] != [0u8; 12] || h.key_id[12..] != b.addr("delegate")[..] { return e(FIELD, 4, 0); }
+    if !nz(&b.addr("delegate")) { return e(FIELD, 4, 0); }
+    if !(1..=998).contains(&b.u("useCase")) { return e(FIELD, 5, 0); }
+    if b.u("allTokens") > 1 { return e(ENUM, 6, 0); }
+    if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, 7, 0); }
+    Ok(())
 }
 
 fn check_delegation(h: &Hdr, op: u16, b: &Body) -> Chk {

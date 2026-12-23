@@ -103,3 +103,7 @@ Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 
 * **37,414 to 55,539** continuous (490 s, peak RSS 239 MB): `executed 18125, state_root matched 18125/18125`. From the valid 54,962 snapshot (`EXEC_ROSTERS_FROM` = its `exec-resume.json`): `executed 577, state_root matched 577/577` (26 s). No block of the data runs the new
   paths (no merge past 54,965, no vote job past its opening), so the check says the changes did not disturb the proven range; the new code is covered by unit tests (docs/EXECUTOR.md 16b).
 * The data still stops at 55,539; the replay of 55,540 onward (rule 10 to 11 and later) waits for the Mac export of 55,540..57,775 and for `execute` to pass rule 11 (docs/EXECUTOR.md 16b (a)).
+## Results (0.3.38, 2026-12-23): rules 12..19 wired; the data still ends at 55,539
+
+From the valid 54,962 snapshot (`SNAPSHOT=$WORK/snaps/valid-54962.snap.gz EXTRA_ENV=EXEC_ROSTERS_FROM=<state-valid-54962>/exec-resume.json bash scripts/cloud_replay.sh run 54962 55539 <label>`): `executed 577, state_root matched 577/577` (25 s), as in 0.3.37.
+`run 55539 57800` stops before executing anything: `canonical blocks 1..=55539 not all found in the body chunks` (55,540..57,775 are not in the replay data; the Watcher export 66,797..110,586 has no state to start from). Nothing past 55,539 can be shown as verified until the Mac exports the gap.
