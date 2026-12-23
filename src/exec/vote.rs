@@ -218,7 +218,8 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
         // 16. `Room::test` (flag 0 only): the credit read is N metered reads, N = the voter's bound wallets (V90.9)
         if flag == 0 {
             // V92: only credit source 1, or 3 with ptdh on, meters 3,700 x N bound wallets (N = 0103 rows); every other source reads nothing (supersedes the "constant 3" of spec 8.1)
-            let n = super::member::bound_wallets(ex, &voter).len() as u64;
+            let bound = super::member::bound_wallets(ex, &voter);
+            let n = bound.len() as u64;
             let base_meter = if d.credit_source == 1 || (d.credit_source == 3 && ex.ctx.rules.ptdh) { vote_set_credit_meter(new, old, n) } else { 0 };
             // Rule 10, block 55,122 (header RU 241,500 vs the model's 237,800: +3,700 = one metered read) is the one known gap; run 44 showed that the first fit (one more read when the credit meters
             // at all) never fired there, so the decision's credit source or the vote is not on that path. Default 1 (run 45: the 14 source-1 votes of 55,122..56,041 all showed +3,700 with ptdh wrongly false; the one source-4 vote matched; fixed: ptdh is on from rule 10); the sweep (scripts/sweep_ru.sh) tries the modes against every 0x606 of
@@ -228,7 +229,7 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             let grows = new.unsigned_abs() > old.unsigned_abs() || (old != 0 && (new < 0) != (old < 0));
             let extra = if !ex.ctx.rules.ptdh { 0 } else { match mode { 1 if base_meter != 0 => 3_700, 2 => 3_700, 3 if old == 0 => 3_700, 4 if grows => 3_700, _ => 0 } };
             if std::env::var("EXEC_VOTE_TRACE").is_ok() {
-                eprintln!("[vote-trace] h={height} src={} scope={} old={old} new={new} n_wallets={n} base_meter={base_meter} extra={extra} mode={mode} spent={} votes={} ptdh={}", d.credit_source, d.scope, bud.as_ref().map(|x| x.f0).unwrap_or(0), bud.as_ref().map(|x| x.f1).unwrap_or(0), ex.ctx.rules.ptdh);
+                eprintln!("[vote-trace] h={height} src={} scope={} old={old} new={new} n_wallets={n} base_meter={base_meter} extra={extra} mode={mode} spent={} votes={} ptdh={} voter={} wallets={:?}", d.credit_source, d.scope, bud.as_ref().map(|x| x.f0).unwrap_or(0), bud.as_ref().map(|x| x.f1).unwrap_or(0), ex.ctx.rules.ptdh, hex::encode(&voter[..4]), bound.iter().map(|a| hex::encode(&a[..4])).collect::<Vec<_>>());
             }
             let credit_meter = base_meter + extra;
             let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
