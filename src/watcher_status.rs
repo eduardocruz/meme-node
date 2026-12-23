@@ -336,7 +336,8 @@ fn op_counts(raw: &[u8]) -> Option<(BTreeMap<u16, u32>, u32)> {
 
 /// `/api/block/<height>/txs` for one data folder: the kinds of transactions in a block, read from the block file the Watcher holds.
 pub fn block_txs_in(dir: &Path, height: u64) -> Value {
-    let counted = block_file(dir, height).and_then(|p| std::fs::read(p).ok()).and_then(|raw| op_counts(&raw));
+    // the follower's block folder, then the light verifier's recent window, then the saved (compressed) segments
+    let counted = block_file(dir, height).and_then(|p| std::fs::read(p).ok()).or_else(|| crate::light::bodies::read_raw(&dir.join("light"), height)).and_then(|raw| op_counts(&raw));
     match counted {
         Some((c, bad)) => crate::tx_types::block_json(height, Some(&c), bad),
         None => crate::tx_types::block_json(height, None, 0),
@@ -355,6 +356,8 @@ pub fn block_txs_json(height: u64) -> Value {
 struct Seen {
     done: std::collections::HashSet<u64>,
     counts: BTreeMap<u16, u64>,
+    /// Segment start -> file length when it was counted.
+    segs: BTreeMap<u64, u64>,
     blocks: u64,
     txs: u64,
 }
@@ -394,6 +397,32 @@ fn seen_in(dir: &Path) -> (BTreeMap<u16, u64>, u64, u64, bool) {
     todo.sort();
     let t0 = std::time::Instant::now();
     let mut complete = true;
+    // the saved segments (light/bodies): each file is read again only when it has grown since it was counted
+    for (start, p) in crate::light::bodies::segment_files(&dir.join("light")) {
+        let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if seen.segs.get(&start) == Some(&len) {
+            continue;
+        }
+        if t0.elapsed().as_millis() > SCAN_BUDGET_MS {
+            complete = false;
+            break;
+        }
+        let mut hs: Vec<(u64, Vec<u8>)> = crate::light::bodies::read_segment(&p).into_iter().collect();
+        hs.sort_by_key(|x| x.0);
+        for (h, raw) in hs {
+            if seen.done.contains(&h) {
+                continue;
+            }
+            let Some((c, bad)) = op_counts(&raw) else { continue };
+            seen.done.insert(h);
+            seen.blocks += 1;
+            seen.txs += c.values().map(|n| *n as u64).sum::<u64>() + bad as u64;
+            for (o, n) in c {
+                *seen.counts.entry(o).or_default() += n as u64;
+            }
+        }
+        seen.segs.insert(start, len);
+    }
     for (h, p) in todo {
         if seen.done.contains(&h) {
             continue;
@@ -749,6 +778,10 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // (which means header, proposer, FFG and vote checks): `off` unless the watcher was given an executor directory; `tracking`, `waiting`, `halted`
     // or `mismatch` otherwise. `state_root_reexecuted_height` is the highest height whose root was re-executed and matched, null if none.
     let exec = light.as_ref().map(|l| l.report["exec"].clone()).unwrap_or(Value::Null);
+    // the saved block contents: count, bytes, first height, budget warning, backfill progress, and the one plain line for the page
+    v["bodies"] = light.as_ref().map(|l| l.report["bodies"].clone()).unwrap_or(Value::Null);
+    v["bodies_line"] = v["bodies"]["plain"].clone();
+    v["bodies_warning"] = v["bodies"]["warning"].clone();
     v["exec_catchup"] = light.as_ref().map(|l| l.report["exec_catchup"].clone()).unwrap_or(Value::Null);
     v["peers_connected"] = PEERS.load(Ordering::SeqCst).into();
     // plain words: how the peer connection runs (null while no peer is connected); the note is only there for a direct connection

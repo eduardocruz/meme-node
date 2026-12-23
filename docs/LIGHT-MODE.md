@@ -382,3 +382,13 @@ writes `<folder>/<height>/state.snap.gz` and `exec-resume.json` (accumulators fr
     cargo test --release --test light_exec_seed real_chain_from_the_kept_snapshot_46635 -- --ignored --nocapture
 
 It expects blocks 46636..=49194 all fully verified (state recomputed) and, at 49195, the partial reason "TDH weights of day 20789" (if the folder holds that table the run says so and goes on). `MEME_WATCHER_REAL_FROM` / `_TO` change the heights (default 46635 / 49194).
+
+## Keeping the contents of blocks (0.3.13)
+
+The Watcher used to keep the full contents of only the newest 64 blocks (`light/recent/`) and about 0.5 KB per block (`headers.log`) for the rest, so a ledger re-check after an executor fix had to download blocks again. Now the full block message (header, body, votes) of every block from `keep_bodies_from_height` on is kept:
+
+- **Setting**: `keep_bodies_from_height` in `config.json`, or `MEME_WATCHER_KEEP_FROM` (wins). Default 43,511 (Nov 30 UTC, day 20787). `0` = off, the old 64-block window.
+- **Storage**: `light/bodies/seg-<start>.bin.gz`, 256 blocks per segment, append-only gzip members of `u64 height | u32 len | raw block message` records, plus `index.json` (a cache, rebuilt from the files when missing or stale). Blocks leave `light/recent/` for a segment in batches once they are older than the window; a file is removed only after its block reads back from the segment. Nothing is pruned automatically below or above the budget.
+- **Reading**: `LightNode::body_for(height)` (recent window, then segments); `light::bodies::read_raw` for the page and `/api/block/<h>/txs`. The executor's catch-up (restart, re-anchor, `refetch_pump_local`) runs from it, up to 2,048 blocks per pass.
+- **Size**: about 0.7 KB per block compressed (measured on the fixtures: 1.26 KB raw, 0.70 KB gzip), so about 0.7 MB per 1,000 blocks; 60,000 blocks is about 42 MB, far under the 500 MB budget. `/api/status` has `bodies` (`bodies_kept`, `bytes_on_disk`, `first_height`, `last_height`, `budget_bytes`, `over_budget`, `warning`, `plain`, `backfill`), the page shows `bodies_line`. Over budget only warns.
+- **Backfill**: verified blocks at or above the start height whose contents are missing are looked up in `chain/raw` first, then asked from the connected peer (`chain-blocks` by range, 32 per request, one request per 3 s, backing off on errors), only while the node is at the tip. Every block must match the verified header's root and its body root. Heights the peer does not serve are counted as "not available from peers"; 20 unusable answers in a row pause it until the next start. `set_peer_oldest_body_slot` takes a peer's oldest body slot when the status carries one (no field of chain-status is known to carry it yet).
