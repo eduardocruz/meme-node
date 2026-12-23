@@ -750,12 +750,49 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             }
         }
     }
+    if let (Some(h), true) = (cx.seq, std::env::var("EXEC_WAVES_DUMP").is_ok_and(|v| v == "1")) {
+        waves_dump_block(b, ov, tdh, h, slot);
+    }
     if !walk {
         unit_header(ov);
     } else {
         unit_header_open(ov);
     }
     Ok(roll_entry_changes)
+}
+
+/// `EXEC_WAVES_DUMP=1` (docs/EXECUTOR.md 15v): per block, numbers only, never a row or a key. Blocks printed: `EXEC_DUMP_RANGE=from-to` (default 46,360-46,366, the day-20788 apply at 46,363
+/// and its neighbours) and every block whose queue-1 head bucket has ended (an item is due). One line for the queue, one for the block's TDH items (apply day, attestation items, the
+/// families the TDH items write, the attest roll sizes, the binding scan's words and whether the official `TdhDay[N-2]` delete gate holds), one for the whole block's families so far.
+fn waves_dump_block(b: &crate::body::Body, ov: &crate::predict_sys::Ov, tdh: &[(Vec<u8>, Option<Vec<u8>>)], h: u64, slot: u64) {
+    use crate::predict_sys::{key, u32at, u64at};
+    let now = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
+    let (lo, hi) = std::env::var("EXEC_DUMP_RANGE")
+        .ok()
+        .and_then(|r| r.split_once('-').and_then(|(a, c)| Some((a.trim().replace(',', "").parse::<u64>().ok()?, c.trim().replace(',', "").parse::<u64>().ok()?))))
+        .unwrap_or((46_360, 46_366));
+    let due = ov.get(&key(0x1101, &[&[1]])).filter(|v| v.len() >= 28).is_some_and(|v| u64at(&v, 20) > 0 && (u64at(&v, 4) + 1) * 86_400_000 <= now);
+    if !(lo..=hi).contains(&h) && !due {
+        return;
+    }
+    eprintln!("[waves-dump] block {h}: slot {slot}, time_ms {now}, {}", crate::predict_sys::queue_dump(ov, now));
+    let items = b.sections.iter().find(|s| s.0 == 2).map(|s| s.1.as_slice()).unwrap_or(&[]);
+    let attests = items.iter().filter(|it| it.len() >= 2 && u16::from_be_bytes([it[0], it[1]]) == 2).count();
+    let apply = items.iter().find(|it| it.len() == 286 && u16::from_be_bytes([it[0], it[1]]) == 1).map(|it| u32at(it, 2));
+    let applied_before = ov.prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32at(&v, 4));
+    // the binding scan (010d): scanDay u32 at 4, finishedDay u32 at 17 (the official gate for deleting TdhDay[N-2]: max(scanDay, finishedDay) >= N-2)
+    let bind = ov.get(&key(0x010d, &[])).filter(|v| v.len() >= 21).map(|v| (u32at(&v, 4), u32at(&v, 17)));
+    let gate = match (apply, bind) {
+        (Some(n), Some((sd, fd))) => format!("{}", sd.max(fd) + 2 >= n),
+        _ => "-".to_string(),
+    };
+    eprintln!(
+        "[waves-dump] block {h}: tdh items {} (attestations {attests}, apply day {apply:?}, applied day before {applied_before:?}), binding scan (scanDay, finishedDay) {bind:?}, N-2 delete gate holds {gate}, tdh ops {}, 0922 rows {}, 0d0c pairs {}",
+        items.len(),
+        crate::predict_waves::family_counts(tdh),
+        ov.scan(&[0x09, 0x22]).len(),
+        ov.get(&vec![0x0d, 0x0c]).filter(|v| v.len() >= 8).map_or(0, |v| u32at(&v, 4))
+    );
 }
 
 /// `EXEC_IMPORT_SPLIT=log`: take the number of units of an import call from the real log instead of the meters (diagnostic).
