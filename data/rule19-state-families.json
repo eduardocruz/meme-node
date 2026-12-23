@@ -1,0 +1,10809 @@
+{
+ "source": "validator 0.31.18 bd0c606",
+ "families": [
+  {
+   "id": 1,
+   "const": "META",
+   "name": "Meta",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "tdhCycleCurrent",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3,
+   "const": "NUMBER_COUNTER",
+   "name": "NumberCounter",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "scope",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "next",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4,
+   "const": "NUMBER_TO_ID",
+   "name": "NumberToId",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "scope",
+     "bytes32"
+    ],
+    [
+     "number",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "id",
+     "bytes32"
+    ],
+    [
+     "assignedHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5,
+   "const": "ID_TO_NUMBER",
+   "name": "IdToNumber",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "scope",
+     "bytes32"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "assignedHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 257,
+   "const": "PRINCIPAL",
+   "name": "Principal",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "createdHeight",
+     "uint64"
+    ],
+    [
+     "anchor",
+     "address"
+    ],
+    [
+     "handle",
+     "string<=15"
+    ],
+    [
+     "nonceFloor",
+     "uint64"
+    ],
+    [
+     "sessionKeys",
+     "uint16"
+    ],
+    [
+     "grants",
+     "uint16"
+    ],
+    [
+     "wallets",
+     "uint8"
+    ],
+    [
+     "reconcileDay",
+     "uint32"
+    ],
+    [
+     "mergedInto",
+     "opt bytes32"
+    ],
+    [
+     "mergedFrom",
+     "list<bytes32>(max 8)"
+    ]
+   ]
+  },
+  {
+   "id": 258,
+   "const": "ADDRESS_BINDING",
+   "name": "AddressBinding",
+   "second_form": false,
+   "key": [
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "via",
+     "uint8"
+    ],
+    [
+     "cid",
+     "bytes32"
+    ],
+    [
+     "boundCycle",
+     "uint32"
+    ],
+    [
+     "index",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 259,
+   "const": "PRINCIPAL_ADDRESS",
+   "name": "PrincipalAddress",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 260,
+   "const": "PROFILE",
+   "name": "Profile",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "docCid",
+     "bytes<=64"
+    ],
+    [
+     "updatedHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 261,
+   "const": "HANDLE",
+   "name": "Handle",
+   "second_form": false,
+   "key": [
+    [
+     "handle",
+     "string<=15"
+    ]
+   ],
+   "value": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "since",
+     "uint64"
+    ],
+    [
+     "reservedUntil",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 262,
+   "const": "STATEMENT",
+   "name": "Statement",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "statementId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "type",
+     "uint16"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "contentHash",
+     "bytes32"
+    ],
+    [
+     "setBy",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 264,
+   "const": "LEGACY_ID",
+   "name": "LegacyId",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "uuid",
+     "bytes16"
+    ]
+   ],
+   "value": [
+    [
+     "objectId",
+     "bytes32"
+    ],
+    [
+     "reservation",
+     "opt Reservation"
+    ]
+   ]
+  },
+  {
+   "id": 265,
+   "const": "ACCOUNT_POLICY",
+   "name": "AccountPolicy",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "policy",
+     "Policy"
+    ],
+    [
+     "pending",
+     "opt PendingPolicy"
+    ],
+    [
+     "seq",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 266,
+   "const": "BOUND_AT",
+   "name": "BoundAt",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "address",
+     "address"
+    ]
+   ]
+  },
+  {
+   "id": 267,
+   "const": "PROPOSAL",
+   "name": "Proposal",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "nonMemberCreator",
+     "bytes32"
+    ],
+    [
+     "ruleVersion",
+     "uint32"
+    ],
+    [
+     "opType",
+     "uint16"
+    ],
+    [
+     "action",
+     "BalanceTransferBody"
+    ],
+    [
+     "policyHash",
+     "bytes32"
+    ],
+    [
+     "snapshotDay",
+     "uint32"
+    ],
+    [
+     "walletRoot",
+     "bytes32"
+    ],
+    [
+     "snapshotTotal",
+     "uint64"
+    ],
+    [
+     "createdMs",
+     "uint64"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "queuedMs",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "memberBits",
+     "uint16"
+    ],
+    [
+     "sums",
+     "list<WeightSum>(max 8)"
+    ],
+    [
+     "approvals",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 268,
+   "const": "APPROVAL",
+   "name": "Approval",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ],
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 269,
+   "const": "BINDING_SCAN",
+   "name": "BindingScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ],
+    [
+     "walletRoot",
+     "bytes32"
+    ],
+    [
+     "walletCount",
+     "uint32"
+    ],
+    [
+     "changesRoot",
+     "bytes32"
+    ],
+    [
+     "changesCount",
+     "uint32"
+    ],
+    [
+     "pairsRoot",
+     "bytes32"
+    ],
+    [
+     "pairsCount",
+     "uint32"
+    ],
+    [
+     "actorsRoot",
+     "bytes32"
+    ],
+    [
+     "actorsCount",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 270,
+   "const": "APPROVAL_AT",
+   "name": "ApprovalAt",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "cluster",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 271,
+   "const": "PROPOSAL_COUNT",
+   "name": "ProposalCount",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "policyHash",
+     "bytes32"
+    ],
+    [
+     "party",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 272,
+   "const": "HOLD",
+   "name": "Hold",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "heldDay",
+     "uint32"
+    ],
+    [
+     "seniorAtHold",
+     "uint16"
+    ],
+    [
+     "keepEndsMs",
+     "uint64"
+    ],
+    [
+     "contested",
+     "uint8"
+    ],
+    [
+     "seniors",
+     "list<address>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 273,
+   "const": "KEEP",
+   "name": "Keep",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 274,
+   "const": "LEFT",
+   "name": "Left",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "day",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 275,
+   "const": "MERGE_WORK",
+   "name": "MergeWork",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "from",
+     "bytes32"
+    ],
+    [
+     "into",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "stage",
+     "uint8"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 275,
+   "const": "MERGE_WORK",
+   "name": "MergeWork",
+   "second_form": true,
+   "key": [
+    [
+     "into",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "from",
+     "bytes32"
+    ],
+    [
+     "into",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "stage",
+     "uint8"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "duePlace",
+     "uint64"
+    ],
+    [
+     "mergeId",
+     "bytes32"
+    ],
+    [
+     "unitFee",
+     "uint128"
+    ],
+    [
+     "unitsPaid",
+     "uint64"
+    ],
+    [
+     "reservePayer",
+     "address"
+    ],
+    [
+     "reserveAsset",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 276,
+   "const": "LEFT_AT",
+   "name": "LeftAt",
+   "second_form": false,
+   "key": [
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "leftMs",
+     "uint64"
+    ],
+    [
+     "from",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 277,
+   "const": "IDENTITY_IMPORT",
+   "name": "IdentityImport",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "fileHash",
+     "bytes32"
+    ],
+    [
+     "count",
+     "uint64"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "doneHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 278,
+   "const": "XTDH_STANDING",
+   "name": "XtdhStanding",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "xtdh",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 279,
+   "const": "MEMBERSHIP_LOG",
+   "name": "MembershipLog",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "head",
+     "bytes32"
+    ],
+    [
+     "changes",
+     "uint64"
+    ],
+    [
+     "wallets",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 280,
+   "const": "MEMBERSHIP_DAY",
+   "name": "MembershipDay",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "height",
+     "uint64"
+    ],
+    [
+     "head",
+     "bytes32"
+    ],
+    [
+     "changes",
+     "uint64"
+    ],
+    [
+     "wallets",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 281,
+   "const": "IDENTITY_SWITCH",
+   "name": "IdentitySwitch",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "dayC",
+     "uint32"
+    ],
+    [
+     "tdhDay",
+     "uint32"
+    ],
+    [
+     "freezeBlock",
+     "uint64"
+    ],
+    [
+     "fileHash",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 283,
+   "const": "MERGE_DUE_AT",
+   "name": "MergeDueAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "into",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 284,
+   "const": "MERGE_DUE_QUEUE",
+   "name": "MergeDueQueue",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "head",
+     "uint64"
+    ],
+    [
+     "tail",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 285,
+   "const": "CONTROL_CHANGE",
+   "name": "ControlChange",
+   "second_form": false,
+   "key": [
+    [
+     "changeId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "proposer",
+     "address"
+    ],
+    [
+     "wallet",
+     "address"
+    ],
+    [
+     "dueMs",
+     "uint64"
+    ],
+    [
+     "policy",
+     "opt Policy"
+    ],
+    [
+     "cosigners",
+     "list<address>(max 15)"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "reason",
+     "uint8"
+    ],
+    [
+     "lapsedMs",
+     "uint64"
+    ],
+    [
+     "signerKey",
+     "address"
+    ],
+    [
+     "path",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 286,
+   "const": "CONTROL_PENDING",
+   "name": "ControlPending",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "changes",
+     "list<bytes32>(max 32)"
+    ],
+    [
+     "proposers",
+     "list<address>(max 32)"
+    ],
+    [
+     "lapsed",
+     "list<bytes32>(max 32)"
+    ]
+   ]
+  },
+  {
+   "id": 288,
+   "const": "DELEGATION",
+   "name": "Delegation",
+   "second_form": false,
+   "key": [
+    [
+     "scope",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "collection",
+     "address"
+    ],
+    [
+     "delegate",
+     "address"
+    ],
+    [
+     "useCase",
+     "uint16"
+    ],
+    [
+     "allTokens",
+     "uint8"
+    ],
+    [
+     "tokenId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "expiry",
+     "uint64"
+    ],
+    [
+     "source",
+     "uint8"
+    ],
+    [
+     "setHeight",
+     "uint64"
+    ],
+    [
+     "ethBlock",
+     "uint64"
+    ],
+    [
+     "logIndex",
+     "uint32"
+    ],
+    [
+     "setBy",
+     "address"
+    ]
+   ]
+  },
+  {
+   "id": 289,
+   "const": "DELEGATION_BY_DELEGATE",
+   "name": "DelegationByDelegate",
+   "second_form": false,
+   "key": [
+    [
+     "delegate",
+     "address"
+    ],
+    [
+     "scope",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "collection",
+     "address"
+    ],
+    [
+     "useCase",
+     "uint16"
+    ],
+    [
+     "allTokens",
+     "uint8"
+    ],
+    [
+     "tokenId",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 290,
+   "const": "DELEGATION_BY_COLLECTION",
+   "name": "DelegationByCollection",
+   "second_form": false,
+   "key": [
+    [
+     "collection",
+     "address"
+    ],
+    [
+     "scope",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "delegate",
+     "address"
+    ],
+    [
+     "useCase",
+     "uint16"
+    ],
+    [
+     "allTokens",
+     "uint8"
+    ],
+    [
+     "tokenId",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 297,
+   "const": "ETH_APPROVAL_PROVEN_FAMILY",
+   "name": "EthApprovalProven",
+   "second_form": false,
+   "key": [
+    [
+     "wallet",
+     "address"
+    ],
+    [
+     "changeId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "ethBlock",
+     "uint64"
+    ],
+    [
+     "codeAt",
+     "uint64"
+    ],
+    [
+     "facts",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 298,
+   "const": "WALLET_DELEGATE_FAMILY",
+   "name": "WalletDelegate",
+   "second_form": false,
+   "key": [
+    [
+     "wallet",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "delegate",
+     "address"
+    ],
+    [
+     "setAtMs",
+     "uint64"
+    ],
+    [
+     "seq",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 304,
+   "const": "FEE_SPEND",
+   "name": "FeeSpend",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "spent",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 305,
+   "const": "EVERYDAY_SPEND_FAMILY",
+   "name": "EverydaySpend",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "used",
+     "uint128"
+    ],
+    [
+     "atMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 306,
+   "const": "HANDLE_CLAIM_AT",
+   "name": "HandleClaimAt",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "lastClaimMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 307,
+   "const": "HANDLE_TAKE_BACK",
+   "name": "HandleTakeBack",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "handle",
+     "string<=15"
+    ]
+   ]
+  },
+  {
+   "id": 308,
+   "const": "VALIDATOR_SEAT",
+   "name": "ValidatorSeat",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "setHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 309,
+   "const": "HELD_PAYMENTS_FAMILY",
+   "name": "HeldPayments",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "stamp",
+     "bytes32"
+    ],
+    [
+     "holds",
+     "list<HeldPayment>(max 4)"
+    ]
+   ]
+  },
+  {
+   "id": 310,
+   "const": "MONEY_SPEND_FAMILY",
+   "name": "MoneySpend",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "used",
+     "uint128"
+    ],
+    [
+     "atMs",
+     "uint64"
+    ],
+    [
+     "safetyUsed",
+     "uint128"
+    ],
+    [
+     "safetyAtMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 311,
+   "const": "PENDING_STARTERS_FAMILY",
+   "name": "PendingStarters",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "appliesAtMs",
+     "uint64"
+    ],
+    [
+     "starters",
+     "list<address>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 312,
+   "const": "PENDING_TERMS_FAMILY",
+   "name": "PendingTerms",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "appliesAtMs",
+     "uint64"
+    ],
+    [
+     "flags",
+     "uint8"
+    ],
+    [
+     "terms",
+     "list<PendingTerm>(max 16)"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "reason",
+     "uint8"
+    ],
+    [
+     "lapsedMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 313,
+   "const": "CO_SPEND_FAMILY",
+   "name": "CoSpend",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "used",
+     "uint128"
+    ],
+    [
+     "atMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 314,
+   "const": "PROPOSAL_ACTION",
+   "name": "ProposalAction",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "action",
+     "bytes<=2000"
+    ]
+   ]
+  },
+  {
+   "id": 315,
+   "const": "APPROVAL_KEYS",
+   "name": "ApprovalKeys",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ],
+    [
+     "member",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "keys",
+     "list<bytes20>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 316,
+   "const": "HANDLE_FIX_IMPORT_FAMILY",
+   "name": "HandleFixImport",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "fileHash",
+     "bytes32"
+    ],
+    [
+     "count",
+     "uint64"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "doneHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 317,
+   "const": "NETWORK_VOTES",
+   "name": "NetworkVotes",
+   "second_form": false,
+   "key": [
+    [
+     "proposalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "bits",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 513,
+   "const": "SESSION_KEY",
+   "name": "SessionKey",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "keyType",
+     "uint8"
+    ],
+    [
+     "publicKey",
+     "bytes<=128"
+    ],
+    [
+     "grantId",
+     "bytes32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "addedHeight",
+     "uint64"
+    ],
+    [
+     "revokedHeight",
+     "uint64"
+    ],
+    [
+     "lanesUsed",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 514,
+   "const": "NONCE",
+   "name": "Nonce",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ],
+    [
+     "lane",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "next",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 517,
+   "const": "MLS_DEVICE",
+   "name": "MlsDevice",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "mlsSigKey",
+     "bytes32"
+    ],
+    [
+     "suites",
+     "set<uint16>(max 4)"
+    ],
+    [
+     "lastResortKP",
+     "bytes<=3072"
+    ],
+    [
+     "inbox",
+     "bytes<=128"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 769,
+   "const": "CAPABILITY",
+   "name": "Capability",
+   "second_form": false,
+   "key": [
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "granteeKind",
+     "uint8"
+    ],
+    [
+     "grantee",
+     "bytes32"
+    ],
+    [
+     "ops",
+     "set<uint16>(max 32)"
+    ],
+    [
+     "flags",
+     "uint16"
+    ],
+    [
+     "scopes",
+     "list<Scope>(max 8)"
+    ],
+    [
+     "budgets",
+     "list<GrantBudget>(max 4)"
+    ],
+    [
+     "notBefore",
+     "uint64"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ],
+    [
+     "acceptMode",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "predecessor",
+     "opt bytes32"
+    ],
+    [
+     "createdHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 772,
+   "const": "AUTH_GRANT_SEEN",
+   "name": "AuthGrantSeen",
+   "second_form": false,
+   "key": [
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 1025,
+   "const": "GROUP",
+   "name": "Group",
+   "second_form": false,
+   "key": [
+    [
+     "groupId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "visibility",
+     "uint8"
+    ],
+    [
+     "activeFrom",
+     "uint64"
+    ],
+    [
+     "origin",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1026,
+   "const": "GROUP_DEF",
+   "name": "GroupDef",
+   "second_form": false,
+   "key": [
+    [
+     "groupId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "defHash",
+     "bytes32"
+    ],
+    [
+     "predicateMode",
+     "uint8"
+    ],
+    [
+     "clauses",
+     "list<Clause>(max 16)"
+    ],
+    [
+     "includes",
+     "list<Member>(max 16)"
+    ],
+    [
+     "excludes",
+     "list<Member>(max 16)"
+    ],
+    [
+     "storedIncludes",
+     "uint32"
+    ],
+    [
+     "storedExcludes",
+     "uint32"
+    ],
+    [
+     "activationHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1027,
+   "const": "ROLE_GRANT",
+   "name": "RoleGrant",
+   "second_form": false,
+   "key": [
+    [
+     "scopeId",
+     "bytes32"
+    ],
+    [
+     "role",
+     "uint8"
+    ],
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "grantedBy",
+     "bytes32"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1028,
+   "const": "GROUP_MEMBER",
+   "name": "GroupMember",
+   "second_form": false,
+   "key": [
+    [
+     "groupId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "list",
+     "uint8"
+    ],
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "value",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 1281,
+   "const": "WAVE",
+   "name": "Wave",
+   "second_form": false,
+   "key": [
+    [
+     "waveId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "type",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "readGroup",
+     "GroupRef"
+    ],
+    [
+     "postGroup",
+     "GroupRef"
+    ],
+    [
+     "adminGroup",
+     "GroupRef"
+    ],
+    [
+     "policyVersion",
+     "uint32"
+    ],
+    [
+     "policyHash",
+     "bytes32"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ],
+    [
+     "decisions",
+     "uint32"
+    ],
+    [
+     "origin",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1282,
+   "const": "WAVE_POLICY",
+   "name": "WavePolicy",
+   "second_form": false,
+   "key": [
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "readGroup",
+     "GroupRef"
+    ],
+    [
+     "postGroup",
+     "GroupRef"
+    ],
+    [
+     "adminGroup",
+     "GroupRef"
+    ],
+    [
+     "activationHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1283,
+   "const": "KEY_EPOCH",
+   "name": "KeyEpoch",
+   "second_form": false,
+   "key": [
+    [
+     "g",
+     "bytes32"
+    ],
+    [
+     "n",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "entryHash",
+     "bytes32"
+    ],
+    [
+     "epochCommitment",
+     "bytes32"
+    ],
+    [
+     "relay",
+     "bytes32"
+    ],
+    [
+     "refSlot",
+     "uint64"
+    ],
+    [
+     "includedMs",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "proposals",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 1284,
+   "const": "CURATION",
+   "name": "Curation",
+   "second_form": false,
+   "key": [
+    [
+     "curationId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "curators",
+     "GroupRef"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ],
+    [
+     "orderKey",
+     "bytes16"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "entryCount",
+     "uint32"
+    ],
+    [
+     "origin",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1285,
+   "const": "CURATION_ENTRY",
+   "name": "CurationEntry",
+   "second_form": false,
+   "key": [
+    [
+     "curationId",
+     "bytes32"
+    ],
+    [
+     "itemId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "orderKey",
+     "bytes16"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1286,
+   "const": "MODERATION",
+   "name": "Moderation",
+   "second_form": false,
+   "key": [
+    [
+     "scopeId",
+     "bytes32"
+    ],
+    [
+     "subjectId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "action",
+     "uint8"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "policyVersion",
+     "uint32"
+    ],
+    [
+     "until",
+     "uint64"
+    ],
+    [
+     "decidedBy",
+     "bytes32"
+    ],
+    [
+     "reasonHash",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1289,
+   "const": "PRIVATE_GROUP",
+   "name": "PrivateGroup",
+   "second_form": false,
+   "key": [
+    [
+     "g",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "class",
+     "uint8"
+    ],
+    [
+     "disclosure",
+     "uint8"
+    ],
+    [
+     "epoch",
+     "uint32"
+    ],
+    [
+     "topEpoch",
+     "uint32"
+    ],
+    [
+     "commitKey",
+     "bytes32"
+    ],
+    [
+     "keySource",
+     "uint8"
+    ],
+    [
+     "repairer",
+     "bytes32"
+    ],
+    [
+     "exclusiveUntilMs",
+     "uint64"
+    ],
+    [
+     "inboxKey",
+     "bytes32"
+    ],
+    [
+     "relay",
+     "bytes32"
+    ],
+    [
+     "payer",
+     "bytes32"
+    ],
+    [
+     "payerWallet",
+     "address"
+    ],
+    [
+     "payUntilMs",
+     "uint64"
+    ],
+    [
+     "capAsset",
+     "bytes32"
+    ],
+    [
+     "dayCap",
+     "uint128"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "daySpent",
+     "uint128"
+    ],
+    [
+     "windowStartMs",
+     "uint64"
+    ],
+    [
+     "commitsInWindow",
+     "uint16"
+    ],
+    [
+     "createdMs",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "successor",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1290,
+   "const": "PROPOSAL_ENTRY",
+   "name": "ProposalEntry",
+   "second_form": false,
+   "key": [
+    [
+     "g",
+     "bytes32"
+    ],
+    [
+     "n",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "entryHash",
+     "bytes32"
+    ],
+    [
+     "includedMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1291,
+   "const": "WAVES_IMPORT",
+   "name": "WavesImport",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "fileHash",
+     "bytes32"
+    ],
+    [
+     "count",
+     "uint64"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "doneHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1292,
+   "const": "WAVE_GROUP",
+   "name": "WaveGroup",
+   "second_form": false,
+   "key": [
+    [
+     "waveId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "g",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1293,
+   "const": "GROUP_MARK",
+   "name": "GroupMark",
+   "second_form": false,
+   "key": [
+    [
+     "g",
+     "bytes32"
+    ],
+    [
+     "principalId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "lastRepairMs",
+     "uint64"
+    ],
+    [
+     "lastJoinMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1294,
+   "const": "CURATION_POST",
+   "name": "CurationPost",
+   "second_form": false,
+   "key": [
+    [
+     "curationId",
+     "bytes32"
+    ],
+    [
+     "postId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "orderKey",
+     "bytes16"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1537,
+   "const": "DECISION",
+   "name": "Decision",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "configVersion",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "frozen",
+     "bool"
+    ],
+    [
+     "origin",
+     "uint8"
+    ],
+    [
+     "submitGroup",
+     "GroupRef"
+    ],
+    [
+     "voteGroup",
+     "GroupRef"
+    ],
+    [
+     "config",
+     "DecisionConfig"
+    ],
+    [
+     "nextOccurrence",
+     "uint32"
+    ],
+    [
+     "nextResultTime",
+     "uint64"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "activeEntries",
+     "uint32"
+    ],
+    [
+     "designation",
+     "uint8"
+    ],
+    [
+     "policyHash",
+     "bytes32"
+    ],
+    [
+     "pauseSeq",
+     "uint32"
+    ],
+    [
+     "livePauses",
+     "uint8"
+    ],
+    [
+     "leftHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1538,
+   "const": "PAUSE",
+   "name": "Pause",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "pauseId",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "start",
+     "uint64"
+    ],
+    [
+     "end",
+     "uint64"
+    ],
+    [
+     "reason",
+     "uint16"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1539,
+   "const": "ENTRY",
+   "name": "Entry",
+   "second_form": false,
+   "key": [
+    [
+     "entryId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "author",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "origin",
+     "uint8"
+    ],
+    [
+     "manifestHash",
+     "bytes32"
+    ],
+    [
+     "contentCid",
+     "bytes<=64"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "total",
+     "int128"
+    ],
+    [
+     "integral",
+     "int128"
+    ],
+    [
+     "tLast",
+     "uint64"
+    ],
+    [
+     "lastIncreaseTime",
+     "uint64"
+    ],
+    [
+     "lastIncreaseHeight",
+     "uint64"
+    ],
+    [
+     "lastIncreaseIndex",
+     "uint32"
+    ],
+    [
+     "historyFirst",
+     "uint32"
+    ],
+    [
+     "historyNext",
+     "uint32"
+    ],
+    [
+     "listIndex",
+     "uint32"
+    ],
+    [
+     "createdMs",
+     "uint64"
+    ],
+    [
+     "resultTime",
+     "uint64"
+    ],
+    [
+     "rank",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1540,
+   "const": "ENTRY_HISTORY",
+   "name": "EntryHistory",
+   "second_form": false,
+   "key": [
+    [
+     "entryId",
+     "bytes32"
+    ],
+    [
+     "seq",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "t",
+     "uint64"
+    ],
+    [
+     "totalAfter",
+     "int128"
+    ],
+    [
+     "integralAt",
+     "int128"
+    ]
+   ]
+  },
+  {
+   "id": 1541,
+   "const": "AUTHOR_ENTRIES",
+   "name": "AuthorEntries",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "author",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "active",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1543,
+   "const": "VOTE",
+   "name": "Vote",
+   "second_form": false,
+   "key": [
+    [
+     "voter",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "entryId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "value",
+     "int64"
+    ],
+    [
+     "updatedHeight",
+     "uint64"
+    ],
+    [
+     "index",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1545,
+   "const": "VOTER_BUDGET",
+   "name": "VoterBudget",
+   "second_form": false,
+   "key": [
+    [
+     "voter",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "spent",
+     "uint64"
+    ],
+    [
+     "activeVotes",
+     "uint32"
+    ],
+    [
+     "walkedHeight",
+     "uint64"
+    ],
+    [
+     "scanIndex",
+     "uint32"
+    ],
+    [
+     "peak",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1546,
+   "const": "RESULT",
+   "name": "Result",
+   "second_form": false,
+   "key": [
+    [
+     "id",
+     "bytes32"
+    ],
+    [
+     "D",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "occurrence",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "pauseId",
+     "uint32"
+    ],
+    [
+     "winners",
+     "list<Winner>(max 16)"
+    ],
+    [
+     "outcomeHash",
+     "bytes32"
+    ],
+    [
+     "settledHeight",
+     "uint64"
+    ],
+    [
+     "stage",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "origin",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1547,
+   "const": "POLL",
+   "name": "Poll",
+   "second_form": false,
+   "key": [
+    [
+     "pollId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "optionsHash",
+     "bytes32"
+    ],
+    [
+     "optionCount",
+     "uint8"
+    ],
+    [
+     "maxChoices",
+     "uint8"
+    ],
+    [
+     "closeTime",
+     "uint64"
+    ],
+    [
+     "snapshotDay",
+     "uint32"
+    ],
+    [
+     "walletRoot",
+     "bytes32"
+    ],
+    [
+     "minTdh",
+     "uint64"
+    ],
+    [
+     "onlyPosters",
+     "bool"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "ballots",
+     "uint32"
+    ],
+    [
+     "tallies",
+     "list<uint32>(max 32)"
+    ],
+    [
+     "origin",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 1548,
+   "const": "POLL_BALLOT",
+   "name": "PollBallot",
+   "second_form": false,
+   "key": [
+    [
+     "pollId",
+     "bytes32"
+    ],
+    [
+     "cid",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "selection",
+     "uint32"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1549,
+   "const": "DECISION_POLICY",
+   "name": "DecisionPolicy",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "submitGroup",
+     "GroupRef"
+    ],
+    [
+     "voteGroup",
+     "GroupRef"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ],
+    [
+     "config",
+     "DecisionConfig"
+    ],
+    [
+     "activationHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1550,
+   "const": "VOTE_AT",
+   "name": "VoteAt",
+   "second_form": false,
+   "key": [
+    [
+     "voter",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "entryId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1551,
+   "const": "VOTER_AT",
+   "name": "VoterAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "voter",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1552,
+   "const": "DECISION_ENTRY_AT",
+   "name": "DecisionEntryAt",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "entryId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1553,
+   "const": "VOTE_REDUCE",
+   "name": "VoteReduce",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "voter",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "num",
+     "uint64"
+    ],
+    [
+     "den",
+     "uint64"
+    ],
+    [
+     "startHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1554,
+   "const": "VOTE_SCAN",
+   "name": "VoteScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "voters",
+     "uint32"
+    ],
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "scanning",
+     "uint8"
+    ],
+    [
+     "scanNext",
+     "uint32"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1555,
+   "const": "POLL_COUNT",
+   "name": "PollCount",
+   "second_form": false,
+   "key": [
+    [
+     "waveId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 1556,
+   "const": "PAUSE_AT",
+   "name": "PauseAt",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "pauseId",
+     "uint32"
+    ],
+    [
+     "start",
+     "uint64"
+    ],
+    [
+     "end",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1557,
+   "const": "DECISION_EXPORT",
+   "name": "DecisionExport",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "v",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "exportLine",
+     "address"
+    ],
+    [
+     "exportNoticeSec",
+     "uint32"
+    ],
+    [
+     "exportWindowSec",
+     "uint32"
+    ],
+    [
+     "fromOccurrence",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1558,
+   "const": "DECISION_EXPORT_HEAD",
+   "name": "DecisionExportHead",
+   "second_form": false,
+   "key": [
+    [
+     "decisionId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "v",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1559,
+   "const": "ENTRY_EDITED_TO",
+   "name": "EntryEditedTo",
+   "second_form": false,
+   "key": [
+    [
+     "entryId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "next",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1793,
+   "const": "RATING",
+   "name": "Rating",
+   "second_form": false,
+   "key": [
+    [
+     "rater",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "targetKind",
+     "uint8"
+    ],
+    [
+     "target",
+     "bytes32"
+    ],
+    [
+     "category",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "value",
+     "int64"
+    ],
+    [
+     "updatedHeight",
+     "uint64"
+    ],
+    [
+     "viaGrant",
+     "opt bytes32"
+    ],
+    [
+     "index",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1794,
+   "const": "RATING_BY_TARGET",
+   "name": "RatingByTarget",
+   "second_form": false,
+   "key": [
+    [
+     "targetKind",
+     "uint8"
+    ],
+    [
+     "target",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "category",
+     "bytes32"
+    ],
+    [
+     "rater",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 1795,
+   "const": "RATER_BUDGET",
+   "name": "RaterBudget",
+   "second_form": false,
+   "key": [
+    [
+     "rater",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "spent",
+     "uint64"
+    ],
+    [
+     "count",
+     "uint32"
+    ],
+    [
+     "raterIndex",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1796,
+   "const": "RATING_TOTAL",
+   "name": "RatingTotal",
+   "second_form": false,
+   "key": [
+    [
+     "targetKind",
+     "uint8"
+    ],
+    [
+     "target",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "category",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "sum",
+     "int128"
+    ],
+    [
+     "raters",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1797,
+   "const": "CATEGORY",
+   "name": "Category",
+   "second_form": false,
+   "key": [
+    [
+     "categoryId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "name",
+     "string<=100"
+    ],
+    [
+     "createdHeight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1798,
+   "const": "RATING_AT",
+   "name": "RatingAt",
+   "second_form": false,
+   "key": [
+    [
+     "rater",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "targetKind",
+     "uint8"
+    ],
+    [
+     "target",
+     "bytes32"
+    ],
+    [
+     "category",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1799,
+   "const": "RATER_AT",
+   "name": "RaterAt",
+   "second_form": false,
+   "key": [
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "rater",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 1800,
+   "const": "RATING_SCAN",
+   "name": "RatingScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "raters1",
+     "uint32"
+    ],
+    [
+     "raters2",
+     "uint32"
+    ],
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "scanMatter",
+     "uint8"
+    ],
+    [
+     "scanNext",
+     "uint32"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 1801,
+   "const": "RATING_REDUCE",
+   "name": "RatingReduce",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "rater",
+     "bytes32"
+    ],
+    [
+     "matter",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "num",
+     "uint64"
+    ],
+    [
+     "den",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 1802,
+   "const": "RATER_COUNT",
+   "name": "RaterCount",
+   "second_form": false,
+   "key": [
+    [
+     "matter",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "raters",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2064,
+   "const": "PTDH_SCOPE",
+   "name": "PtdhScope",
+   "second_form": false,
+   "key": [
+    [
+     "scopeId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "refs",
+     "uint32"
+    ],
+    [
+     "scope",
+     "GrantScope"
+    ]
+   ]
+  },
+  {
+   "id": 2065,
+   "const": "PTDH_GRANT",
+   "name": "PtdhGrant",
+   "second_form": false,
+   "key": [
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "granteeKind",
+     "uint8"
+    ],
+    [
+     "grantee",
+     "bytes32"
+    ],
+    [
+     "scopeId",
+     "bytes32"
+    ],
+    [
+     "amount",
+     "uint64"
+    ],
+    [
+     "held",
+     "uint64"
+    ],
+    [
+     "usedRep",
+     "uint64"
+    ],
+    [
+     "usedNic",
+     "uint64"
+    ],
+    [
+     "usedWaveRep",
+     "uint64"
+    ],
+    [
+     "endDay",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "votesEnded",
+     "uint8"
+    ],
+    [
+     "settleDay",
+     "uint32"
+    ],
+    [
+     "cutDay",
+     "uint32"
+    ],
+    [
+     "listIndex",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2066,
+   "const": "PTDH_GRANT_AT",
+   "name": "PtdhGrantAt",
+   "second_form": false,
+   "key": [
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2067,
+   "const": "PTDH_BY_GRANTEE",
+   "name": "PtdhByGrantee",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "grantee",
+     "bytes32"
+    ],
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 2068,
+   "const": "PTDH_OUT",
+   "name": "PtdhOut",
+   "second_form": false,
+   "key": [
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "amount",
+     "uint64"
+    ],
+    [
+     "held",
+     "uint64"
+    ],
+    [
+     "grants",
+     "uint32"
+    ],
+    [
+     "narrowIndex",
+     "uint32"
+    ],
+    [
+     "waveId",
+     "bytes32"
+    ],
+    [
+     "reduceDay",
+     "uint32"
+    ],
+    [
+     "reduceDen",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2069,
+   "const": "PTDH_IN",
+   "name": "PtdhIn",
+   "second_form": false,
+   "key": [
+    [
+     "holderKind",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "amount",
+     "uint64"
+    ],
+    [
+     "grants",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2070,
+   "const": "PTDH_HOLDER",
+   "name": "PtdhHolder",
+   "second_form": false,
+   "key": [
+    [
+     "holderKind",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "outU",
+     "uint64"
+    ],
+    [
+     "outA",
+     "uint64"
+    ],
+    [
+     "heldU",
+     "uint64"
+    ],
+    [
+     "heldA",
+     "uint64"
+    ],
+    [
+     "outRep",
+     "uint64"
+    ],
+    [
+     "outNic",
+     "uint64"
+    ],
+    [
+     "outWaveRep",
+     "uint64"
+    ],
+    [
+     "usedRep",
+     "uint64"
+    ],
+    [
+     "usedNic",
+     "uint64"
+    ],
+    [
+     "usedWaveRep",
+     "uint64"
+    ],
+    [
+     "decPeak",
+     "uint64"
+    ],
+    [
+     "inU",
+     "uint64"
+    ],
+    [
+     "inA",
+     "uint64"
+    ],
+    [
+     "grantsOut",
+     "uint32"
+    ],
+    [
+     "narrowKeys",
+     "uint32"
+    ],
+    [
+     "inKeys",
+     "uint32"
+    ],
+    [
+     "receivingMask",
+     "uint16"
+    ],
+    [
+     "grantorAt",
+     "uint32"
+    ],
+    [
+     "checkedDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2071,
+   "const": "PTDH_NARROW_AT",
+   "name": "PtdhNarrowAt",
+   "second_form": false,
+   "key": [
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2072,
+   "const": "PTDH_LIST",
+   "name": "PtdhList",
+   "second_form": false,
+   "key": [
+    [
+     "list",
+     "uint8"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "grantId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2073,
+   "const": "PTDH_LIST_COUNT",
+   "name": "PtdhListCount",
+   "second_form": false,
+   "key": [
+    [
+     "list",
+     "uint8"
+    ],
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "count",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2074,
+   "const": "PTDH_GRANTOR_AT",
+   "name": "PtdhGrantorAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "grantor",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2075,
+   "const": "PTDH_SCAN",
+   "name": "PtdhScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "grantors",
+     "uint32"
+    ],
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ],
+    [
+     "lapseDay",
+     "uint32"
+    ],
+    [
+     "lapseNext",
+     "uint32"
+    ],
+    [
+     "settleCursor",
+     "uint32"
+    ],
+    [
+     "settleNext",
+     "uint32"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "lentNext",
+     "uint32"
+    ],
+    [
+     "groupTail",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2076,
+   "const": "PTDH_REDUCE",
+   "name": "PtdhReduce",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "grantor",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "numDec",
+     "uint64"
+    ],
+    [
+     "numBudget",
+     "uint64"
+    ],
+    [
+     "denRep",
+     "uint64"
+    ],
+    [
+     "denNic",
+     "uint64"
+    ],
+    [
+     "denWaveRep",
+     "uint64"
+    ],
+    [
+     "denDec",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2077,
+   "const": "LENT_CUT",
+   "name": "LentCut",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "head",
+     "uint32"
+    ],
+    [
+     "tail",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2078,
+   "const": "LENT_CUT_AT",
+   "name": "LentCutAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "p",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2305,
+   "const": "BALANCE",
+   "name": "Balance",
+   "second_form": false,
+   "key": [
+    [
+     "holderKind",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "amount",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 2306,
+   "const": "ASSET",
+   "name": "Asset",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "decimals",
+     "uint8"
+    ],
+    [
+     "cap",
+     "uint128"
+    ],
+    [
+     "issued",
+     "uint128"
+    ],
+    [
+     "burned",
+     "uint128"
+    ],
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "symbol",
+     "string<=11"
+    ]
+   ]
+  },
+  {
+   "id": 2307,
+   "const": "SPEND_ALLOWANCE",
+   "name": "SpendAllowance",
+   "second_form": false,
+   "key": [
+    [
+     "owner",
+     "bytes32"
+    ],
+    [
+     "spender",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "amount",
+     "uint128"
+    ],
+    [
+     "spent",
+     "uint128"
+    ],
+    [
+     "ops",
+     "set<uint16>(max 32)"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2308,
+   "const": "RECEIVABLE",
+   "name": "Receivable",
+   "second_form": false,
+   "key": [
+    [
+     "address",
+     "address"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 2309,
+   "const": "PENDING",
+   "name": "Pending",
+   "second_form": false,
+   "key": [
+    [
+     "pendingId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "recipient",
+     "address"
+    ],
+    [
+     "sender",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2310,
+   "const": "PENDING_COUNT",
+   "name": "PendingCount",
+   "second_form": false,
+   "key": [
+    [
+     "side",
+     "uint8"
+    ],
+    [
+     "party",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint32"
+    ],
+    [
+     "nextSeq",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2311,
+   "const": "PAYOUT_ROUTE",
+   "name": "PayoutRoute",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "validatorKeyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "current",
+     "list<PayoutRecipient>(max 64)"
+    ],
+    [
+     "next",
+     "list<PayoutRecipient>(max 64)"
+    ],
+    [
+     "nextFromDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2320,
+   "const": "SETTLE_CURSOR",
+   "name": "SettleCursor",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "finishedDay",
+     "uint32"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "accounts",
+     "uint32"
+    ],
+    [
+     "walkEnd",
+     "uint32"
+    ],
+    [
+     "prevDayEnd",
+     "uint32"
+    ],
+    [
+     "dayEnd",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "bucketsLeft",
+     "uint32"
+    ],
+    [
+     "creditsLeft",
+     "uint16"
+    ],
+    [
+     "dayCreditsLeft",
+     "uint32"
+    ],
+    [
+     "step",
+     "uint8"
+    ],
+    [
+     "proposerIssue",
+     "AwardSplit"
+    ],
+    [
+     "voterIssue",
+     "AwardSplit"
+    ],
+    [
+     "proposerReturn",
+     "AwardSplit"
+    ],
+    [
+     "voterReturn",
+     "AwardSplit"
+    ]
+   ]
+  },
+  {
+   "id": 2321,
+   "const": "AWARD_DAY",
+   "name": "AwardDay",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "voteTotal",
+     "uint128"
+    ],
+    [
+     "keys",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2322,
+   "const": "KEY_DAY",
+   "name": "KeyDay",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "blocks",
+     "uint32"
+    ],
+    [
+     "votes",
+     "uint128"
+    ],
+    [
+     "index",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2323,
+   "const": "KEY_DAY_AT",
+   "name": "KeyDayAt",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2324,
+   "const": "SETTLE_ACCOUNT",
+   "name": "SettleAccount",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "index",
+     "uint32"
+    ],
+    [
+     "buckets",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2325,
+   "const": "SETTLE_ACCOUNT_AT",
+   "name": "SettleAccountAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2326,
+   "const": "BUCKET",
+   "name": "Bucket",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "index",
+     "uint32"
+    ],
+    [
+     "lastDay",
+     "uint32"
+    ],
+    [
+     "cycle",
+     "uint32"
+    ],
+    [
+     "award",
+     "uint128"
+    ],
+    [
+     "released",
+     "uint128"
+    ],
+    [
+     "fees",
+     "uint128"
+    ],
+    [
+     "forfeited",
+     "uint128"
+    ],
+    [
+     "charged",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 2327,
+   "const": "BUCKET_AT",
+   "name": "BucketAt",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2328,
+   "const": "INCIDENT",
+   "name": "Incident",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "fromDay",
+     "uint32"
+    ],
+    [
+     "toDay",
+     "uint32"
+    ],
+    [
+     "step",
+     "uint8"
+    ],
+    [
+     "excludedUntilDay",
+     "uint32"
+    ],
+    [
+     "lastIncidentDay",
+     "uint32"
+    ],
+    [
+     "prevIncidentDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2329,
+   "const": "AWARD_DELIVERY",
+   "name": "AwardDelivery",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "mode",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 2330,
+   "const": "CURRENCY_SWITCH",
+   "name": "CurrencySwitch",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "retired",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "sub",
+     "uint64"
+    ],
+    [
+     "subEnd",
+     "uint64"
+    ],
+    [
+     "subject",
+     "bytes32"
+    ],
+    [
+     "fromDay",
+     "uint32"
+    ],
+    [
+     "accounts",
+     "uint32"
+    ],
+    [
+     "principals",
+     "uint64"
+    ],
+    [
+     "addresses",
+     "uint64"
+    ],
+    [
+     "queueFrom",
+     "uint64"
+    ],
+    [
+     "queueTo",
+     "uint64"
+    ],
+    [
+     "offAccounts",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2331,
+   "const": "SETTLE_RANGE",
+   "name": "SettleRange",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "lastDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2332,
+   "const": "DAY_SPLITS",
+   "name": "DaySplits",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "proposerIssue",
+     "AwardSplit"
+    ],
+    [
+     "voterIssue",
+     "AwardSplit"
+    ],
+    [
+     "proposerReturn",
+     "AwardSplit"
+    ],
+    [
+     "voterReturn",
+     "AwardSplit"
+    ],
+    [
+     "keys",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2333,
+   "const": "OFF_ROSTER_AT",
+   "name": "OffRosterAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2334,
+   "const": "OFF_ROSTER_ACCOUNT",
+   "name": "OffRosterAccount",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "place",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2335,
+   "const": "OFF_ROSTER_WALK",
+   "name": "OffRosterWalk",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "count",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "left",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2336,
+   "const": "VEST_ENTRIES",
+   "name": "VestEntries",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "entries",
+     "list<VestEntry>(max 90)"
+    ]
+   ]
+  },
+  {
+   "id": 2337,
+   "const": "FORFEIT_ENTRIES",
+   "name": "ForfeitEntries",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "entries",
+     "list<VestEntry>(max 90)"
+    ]
+   ]
+  },
+  {
+   "id": 2338,
+   "const": "ATTEST_DAY",
+   "name": "AttestDay",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keys",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2339,
+   "const": "KEY_ATTEST_AT",
+   "name": "KeyAttestAt",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2340,
+   "const": "KEY_ATTEST",
+   "name": "KeyAttest",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": []
+  },
+  {
+   "id": 2341,
+   "const": "SWITCH_JOBS",
+   "name": "SwitchJobs",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "jobsTo",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2344,
+   "const": "MARK_CLEAN",
+   "name": "MarkClean",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2561,
+   "const": "SPONSOR_ALLOWANCE",
+   "name": "SponsorAllowance",
+   "second_form": false,
+   "key": [
+    [
+     "allowanceId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "sponsor",
+     "address"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "beneficiaries",
+     "set<Member>(max 8)"
+    ],
+    [
+     "ops",
+     "set<uint16>(max 32)"
+    ],
+    [
+     "perActionCap",
+     "uint128"
+    ],
+    [
+     "perBeneficiaryCap",
+     "uint128"
+    ],
+    [
+     "totalCap",
+     "uint128"
+    ],
+    [
+     "perBeneficiaryDayCap",
+     "uint128"
+    ],
+    [
+     "perBeneficiaryDayFailCap",
+     "uint128"
+    ],
+    [
+     "flags",
+     "uint8"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2562,
+   "const": "SPONSOR_USE",
+   "name": "SponsorUse",
+   "second_form": false,
+   "key": [
+    [
+     "allowanceId",
+     "bytes32"
+    ],
+    [
+     "slot",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "spent",
+     "uint128"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "daySpent",
+     "uint128"
+    ],
+    [
+     "dayFailures",
+     "uint8"
+    ],
+    [
+     "dayFailSpent",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 2565,
+   "const": "FEE_MARKET",
+   "name": "FeeMarket",
+   "second_form": false,
+   "key": [
+    [
+     "resourceId",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "baseFee",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 2566,
+   "const": "FEE_SHARE",
+   "name": "FeeShare",
+   "second_form": false,
+   "key": [
+    [
+     "slot",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "amount",
+     "uint128"
+    ],
+    [
+     "totalWeight",
+     "uint128"
+    ],
+    [
+     "paid",
+     "uint128"
+    ],
+    [
+     "nextSlot",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2567,
+   "const": "FEE_SHARES",
+   "name": "FeeShares",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "oldestSlot",
+     "uint64"
+    ],
+    [
+     "newestSlot",
+     "uint64"
+    ],
+    [
+     "unassigned",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 2817,
+   "const": "ESCROW",
+   "name": "Escrow",
+   "second_form": false,
+   "key": [
+    [
+     "escrowId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "template",
+     "uint16"
+    ],
+    [
+     "funder",
+     "address"
+    ],
+    [
+     "controllerKind",
+     "uint8"
+    ],
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "target",
+     "uint128"
+    ],
+    [
+     "funded",
+     "uint128"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "resultTime",
+     "uint64"
+    ],
+    [
+     "deadline",
+     "uint64"
+    ],
+    [
+     "refundTo",
+     "address"
+    ],
+    [
+     "endRuns",
+     "uint8"
+    ],
+    [
+     "payouts",
+     "list<EscrowPayout>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 2818,
+   "const": "DELIVERY_JOB",
+   "name": "DeliveryJob",
+   "second_form": false,
+   "key": [
+    [
+     "jobId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "index",
+     "uint64"
+    ],
+    [
+     "funder",
+     "address"
+    ],
+    [
+     "asset",
+     "bytes32"
+    ],
+    [
+     "startAmount",
+     "uint128"
+    ],
+    [
+     "maxAmount",
+     "uint128"
+    ],
+    [
+     "riseSec",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "relayer",
+     "address"
+    ],
+    [
+     "pay",
+     "uint128"
+    ],
+    [
+     "claimEndMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2819,
+   "const": "HASH_LOCK",
+   "name": "HashLock",
+   "second_form": false,
+   "key": [
+    [
+     "lockId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "senderKind",
+     "uint8"
+    ],
+    [
+     "sender",
+     "bytes32"
+    ],
+    [
+     "recipient",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "amount",
+     "uint128"
+    ],
+    [
+     "hash",
+     "bytes32"
+    ],
+    [
+     "timeoutMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2820,
+   "const": "PERSONAL_LOCK",
+   "name": "PersonalLock",
+   "second_form": false,
+   "key": [
+    [
+     "lockId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "originalSender",
+     "address"
+    ],
+    [
+     "originalRecipient",
+     "address"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "amount",
+     "uint128"
+    ],
+    [
+     "hash",
+     "bytes32"
+    ],
+    [
+     "timeoutMs",
+     "uint64"
+    ],
+    [
+     "sender",
+     "bytes32"
+    ],
+    [
+     "recipient",
+     "bytes32"
+    ],
+    [
+     "phase",
+     "uint8"
+    ],
+    [
+     "resolvedMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2832,
+   "const": "STANDING_PAY",
+   "name": "StandingPay",
+   "second_form": false,
+   "key": [
+    [
+     "standingId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "funder",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "rate",
+     "uint128"
+    ],
+    [
+     "seats",
+     "uint16"
+    ],
+    [
+     "mode",
+     "uint8"
+    ],
+    [
+     "flags",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "seatBits",
+     "uint64"
+    ],
+    [
+     "participants",
+     "uint16"
+    ],
+    [
+     "startDay",
+     "uint32"
+    ],
+    [
+     "fundedThrough",
+     "uint32"
+    ],
+    [
+     "endDay",
+     "uint32"
+    ],
+    [
+     "spare",
+     "uint128"
+    ],
+    [
+     "storeId",
+     "bytes32"
+    ],
+    [
+     "note",
+     "bytes32"
+    ],
+    [
+     "createdMs",
+     "uint64"
+    ],
+    [
+     "condition",
+     "list<StandingCondition>(max 16)"
+    ],
+    [
+     "watchers",
+     "list<bytes32>(max 16)"
+    ],
+    [
+     "ring",
+     "list<StandingDayTake>(max 8)"
+    ],
+    [
+     "fundingWallet",
+     "address"
+    ]
+   ]
+  },
+  {
+   "id": 2833,
+   "const": "SEAT",
+   "name": "Seat",
+   "second_form": false,
+   "key": [
+    [
+     "standingId",
+     "bytes32"
+    ],
+    [
+     "seat",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "fromDay",
+     "uint32"
+    ],
+    [
+     "paidThrough",
+     "uint32"
+    ],
+    [
+     "checkedDay",
+     "uint32"
+    ],
+    [
+     "failDay",
+     "uint32"
+    ],
+    [
+     "joinBits",
+     "uint16"
+    ],
+    [
+     "merges",
+     "uint8"
+    ],
+    [
+     "payeeWallet",
+     "address"
+    ]
+   ]
+  },
+  {
+   "id": 2834,
+   "const": "SEAT_OF",
+   "name": "SeatOf",
+   "second_form": false,
+   "key": [
+    [
+     "standingId",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "seatNo",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 2835,
+   "const": "STORE",
+   "name": "Store",
+   "second_form": false,
+   "key": [
+    [
+     "storeId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "auditDays",
+     "uint8"
+    ],
+    [
+     "openToAll",
+     "uint8"
+    ],
+    [
+     "follows",
+     "bytes32"
+    ],
+    [
+     "versionSeq",
+     "uint32"
+    ],
+    [
+     "cur",
+     "StoreVersion"
+    ],
+    [
+     "prev",
+     "StoreVersion"
+    ],
+    [
+     "prev2",
+     "StoreVersion"
+    ],
+    [
+     "openings",
+     "uint32"
+    ],
+    [
+     "openingsDay",
+     "uint32"
+    ],
+    [
+     "refs",
+     "uint32"
+    ],
+    [
+     "holdings",
+     "uint32"
+    ],
+    [
+     "leafHash",
+     "bytes32"
+    ],
+    [
+     "wakeSeq",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 2836,
+   "const": "STORE_HOLDING",
+   "name": "StoreHolding",
+   "second_form": false,
+   "key": [
+    [
+     "storeId",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "sinceDay",
+     "uint32"
+    ],
+    [
+     "versionSeq",
+     "uint32"
+    ],
+    [
+     "lastAuditDay",
+     "uint32"
+    ],
+    [
+     "lastVoluntaryDay",
+     "uint32"
+    ],
+    [
+     "provenThrough",
+     "uint32"
+    ],
+    [
+     "lapsedDay",
+     "uint32"
+    ],
+    [
+     "uses",
+     "uint16"
+    ],
+    [
+     "serves",
+     "uint8"
+    ],
+    [
+     "serveDoc",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2837,
+   "const": "DAY_SEEDS",
+   "name": "DaySeeds",
+   "second_form": false,
+   "key": [
+    [
+     "group",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "seeds",
+     "list<bytes32>(max 32)"
+    ],
+    [
+     "resumeDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2838,
+   "const": "SEED_CURSOR",
+   "name": "SeedCursor",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "lastDay",
+     "uint32"
+    ],
+    [
+     "askedDay",
+     "uint32"
+    ],
+    [
+     "askedHeight",
+     "uint64"
+    ],
+    [
+     "askedNetwork",
+     "bytes32"
+    ],
+    [
+     "askedRound",
+     "uint64"
+    ],
+    [
+     "dayHeight",
+     "uint64"
+    ],
+    [
+     "resumeDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2839,
+   "const": "PROVEN_DAY",
+   "name": "ProvenDay",
+   "second_form": false,
+   "key": [
+    [
+     "storeId",
+     "bytes32"
+    ],
+    [
+     "day",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "count",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 2840,
+   "const": "PARTICIPANT",
+   "name": "Participant",
+   "second_form": false,
+   "key": [
+    [
+     "standingId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "principal",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 2841,
+   "const": "PARTICIPANT_OF",
+   "name": "ParticipantOf",
+   "second_form": false,
+   "key": [
+    [
+     "standingId",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "slotNo",
+     "uint16"
+    ],
+    [
+     "fromDay",
+     "uint32"
+    ],
+    [
+     "paidDay",
+     "uint32"
+    ],
+    [
+     "failDay",
+     "uint32"
+    ],
+    [
+     "joinBits",
+     "uint16"
+    ],
+    [
+     "merges",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 2842,
+   "const": "STANDING_RETIREMENT",
+   "name": "StandingRetirement",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "next",
+     "uint64"
+    ],
+    [
+     "stop",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3088,
+   "const": "RANDAO_STATE",
+   "name": "RandaoState",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "mix",
+     "bytes32"
+    ],
+    [
+     "lastEpoch",
+     "uint64"
+    ],
+    [
+     "oldestEpoch",
+     "uint64"
+    ],
+    [
+     "genesisMix",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3089,
+   "const": "RANDAO_MIX",
+   "name": "RandaoMix",
+   "second_form": false,
+   "key": [
+    [
+     "epoch",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "mix",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3090,
+   "const": "VALIDATOR_AUTH",
+   "name": "ValidatorAuth",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "authVersion",
+     "uint64"
+    ],
+    [
+     "authDay",
+     "uint32"
+    ],
+    [
+     "wallet",
+     "address"
+    ],
+    [
+     "machineGroup",
+     "bytes32"
+    ],
+    [
+     "keys",
+     "uint8"
+    ],
+    [
+     "listed",
+     "uint8"
+    ],
+    [
+     "candidateAt",
+     "uint32"
+    ],
+    [
+     "weight",
+     "uint64"
+    ],
+    [
+     "weightDay",
+     "uint32"
+    ],
+    [
+     "authorizedMs",
+     "uint64"
+    ],
+    [
+     "lastVoteMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3091,
+   "const": "KEY_AUTH",
+   "name": "KeyAuth",
+   "second_form": false,
+   "key": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "pubkey",
+     "bytes48"
+    ],
+    [
+     "share",
+     "uint16"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "changedDay",
+     "uint32"
+    ],
+    [
+     "index",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 3092,
+   "const": "KEY_AUTH_AT",
+   "name": "KeyAuthAt",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3093,
+   "const": "CANDIDATE_AT",
+   "name": "CandidateAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "bytes32"
+    ],
+    [
+     "weight",
+     "uint64"
+    ],
+    [
+     "keys",
+     "uint8"
+    ],
+    [
+     "flags",
+     "uint8"
+    ],
+    [
+     "authorizedMs",
+     "uint64"
+    ],
+    [
+     "lastVoteMs",
+     "uint64"
+    ],
+    [
+     "excludedUntilDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3094,
+   "const": "ROSTER_SCAN",
+   "name": "RosterScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ],
+    [
+     "candidates",
+     "uint32"
+    ],
+    [
+     "oldestRoster",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3095,
+   "const": "ROSTER",
+   "name": "Roster",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "rosterRoot",
+     "bytes32"
+    ],
+    [
+     "top",
+     "bytes32"
+    ],
+    [
+     "keys",
+     "uint32"
+    ],
+    [
+     "accounts",
+     "uint32"
+    ],
+    [
+     "W",
+     "uint64"
+    ],
+    [
+     "X",
+     "uint64"
+    ],
+    [
+     "F",
+     "uint64"
+    ],
+    [
+     "flags",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 3096,
+   "const": "CHECKPOINT",
+   "name": "Checkpoint",
+   "second_form": false,
+   "key": [
+    [
+     "epoch",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "root",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3097,
+   "const": "PARTICIPATION",
+   "name": "Participation",
+   "second_form": false,
+   "key": [
+    [
+     "epoch",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "bits",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 3098,
+   "const": "FINALITY",
+   "name": "Finality",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "bits",
+     "uint8"
+    ],
+    [
+     "prevJustified",
+     "ChainCheckpoint"
+    ],
+    [
+     "currJustified",
+     "ChainCheckpoint"
+    ],
+    [
+     "finalized",
+     "ChainCheckpoint"
+    ],
+    [
+     "prevTargetWeight",
+     "uint64"
+    ],
+    [
+     "currTargetWeight",
+     "uint64"
+    ],
+    [
+     "oldestEpoch",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3099,
+   "const": "FAULT_DAY",
+   "name": "FaultDay",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "weight",
+     "uint64"
+    ],
+    [
+     "safety",
+     "uint8"
+    ],
+    [
+     "bits",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 3100,
+   "const": "FAULT_RAISE",
+   "name": "FaultRaise",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3101,
+   "const": "FOREIGN_KEY",
+   "name": "ForeignKey",
+   "second_form": false,
+   "key": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "pubkey",
+     "bytes48"
+    ],
+    [
+     "slot",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3102,
+   "const": "EVIDENCE_PART",
+   "name": "EvidencePart",
+   "second_form": false,
+   "key": [
+    [
+     "partHash",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "slot",
+     "uint64"
+    ],
+    [
+     "data",
+     "bytes<=4080"
+    ]
+   ]
+  },
+  {
+   "id": 3103,
+   "const": "STAGED_AT",
+   "name": "StagedAt",
+   "second_form": false,
+   "key": [
+    [
+     "seq",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "what",
+     "uint8"
+    ],
+    [
+     "id",
+     "bytes32"
+    ],
+    [
+     "slot",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3104,
+   "const": "STAGED_SCAN",
+   "name": "StagedScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "oldest",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3105,
+   "const": "ACCOUNT_KEYS",
+   "name": "AccountKeys",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "keys",
+     "list<NamedKey>(max 64)"
+    ],
+    [
+     "wallets",
+     "list<address>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 3106,
+   "const": "LAPSE_SWEEP",
+   "name": "LapseSweep",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "leaseAtMs",
+     "uint64"
+    ],
+    [
+     "next",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3107,
+   "const": "LAPSE_BITS",
+   "name": "LapseBits",
+   "second_form": false,
+   "key": [
+    [
+     "chunk",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "bits",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 3108,
+   "const": "AUTH_SOURCE",
+   "name": "AuthSource",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "source",
+     "uint8"
+    ],
+    [
+     "refBlockNumber",
+     "uint64"
+    ],
+    [
+     "authVersion",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3111,
+   "const": "FENCE_SCAN",
+   "name": "FenceScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "next",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3331,
+   "const": "TDH_DAY",
+   "name": "TdhDay",
+   "second_form": false,
+   "key": [
+    [
+     "cycleDay",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "boundary",
+     "uint64"
+    ],
+    [
+     "tdhRuleId",
+     "bytes32"
+    ],
+    [
+     "cutoffNumber",
+     "uint64"
+    ],
+    [
+     "cutoffHash",
+     "bytes32"
+    ],
+    [
+     "cutoffTimestamp",
+     "uint64"
+    ],
+    [
+     "walletRoot",
+     "bytes32"
+    ],
+    [
+     "walletCount",
+     "uint32"
+    ],
+    [
+     "identityCount",
+     "uint32"
+    ],
+    [
+     "totalTDH",
+     "uint64"
+    ],
+    [
+     "tokenRoot",
+     "bytes32"
+    ],
+    [
+     "tokenCount",
+     "uint32"
+    ],
+    [
+     "changesRoot",
+     "bytes32"
+    ],
+    [
+     "changesCount",
+     "uint32"
+    ],
+    [
+     "pairsRoot",
+     "bytes32"
+    ],
+    [
+     "pairsCount",
+     "uint32"
+    ],
+    [
+     "actorsRoot",
+     "bytes32"
+    ],
+    [
+     "actorsCount",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3333,
+   "const": "TDH_TALLY",
+   "name": "TdhTally",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "dayRoot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "weight",
+     "uint64"
+    ],
+    [
+     "weightClass1",
+     "uint64"
+    ],
+    [
+     "weightClass2",
+     "uint64"
+    ],
+    [
+     "weightClass3",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3334,
+   "const": "TDH_HIST_TALLY",
+   "name": "TdhHistTally",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "agreeRoot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "weight",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3335,
+   "const": "TDH_KEY_ROOT",
+   "name": "TdhKeyRoot",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "dayRoot",
+     "bytes32"
+    ],
+    [
+     "agreeRoot",
+     "bytes32"
+    ],
+    [
+     "sourceClass",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 3336,
+   "const": "TDH_PASSED",
+   "name": "TdhPassed",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "dayRoot",
+     "bytes32"
+    ],
+    [
+     "historyRoot",
+     "bytes32"
+    ],
+    [
+     "historyCount",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3337,
+   "const": "TDH_HISTORY",
+   "name": "TdhHistory",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "historyRoot",
+     "bytes32"
+    ],
+    [
+     "historyCount",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3338,
+   "const": "TDH_ROUND",
+   "name": "TdhRound",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keys",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 3339,
+   "const": "TDH_KEY_AT",
+   "name": "TdhKeyAt",
+   "second_form": false,
+   "key": [
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3340,
+   "const": "TDH_CLEAN",
+   "name": "TdhClean",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "pairs",
+     "list<uint64>(max 64)"
+    ]
+   ]
+  },
+  {
+   "id": 3585,
+   "const": "ETH_HEADER",
+   "name": "EthHeader",
+   "second_form": false,
+   "key": [
+    [
+     "chain",
+     "uint8"
+    ],
+    [
+     "number",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "hash",
+     "bytes32"
+    ],
+    [
+     "stateRoot",
+     "bytes32"
+    ],
+    [
+     "receiptsRoot",
+     "bytes32"
+    ],
+    [
+     "timestamp",
+     "uint64"
+    ],
+    [
+     "source",
+     "uint8"
+    ],
+    [
+     "addedMs",
+     "uint64"
+    ],
+    [
+     "next",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3589,
+   "const": "ETH_INPUT",
+   "name": "EthInput",
+   "second_form": false,
+   "key": [
+    [
+     "chain",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "seq",
+     "uint64"
+    ],
+    [
+     "head",
+     "EthHead"
+    ],
+    [
+     "eventTotal",
+     "uint64"
+    ],
+    [
+     "oldestHead",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3590,
+   "const": "ETH_LINE",
+   "name": "EthLine",
+   "second_form": false,
+   "key": [
+    [
+     "line",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "account",
+     "address"
+    ],
+    [
+     "codeHash",
+     "bytes32"
+    ],
+    [
+     "role",
+     "uint8"
+    ],
+    [
+     "rank",
+     "uint8"
+    ],
+    [
+     "share",
+     "uint8"
+    ],
+    [
+     "state",
+     "uint8"
+    ],
+    [
+     "listedMs",
+     "uint64"
+    ],
+    [
+     "provenAt",
+     "uint64"
+    ],
+    [
+     "fromBlock",
+     "uint64"
+    ],
+    [
+     "endBlock",
+     "uint64"
+    ],
+    [
+     "endTime",
+     "uint64"
+    ],
+    [
+     "doneNumber",
+     "uint64"
+    ],
+    [
+     "doneTimestamp",
+     "uint64"
+    ],
+    [
+     "codeChanged",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 3591,
+   "const": "ETH_STEP",
+   "name": "EthStep",
+   "second_form": false,
+   "key": [
+    [
+     "stepKey",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "nodeHash",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3592,
+   "const": "ETH_ACCOUNT",
+   "name": "EthAccount",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "account",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "exists",
+     "uint8"
+    ],
+    [
+     "nonce",
+     "uint64"
+    ],
+    [
+     "balance",
+     "bytes32"
+    ],
+    [
+     "storageRoot",
+     "bytes32"
+    ],
+    [
+     "codeHash",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3593,
+   "const": "ETH_SLOT",
+   "name": "EthSlot",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "account",
+     "address"
+    ],
+    [
+     "slot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "proven",
+     "uint8"
+    ],
+    [
+     "word",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3594,
+   "const": "ETH_LOG",
+   "name": "EthLog",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "txIndex",
+     "uint16"
+    ],
+    [
+     "logPos",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "logHash",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3595,
+   "const": "ETH_LINE_OF",
+   "name": "EthLineOf",
+   "second_form": false,
+   "key": [
+    [
+     "account",
+     "address"
+    ]
+   ],
+   "value": [
+    [
+     "line",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 3596,
+   "const": "ETH_LEAF",
+   "name": "EthLeaf",
+   "second_form": false,
+   "key": [
+    [
+     "prover",
+     "address"
+    ],
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "txIndex",
+     "uint16"
+    ],
+    [
+     "logPos",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "leafHash",
+     "bytes32"
+    ],
+    [
+     "sponge",
+     "bytes<=335"
+    ],
+    [
+     "absorbed",
+     "uint32"
+    ],
+    [
+     "item",
+     "uint16"
+    ],
+    [
+     "pass",
+     "uint32"
+    ],
+    [
+     "left",
+     "uint32"
+    ],
+    [
+     "found",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "logHash",
+     "bytes32"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3597,
+   "const": "ETH_TALLY",
+   "name": "EthTally",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "attestRoot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "keys",
+     "uint32"
+    ],
+    [
+     "weight",
+     "uint64"
+    ],
+    [
+     "weightClass1",
+     "uint64"
+    ],
+    [
+     "weightClass2",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3598,
+   "const": "ETH_ROUND",
+   "name": "EthRound",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "round",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "roots",
+     "uint32"
+    ],
+    [
+     "signed",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 3599,
+   "const": "ETH_ROOT_AT",
+   "name": "EthRootAt",
+   "second_form": false,
+   "key": [
+    [
+     "number",
+     "uint64"
+    ],
+    [
+     "round",
+     "uint32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "attestRoot",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3600,
+   "const": "ETH_CLEAN",
+   "name": "EthClean",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "pairs",
+     "list<EthPair>(max 64)"
+    ]
+   ]
+  },
+  {
+   "id": 3601,
+   "const": "ETH_DELIVER",
+   "name": "EthDeliver",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "expect",
+     "bytes32"
+    ],
+    [
+     "delivered",
+     "uint32"
+    ],
+    [
+     "doneNumber",
+     "uint64"
+    ],
+    [
+     "doneTimestamp",
+     "uint64"
+    ],
+    [
+     "ending",
+     "uint32"
+    ],
+    [
+     "root",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3841,
+   "const": "OUTBOX_ENTRY",
+   "name": "OutboxEntry",
+   "second_form": false,
+   "key": [
+    [
+     "index",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "issuerKind",
+     "uint8"
+    ],
+    [
+     "issuer",
+     "bytes32"
+    ],
+    [
+     "policyHash",
+     "bytes32"
+    ],
+    [
+     "line",
+     "address"
+    ],
+    [
+     "seq",
+     "uint64"
+    ],
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "dataHash",
+     "bytes32"
+    ],
+    [
+     "notBefore",
+     "uint64"
+    ],
+    [
+     "noticeSec",
+     "uint32"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ],
+    [
+     "origin",
+     "bytes32"
+    ],
+    [
+     "hookRef",
+     "bytes32"
+    ],
+    [
+     "entryId",
+     "bytes32"
+    ],
+    [
+     "registerLine",
+     "uint16"
+    ],
+    [
+     "prevExpiresAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3843,
+   "const": "OUTBOX_STATE",
+   "name": "OutboxState",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "count",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3845,
+   "const": "OUTBOX_REGISTER",
+   "name": "OutboxRegister",
+   "second_form": false,
+   "key": [
+    [
+     "registerLine",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "lastDeadline",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 3846,
+   "const": "MAIN_STAGE",
+   "name": "MainStage",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "decisionId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 3848,
+   "const": "RESULT_EXPORT",
+   "name": "ResultExport",
+   "second_form": false,
+   "key": [
+    [
+     "resultId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "index",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 3849,
+   "const": "ENTRY_JOBS",
+   "name": "EntryJobs",
+   "second_form": false,
+   "key": [
+    [
+     "index",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "jobs",
+     "list<bytes32>(max 4)"
+    ]
+   ]
+  },
+  {
+   "id": 4353,
+   "const": "QUEUE",
+   "name": "Queue",
+   "second_form": false,
+   "key": [
+    [
+     "queueId",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "headBucket",
+     "uint64"
+    ],
+    [
+     "headSeq",
+     "uint64"
+    ],
+    [
+     "pending",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4354,
+   "const": "QUEUE_ITEM",
+   "name": "QueueItem",
+   "second_form": false,
+   "key": [
+    [
+     "queueId",
+     "uint8"
+    ],
+    [
+     "bucket",
+     "uint64"
+    ],
+    [
+     "seq",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "dueTime",
+     "uint64"
+    ],
+    [
+     "objectRef",
+     "bytes32"
+    ],
+    [
+     "data",
+     "bytes<=64"
+    ]
+   ]
+  },
+  {
+   "id": 4355,
+   "const": "WORK_CURSOR",
+   "name": "WorkCursor",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "subject",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "stage",
+     "uint8"
+    ],
+    [
+     "cursor",
+     "bytes<=128"
+    ],
+    [
+     "workDone",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4356,
+   "const": "QUEUE_BUCKET",
+   "name": "QueueBucket",
+   "second_form": false,
+   "key": [
+    [
+     "queueId",
+     "uint8"
+    ],
+    [
+     "bucket",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "count",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4609,
+   "const": "MODEL_ENTRY",
+   "name": "ModelEntry",
+   "second_form": false,
+   "key": [
+    [
+     "modelId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "registrant",
+     "bytes32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "(ModelRegisterBody fields, chain-tx)",
+     "..."
+    ],
+    [
+     "registeredAt",
+     "uint64"
+    ],
+    [
+     "withdrawnAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4610,
+   "const": "PROVIDER",
+   "name": "Provider",
+   "second_form": false,
+   "key": [
+    [
+     "provider",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "offers",
+     "uint8"
+    ],
+    [
+     "classes",
+     "uint8"
+    ],
+    [
+     "docCid",
+     "bytes<=64"
+    ],
+    [
+     "docHash",
+     "bytes32"
+    ],
+    [
+     "contact",
+     "list<bytes<=64>(max 3)"
+    ],
+    [
+     "grantVersion",
+     "uint64"
+    ],
+    [
+     "registeredAt",
+     "uint64"
+    ],
+    [
+     "nextKeyIndex",
+     "uint16"
+    ],
+    [
+     "keys",
+     "set<uint16>(max 60)"
+    ]
+   ]
+  },
+  {
+   "id": 4611,
+   "const": "SERVING_KEY",
+   "name": "ServingKey",
+   "second_form": false,
+   "key": [
+    [
+     "provider",
+     "bytes32"
+    ],
+    [
+     "keyIndex",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "publicKey",
+     "bytes32"
+    ],
+    [
+     "activeFrom",
+     "uint64"
+    ],
+    [
+     "retiredAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4612,
+   "const": "CHANNEL",
+   "name": "Channel",
+   "second_form": false,
+   "key": [
+    [
+     "channelId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "payer",
+     "bytes32"
+    ],
+    [
+     "provider",
+     "bytes32"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "deposited",
+     "uint128"
+    ],
+    [
+     "paid",
+     "uint128"
+    ],
+    [
+     "keyType",
+     "uint8"
+    ],
+    [
+     "key",
+     "bytes32"
+    ],
+    [
+     "openedAt",
+     "uint64"
+    ],
+    [
+     "expiresAt",
+     "uint64"
+    ],
+    [
+     "settleAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4613,
+   "const": "ANCHOR",
+   "name": "Anchor",
+   "second_form": false,
+   "key": [
+    [
+     "namespace",
+     "uint16"
+    ],
+    [
+     "window",
+     "uint32"
+    ],
+    [
+     "poster",
+     "bytes32"
+    ],
+    [
+     "keyIndex",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "mode",
+     "uint8"
+    ],
+    [
+     "root",
+     "bytes32"
+    ],
+    [
+     "leafCount",
+     "uint32"
+    ],
+    [
+     "itemCount",
+     "uint64"
+    ],
+    [
+     "value",
+     "uint128"
+    ],
+    [
+     "listCid",
+     "bytes<=64"
+    ],
+    [
+     "postedAt",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4625,
+   "const": "SERVING_KEY_OWNER",
+   "name": "ServingKeyOwner",
+   "second_form": false,
+   "key": [
+    [
+     "publicKey",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "provider",
+     "bytes32"
+    ],
+    [
+     "keyIndex",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 4626,
+   "const": "CHANNEL_COMMITMENT",
+   "name": "ChannelCommitment",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "channelId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "tracked",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 4627,
+   "const": "WALLET_COMMITMENT",
+   "name": "WalletCommitment",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "payer",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "held",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 4628,
+   "const": "PAYER_CONVERSION",
+   "name": "PayerConversion",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "mode",
+     "uint8"
+    ],
+    [
+     "cut",
+     "uint64"
+    ],
+    [
+     "bucket",
+     "uint64"
+    ],
+    [
+     "seq",
+     "uint64"
+    ],
+    [
+     "stop",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 4629,
+   "const": "PROVIDER_BOND",
+   "name": "ProviderBond",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "provider",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "payload",
+     "bytes<=2150"
+    ]
+   ]
+  },
+  {
+   "id": 4630,
+   "const": "CHANNEL_PAY_KEYS",
+   "name": "ChannelPayKeys",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "channelId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "payload",
+     "bytes<=539"
+    ]
+   ]
+  },
+  {
+   "id": 4631,
+   "const": "PAYMENT_RETIRE_HEAD",
+   "name": "PaymentRetireHead",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 4632,
+   "const": "PAYMENT_RETIRE_LINK",
+   "name": "PaymentRetireLink",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint16"
+    ],
+    [
+     "id",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 4633,
+   "const": "DEPOSIT_ESCROW",
+   "name": "DepositEscrow",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "depositId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "payload",
+     "bytes<=2019"
+    ]
+   ]
+  },
+  {
+   "id": 4634,
+   "const": "REDEEMED_TICKET",
+   "name": "RedeemedTicket",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "ticketDigest",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "expiresAt",
+     "uint64"
+    ],
+    [
+     "paid",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 4675,
+   "const": "HALT_CLOCK",
+   "name": "HaltClock",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "haltedMs",
+     "uint64"
+    ],
+    [
+     "gaps",
+     "list<Gap>(max 32)"
+    ]
+   ]
+  },
+  {
+   "id": 5121,
+   "const": "CHAMPION",
+   "name": "Champion",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "founder",
+     "bytes32"
+    ],
+    [
+     "charterHash",
+     "bytes32"
+    ],
+    [
+     "dailyOutCap",
+     "uint128"
+    ],
+    [
+     "outDay",
+     "uint32"
+    ],
+    [
+     "outToday",
+     "uint128"
+    ],
+    [
+     "paused",
+     "uint8"
+    ],
+    [
+     "frozenSinceMs",
+     "uint64"
+    ],
+    [
+     "clearAtMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5124,
+   "const": "RUNNER_OPT_IN",
+   "name": "RunnerOptIn",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "epoch",
+     "uint64"
+    ],
+    [
+     "before",
+     "uint8"
+    ],
+    [
+     "after",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5131,
+   "const": "WATCHER",
+   "name": "Watcher",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "epoch",
+     "uint64"
+    ],
+    [
+     "before",
+     "uint8"
+    ],
+    [
+     "after",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5132,
+   "const": "EXECUTOR",
+   "name": "Executor",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ],
+    [
+     "principal",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "epoch",
+     "uint64"
+    ],
+    [
+     "before",
+     "uint8"
+    ],
+    [
+     "after",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5135,
+   "const": "MANDATE",
+   "name": "Mandate",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "network",
+     "bytes32"
+    ],
+    [
+     "organization",
+     "bytes32"
+    ],
+    [
+     "decision",
+     "bytes32"
+    ],
+    [
+     "sequence",
+     "uint32"
+    ],
+    [
+     "settledMs",
+     "uint64"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "protectedVersion",
+     "uint32"
+    ],
+    [
+     "charterHash",
+     "bytes32"
+    ],
+    [
+     "asset",
+     "bytes32"
+    ],
+    [
+     "targets",
+     "list<bytes32>(max 16)"
+    ],
+    [
+     "verbs",
+     "list<uint16>(max 16)"
+    ],
+    [
+     "perAct",
+     "uint128"
+    ],
+    [
+     "perPeriod",
+     "uint128"
+    ],
+    [
+     "periodMs",
+     "uint64"
+    ],
+    [
+     "counterparties",
+     "list<bytes32>(max 16)"
+    ],
+    [
+     "kinds",
+     "list<uint16>(max 16)"
+    ],
+    [
+     "kindLimits",
+     "list<uint128>(max 16)"
+    ],
+    [
+     "memberCeiling",
+     "uint128"
+    ],
+    [
+     "model",
+     "bytes32"
+    ],
+    [
+     "coExecutive",
+     "bytes32"
+    ],
+    [
+     "coModel",
+     "bytes32"
+    ],
+    [
+     "reportMs",
+     "uint64"
+    ],
+    [
+     "fee",
+     "uint128"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "revokers",
+     "list<bytes32>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5155,
+   "const": "CHAMPION_STORE",
+   "name": "ChampionStore",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ],
+    [
+     "store",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "flags",
+     "uint8"
+    ],
+    [
+     "version",
+     "uint32"
+    ],
+    [
+     "cid",
+     "bytes<=64"
+    ],
+    [
+     "sizeBytes",
+     "uint64"
+    ],
+    [
+     "updatedMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5157,
+   "const": "CHAMPION_AT",
+   "name": "ChampionAt",
+   "second_form": false,
+   "key": [
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5158,
+   "const": "CHAMPION_SCAN",
+   "name": "ChampionScan",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "count",
+     "uint32"
+    ],
+    [
+     "scanDay",
+     "uint32"
+    ],
+    [
+     "next",
+     "uint32"
+    ],
+    [
+     "finishedDay",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5159,
+   "const": "CHAMPION_RELEASE",
+   "name": "ChampionRelease",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "slot",
+     "uint64"
+    ],
+    [
+     "timeMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5160,
+   "const": "CHAMPION_TERM_KEY",
+   "name": "ChampionTermKey",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ],
+    [
+     "term",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "keyId",
+     "bytes32"
+    ],
+    [
+     "grantId",
+     "bytes32"
+    ],
+    [
+     "timeMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5161,
+   "const": "CHAMPION_LIST_LAST",
+   "name": "ChampionListLast",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "window",
+     "uint64"
+    ],
+    [
+     "day",
+     "uint32"
+    ],
+    [
+     "sent",
+     "bytes<=4000"
+    ]
+   ]
+  },
+  {
+   "id": 5162,
+   "const": "FOUNDER_RESIGNATION",
+   "name": "FounderResignation",
+   "second_form": false,
+   "key": [
+    [
+     "champion",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "founder",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5633,
+   "const": "BRIDGE_LINE",
+   "name": "BridgeLine",
+   "second_form": false,
+   "key": [
+    [
+     "lineId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "assetId",
+     "bytes32"
+    ],
+    [
+     "remoteToken",
+     "bytes32"
+    ],
+    [
+     "contracts",
+     "list<bytes32>(max 3)"
+    ],
+    [
+     "seen",
+     "list<uint64>(max 3)"
+    ],
+    [
+     "registerLine",
+     "uint16"
+    ],
+    [
+     "forceIndex",
+     "uint8"
+    ],
+    [
+     "faults",
+     "uint32"
+    ],
+    [
+     "cap",
+     "uint128"
+    ],
+    [
+     "capBlock",
+     "uint64"
+    ],
+    [
+     "capLogIndex",
+     "uint32"
+    ],
+    [
+     "minAmount",
+     "uint128"
+    ],
+    [
+     "nextMin",
+     "uint128"
+    ],
+    [
+     "nextMinFromMs",
+     "uint64"
+    ],
+    [
+     "out",
+     "uint128"
+    ],
+    [
+     "refunded",
+     "uint128"
+    ],
+    [
+     "executed",
+     "uint128"
+    ],
+    [
+     "in",
+     "uint128"
+    ],
+    [
+     "destroyed",
+     "uint128"
+    ],
+    [
+     "short",
+     "uint128"
+    ],
+    [
+     "skipped",
+     "uint128"
+    ],
+    [
+     "lost",
+     "uint128"
+    ],
+    [
+     "remoteMin",
+     "uint128"
+    ],
+    [
+     "moveRegister",
+     "uint16"
+    ],
+    [
+     "moveIndex",
+     "uint8"
+    ],
+    [
+     "lineAddress",
+     "bytes32"
+    ],
+    [
+     "nextIndex",
+     "uint8"
+    ],
+    [
+     "forceAddress",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5634,
+   "const": "BRIDGE_TRANSFER",
+   "name": "BridgeTransfer",
+   "second_form": false,
+   "key": [
+    [
+     "n",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "lineId",
+     "bytes32"
+    ],
+    [
+     "holderKind",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "amount",
+     "uint128"
+    ],
+    [
+     "outboxIndex",
+     "uint64"
+    ],
+    [
+     "expiresAtSec",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5635,
+   "const": "BRIDGE_CONTRACT",
+   "name": "BridgeContract",
+   "second_form": false,
+   "key": [
+    [
+     "addressWord",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "lineId",
+     "bytes32"
+    ],
+    [
+     "index",
+     "uint8"
+    ],
+    [
+     "closedRegister",
+     "uint16"
+    ],
+    [
+     "openRegister",
+     "uint16"
+    ],
+    [
+     "withdrawn",
+     "uint8"
+    ],
+    [
+     "lastSeen",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5637,
+   "const": "BRIDGE_STATE",
+   "name": "BridgeState",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "lines",
+     "uint32"
+    ],
+    [
+     "transferCount",
+     "uint64"
+    ],
+    [
+     "faults",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5638,
+   "const": "BRIDGE_SKIP",
+   "name": "BridgeSkip",
+   "second_form": false,
+   "key": [
+    [
+     "lineId",
+     "bytes32"
+    ],
+    [
+     "index",
+     "uint8"
+    ],
+    [
+     "seq",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "reason",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5889,
+   "const": "ASSET_META",
+   "name": "AssetMeta",
+   "second_form": false,
+   "key": [
+    [
+     "assetId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "creator",
+     "bytes32"
+    ],
+    [
+     "pendingController",
+     "bytes32"
+    ],
+    [
+     "createdMs",
+     "uint64"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ]
+   ]
+  },
+  {
+   "id": 5890,
+   "const": "COLLECTION",
+   "name": "Collection",
+   "second_form": false,
+   "key": [
+    [
+     "collectionId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "pendingController",
+     "bytes32"
+    ],
+    [
+     "offerMs",
+     "uint64"
+    ],
+    [
+     "offerWallet",
+     "bytes32"
+    ],
+    [
+     "creator",
+     "bytes32"
+    ],
+    [
+     "birthCurrency",
+     "bytes32"
+    ],
+    [
+     "bornMs",
+     "uint64"
+    ],
+    [
+     "workCount",
+     "uint64"
+    ],
+    [
+     "conservationTier",
+     "uint8"
+    ],
+    [
+     "delayDays",
+     "uint8"
+    ],
+    [
+     "workDelayMax",
+     "uint8"
+    ],
+    [
+     "bans",
+     "list<Ban>(max 32)"
+    ],
+    [
+     "provenanceRoot",
+     "bytes32"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ],
+    [
+     "scriptRef",
+     "bytes32"
+    ],
+    [
+     "defaultsHash",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5891,
+   "const": "WORK",
+   "name": "Work",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "collectionId",
+     "bytes32"
+    ],
+    [
+     "maker",
+     "bytes32"
+    ],
+    [
+     "controller",
+     "bytes32"
+    ],
+    [
+     "pendingController",
+     "bytes32"
+    ],
+    [
+     "offerMs",
+     "uint64"
+    ],
+    [
+     "offerWallet",
+     "bytes32"
+    ],
+    [
+     "birthCurrency",
+     "bytes32"
+    ],
+    [
+     "bornMs",
+     "uint64"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "lifeState",
+     "uint8"
+    ],
+    [
+     "creators",
+     "list<bytes32>(max 64)"
+    ],
+    [
+     "accepted",
+     "uint64"
+    ],
+    [
+     "classCount",
+     "uint8"
+    ],
+    [
+     "hasOriginal",
+     "uint8"
+    ],
+    [
+     "unboundedClasses",
+     "uint8"
+    ],
+    [
+     "contentRoot",
+     "bytes32"
+    ],
+    [
+     "reEditionOf",
+     "bytes32"
+    ],
+    [
+     "manifestHash",
+     "bytes32"
+    ],
+    [
+     "contentCid",
+     "bytes<=64"
+    ],
+    [
+     "contentVersion",
+     "uint32"
+    ],
+    [
+     "storageGrade",
+     "uint8"
+    ],
+    [
+     "mutability",
+     "uint8"
+    ],
+    [
+     "nextMutability",
+     "uint8"
+    ],
+    [
+     "nextMutabilityMs",
+     "uint64"
+    ],
+    [
+     "modeActBy",
+     "bytes32"
+    ],
+    [
+     "modeActWallet",
+     "bytes32"
+    ],
+    [
+     "conservationTier",
+     "uint8"
+    ],
+    [
+     "floor",
+     "uint16"
+    ],
+    [
+     "rights",
+     "Rights"
+    ],
+    [
+     "nextGrants",
+     "uint32"
+    ],
+    [
+     "nextGrantsMs",
+     "uint64"
+    ],
+    [
+     "rightsActBy",
+     "bytes32"
+    ],
+    [
+     "rightsActWallet",
+     "bytes32"
+    ],
+    [
+     "noExport",
+     "uint8"
+    ],
+    [
+     "provenanceRoot",
+     "bytes32"
+    ],
+    [
+     "court",
+     "bytes32"
+    ],
+    [
+     "attestorSet",
+     "bytes32"
+    ],
+    [
+     "scriptRef",
+     "bytes32"
+    ],
+    [
+     "stateRoot",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5892,
+   "const": "HOLDING",
+   "name": "Holding",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "quantity",
+     "uint64"
+    ],
+    [
+     "locked",
+     "uint64"
+    ],
+    [
+     "granted",
+     "uint64"
+    ],
+    [
+     "primaryQty",
+     "uint64"
+    ],
+    [
+     "unplacedQty",
+     "uint64"
+    ],
+    [
+     "openReceipts",
+     "uint32"
+    ],
+    [
+     "avgAcquiredMs",
+     "uint64"
+    ],
+    [
+     "lastUpdateMs",
+     "uint64"
+    ],
+    [
+     "qtyMs",
+     "uint128"
+    ],
+    [
+     "avgBasis",
+     "uint128"
+    ],
+    [
+     "patronCheckpoint",
+     "uint128"
+    ],
+    [
+     "lotsOut",
+     "uint64"
+    ],
+    [
+     "lots",
+     "list<Lot>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5893,
+   "const": "ORDER",
+   "name": "Order",
+   "second_form": false,
+   "key": [
+    [
+     "orderId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "maker",
+     "bytes32"
+    ],
+    [
+     "side",
+     "uint8"
+    ],
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ],
+    [
+     "quantity",
+     "uint64"
+    ],
+    [
+     "filled",
+     "uint64"
+    ],
+    [
+     "unitPrice",
+     "uint128"
+    ],
+    [
+     "endUnitPrice",
+     "uint128"
+    ],
+    [
+     "payAsset",
+     "bytes32"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "taker",
+     "bytes32"
+    ],
+    [
+     "makerFee",
+     "Fee"
+    ],
+    [
+     "minKeep",
+     "uint128"
+    ],
+    [
+     "bind",
+     "bytes32"
+    ],
+    [
+     "counter",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5894,
+   "const": "MAKER_ORDERS",
+   "name": "MakerOrders",
+   "second_form": false,
+   "key": [
+    [
+     "maker",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint32"
+    ],
+    [
+     "counter",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5904,
+   "const": "NFT_CLASS",
+   "name": "Class",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "role",
+     "uint8"
+    ],
+    [
+     "variation",
+     "uint8"
+    ],
+    [
+     "supplyRule",
+     "uint8"
+    ],
+    [
+     "cap",
+     "uint64"
+    ],
+    [
+     "minted",
+     "uint64"
+    ],
+    [
+     "burned",
+     "uint64"
+    ],
+    [
+     "pendingQty",
+     "uint64"
+    ],
+    [
+     "excludedQty",
+     "uint64"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "endMs",
+     "uint64"
+    ],
+    [
+     "perMintMax",
+     "uint32"
+    ],
+    [
+     "closesMs",
+     "uint64"
+    ],
+    [
+     "closeBy",
+     "bytes32"
+    ],
+    [
+     "closeWallet",
+     "bytes32"
+    ],
+    [
+     "decisionId",
+     "bytes32"
+    ],
+    [
+     "unitsPerAward",
+     "uint64"
+    ],
+    [
+     "numbering",
+     "uint8"
+    ],
+    [
+     "binding",
+     "uint8"
+    ],
+    [
+     "bindingArg",
+     "uint64"
+    ],
+    [
+     "bindingRef",
+     "bytes32"
+    ],
+    [
+     "scheduleSteps",
+     "uint8"
+    ],
+    [
+     "saleHandler",
+     "uint8"
+    ],
+    [
+     "price",
+     "uint128"
+    ],
+    [
+     "payAsset",
+     "bytes32"
+    ],
+    [
+     "perIdentityCap",
+     "uint64"
+    ],
+    [
+     "giftRule",
+     "uint8"
+    ],
+    [
+     "giftFee",
+     "uint128"
+    ],
+    [
+     "saleFloor",
+     "uint128"
+    ],
+    [
+     "resale",
+     "Resale"
+    ],
+    [
+     "nextResale",
+     "Resale"
+    ],
+    [
+     "nextResaleMs",
+     "uint64"
+    ],
+    [
+     "resaleActBy",
+     "bytes32"
+    ],
+    [
+     "resaleActWallet",
+     "bytes32"
+    ],
+    [
+     "lastPrice",
+     "uint128"
+    ],
+    [
+     "highPrice",
+     "uint128"
+    ],
+    [
+     "lowPrice",
+     "uint128"
+    ],
+    [
+     "volume",
+     "uint128"
+    ],
+    [
+     "saleCount",
+     "uint64"
+    ],
+    [
+     "patronBps",
+     "uint16"
+    ],
+    [
+     "patronIndex",
+     "uint128"
+    ],
+    [
+     "mintPass",
+     "bytes32"
+    ],
+    [
+     "endowFee",
+     "uint128"
+    ],
+    [
+     "storage",
+     "uint8"
+    ],
+    [
+     "compressedRoot",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5905,
+   "const": "UNIT",
+   "name": "Unit",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "flags",
+     "uint16"
+    ],
+    [
+     "lockRef",
+     "bytes32"
+    ],
+    [
+     "acquiredMs",
+     "uint64"
+    ],
+    [
+     "holderCount",
+     "uint32"
+    ],
+    [
+     "transferCount",
+     "uint32"
+    ],
+    [
+     "longestTenureMs",
+     "uint64"
+    ],
+    [
+     "totalHeldMs",
+     "uint64"
+    ],
+    [
+     "basis",
+     "uint128"
+    ],
+    [
+     "lastPrice",
+     "uint128"
+    ],
+    [
+     "highPrice",
+     "uint128"
+    ],
+    [
+     "saleCount",
+     "uint32"
+    ],
+    [
+     "lastSaleMs",
+     "uint64"
+    ],
+    [
+     "nonce",
+     "uint64"
+    ],
+    [
+     "historyRoot",
+     "bytes32"
+    ],
+    [
+     "mintRef",
+     "bytes32"
+    ],
+    [
+     "seed",
+     "bytes32"
+    ],
+    [
+     "seedState",
+     "uint8"
+    ],
+    [
+     "unitManifest",
+     "bytes32"
+    ],
+    [
+     "stateIndex",
+     "uint8"
+    ],
+    [
+     "contentVersion",
+     "uint32"
+    ],
+    [
+     "vaultHash",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5906,
+   "const": "COVENANT",
+   "name": "Covenant",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "delayDays",
+     "uint8"
+    ],
+    [
+     "powers",
+     "list<Power>(max 32)"
+    ]
+   ]
+  },
+  {
+   "id": 5907,
+   "const": "RECEIPT",
+   "name": "Receipt",
+   "second_form": false,
+   "key": [
+    [
+     "receiptId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "sender",
+     "bytes32"
+    ],
+    [
+     "recipient",
+     "bytes32"
+    ],
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ],
+    [
+     "quantity",
+     "uint64"
+    ],
+    [
+     "origin",
+     "uint8"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "avgBasis",
+     "uint128"
+    ],
+    [
+     "primaryQty",
+     "uint64"
+    ],
+    [
+     "lots",
+     "list<Lot>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5908,
+   "const": "RECEIPT_COUNT",
+   "name": "ReceiptCount",
+   "second_form": false,
+   "key": [
+    [
+     "side",
+     "uint8"
+    ],
+    [
+     "party",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5909,
+   "const": "SPLIT",
+   "name": "Split",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "kind",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "shares",
+     "list<Share>(max 32)"
+    ]
+   ]
+  },
+  {
+   "id": 5910,
+   "const": "OWNED",
+   "name": "Owned",
+   "second_form": false,
+   "key": [
+    [
+     "scope",
+     "uint8"
+    ],
+    [
+     "scopeId",
+     "bytes32"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "quantity",
+     "uint128"
+    ],
+    [
+     "openReceipts",
+     "uint32"
+    ],
+    [
+     "avgAcquiredMs",
+     "uint64"
+    ],
+    [
+     "lastUpdateMs",
+     "uint64"
+    ],
+    [
+     "qtyMs",
+     "uint256"
+    ]
+   ]
+  },
+  {
+   "id": 5911,
+   "const": "ORIGINAL_SEAL",
+   "name": "OriginalSeal",
+   "second_form": false,
+   "key": [
+    [
+     "creator",
+     "bytes32"
+    ],
+    [
+     "contentRoot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "currency",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5914,
+   "const": "STANDING",
+   "name": "Standing",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "power",
+     "uint8"
+    ],
+    [
+     "creator",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "endsMs",
+     "uint64"
+    ],
+    [
+     "actWallet",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5922,
+   "const": "SALE",
+   "name": "Sale",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "payAsset",
+     "bytes32"
+    ],
+    [
+     "ladderBase",
+     "uint128"
+    ],
+    [
+     "breadthBps",
+     "uint16"
+    ],
+    [
+     "unitBound",
+     "uint16"
+    ],
+    [
+     "capRoom",
+     "uint64"
+    ],
+    [
+     "endMs",
+     "uint64"
+    ],
+    [
+     "settleByMs",
+     "uint64"
+    ],
+    [
+     "openBids",
+     "uint64"
+    ],
+    [
+     "levelQty",
+     "list<uint64>(max 128)"
+    ],
+    [
+     "clearLevel",
+     "uint8"
+    ],
+    [
+     "count",
+     "uint64"
+    ],
+    [
+     "marginalFill",
+     "uint64"
+    ],
+    [
+     "clearPrice",
+     "uint128"
+    ],
+    [
+     "issuedQty",
+     "uint64"
+    ],
+    [
+     "closed",
+     "uint8"
+    ],
+    [
+     "stepBps",
+     "uint16"
+    ]
+   ]
+  },
+  {
+   "id": 5924,
+   "const": "OPEN_SALES",
+   "name": "OpenSales",
+   "second_form": false,
+   "key": [
+    [
+     "scopeId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "open",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5929,
+   "const": "FILL",
+   "name": "Fill",
+   "second_form": false,
+   "key": [
+    [
+     "itemId",
+     "bytes32"
+    ],
+    [
+     "buyer",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "orderId",
+     "bytes32"
+    ],
+    [
+     "quantity",
+     "uint64"
+    ],
+    [
+     "limit",
+     "uint128"
+    ],
+    [
+     "txId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5930,
+   "const": "FILL_LIST",
+   "name": "FillList",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "count",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5931,
+   "const": "FILL_LIST_AT",
+   "name": "FillListAt",
+   "second_form": false,
+   "key": [
+    [
+     "index",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "itemId",
+     "bytes32"
+    ],
+    [
+     "buyer",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5936,
+   "const": "BLOB",
+   "name": "Blob",
+   "second_form": false,
+   "key": [
+    [
+     "blobRoot",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "size",
+     "uint32"
+    ],
+    [
+     "merkleRoot",
+     "bytes32"
+    ],
+    [
+     "currency",
+     "bytes32"
+    ],
+    [
+     "stored",
+     "uint16"
+    ],
+    [
+     "opener",
+     "bytes32"
+    ],
+    [
+     "openedMs",
+     "uint64"
+    ],
+    [
+     "completeMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5937,
+   "const": "BLOB_CHUNK",
+   "name": "BlobChunk",
+   "second_form": false,
+   "key": [
+    [
+     "blobRoot",
+     "bytes32"
+    ],
+    [
+     "index",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "chunk",
+     "bytes<=3072"
+    ]
+   ]
+  },
+  {
+   "id": 5938,
+   "const": "SCRIPT_SET",
+   "name": "ScriptSet",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "scriptGrade",
+     "uint8"
+    ],
+    [
+     "script",
+     "bytes32"
+    ],
+    [
+     "runtime",
+     "bytes32"
+    ],
+    [
+     "profileHash",
+     "bytes32"
+    ],
+    [
+     "deps",
+     "list<Dep>(max 16)"
+    ],
+    [
+     "setBy",
+     "bytes32"
+    ],
+    [
+     "setMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5941,
+   "const": "MACHINE",
+   "name": "Machine",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "scope",
+     "uint8"
+    ],
+    [
+     "workState",
+     "uint8"
+    ],
+    [
+     "machineHash",
+     "bytes32"
+    ],
+    [
+     "states",
+     "list<State>(max 20)"
+    ],
+    [
+     "transitions",
+     "list<Transition>(max 40)"
+    ],
+    [
+     "setBy",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5942,
+   "const": "CONTENT_VERSION",
+   "name": "ContentVersion",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "version",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "manifestHash",
+     "bytes32"
+    ],
+    [
+     "contentRoot",
+     "bytes32"
+    ],
+    [
+     "contentCid",
+     "bytes<=64"
+    ],
+    [
+     "noteHash",
+     "bytes32"
+    ],
+    [
+     "offeredBy",
+     "bytes32"
+    ],
+    [
+     "offeredMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5943,
+   "const": "HOLDING_VERSION",
+   "name": "HoldingVersion",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "version",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5944,
+   "const": "COUNT",
+   "name": "Count",
+   "second_form": false,
+   "key": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "scopeId",
+     "bytes32"
+    ],
+    [
+     "index",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "n",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5945,
+   "const": "CARE",
+   "name": "Care",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "items",
+     "uint16"
+    ],
+    [
+     "eventCount",
+     "uint32"
+    ],
+    [
+     "mirrors",
+     "uint8"
+    ],
+    [
+     "holderMirrors",
+     "uint8"
+    ],
+    [
+     "paidIn",
+     "uint128"
+    ],
+    [
+     "drawn",
+     "uint128"
+    ],
+    [
+     "lastArtistDrawMs",
+     "uint64"
+    ],
+    [
+     "lastHolderDrawMs",
+     "uint64"
+    ],
+    [
+     "offers",
+     "uint32"
+    ],
+    [
+     "families",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5946,
+   "const": "CONS_EVENT",
+   "name": "ConsEvent",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "seq",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "item",
+     "uint8"
+    ],
+    [
+     "family",
+     "uint8"
+    ],
+    [
+     "as",
+     "uint8"
+    ],
+    [
+     "capacity",
+     "uint8"
+    ],
+    [
+     "by",
+     "bytes32"
+    ],
+    [
+     "timeMs",
+     "uint64"
+    ],
+    [
+     "renditionHash",
+     "bytes32"
+    ],
+    [
+     "recordHash",
+     "bytes32"
+    ],
+    [
+     "cid",
+     "bytes<=64"
+    ],
+    [
+     "funding",
+     "uint8"
+    ],
+    [
+     "fromMs",
+     "uint64"
+    ],
+    [
+     "toMs",
+     "uint64"
+    ],
+    [
+     "cost",
+     "uint128"
+    ],
+    [
+     "drawn",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 5947,
+   "const": "ATTESTATION",
+   "name": "Attestation",
+   "second_form": false,
+   "key": [
+    [
+     "attId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "issuer",
+     "bytes32"
+    ],
+    [
+     "subjectKind",
+     "uint8"
+    ],
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ],
+    [
+     "schema",
+     "uint16"
+    ],
+    [
+     "lane",
+     "uint8"
+    ],
+    [
+     "bind",
+     "bytes32"
+    ],
+    [
+     "contentVersion",
+     "uint32"
+    ],
+    [
+     "issuedMs",
+     "uint64"
+    ],
+    [
+     "expiresMs",
+     "uint64"
+    ],
+    [
+     "revokedMs",
+     "uint64"
+    ],
+    [
+     "revocable",
+     "uint8"
+    ],
+    [
+     "listed",
+     "uint8"
+    ],
+    [
+     "docHash",
+     "bytes32"
+    ],
+    [
+     "ref",
+     "bytes32"
+    ],
+    [
+     "data",
+     "bytes<=2048"
+    ]
+   ]
+  },
+  {
+   "id": 5948,
+   "const": "ATTEST_LIST",
+   "name": "AttestList",
+   "second_form": false,
+   "key": [
+    [
+     "subjectKind",
+     "uint8"
+    ],
+    [
+     "subjectId",
+     "bytes32"
+    ],
+    [
+     "lane",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "slots",
+     "list<Slot>(max 32)"
+    ]
+   ]
+  },
+  {
+   "id": 5949,
+   "const": "ATTEST_BY",
+   "name": "AttestBy",
+   "second_form": false,
+   "key": [
+    [
+     "issuer",
+     "bytes32"
+    ],
+    [
+     "subjectId",
+     "bytes32"
+    ],
+    [
+     "schema",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "ref",
+     "bytes32"
+    ],
+    [
+     "count",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5950,
+   "const": "CATALOGUE",
+   "name": "Catalogue",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "status",
+     "uint8"
+    ],
+    [
+     "timeMs",
+     "uint64"
+    ],
+    [
+     "noteHash",
+     "bytes32"
+    ],
+    [
+     "index",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 5951,
+   "const": "CATALOGUE_AT",
+   "name": "CatalogueAt",
+   "second_form": false,
+   "key": [
+    [
+     "principalId",
+     "bytes32"
+    ],
+    [
+     "i",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5952,
+   "const": "UNIT_HOLD",
+   "name": "UnitHold",
+   "second_form": false,
+   "key": [
+    [
+     "holdId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ],
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ],
+    [
+     "quantity",
+     "uint64"
+    ],
+    [
+     "party",
+     "bytes32"
+    ],
+    [
+     "votes",
+     "uint8"
+    ],
+    [
+     "ref",
+     "bytes32"
+    ],
+    [
+     "untilMs",
+     "uint64"
+    ],
+    [
+     "madeMs",
+     "uint64"
+    ]
+   ]
+  },
+  {
+   "id": 5953,
+   "const": "CLASS_TERMS",
+   "name": "ClassTerms",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "compose",
+     "uint16"
+    ],
+    [
+     "noGrant",
+     "uint8"
+    ],
+    [
+     "steps",
+     "list<Step>(max 8)"
+    ],
+    [
+     "hasBirth",
+     "uint8"
+    ],
+    [
+     "birthBinding",
+     "uint8"
+    ],
+    [
+     "birthArg",
+     "uint64"
+    ],
+    [
+     "birthRef",
+     "bytes32"
+    ],
+    [
+     "relStep",
+     "uint8"
+    ],
+    [
+     "relMove",
+     "uint8"
+    ],
+    [
+     "relValue",
+     "uint128"
+    ],
+    [
+     "relMs",
+     "uint64"
+    ],
+    [
+     "relBy",
+     "bytes32"
+    ],
+    [
+     "relWallet",
+     "bytes32"
+    ],
+    [
+     "equipParents",
+     "list<bytes32>(max 4)"
+    ],
+    [
+     "capFee",
+     "uint8"
+    ],
+    [
+     "allowedFee",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 5954,
+   "const": "UNIT_RIGHTS",
+   "name": "UnitRights",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "held",
+     "uint8"
+    ],
+    [
+     "grants",
+     "list<NftGrant>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5957,
+   "const": "COMPOSE",
+   "name": "Compose",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "deriveBps",
+     "uint16"
+    ],
+    [
+     "recipeCount",
+     "uint8"
+    ],
+    [
+     "slots",
+     "list<NftSlot>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5958,
+   "const": "RECIPE",
+   "name": "Recipe",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "recipeIndex",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "inputs",
+     "list<NftRecipeIn>(max 16)"
+    ],
+    [
+     "outputs",
+     "list<NftRecipeOut>(max 8)"
+    ],
+    [
+     "startMs",
+     "uint64"
+    ],
+    [
+     "endMs",
+     "uint64"
+    ],
+    [
+     "maxRuns",
+     "uint64"
+    ],
+    [
+     "runs",
+     "uint64"
+    ],
+    [
+     "basisBps",
+     "list<uint16>(max 8)"
+    ]
+   ]
+  },
+  {
+   "id": 5959,
+   "const": "CITATIONS",
+   "name": "Citations",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "cites",
+     "list<NftCite>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5961,
+   "const": "WALLET_POOL_COLLECTION",
+   "name": "WalletPoolCollection",
+   "second_form": false,
+   "key": [
+    [
+     "collectionId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "walletPool",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 5962,
+   "const": "WALLET_HOLDING_BOOK",
+   "name": "WalletHoldingBook",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "holder",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "held",
+     "uint64"
+    ],
+    [
+     "holds",
+     "uint16"
+    ],
+    [
+     "grants",
+     "list<NftGrant>(max 16)"
+    ]
+   ]
+  },
+  {
+   "id": 5991,
+   "const": "ATTESTOR_SET",
+   "name": "AttestorSet",
+   "second_form": false,
+   "key": [
+    [
+     "setId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "kind",
+     "uint8"
+    ],
+    [
+     "threshold",
+     "uint8"
+    ],
+    [
+     "maker",
+     "bytes32"
+    ],
+    [
+     "madeMs",
+     "uint64"
+    ],
+    [
+     "members",
+     "list<bytes32>(max 32)"
+    ],
+    [
+     "metadataCid",
+     "bytes<=64"
+    ]
+   ]
+  },
+  {
+   "id": 5992,
+   "const": "CLASS_WORLD",
+   "name": "ClassWorld",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ]
+   ],
+   "value": [
+    [
+     "twin",
+     "uint8"
+    ],
+    [
+     "custodianSet",
+     "bytes32"
+    ],
+    [
+     "custodyTermMs",
+     "uint64"
+    ],
+    [
+     "sealKind",
+     "uint8"
+    ],
+    [
+     "sealNetwork",
+     "bytes32"
+    ],
+    [
+     "sealAt",
+     "uint64"
+    ],
+    [
+     "sealedHash",
+     "bytes32"
+    ],
+    [
+     "plainHash",
+     "bytes32"
+    ],
+    [
+     "openedMs",
+     "uint64"
+    ],
+    [
+     "opening",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 5993,
+   "const": "CUSTODY",
+   "name": "Custody",
+   "second_form": false,
+   "key": [
+    [
+     "workId",
+     "bytes32"
+    ],
+    [
+     "classIndex",
+     "uint8"
+    ],
+    [
+     "serial",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "auditMs",
+     "uint64"
+    ],
+    [
+     "validUntilMs",
+     "uint64"
+    ],
+    [
+     "reportHash",
+     "bytes32"
+    ],
+    [
+     "count",
+     "uint64"
+    ],
+    [
+     "statedBy",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 6000,
+   "const": "BLOB_AT",
+   "name": "BlobAt",
+   "second_form": false,
+   "key": [
+    [
+     "currency",
+     "bytes32"
+    ],
+    [
+     "n",
+     "uint64"
+    ]
+   ],
+   "value": [
+    [
+     "blobRoot",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 6145,
+   "const": "POOL",
+   "name": "Pool",
+   "second_form": false,
+   "key": [
+    [
+     "poolId",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "assetA",
+     "bytes32"
+    ],
+    [
+     "assetB",
+     "bytes32"
+    ],
+    [
+     "lpAsset",
+     "bytes32"
+    ],
+    [
+     "feeBps",
+     "uint16"
+    ],
+    [
+     "poolVersion",
+     "uint8"
+    ],
+    [
+     "heldA",
+     "uint128"
+    ],
+    [
+     "heldB",
+     "uint128"
+    ]
+   ]
+  },
+  {
+   "id": 6146,
+   "const": "POOL_PAIR",
+   "name": "PoolPair",
+   "second_form": false,
+   "key": [
+    [
+     "assetA",
+     "bytes32"
+    ],
+    [
+     "assetB",
+     "bytes32"
+    ],
+    [
+     "feeBps",
+     "uint16"
+    ]
+   ],
+   "value": [
+    [
+     "poolId",
+     "bytes32"
+    ]
+   ]
+  },
+  {
+   "id": 6147,
+   "const": "SWAP",
+   "name": "Swap",
+   "second_form": false,
+   "key": [
+    [
+     "poolId",
+     "bytes32"
+    ],
+    [
+     "trader",
+     "bytes32"
+    ]
+   ],
+   "value": [
+    [
+     "height",
+     "uint64"
+    ],
+    [
+     "side",
+     "uint8"
+    ],
+    [
+     "amountIn",
+     "uint128"
+    ],
+    [
+     "minOut",
+     "uint128"
+    ],
+    [
+     "out",
+     "uint128"
+    ],
+    [
+     "state",
+     "uint8"
+    ]
+   ]
+  },
+  {
+   "id": 6148,
+   "const": "SWAP_LIST",
+   "name": "SwapList",
+   "second_form": false,
+   "key": [],
+   "value": [
+    [
+     "height",
+     "uint64"
+    ],
+    [
+     "count",
+     "uint32"
+    ]
+   ]
+  },
+  {
+   "id": 6149,
+   "const": "SWAP_LIST_AT",
+   "name": "SwapListAt",
+   "second_form": false,
+   "key": [
+    [
+     "index",
+     "uint32"
+    ]
+   ],
+   "value": [
+    [
+     "poolId",
+     "bytes32"
+    ],
+    [
+     "trader",
+     "bytes32"
+    ]
+   ]
+  }
+ ]
+}

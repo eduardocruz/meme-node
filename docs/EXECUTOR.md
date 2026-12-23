@@ -1382,3 +1382,34 @@ Source: the public validator 0.31.18 (`schedule.bin`, 19 entries, sha256 fffa655
 What changes: the verifier's `rule` check passes for headers of rules 12..19, so those blocks are no longer "newer than this build"; only rule 20 is. The state root is NOT recomputed from rule 12: `EXEC_RULE` stays 11 and the executor records `unsupported: header rule N`, a named gap (partly verified), never a `state_root_mismatch`. Known reasons: the rule-12..14 handlers and per-op work are not modelled, and from 17 (hold queue), 18 (outbox, bridge, delivery) and 19 (payments, champions, pools) the end-of-block queues change the state root with no tx. Breaking rule changes recorded, not modelled: maxTxWork 6,150,000 and ethAttestWindow 1 from rule 18, feeMode must be 3, 0x108 v1 refused from rule 15.
 
 Ops: the 213-pair registry (`data/rule19-ops-registry.json`, `tx_types::registry`) is known by name only; see TX-COVERAGE section 6.
+
+## Update 15b: rules 15..19 end of block, as data and pure pieces (`src/rule19/`); version 0.3.5
+
+Source: spec `BLOCK-END-RULE19.md` (V105), `STATE-FAMILIES-RULE19.md`, `data/rule19-state-families.json`, TX-CATALOG 13, cross-checked against the public validator 0.31.18 (bd0c606, read as untrusted data, never built or run). **Everything here is partly checked / not verified against chain data** (our data ends at 66,796, rule 13). Nothing in `execute`, `tx_exec` or the light follower calls it: rules above 11 keep the clean `unsupported` stop (or the "not recomputed" path), and no `state_root_mismatch` can come from this code. The rule <= 11 executor is unchanged (all existing tests pass).
+
+| Module | What it holds | Tests built from |
+|---|---|---|
+| `families` | the 307 families (+ the second form of 0x0113) loaded from `data/rule19-state-families.json`; tree class (0x0c.. registration, rest application); ids the end of block uses | counts 308 / 307 / one second form, queue, outbox, held-payments, seed layouts of the spec |
+| `queues` | queue ids 1 EXPIRY, 2 AI_DECIDING, 4 MARKET, 16 AI_RECLAIM; bucket 86,400,000 ms (queue 2: 3,600,000); wall vs live clock; item caps 1,024 / 41; bucket of an item; the "bucket over" test; the run loop (first item always runs, stop before an item that passes the budget, run then delete); an in-memory store | spec section 3 rules |
+| `items` | the kind table (HOLD_END 0x0F41, OUTBOX_END 0x0F78, HASHLOCK_END 0x0F43, STANDING CLOSE/PURGE 0x0F48/49, and 16 more) with queue, first rule and cost; private-only kinds (0x0F23, 0x0F39, 0x0F88..0x0F8E) and the 0x0F79 dead end classified; pure effects of HOLD_END, OUTBOX_END (append, CHECK, END settle S1..S5, plain) and PURGE chunking | spec 3, 3.1, 3.3, 3.5 |
+| `pipeline` | the 13 stages and the 23 system steps (0..22) in the code's order, per-rule gating, native-membership variant (step 6 vs 17), budget (2,000,000 RU = 10% of 20,000,000; the 600,000 RU room of queue 2), first-unit rule, a runner that stops with `unsupported: ...` at the first step its hooks do not implement | spec 1, 2; the 47-entry day-roll figure of V20 |
+| `standing` | seed = keccak(T("6529.StandingSeed.v1") \|\| U(day) \|\| parent mix); 0x0b15 / 0x0b16 raw records; `seed_apply` (cost 2,000 per day, 63-day backfill, resume rule, group retention) | spec 3.5 (cost, 128,000 for a 64-day catch-up, retention); error cases are the source's |
+| `commit` | slots 11 `ethInputRoot` and 15 `outboxRoot`; `outboxRoot` = zero or ListAcc root of all entry ids ("6529.OutboxRoot.v2"); `commitment19` equals `state::commitment` when both are zero | existing commitment, ListAcc |
+| `pool` | pool clearing choice (side orders by minOut/amountIn, amountIn, draw; four passes A, B, A, B; output formula; invariant x' y' >= x y) | the public source's own `no_fifth_pass` vector (taken 1,2,3,5; sums 500 / 1210; reserves 682 / 1477) |
+
+Market clearing (stage 5a, rule 14), the writes of queue items beyond HOLD_END / OUTBOX_END, the system steps themselves (lapse sweep ... AI reclaim) and the slot-processing extras (EthInput / EthDeliver openings, line creation) are **not implemented**; the pipeline names them and stops there.
+
+### Open questions (not guessed)
+
+1. **Native membership at rule 19** (`native_membership()`): decides whether the expiry queue runs as step 6 or step 17. Both orders are coded (`system_order(rule, native)`); the flag must come from the rule definition, and rule-19-parameters.json has no such key.
+2. **Queue storage details**: how `seq` is assigned (per queue counter, per bucket, or from `headSeq`/`pending`) and how `headBucket`/`headSeq` move when a bucket empties. The in-memory store makes one choice (counter per queue; head only moves up) and says so; the run loop tests the head item's own bucket (spec writes `headBucket`).
+3. **Queue 2 (AI_DECIDING) item cap**: only a RU room (600,000) is given; no item count.
+4. **Costs not in the spec**: HASHLOCK_END, ALLOWANCE_END, AI_RELEASE, AI_DECIDE_DEPOSIT, AI_CHANNEL_SETTLE at rule 19 (`payment_settle()`), TICKET_EXPIRY (`item_cost`), DELIVERY_JOB_END; ESCROW_END has two figures (23,500 / 323,200) by class, which class costs which is not stated. These return `None`, so the run loop stops with `unsupported`, never a guess.
+5. **Write sets not given**: standing CLOSE/PURGE seat deletes, hashlock refunds, policy due, escrow/sponsor/receipt/proposal ends, AI items. 0x0F79 has no run branch in the source (unreachable while `outboxValueRegister` = 0).
+6. **HeldPayments** (0x0135): the fields of a hold after holdId and end are not listed ("..."); modelled as opaque bytes.
+7. **Outbox entry kind 8** is named in rule S2 but not in the kind list; the "plain three" are CALL 1, VOID 2, LIMIT_LOWER 6.
+8. **Hash input encoding** for seeds and the swap draw is the tag word followed by 32-byte words (as everywhere in this repo, and as the public source's `Abi::tagged`); no chain value confirms it.
+9. **`ethInputRoot`** derivation (`eth::head::input_root`) is not in the spec; `commitment19` takes it as an input.
+10. **Pool step**: the "greatest-ratio taker" test and the invariant check come from the public source, not the spec text; the swap list/Pool/Swap record reads and writes and the per-wallet limit are not modelled. Market clearing is not implemented (the price rule `max(last delivering ask, first returned bid)` and the draw are described, but not enough to write it without guessing).
+11. **Rule 20** is announced; `matches!(version, 19 | 20)` already appears in the source for the outbox and AI payments. `outbox_item_on_append` accepts 19 and 20; re-check every fact against the commit that introduces rule 20.
+12. **Slot processing order inside a slot** (the 12 sub-steps in `SLOT_STEPS`) is as listed in the spec; whether any of them depends on the activation slot of the block rather than its own slot is not stated.
