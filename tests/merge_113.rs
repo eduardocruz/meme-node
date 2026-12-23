@@ -82,9 +82,12 @@ fn the_merge_handler_makes_the_run32_row_changes() {
     let held = |k: u8, h: &[u8; 32]| store.get(&key(0x0901, &[&[k], h, &cur])).and_then(|v| rd_u128(v)).unwrap_or(0);
     assert_eq!(held(5, &id), (units - ran) * unit_fee);
     assert_eq!(held(2, &addr_word(&a6)), 1_000_000_000_000 - (units - ran) * unit_fee);
-    eprintln!("work {} growth {} ru {} writes {}", out.work, out.growth, out.ru, out.writes.len());
-    // RU of the real block: 527,400 = sigWork 90,000 + op work + 50 x growth; the envelope's new 0202 record (nonce 0, 146 bytes) and the consent wallet's 0904 marker (90 bytes) are written by tx_exec
-    assert_eq!(out.ru + 90_000 + 50 * (146 + 90), 527_400, "work {} growth {}", out.work, out.growth);
+    // 0.3.30, official terms (docs/EXECUTOR.md 15t), a merge of one wallet into a p with one wallet and NO ratings, 48 units (leftover, routes, 3 first units of stage 5, aliases, 42 statement slots):
+    // opWork 95,000 + 9,800 (the role-5 entry) + caps 2 x 3,700 + PtdhHolder reads 3,700 (check 7) + 3,700 (check 8) + 2,400 (the moved wallet's, absent) + 13,800 (a moved wallet) + units 171,500 = 307,300
+    // growth 1,058 bytes (the reserve 151, 0103 122, 010a 123, the two BOUND_ADDRESS numbers 2 x 151, MergeWork 296, q's mergedInto 32, p's mergedFrom 32; the AddressBinding unbound and bound again is no growth)
+    assert_eq!((out.work, out.growth), (95_000 + 9_800 + 7_400 + 3_700 + 3_700 + 2_400 + 13_800 + 171_500, 1_058));
+    // RU = sigWork 2 x 90,000 (role 0 and the role-5 consent) + opWork + 50 x (handler 1,058 + the envelope's new 0202 record, nonce 0, 146 bytes, + the consent wallet's 0904 marker, 90 bytes)
+    assert_eq!(out.ru + 180_000 + 50 * (146 + 90), 552_000, "work {} growth {}", out.work, out.growth);
 }
 
 /// docs/EXECUTOR.md 15q: the source gave two REP ratings (one of them of a target p already rated). U = n_p + 2 n_q + 1 + 72 counts them; the transaction runs 48 units: leftover, routes, the two moves
@@ -162,4 +165,91 @@ fn the_merge_tx_walks_the_ratings_of_the_source() {
     assert_eq!(sc.raters1, 1);
     assert_eq!(Rd::val(store.get(&key(0x0707, &[&[1], &0u32.to_be_bytes()])).unwrap()).unwrap().b32().unwrap(), p2);
     assert!(store.get(&key(0x0707, &[&[1], &1u32.to_be_bytes()])).is_none());
+}
+
+/// The real merge of block 54,963 (docs/EXECUTOR.md 15t): the header RU 527,400 is reproduced by the official terms with NO fitted parameter. p holds 46 REP ratings (the Mac's merge-dump: p gave 46, q gave 0, U = 119),
+/// so the 48 units of the tx are leftover 5,500, routes 5,000 and 46 reads of p's ratings (46 x 3,000 = 138,000); the walk does not reach the aliases unit, so p's `mergedFrom` does not grow.
+/// RU = sigWork 180,000 + opWork 95,000 + 9,800 + caps 7,400 + PtdhHolder 3,700 + 3,700 + 2,400 + moved wallet 13,800 + units 148,500 + 50 x (growth 1,026 + envelope 146 + marker 90) = 527,400.
+#[test]
+fn the_real_merge_of_54963_costs_527400_term_by_term() {
+    let (p2, p3) = ([2u8; 32], [3u8; 32]);
+    let (a6, a5): (Addr, Addr) = ([6u8; 20], [5u8; 20]);
+    let cat = [0xcau8; 32];
+    let mut st: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let mut pr2 = Principal::new(1, 100, a6, "sevenxx");
+    pr2.wallets = 1;
+    let mut pr3 = Principal::new(1, 200, a5, "");
+    pr3.wallets = 1;
+    st.insert(key(0x0101, &[&p2]), pr2.enc());
+    st.insert(key(0x0101, &[&p3]), pr3.enc());
+    st.insert(key(0x0102, &[&a6]), Binding { principal: p2, via: 7, cid: Z32, bound_cycle: 0, index: 0 }.enc());
+    st.insert(key(0x0102, &[&a5]), Binding { principal: p3, via: 7, cid: Z32, bound_cycle: 0, index: 0 }.enc());
+    st.insert(key(0x0103, &[&p2, &a6]), empty_val(0x0103));
+    st.insert(key(0x0103, &[&p3, &a5]), empty_val(0x0103));
+    st.insert(key(0x010a, &[&p2, &[0]]), W::rec(0x010a).raw(&a6).done());
+    st.insert(key(0x010a, &[&p3, &[0]]), W::rec(0x010a).raw(&a5).done());
+    st.insert(key(0x0003, &[&[5], &p2]), u64_val(0x0003, 2));
+    st.insert(key(0x0117, &[]), Log { head: [9; 32], changes: 22_690, wallets: 22_690 }.enc());
+    st.insert(key(0x0001, &[]), W::rec(0x0001).u32(0x5137).done());
+    for i in 0..46u32 {
+        let t = [0x80u8 + i as u8; 32];
+        st.insert(key(0x0706, &[&p2, &[1], &i.to_be_bytes()]), W::rec(0x0706).u8(1).raw(&t).raw(&cat).done());
+        st.insert(key(0x0701, &[&p2, &[1], &[1], &t, &cat]), Rating { value: 100, updated: 20, via_grant: None, index: i }.enc());
+        st.insert(key(0x0702, &[&[1], &t, &[1], &cat, &p2]), empty_val(0x0702));
+    }
+    st.insert(key(0x0703, &[&p2, &[1]]), RaterBudget { spent: 4_600, count: 46, rater_index: 0 }.enc());
+    st.insert(key(0x0707, &[&[1], &0u32.to_be_bytes()]), W::rec(0x0707).raw(&p2).done());
+    st.insert(key(0x0708, &[]), meme_node::day_roll::RatingScan { raters1: 1, raters2: 0, scan_day: 0, matter: 0, next: 0, finished_day: 0x5136 }.enc());
+    let mut ctx = Ctx::new(Rules::chain(10));
+    ctx.principal = p2;
+    ctx.actor_tag = 1;
+    ctx.actor = a6;
+    let (cur, fee_ru) = (ctx.rules.asset, 1_000u128);
+    ctx.hooks.merge_ru_fee = Some(fee_ru);
+    ctx.hooks.merge_currency = cur;
+    st.insert(key(0x0901, &[&[2], &addr_word(&a6), &cur]), u128_val(0x0901, 1_000_000_000_000));
+    let tx = unhex(std::fs::read_to_string("testdata/tx-54963.hex").unwrap().trim()).unwrap();
+    let d = meme_node::opschema::decode_tx(&tx).unwrap();
+    let body = match d.body.clone() {
+        Val::Struct(mut f) => { for (n, v) in f.iter_mut() { if n == "from" { *v = Val::BytesN(p3.to_vec()); } } Val::Struct(f) }
+        v => v,
+    };
+    let hdr = meme_node::exec::check::Hdr { principal: p2, key_id: Z32, auth_ref: None, not_before: 0 };
+    let (out, store) = apply(&st, ctx, &hdr, 0x113, &body);
+    assert_eq!(format!("{:?}", out.status), "Ok", "{:?}", out.notes);
+    let store = store.unwrap();
+    let mw = meme_node::exec::h1xx::MergeWork::dec(store.get(&key(0x0113, &[&p2])).unwrap()).unwrap();
+    // U = 46 + 0 + 1 + 72 = 119; 48 units ran (2 + 46 reads of p's REP list), the walk is at the NIC matter of stage 5 and the aliases unit has not run
+    assert_eq!((mw.stage, mw.matter, mw.next, mw.units_paid), (5, 2, 0, 119 - 48));
+    assert_eq!(Principal::dec(store.get(&key(0x0101, &[&p2])).unwrap()).unwrap().merged_from, Vec::<[u8; 32]>::new());
+    let units = 5_500 + 5_000 + 46 * 3_000;
+    assert_eq!(out.work, 95_000 + 9_800 + 2 * 3_700 + 2 * 3_700 + 2_400 + 13_800 + units);
+    assert_eq!(out.growth, 151 + 122 + 123 + 2 * 151 + 296 + 32);
+    assert_eq!(out.ru + 2 * 90_000 + 50 * (146 + 90), 527_400);
+}
+
+/// 0.3.30, the official `Meter::wrote`: each key's part of `newStateBytes` is `max(0, size now - size before the transaction)`, and a delete resets it to 0. A key deleted and written again (IDENTITY_MERGE's
+/// AddressBinding of q's wallet, unbound and bound to p) grows nothing; a new key written, deleted and written again counts once; a key written smaller then larger counts from its pre-transaction size.
+#[test]
+fn the_meter_counts_each_key_against_its_size_before_the_transaction() {
+    let (k1, k2, k3) = (key(0x0102, &[&[1u8; 20]]), key(0x0102, &[&[2u8; 20]]), key(0x0102, &[&[3u8; 20]]));
+    let mut st: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    st.insert(k1.clone(), vec![0; 100]);
+    st.insert(k3.clone(), vec![0; 100]);
+    let mut ex = Exec::new(st, Ctx::new(Rules::chain(10)), 0);
+    let size = |k: &[u8], n: u64| 64 + k.len() as u64 + n;
+    ex.del(&k1);
+    ex.put(k1.clone(), vec![0; 100]);
+    assert_eq!(ex.growth, 0, "deleted and written again with the same size");
+    ex.put(k1.clone(), vec![0; 130]);
+    assert_eq!(ex.growth, 30, "30 bytes above its size before the transaction");
+    ex.put(k2.clone(), vec![0; 10]);
+    ex.del(&k2);
+    ex.put(k2.clone(), vec![0; 10]);
+    assert_eq!(ex.growth, 30 + size(&k2, 10), "a new key counts once");
+    ex.put(k3.clone(), vec![0; 50]);
+    ex.put(k3.clone(), vec![0; 120]);
+    assert_eq!(ex.growth, 30 + size(&k2, 10) + 20, "smaller, then larger: from 100, not from 50");
+    ex.del(&k2);
+    assert_eq!(ex.growth, 30 + 20, "a new key that is deleted again grows nothing");
 }

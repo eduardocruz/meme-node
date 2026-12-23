@@ -400,7 +400,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let join = op == 0x10f;
     let merge = op == 0x113;
     if merge {
-        // IDENTITY_MERGE (rule 10, block 54,963): the signer's wallet (role 0) and the source's wallet consent (role 5, secp256k1, 65 bytes); role 5 is not charged as sigWork (only roles 0, 2, 4 are) [INF]
+        // IDENTITY_MERGE (rule 10, block 54,963): the signer's wallet (role 0) and the source's wallet consent (role 5, secp256k1, 65 bytes); role 5 IS charged as sigWork (90,000, official `signatures_work` lists ROLE_MERGE_SOURCE; 0.3.30)
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[1].role != 5 || x.signatures[1].key_type != 1 || x.signatures[0].sig.len() != 65 || x.signatures[1].sig.len() != 65 {
             return unsupported("IDENTITY_MERGE with a signature list other than (role 0 wallet key, role 5 consent) of two 65-byte signatures");
         }
@@ -579,9 +579,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
             for kv in ov.scan(&ekey(0x0103, &[&from])) {
                 let w: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
-                want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0c12, &[&addr_word(&w)])]);
+                want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0c12, &[&addr_word(&w)]), ekey(0x0816, &[&[2], &addr_word(&w)])]);
                 want.push(kv.0);
             }
+            // the pTDH row's PtdhHolder reads (checks 7 and 8 read q's and p's; each moved wallet's)
+            want.extend([ekey(0x0816, &[&[1], &from]), ekey(0x0816, &[&[1], &e.principal])]);
             for pid in [&from, &e.principal] {
                 for i in 0..=255u8 {
                     let k = ekey(0x010a, &[pid, &[i]]);
@@ -783,9 +785,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
     }
     // IDENTITY_MERGE (rule 10, block 54,963; official `signer::merge_signers`: "the signers handed on are every address after entry 0, whose Receivable the envelope writes when it has none"):
-    // the role-5 consent wallet of the source is proven like a co-signer, so `0904 || its address` (empty value, 90 bytes = 4,500 RU) is written when absent. The base work of 0x113 is fitted to the header
-    // RU of 54,963 WITH this write (the consent wallet is a legacy-import wallet, kind 7, whose first signature this probably is); `EXEC_MERGE_MARKER=0` writes no marker and adds the 4,500 RU to the
-    // fit instead (the marker existed). Which holds is read off the Mac replay: the real 0904 row of that wallet at the next kept snapshot.
+    // the role-5 consent wallet of the source is proven like a co-signer, so `0904 || its address` (empty value, 90 bytes = 4,500 RU) is written when absent. Since 0.3.30 the RU of 54,963 is reproduced
+    // term by term WITH this write (docs/EXECUTOR.md 15t: 527,400 = 180,000 + 197,600 + 50 x 1,262 only if the 90 bytes are in the 1,262), so the marker was absent and is written; `EXEC_MERGE_MARKER=0`
+    // writes no row and charges the same 4,500 RU (to compare the state root with and without the row).
     let mut merge_marker_extra = 0u64;
     if op == 0x113 && !session {
         let c = crate::tx::recover_signer(&x.signatures[1].sig, &d.tx_id).map_err(|er| InvalidTx(format!("merge consent signature: {er}")))?;
