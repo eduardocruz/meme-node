@@ -571,6 +571,16 @@ pub fn locate(dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// Whether the file at `path` hashes to the schedule's `importFileHash` (reads and hashes it; nothing is decoded or kept).
+pub fn hash_matches(path: &Path) -> Result<bool> {
+    let len = std::fs::metadata(path).with_context(|| format!("identity import file {}", path.display()))?.len();
+    if len > MAX_FILE_BYTES {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(file_hash(&bytes) == pi::FILE_HASH)
+}
+
 /// The oracle of the file at `path`, verified against the schedule's hash.
 pub fn oracle_from_path(path: &Path) -> Result<ImportOracle> {
     let len = std::fs::metadata(path).with_context(|| format!("identity import file {}", path.display()))?.len();
