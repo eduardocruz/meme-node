@@ -204,9 +204,11 @@ function execCard(st){
   return `<div class="cards"><div class="card" style="grid-column:1/-1"><b class="${cls}">Ledger check</b><span>${esc(ver+t+fk)}${st.verification_summary?'<br>'+esc(st.verification_summary):''}</span></div></div>`;
 }
 function failuresCard(st){
-  const f=st.exec_failures;if(!f||!f.count)return '';
+  const f=st.exec_failures;if(!f||(!f.count&&!f.older_version_count))return '';
+  const old=f.older_version_count?`<br>${nf(f.older_version_count)} more block(s) found by an earlier run of the background check ${esc(f.older_version_note||'from an older version (will be rechecked)')}; they are not counted above and are no longer shown purple.`:'';
+  if(!f.count)return `<div class="cards"><div class="card" style="grid-column:1/-1"><b>Blocks the ledger check could not match</b><span>None from this version.${old} The full list: <a href="/api/failures">/api/failures</a>.</span></div></div>`;
   const rows=(f.first||[]).map(x=>`<li>Block ${nf(x.height)}: ${esc(x.plain||'the ledger did not match')}. ${x.anchor_height!=null?'The checker continued from the saved state at block '+nf(x.anchor_height)+'.':'It is waiting for a saved state snapshot above this block.'}</li>`).join('');
-  return `<div class="cards"><div class="card" style="grid-column:1/-1"><b>Blocks the ledger check could not match</b><span>${nf(f.count)} block(s) (${nf(f.open||0)} still waiting for a saved state snapshot). These are shown purple; the signature, block maker and vote checks still passed for them. The full list: <a href="/api/failures">/api/failures</a>.</span><ul>${rows}</ul></div></div>`;
+  return `<div class="cards"><div class="card" style="grid-column:1/-1"><b>Blocks the ledger check could not match</b><span>${nf(f.count)} block(s) (${nf(f.open||0)} still waiting for a saved state snapshot). These are shown purple; the signature, block maker and vote checks still passed for them. ${old} The full list: <a href="/api/failures">/api/failures</a>.</span><ul>${rows}</ul></div></div>`;
 }
 // Only a version this build does not know (a newer rule, an unreadable format, an unknown transaction type, a newer peer protocol) needs an update: the server sets update_required.
 // Blocks that are only partly verified because known work is not modelled yet (ledger recomputation, no state snapshot) never do: they carry partial_verification_note.

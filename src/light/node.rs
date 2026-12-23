@@ -106,6 +106,12 @@ pub struct LightNode {
     replay: Option<Replay>,
     /// What a finished replay leaves (`exec-replay-done.json`): its matched runs go on being reported, it is never started again.
     replay_done: Option<ReplayDone>,
+    /// Matched runs an OLDER version's replay left (progress or done file): still reported (the day view must not flash back to amber) until this version's replay has run over them.
+    replay_stale: Vec<[u64; 2]>,
+    /// When `replay_open` looks again while there is no replay and no marker (no usable snapshot yet, a store that could not be opened).
+    replay_open_at: Option<Instant>,
+    /// The last "no replay" line, so the periodic look does not repeat it.
+    replay_note: Option<String>,
 }
 
 /// Directory (under `light/`) of the replay's own executor store: a second store, never the live one. Its failures list is `light/exec-replay-failures.json`.
@@ -119,6 +125,8 @@ const REPLAY_CHUNK: usize = 8;
 const REPLAY_WINDOW: u64 = 4_096;
 /// A replay waiting for blocks or a snapshot looks again this often.
 const REPLAY_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+/// With no replay and no result of this version, `replay_open` looks again this often (from `replay_tick`).
+const REPLAY_REOPEN: std::time::Duration = std::time::Duration::from_secs(300);
 
 struct Replay {
     ex: ExecCheck,
@@ -134,6 +142,10 @@ struct Replay {
     runs: Vec<[u64; 2]>,
     since_ckpt: u64,
     warned_bad: Option<u64>,
+    /// The version whose result this run replaces (None: the first run).
+    previous: Option<String>,
+    /// Ranges the failures of this replay left unchecked (see `ReplayDone::retracted`).
+    retracted: Vec<[u64; 2]>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -143,6 +155,12 @@ struct ReplayDone {
     matched: u64,
     failures: u64,
     runs: Vec<[u64; 2]>,
+    /// The binary version that wrote it (None: before 0.3.25). A different version runs the replay again from the oldest usable snapshot.
+    #[serde(default)]
+    version: Option<String>,
+    /// Block ranges this replay found unchecked (a failed block up to its re-anchor): they are not green, whatever an older version showed.
+    #[serde(default)]
+    retracted: Vec<[u64; 2]>,
 }
 
 fn merge_runs(v: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
@@ -156,6 +174,32 @@ fn merge_runs(v: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
         }
     }
     *v = out;
+}
+
+/// `runs` without the heights in `cut` (both sorted and merged).
+fn subtract_runs(runs: &[[u64; 2]], cut: &[[u64; 2]]) -> Vec<[u64; 2]> {
+    let mut out = vec![];
+    for r in runs {
+        let mut lo = r[0];
+        let mut alive = true;
+        for c in cut {
+            if c[1] < lo || c[0] > r[1] {
+                continue;
+            }
+            if c[0] > lo {
+                out.push([lo, c[0] - 1]);
+            }
+            if c[1] >= r[1] {
+                alive = false;
+                break;
+            }
+            lo = c[1] + 1;
+        }
+        if alive {
+            out.push([lo, r[1]]);
+        }
+    }
+    out
 }
 
 /// The three numbers the menu-bar app shows (`/api/status`: verified_height, finalized_height, head_height).
@@ -250,7 +294,7 @@ impl LightNode {
             .collect();
         recent.sort();
         let bodies = super::bodies::BodyStore::open(&dir);
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None };
         n.refresh_fin();
         // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
         n.prune_recent(true);
@@ -601,45 +645,95 @@ impl LightNode {
         if self.replay.is_some() || self.replay_done.is_some() {
             return;
         }
+        // looked at again every REPLAY_REOPEN while there is neither a replay nor a result of this version (a snapshot or the blocks may appear later; a store that could not be opened is replaced)
+        self.replay_open_at = Some(Instant::now() + REPLAY_REOPEN);
+        let ver = super::exec_check::BUILD_VERSION;
+        let mut previous: Option<String> = None;
+        // a result of THIS version is final; the result of another version (or of one that did not record its version) is only kept on show until this version's replay has run over it
         if let Some(d) = fs::read_to_string(self.dir.join(REPLAY_DONE_FILE)).ok().and_then(|t| serde_json::from_str::<ReplayDone>(&t).ok()) {
-            self.replay_done = Some(d);
-            return;
+            if d.version.as_deref() == Some(ver) {
+                self.replay_done = Some(d);
+                return;
+            }
+            previous = Some(d.version.clone().unwrap_or_else(|| "an older version".into()));
+            merge_runs(&mut self.replay_stale, &d.runs);
         }
         let (Some(kept), Some(live)) = (self.cfg.kept_dir.clone(), self.v.exec.as_ref()) else { return };
         let live_pre = live.pre_state_height();
         let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
         let work = self.dir.join(REPLAY_DIR);
         let tdh_dirs = vec![self.dir.clone(), self.dir.join("exec"), self.cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
-        let opened = if work.join(crate::execute::RESUME_FILE).exists() {
-            // a replay of an earlier run goes on from where it was
-            ExecCheck::open_from_kept(&work, &kept, tip, tdh_dirs)
-        } else {
+        // the progress of an earlier run: only the one of THIS version is gone on from (its store is where it stopped); any other starts again from the oldest usable snapshot
+        let progress = fs::read_to_string(self.dir.join(REPLAY_PROGRESS_FILE)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let prog_runs: Vec<[u64; 2]> = progress.as_ref().and_then(|p| serde_json::from_value(p["runs"].clone()).ok()).unwrap_or_default();
+        let prog_ver = progress.as_ref().and_then(|p| p["version"].as_str().map(String::from));
+        let resumable = progress.is_some() && prog_ver.as_deref() == Some(ver) && work.join(crate::execute::RESUME_FILE).exists();
+        let mut opened = None;
+        let mut runs = vec![];
+        if resumable {
+            match ExecCheck::open_from_kept(&work, &kept, tip, tdh_dirs.clone()) {
+                Ok(ex) => {
+                    merge_runs(&mut runs, &prog_runs);
+                    opened = Some(ex);
+                }
+                Err(e) => self.replay_say(format!("light: the background replay's store of the earlier run cannot be used ({e:#}); it is removed and the replay starts again from the oldest usable kept snapshot")),
+            }
+        } else if let Some(pv) = &prog_ver {
+            if pv != ver {
+                previous = Some(pv.clone());
+            }
+        } else if progress.is_some() || work.join(crate::execute::RESUME_FILE).exists() {
+            previous.get_or_insert_with(|| "an older version".into());
+        }
+        if opened.is_none() {
+            // what an earlier run left is not this version's: its greens stay on show (never flashed back to amber) until this replay runs over them
+            merge_runs(&mut self.replay_stale, &prog_runs);
+            let _ = fs::remove_dir_all(&work);
+            let _ = fs::remove_file(super::exec_check::failures_path(&work));
             let list = super::exec_check::list_kept(&kept);
             let Some(pick) = list.iter().find(|k| k.height < live_pre && k.height < tip && self.body_available(k.height + 1)) else {
-                self.log.push(format!("light: no background ledger replay: no kept snapshot below the live check's start ({live_pre}) has its next block stored on this computer ({} kept)", list.len()));
+                self.replay_say(format!("light: no background ledger replay: no kept snapshot below the live check's start ({live_pre}) has its next block stored on this computer ({} kept)", list.len()));
                 return;
             };
-            ExecCheck::open_from_kept_exact(&work, &kept, pick.height, tdh_dirs)
-        };
-        match opened {
-            Ok(ex) => {
-                let from = ex.pre_state_height();
-                let mut runs = vec![];
-                if let Some(p) = fs::read_to_string(self.dir.join(REPLAY_PROGRESS_FILE)).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
-                    let old: Vec<[u64; 2]> = serde_json::from_value(p["runs"].clone()).unwrap_or_default();
-                    merge_runs(&mut runs, &old);
+            match ExecCheck::open_from_kept_exact(&work, &kept, pick.height, tdh_dirs) {
+                Ok(ex) => opened = Some(ex),
+                Err(e) => {
+                    self.replay_say(format!("light: background ledger replay not started: {e:#}"));
+                    return;
                 }
-                self.log.push(format!("light: background ledger replay from the kept snapshot at height {} (the live check starts at {live_pre}, the tip is {tip}): the stored blocks are run in small steps, no peer needed", ex.height()));
-                self.replay = Some(Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None });
             }
-            Err(e) => self.log.push(format!("light: background ledger replay not started: {e:#}")),
         }
+        let Some(ex) = opened else { return };
+        let from = ex.pre_state_height();
+        let again = previous.as_ref().map(|p| format!(" (again: this version is {ver}, the earlier result was from {p})")).unwrap_or_default();
+        self.log.push(format!("light: background ledger replay from the kept snapshot at height {} (the live check starts at {live_pre}, the tip is {tip}): the stored blocks are run in small steps, no peer needed{again}", ex.height()));
+        self.replay_note = None;
+        let r = Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None, retracted: vec![], previous };
+        self.replay_progress(&r);
+        self.replay = Some(r);
+    }
+
+    /// One "no replay" line per distinct text (the periodic look at `replay_open` must not repeat itself).
+    fn replay_say(&mut self, line: String) {
+        if self.replay_note.as_deref() != Some(line.as_str()) {
+            self.replay_note = Some(line.clone());
+            self.log.push(line);
+        }
+    }
+
+    /// The replay's runs so far and the version that made them (`REPLAY_PROGRESS_FILE`): a restart of the same version goes on from its store, another version starts again.
+    fn replay_progress(&self, r: &Replay) {
+        let doc = serde_json::json!({"version": super::exec_check::BUILD_VERSION, "from": r.from, "runs": r.runs, "retracted": r.retracted});
+        let _ = write_atomic(&self.dir.join(REPLAY_PROGRESS_FILE), doc.to_string().as_bytes());
     }
 
     /// One paced step of the background replay: at most `REPLAY_CHUNK` stored blocks, then it waits as long as the step took (at most half of one core). Returns how many blocks it ran.
     /// Every block is run only when its root is the one the verifier logged for that height; it is shown green only when the recomputed state root equals the header's. At the first
     /// mismatch (or block the executor cannot run) it records the failure (`exec-failures.json`, the live check's list) and re-anchors on the next kept snapshot, like the live check.
     pub fn replay_tick(&mut self, max: usize) -> usize {
+        if self.replay.is_none() && self.replay_done.is_none() && self.replay_open_at.is_none_or(|t| Instant::now() >= t) {
+            self.replay_open();
+        }
         let Some(mut r) = self.replay.take() else { return 0 };
         if Instant::now() < r.next_at || r.stopped.is_some() {
             self.replay = Some(r);
@@ -737,8 +831,7 @@ impl LightNode {
             if r.since_ckpt >= 512 {
                 r.since_ckpt = 0;
                 let _ = r.ex.checkpoint();
-                let doc = serde_json::json!({"from": r.from, "runs": r.runs});
-                let _ = write_atomic(&self.dir.join(REPLAY_PROGRESS_FILE), doc.to_string().as_bytes());
+                self.replay_progress(r);
             }
         }
         (n, false)
@@ -755,7 +848,18 @@ impl LightNode {
     }
 
     /// Record the replay's failures in the live check's list (`exec-failures.json`; nothing there is ever removed).
-    fn replay_adopt(&mut self, r: &Replay, open_until: Option<u64>) {
+    fn replay_adopt(&mut self, r: &mut Replay, open_until: Option<u64>) {
+        // the blocks a failure left unchecked (the failed block up to its re-anchor; to the live check's start while it waits) are not green, whatever an older version showed
+        let until = self.replay_goal();
+        let mut gone: Vec<[u64; 2]> = vec![];
+        for f in r.ex.failures() {
+            let hi = f.anchor_height.map(|a| a.saturating_sub(1)).unwrap_or(until);
+            if hi >= f.height {
+                gone.push([f.height, hi]);
+            }
+        }
+        r.retracted.clear();
+        merge_runs(&mut r.retracted, &gone);
         if let Some(live) = self.v.exec.as_mut() {
             if live.adopt_failures(r.ex.failures(), open_until) {
                 self.log.push(format!("light: the background replay recorded {} failure(s) in exec-failures.json", r.ex.failures().len()));
@@ -768,21 +872,43 @@ impl LightNode {
     fn replay_finish(&mut self, mut r: Replay) {
         let live_pre = self.v.exec.as_ref().map(|e| e.pre_state_height());
         merge_runs(&mut r.runs, &r.ex.matched_runs());
-        self.replay_adopt(&r, live_pre);
+        self.replay_adopt(&mut r, live_pre);
         let _ = r.ex.checkpoint();
         let (to, failures) = (r.ex.height(), r.ex.failures().len() as u64);
         let matched: u64 = r.runs.iter().map(|x| x[1] - x[0] + 1).sum();
-        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone() };
+        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone() };
         self.log.push(format!("light: the background ledger replay is done: from block {} to {to}, {matched} block(s) recomputed and equal to the header, {failures} failure(s) recorded", r.from + 1));
         let _ = write_atomic(&self.dir.join(REPLAY_DONE_FILE), &serde_json::to_vec(&done).unwrap_or_default());
         drop(r);
         let _ = fs::remove_dir_all(self.dir.join(REPLAY_DIR));
         let _ = fs::remove_file(self.dir.join(REPLAY_PROGRESS_FILE));
         self.replay_done = Some(done);
+        // this version's result replaces the older one
+        self.replay_stale.clear();
     }
 
-    /// The replay's matched runs (this session's and earlier ones) for the status.
+    /// Ranges this version's replay found unchecked (see `ReplayDone::retracted`).
+    fn replay_retracted(&self) -> Vec<[u64; 2]> {
+        let mut v = vec![];
+        if let Some(d) = &self.replay_done {
+            merge_runs(&mut v, &d.retracted);
+        }
+        if let Some(r) = &self.replay {
+            merge_runs(&mut v, &r.retracted);
+        }
+        v
+    }
+
+    /// The replay's matched runs (this session's and earlier ones, and what an older version's replay showed until this one has run over it) for the status. A block this version's
+    /// replay found unchecked or mismatching is never in it.
     fn replay_runs(&self) -> Vec<[u64; 2]> {
+        let mut v = self.replay_stale.clone();
+        merge_runs(&mut v, &self.replay_own_runs());
+        subtract_runs(&v, &self.replay_retracted())
+    }
+
+    /// Only what THIS version's replay matched (no older result).
+    fn replay_own_runs(&self) -> Vec<[u64; 2]> {
         let mut v = vec![];
         if let Some(d) = &self.replay_done {
             merge_runs(&mut v, &d.runs);
@@ -791,25 +917,28 @@ impl LightNode {
             merge_runs(&mut v, &r.runs);
             merge_runs(&mut v, &r.ex.matched_runs());
         }
-        v
+        subtract_runs(&v, &self.replay_retracted())
     }
 
     fn replay_status(&self) -> Option<status::ExecReplay> {
         if let Some(r) = &self.replay {
             let (at, to) = (r.ex.height(), self.replay_goal());
-            let matched: u64 = self.replay_runs().iter().map(|x| x[1] - x[0] + 1).sum();
+            let matched: u64 = self.replay_own_runs().iter().map(|x| x[1] - x[0] + 1).sum();
             let failures = r.ex.failures().len() as u64;
             let state = if r.stopped.is_some() { "stopped" } else { r.waiting.unwrap_or("running") };
             let mut plain = format!("Recomputing the ledger from block {}, now at {at} of {to}", r.from + 1);
+            if let Some(p) = &r.previous {
+                plain.push_str(&format!(" (again after an update: the earlier result was from {p})"));
+            }
             match state {
                 "waiting_for_blocks" => plain.push_str(&format!(" (waiting: block {} is not stored on this computer)", at + 1)),
                 "waiting_for_snapshot" => plain.push_str(" (waiting for a saved state above the block it could not check)"),
                 "stopped" => plain.push_str(&format!(" (stopped: {})", r.stopped.as_deref().unwrap_or(""))),
                 _ => {}
             }
-            return Some(status::ExecReplay { state, from: r.from, at, to, matched, failures, plain });
+            return Some(status::ExecReplay { state, from: r.from, at, to, matched, failures, version: super::exec_check::BUILD_VERSION, again_of: r.previous.clone(), plain });
         }
-        self.replay_done.as_ref().map(|d| status::ExecReplay { state: "done", from: d.from, at: d.to, to: d.to, matched: d.matched, failures: d.failures, plain: format!("Recomputed the ledger from block {} to {}: {} block(s) equal to the network's, {} could not be checked", d.from + 1, d.to, d.matched, d.failures) })
+        self.replay_done.as_ref().map(|d| status::ExecReplay { state: "done", from: d.from, at: d.to, to: d.to, matched: d.matched, failures: d.failures, version: super::exec_check::BUILD_VERSION, again_of: None, plain: format!("Recomputed the ledger from block {} to {}: {} block(s) equal to the network's, {} could not be checked", d.from + 1, d.to, d.matched, d.failures) })
     }
 
     /// Where the executor's catch-up stands and where its next blocks come from (see `status::ExecCatchup`).
@@ -1438,7 +1567,8 @@ impl LightNode {
                 // the blocks the background replay recomputed and matched are fully verified too: the day view shows them green
                 let mut runs: Vec<[u64; 2]> = s.matched_ranges.clone();
                 merge_runs(&mut runs, &self.replay_runs());
-                s.matched_ranges = runs;
+                s.matched_ranges = subtract_runs(&runs, &self.replay_retracted());
+                s.retracted_ranges = self.replay_retracted();
                 s
             }),
             exec_replay: self.replay_status(),
