@@ -142,7 +142,54 @@ pub fn lookup(op: u16) -> Option<&'static TxType> {
 }
 
 pub fn unknown_name(op: u16) -> String {
-    format!("Unknown type 0x{op:x}")
+    match registry().iter().find(|r| r.code == op) {
+        Some(r) => format!("{} (0x{op:x}, not modelled yet)", r.name),
+        None => format!("Unknown type 0x{op:x}"),
+    }
+}
+
+/// One (op code, version) pair of the rule-19 operation registry: the official validator 0.31.18's list of 213 pairs on 199 codes (spec TX-CATALOG 13.2).
+/// Known by name and first rule only: the body layout, the handler and the per-op work are NOT modelled (the Watcher skips such a transaction and counts it as "work unknown").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegOp {
+    pub code: u16,
+    pub version: u16,
+    pub name: String,
+    pub first_rule: u32,
+    pub group: String,
+}
+
+pub const REGISTRY_JSON: &str = include_str!("../data/rule19-ops-registry.json");
+
+/// The 213 pairs, in registry order.
+pub fn registry() -> &'static [RegOp] {
+    static R: std::sync::OnceLock<Vec<RegOp>> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        let v: Value = serde_json::from_str(REGISTRY_JSON).expect("bundled op registry");
+        v["ops"].as_array().expect("ops").iter().map(|o| RegOp {
+            code: u16::from_str_radix(o["code"].as_str().expect("code").trim_start_matches("0x"), 16).expect("hex code"),
+            version: o["version"].as_u64().expect("version") as u16,
+            name: o["name"].as_str().expect("name").to_string(),
+            first_rule: o["firstRule"].as_u64().expect("firstRule") as u32,
+            group: o["group"].as_str().expect("group").to_string(),
+        }).collect()
+    })
+}
+
+/// The registry entry of a pair. The code AND the version must both match: a known code with another version (0x108 v1, refused from rule 15) is not in the registry.
+pub fn registry_op(code: u16, version: u16) -> Option<&'static RegOp> {
+    registry().iter().find(|r| r.code == code && r.version == version)
+}
+
+/// Is the pair in the registry and open at `rule` (its first rule is not later)? A pair that is in the registry but not yet open is as unknown as one that is not in it.
+pub fn registry_op_at_rule(code: u16, version: u16, rule: u32) -> Option<&'static RegOp> {
+    registry_op(code, version).filter(|r| r.first_rule <= rule)
+}
+
+/// `0x0a01 v1` (the key `compat::tx_type_key` gives) -> (code, version).
+pub fn parse_type_key(key: &str) -> Option<(u16, u16)> {
+    let (c, v) = key.split_once(" v")?;
+    Some((u16::from_str_radix(c.trim().strip_prefix("0x")?, 16).ok()?, v.trim().parse().ok()?))
 }
 pub const UNKNOWN_ICON: &str = "❓";
 
@@ -207,6 +254,25 @@ pub fn block_json(height: u64, counts: Option<&BTreeMap<u16, u32>>, unreadable: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rule_19_registry_has_213_pairs_on_199_codes_and_is_checked_by_code_and_version() {
+        let r = registry();
+        assert_eq!(r.len(), 213);
+        assert_eq!(r.iter().map(|x| x.code).collect::<std::collections::BTreeSet<_>>().len(), 199);
+        assert_eq!(r.iter().filter(|x| x.first_rule == 19).count(), 90);
+        assert_eq!(r.iter().map(|x| (x.code, x.version)).collect::<std::collections::BTreeSet<_>>().len(), 213, "no pair twice");
+        assert_eq!(registry_op(0x909, 1).map(|x| x.name.as_str()), Some("BATCH_TRANSFER"));
+        assert_eq!(registry_op(0x1504, 1).map(|x| (x.first_rule, x.group.as_str())), Some((19, "Liquidity pools")));
+        // version matters: 0x108 v1 (proposals of rules 10 to 14) is not in the rule-19 list, v2 is
+        assert!(registry_op(0x108, 1).is_none());
+        assert_eq!(registry_op(0x108, 2).map(|x| x.first_rule), Some(15));
+        assert!(registry_op_at_rule(0x1504, 1, 18).is_none() && registry_op_at_rule(0x1504, 1, 19).is_some());
+        assert!(registry_op(0xffff, 1).is_none());
+        assert_eq!(parse_type_key("0x1504 v1"), Some((0x1504, 1)));
+        assert_eq!(parse_type_key("garbage"), None);
+        assert!(unknown_name(0x1504).contains("POOL_SWAP") && unknown_name(0xfff0).starts_with("Unknown type"));
+    }
 
     #[test]
     fn every_op_of_the_schema_that_the_coverage_page_names_has_a_plain_name() {
