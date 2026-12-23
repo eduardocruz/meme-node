@@ -110,13 +110,19 @@ pub struct TdhTables {
     days: BTreeMap<u32, TdhWeights>,
     /// Days whose table is the all-wallets one.
     all: std::collections::BTreeSet<u32>,
+    /// Days defined by the validator's own wallet list (`apply_own_leaves`).
+    own: std::collections::BTreeSet<u32>,
 }
 
 impl TdhTables {
+    /// True when the day's table is the one defined by the validator's own wallet list (not the Ethereum-derived substitute).
+    pub fn is_own(&self, day: u32) -> bool {
+        self.own.contains(&day)
+    }
     pub fn single(t: TdhWeights) -> TdhTables {
         let mut d = BTreeMap::new();
         d.insert(t.day, t);
-        TdhTables { days: d, all: Default::default() }
+        TdhTables { days: d, all: Default::default(), own: Default::default() }
     }
     /// Add a day's narrow table, or its all-wallets table (`all`); the all table wins, and must agree with a narrow one already loaded.
     pub fn insert(&mut self, t: TdhWeights, all: bool) -> anyhow::Result<()> {
@@ -191,9 +197,21 @@ impl TdhTables {
                 }
             }
         }
-        for (day, p) in files {
-            let (d, leaves) = crate::day_roll::WalletLeaves::parse(&std::fs::read_to_string(&p)?)?;
-            anyhow::ensure!(d == day, "{}: day {d} under the name of day {day}", p.display());
+        // (day, JSON text, where from): the files of the folders first, then the bundled own lists for a day without a file
+        let mut texts: Vec<(u32, String, String)> = vec![];
+        for (day, p) in files.iter() {
+            texts.push((*day, std::fs::read_to_string(p)?, p.display().to_string()));
+        }
+        if std::env::var("EXEC_NO_BUNDLED_OWN").is_err() {
+            for day in crate::light::replay_seed::bundled_own_days() {
+                if let (false, Some(t)) = (files.contains_key(&day), crate::light::replay_seed::bundled_own_list(day)) {
+                    texts.push((day, t, "bundled".to_string()));
+                }
+            }
+        }
+        for (day, text, from) in texts {
+            let (d, leaves) = crate::day_roll::WalletLeaves::parse(&text)?;
+            anyhow::ensure!(d == day, "{from}: day {d} under the name of day {day}");
             let mut by_addr = BTreeMap::new();
             let mut per_cid: BTreeMap<[u8; 32], u64> = BTreeMap::new();
             for (w, l) in &leaves {
@@ -203,8 +221,9 @@ impl TdhTables {
             let total_tdh: u64 = per_cid.values().sum();
             let before = self.days.get(&day).map(|t| (t.by_addr.len(), t.total_tdh));
             self.all.insert(day);
+            self.own.insert(day);
             self.days.insert(day, TdhWeights { day, total_tdh, by_addr });
-            notes.push(format!("own_leaves: the validator's own day-{day} wallet list defines the account weights ({} wallets, total {total_tdh}; replaced {:?})", leaves.len(), before));
+            notes.push(format!("own_leaves: the validator's own day-{day} wallet list ({from}) defines the account weights ({} wallets, total {total_tdh}; replaced {:?})", leaves.len(), before));
         }
         Ok(notes)
     }
@@ -1458,7 +1477,9 @@ mod residual_tests {
         std::fs::write(dir.join("tdh-wallet-leaves-own-20790.json"), serde_json::json!({"format": 1, "day": 20790, "leaves": leaves}).to_string()).unwrap();
         let mut t = tables(20790, RESIDUAL_ACCOUNT, 97_338);
         let notes = t.apply_own_leaves(&[dir.clone()]).unwrap();
-        assert_eq!(notes.len(), 1);
+        // the file's day plus the bundled own lists of 20787 and 20788 (a day without a file in the folders)
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes.iter().filter(|n| n.contains("(bundled)")).count() == 2 && notes.iter().any(|n| n.contains("day-20790") && !n.contains("bundled")));
         let d = t.day_table(20790).unwrap();
         assert_eq!((d.total_tdh, d.by_addr[&[1u8; 20]], d.by_addr[&[2u8; 20]], d.by_addr[&[3u8; 20]]), (107, 100, 100, 7));
         assert!(!d.by_addr.contains_key(&RESIDUAL_ACCOUNT), "an account without a leaf weighs 0");
