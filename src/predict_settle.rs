@@ -12,6 +12,8 @@ const OFF_X: u32 = 2_200;
 
 /// The deferred off-roster call runs exactly this many slots after the block in which a walk ended (49,210 -> 49,218) [INF, one observation].
 const OFF_ROSTER_DELAY: u64 = 8;
+/// `offRosterSettleDays` (0x090A): 7 in every schedule entry (official chain-tx `schedule.rs` / `rules.rs`; `top_up` gives the walk `ceil(count / 7)` more accounts at each walk finish).
+const OFF_ROSTER_SETTLE_DAYS: u32 = 7;
 /// Slot of the last walk-finish block this process predicted (rule 7 and above). The trigger is NOT derived from the state: right after a seed (47,660, 49,505, 53,366, 55,058) nothing has run and an off-roster
 /// account is behind `finishedDay` in many blocks, which made every first block after a re-anchor fail. Without a finish seen in this run the deferred step never runs.
 static FINISH_SLOT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
@@ -22,8 +24,9 @@ fn finish_slot_is(slot: u64) -> bool {
 /// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
 fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
     let Some(f) = prior.get(&key(0x091f, &[])) else { return false };
-    let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
-    if n_off == 0 {
+    let (n_off, mut pos, left) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
+    // `OffRosterWalk::may_take` (official chain-econ daily/off_roster.rs): the walk takes an account only with `left` > 0. The finishing block's `top_up` (settle.rs `_finish`) is what sets it.
+    if n_off == 0 || left == 0 {
         return false;
     }
     if pos >= n_off {
@@ -494,7 +497,10 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
         ov.put(asset_k, v);
     }
     // ---- account removal (swap-remove in the active region, then in the whole index; off-roster list 091d/091e/091f)
-    for a in &gone {
+    let n_off0 = prior.get(&key(0x091f, &[])).map_or(0, |f| u32at(&f, 4));
+    // the walk of the day ended in this block (no account left to walk, not an off-roster-only call): the block runs `_finish`'s `top_up`
+    let finished_here = got.is_none() && !off_only;
+    for (gi, a) in gone.iter().enumerate() {
         let i0 = u32at(&prior.get(&key(0x0914, &[a])).unwrap(), 4);
         let rep = idx2a[&(nact - 1)].clone();
         let lastall = idx2a[&(tot - 1)].clone();
@@ -510,22 +516,37 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
             v[4..8].copy_from_slice(&(nact - 1).to_be_bytes());
             ov.put(key(0x0914, &[&lastall]), v);
         }
-        let k1f = key(0x091f, &[]);
-        let f = prior.get(&k1f).unwrap().clone();
-        let n_off = u32at(&f, 4);
+        let n_off = n_off0 + gi as u32;
         ov.put(key(0x091d, &[&n_off.to_be_bytes()]), val(0x091d, &[a]));
         ov.put(key(0x091e, &[a]), val(0x091e, &[&(n_off + 1).to_be_bytes()]));
-        let mut nf = f.clone();
-        nf[4..8].copy_from_slice(&(n_off + 1).to_be_bytes());
-        nf[8..12].copy_from_slice(&((if off_done > 0 { off_start } else { u32at(&f, 8) }) + off_done).to_be_bytes());
-        ov.put(k1f, nf);
     }
-    if gone.is_empty() && off_done > 0 {
+    // ---- OffRosterWalk (091f) = (count, next, left), once per block, in the order the official chain applies it: every leaver pushes (count + 1, `settle.rs` unit close), the walk's finish runs `top_up`
+    // (`_finish`, settle.rs:2194, in the finishing block itself and in every rule: it is NOT part of the deferred idle call), and a best-effort unit takes `next` forward and `left` down by one.
+    // `top_up` (chain-econ daily/off_roster.rs:216): count != 0: `next >= count` wraps to 0, `left` = min(count, left + ceil(count / offRosterSettleDays)), the rule value being 7 in every entry.
+    // Before this (<= 0.3.11) the finishing block of rule >= 7 wrote no 091f at all (the unit was deferred and `left` was never touched): block 49,210 (docs/EXECUTOR.md 15d).
+    {
         let k1f = key(0x091f, &[]);
-        let mut nf = prior.get(&k1f).unwrap().clone();
-        let b = off_start + off_done;
-        nf[8..12].copy_from_slice(&b.to_be_bytes());
-        ov.put(k1f, nf);
+        if let Some(f) = prior.get(&k1f) {
+            let (c0, n0, l0) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
+            let count = c0 + gone.len() as u32;
+            let mut next = if off_done > 0 { off_start } else { n0 };
+            let mut left = l0;
+            if finished_here && count > 0 {
+                if next >= count {
+                    next = 0;
+                }
+                left = count.min(left.saturating_add(count.div_ceil(OFF_ROSTER_SETTLE_DAYS)));
+            }
+            next += off_done;
+            left = left.saturating_sub(off_done);
+            let mut nf = f.clone();
+            nf[4..8].copy_from_slice(&count.to_be_bytes());
+            nf[8..12].copy_from_slice(&next.to_be_bytes());
+            nf[12..16].copy_from_slice(&left.to_be_bytes());
+            if nf != f {
+                ov.put(k1f, nf);
+            }
+        }
     }
     // ---- 0910 (an off-roster-only call leaves the idle record and 0911 alone)
     if !off_only {
@@ -603,7 +624,7 @@ mod defer_tests {
         v910[4..8].copy_from_slice(&20788u32.to_be_bytes()); // finishedDay; walk idle
         v910[12..16].copy_from_slice(&317u32.to_be_bytes());
         m.insert(key(0x0910, &[]), v910);
-        m.insert(key(0x091f, &[]), val(0x091f, &[&1u32.to_be_bytes(), &0u32.to_be_bytes(), &0u32.to_be_bytes()]));
+        m.insert(key(0x091f, &[]), val(0x091f, &[&1u32.to_be_bytes(), &0u32.to_be_bytes(), &1u32.to_be_bytes()])); // left 1: the finishing block's top_up
         m.insert(key(0x091d, &[&0u32.to_be_bytes()]), val(0x091d, &[&acct]));
         m.insert(key(0x0916, &[&acct, &[0u8; 32]]), val(0x0916, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &20787u32.to_be_bytes(), &[0u8; 80]]));
         let mut v902 = vec![0x09, 0x02, 0, 1];
@@ -617,6 +638,16 @@ mod defer_tests {
             let r = settle(&mut ov, 20789, true, slot);
             (r, ov.m)
         };
+        // `left` 0 (the walk's top_up has not run or its account was taken): nothing to take, whatever the slot
+        {
+            let mut m0 = m.clone();
+            m0.insert(key(0x091f, &[]), val(0x091f, &[&1u32.to_be_bytes(), &0u32.to_be_bytes(), &0u32.to_be_bytes()]));
+            *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
+            let view = M(m0);
+            let mut ov = Ov { prior: &view, m: Default::default() };
+            assert!(settle(&mut ov, 20789, true, slot_ok).is_none(), "left 0: may_take is false");
+            *FINISH_SLOT.lock().unwrap() = None;
+        }
         // a seed's first blocks: an account is pending but no walk finish was seen in this run -> nothing runs (47,660, 49,505, 53,366, 55,058 regression)
         assert!(run(slot_ok).0.is_none(), "no finish observed: the step must not run");
         *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
@@ -626,6 +657,8 @@ mod defer_tests {
         let put = w.get(&key(0x0916, &[&acct, &[0u8; 32]])).and_then(|v| v.clone()).expect("0916 put");
         assert_eq!((u32at(&put, 4), u32at(&put, 8), u32at(&put, 12)), (0, 0, 20788));
         assert!(!w.contains_key(&key(0x0910, &[])), "the idle 0910 is not rewritten");
+        let f = w.get(&key(0x091f, &[])).and_then(|v| v.clone()).expect("091f put");
+        assert_eq!((u32at(&f, 4), u32at(&f, 8), u32at(&f, 12)), (1, 1, 0), "next + 1, left - 1");
         assert!(run(slot_ok + 1).0.is_none() && run(slot_ok - 1).0.is_none(), "other idle blocks do nothing");
         assert!(run(crate::fork_table::SLOT_R6 + 3).0.is_none(), "before rule 7 the step belongs to the finishing block");
         // once the account's record is at the finished day nothing is pending
@@ -635,5 +668,36 @@ mod defer_tests {
         let mut ov = Ov { prior: &view, m: Default::default() };
         *FINISH_SLOT.lock().unwrap() = Some(slot_ok);
         assert!(settle(&mut ov, 20789, true, slot_ok + 8).is_none());
+    }
+
+    /// Official `_finish` (settle.rs:2194): the block in which the walk ends runs `OffRosterWalk::top_up` (wrap `next >= count` to 0, `left` = min(count, left + ceil(count / 7))), also when the
+    /// best-effort unit itself is deferred (rule >= 7). 0.3.11 wrote no 091f there: block 49,210 (docs/EXECUTOR.md 15d).
+    #[test]
+    fn the_finishing_block_tops_up_the_off_roster_walk_even_when_its_unit_is_deferred() {
+        let mut v910 = vec![0x09, 0x10, 0, 1];
+        v910.resize(363, 0);
+        v910[4..8].copy_from_slice(&20787u32.to_be_bytes());
+        v910[8..12].copy_from_slice(&20788u32.to_be_bytes()); // active day
+        v910[12..16].copy_from_slice(&317u32.to_be_bytes());
+        v910[16..20].copy_from_slice(&1u32.to_be_bytes()); // not idle: the walk is under way and has nothing left to take
+        let mut v902 = vec![0x09, 0x02, 0, 1];
+        v902.resize(70, 0);
+        let slot = crate::fork_table::SLOT_R8 + 51;
+        let run = |count: u32, next: u32, left: u32| {
+            let mut m = BTreeMap::new();
+            m.insert(key(0x0910, &[]), v910.clone());
+            m.insert(key(0x0902, &[&hex::decode(ASSET).unwrap()]), v902.clone());
+            m.insert(key(0x091f, &[]), val(0x091f, &[&count.to_be_bytes(), &next.to_be_bytes(), &left.to_be_bytes()]));
+            let view = M(m);
+            let mut ov = Ov { prior: &view, m: Default::default() };
+            let r = settle(&mut ov, 20789, true, slot);
+            assert!(r.is_some(), "the walk ends in this block");
+            // an unchanged row is not written: it reads as the prior one
+            let f = ov.m.get(&key(0x091f, &[])).cloned().unwrap_or_else(|| Some(val(0x091f, &[&count.to_be_bytes(), &next.to_be_bytes(), &left.to_be_bytes()]))).expect("091f is not deleted");
+            (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12))
+        };
+        assert_eq!(run(1, 1, 0), (1, 0, 1), "next was at the end: wraps to 0; one account");
+        assert_eq!(run(9, 3, 0), (9, 3, 2), "ceil(9 / 7) = 2 more accounts");
+        assert_eq!(run(3, 1, 3), (3, 1, 3), "left never past the list's length");
     }
 }
