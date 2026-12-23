@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 
 /// Blocks per segment file.
 pub const SEG_BLOCKS: u64 = 256;
-/// Default first height whose contents are kept: the first block of the first purple day (Nov 30 UTC, day 20787).
-pub const DEFAULT_KEEP_FROM: u64 = 43_511;
+/// Default first height whose contents are kept: the first block after the start state that ships with the program (37,414), so the background replay can recompute Nov 30
+/// (day 20787, from block 43,511) and Dec 1 from it (`light::replay_seed`). The blocks 37,415..=43,510 are about 6,100 small blocks (a few MB); before 0.3.29 the default was 43,511.
+pub const DEFAULT_KEEP_FROM: u64 = 37_415;
 /// Total budget for the kept contents (segments plus the recent window). Only reported; never enforced by deleting.
 pub const BUDGET_BYTES: u64 = 500 * 1024 * 1024;
 const INDEX_FILE: &str = "index.json";
@@ -575,12 +576,13 @@ mod tests {
 
     #[test]
     fn the_setting_resolves_env_then_config_then_default_and_zero_is_off() {
-        assert_eq!(keep_from_height(None, None), Some(43_511));
+        assert_eq!(keep_from_height(None, None), Some(DEFAULT_KEEP_FROM));
+        assert_eq!(DEFAULT_KEEP_FROM, 37_415);
         assert_eq!(keep_from_height(None, Some(50_000)), Some(50_000));
         assert_eq!(keep_from_height(Some("60000"), Some(50_000)), Some(60_000));
         assert_eq!(keep_from_height(Some("0"), Some(50_000)), None);
         assert_eq!(keep_from_height(None, Some(0)), None);
-        assert_eq!(keep_from_height(Some("junk"), None), Some(43_511));
+        assert_eq!(keep_from_height(Some("junk"), None), Some(DEFAULT_KEEP_FROM));
     }
 
     #[test]
