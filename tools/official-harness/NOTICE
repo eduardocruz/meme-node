@@ -1,0 +1,6 @@
+official-harness (this directory) is original code, Apache-2.0 (see the SPDX line of src/main.rs).
+It links, as path dependencies and without copying a line of them, the library crates chain-block, chain-exec,
+chain-state, chain-tx and chain-econ of the 6529 Validator (https://github.com/6529-Collections/6529-validator,
+Apache-2.0, v0.31.18 at commit bd0c606, Copyright 6529 Collections). Clone that repository to ./official (it is
+git-ignored). Nothing of it is vendored here. If you ever copy a file of it into this repository, keep its licence
+header and carry its NOTICE along.
