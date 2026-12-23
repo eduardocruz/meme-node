@@ -61,6 +61,8 @@ pub const KEPT_STATE: &str = "state.snap.gz";
 pub const IMPORT_RANGE: (u64, u64) = (43511, 43647);
 /// First block of the rule-7 import (day 20788, slot 50,400): not modelled.
 pub const RULE7_IMPORT_FIRST: u64 = 46_328;
+/// The last block of the rule-7 import on the chain (46,328..=46,338, the census of the chain's own state log): the plan is dropped after it once the cursor is done.
+pub const RULE7_IMPORT_LAST: u64 = 46_338;
 /// Marker written next to the store when a block did not match: the store is not a chain state any more.
 pub const DIVERGED_FILE: &str = "exec-diverged.json";
 const RECENT: usize = 16;
@@ -175,6 +177,9 @@ pub struct ExecCheck {
     tdh_dirs: Vec<PathBuf>,
     /// The rule-6 identity import (blocks 43,511..=43,647) read from the export's state log; loaded when the executor reaches those blocks and dropped after them.
     import: Option<crate::predict_import::ImportOracle>,
+    /// The rule-7 waves import (kind 2, blocks 46,328..=46,338) read from the Waves v1 file (`MEME_WAVES_FILE`, `<home>/genesis/waves`); loaded when the executor reaches those
+    /// blocks and dropped after them. Without the file block 46,328 stays the named gap.
+    waves: Option<crate::predict_waves::WavesPlan>,
     last_kept: u64,
     /// While set, live blocks are skipped (not halting) with this reason: the executor is being brought up to the tip with blocks fetched from peers.
     pause: Option<String>,
@@ -300,6 +305,13 @@ pub(crate) fn save_found_entry(dir: &Path, e: &SchedEntry) -> std::io::Result<()
 }
 
 impl ExecCheck {
+    /// The waves import's cursor `050b` in the store names a finished import (doneHeight != 0).
+    fn waves_cursor_done(&self) -> bool {
+        use crate::state_predict::View;
+        let Some(disk) = self.disk.as_ref() else { return false };
+        DiskView(disk).get(&[0x05, 0x0b]).is_some_and(|v| v.len() == 68 && v[60..68] != [0u8; 8])
+    }
+
     /// `work` is the watcher's own executor directory (`<data-dir>/light/exec`). If it holds no store yet it is seeded by copying `seed` (the
     /// directory of `meme-node execute --save-resume`); the seed itself is only read. `tdh_dirs`: where `tdh-account-weights[-all]-<day>.json` tables are looked up.
     pub fn open(work: &Path, seed: Option<&Path>, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
@@ -340,7 +352,7 @@ impl ExecCheck {
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -686,10 +698,22 @@ impl ExecCheck {
             return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
         }
         // block 46,328 is the rule-7 activation: besides the day roll it starts the second import (groups `0401` / `0402`, clusters `0108`, wave, decision, category and rating records, `050b`
-        // doneHeight), 11 blocks (46,328..=46,338) and 44,775 ops by the census of the chain's own state log. Its content is a captured file, not derivable (docs/EXECUTOR.md, 14zk): from the
-        // state at 46,327 this block is a NAMED gap (the store then waits for a kept snapshot above the import), never a root mismatch.
-        if h.height == RULE7_IMPORT_FIRST && self.height == RULE7_IMPORT_FIRST - 1 {
-            return self.cannot(h, format!("unsupported: block {RULE7_IMPORT_FIRST} starts the rule-7 import (46,328..=46,338: groups, clusters, waves, decisions, categories, ratings), whose rows come from a file the chain does not carry and are not modelled; a kept snapshot above block 46,338 (for example a seed made with `seed-kept` from a real snapshot) is needed to verify the blocks after it"), "The checker cannot recompute the rule-7 import (blocks 46,328 to 46,338); it continues from a saved state above them".into(), false);
+        // doneHeight), 11 blocks (46,328..=46,338) and 44,775 ops by the census of the chain's own state log. Its content is a captured file (the Waves v1 file, `waves_file` /
+        // `predict_waves`, docs/EXECUTOR.md 15r): with it the blocks are executed; without it (or with a file that is not the schedule's) this block is a NAMED gap (the store then
+        // waits for a kept snapshot above the import), never a root mismatch.
+        if (RULE7_IMPORT_FIRST..=RULE7_IMPORT_LAST).contains(&h.height) && self.waves.is_none() && !self.waves_cursor_done() {
+            match crate::waves_file::load(&self.tdh_dirs) {
+                Ok(Some(p)) => self.waves = Some(p),
+                Ok(None) => {
+                    return self.cannot(h, format!("unsupported: no data: waves import file not available (~/.meme-watcher/genesis/waves or MEME_WAVES_FILE): block {RULE7_IMPORT_FIRST} starts the rule-7 import (46,328..=46,338: groups, clusters, waves, decisions, categories, ratings), whose rows come from a file the chain does not carry; give the checker that file (docs/EXECUTOR.md 15r) or use a kept snapshot above block 46,338 (for example a seed made with `seed-kept` from a real snapshot)"), "The checker needs the waves import file to verify the rule-7 import (blocks 46,328 to 46,338); it continues from a saved state above them".into(), false);
+                }
+                Err(e) => {
+                    return self.cannot(h, format!("unsupported: no data: the waves import file does not check out: {e:#}"), "The waves import file on this computer is not the one the network used".into(), false);
+                }
+            }
+        }
+        if h.height > RULE7_IMPORT_LAST && self.waves.is_some() && self.waves_cursor_done() {
+            self.waves = None;
         }
         let parsed = match parse_body(body) {
             Ok(b) => b,
@@ -751,7 +775,7 @@ impl ExecCheck {
         let predicted = {
             let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
             let view = DiskView(disk);
-            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: self.import.as_ref(), fee_cover: Default::default(), guess: Default::default(), leaves: Some(&self.leaves) };
+            let cx = Ctx { rosters: &self.rosters, dw: &self.dw, parent_slot: self.parent_slot, tdh: Some(&self.tdh), seq: Some(h.height), import: self.import.as_ref(), waves: self.waves.as_ref(), fee_cover: Default::default(), guess: Default::default(), leaves: Some(&self.leaves) };
             predict_tx(body, &view, &cx)
         };
         let (ops, txr): (Vec<Op>, _) = match predicted {

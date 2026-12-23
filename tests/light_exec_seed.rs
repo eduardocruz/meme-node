@@ -128,7 +128,7 @@ impl Oracle {
         let body = plain_body(slot, rule, parent);
         let rosters = BTreeMap::new();
         let dw = BTreeMap::new();
-        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot: self.parent_slot, tdh: None, seq: Some(height), import: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
+        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot: self.parent_slot, tdh: None, seq: Some(height), import: None, waves: None, fee_cover: Default::default(), guess: Default::default(), leaves: None };
         let (ops, _) = predict_tx(&body, &DiskView(&self.disk), &cx).unwrap();
         self.disk.apply_commit(height, &ops).unwrap();
         self.parent_slot = Some(slot);

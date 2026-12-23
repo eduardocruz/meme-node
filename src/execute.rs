@@ -985,6 +985,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             None => crate::import_file::load(&[sf.clone(), o.data.clone()])?,
         }
     };
+    // the rule-7 waves import (blocks 46,328..=46,338, kind 2): its file is `MEME_WAVES_FILE` or `<data dir>/genesis/waves`, checked against the schedule's 0x0660 and, when the
+    // Identities v1 file is there too, against rules 2 and 3; without it the block 46,328 is the named gap it always was (a root mismatch from there on)
+    let waves = crate::waves_file::load(&[sf.clone(), o.data.clone()])?;
+    if let Some(p) = &waves {
+        eprintln!("[execute] waves import file loaded: {} units, {} sections with units, keccak256 {}", p.count(), p.sections().iter().filter(|n| **n > 0).count(), hex::encode(p.file_hash()));
+    }
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     // a snapshot start: the slot of the snapshot's own block (canonical-chain.txt: `height slot root`) is exact; the highest 0a06 key is only a guess (a snapshot of a
     // later rule holds no 0a06 rows, and `predict` then leaves every slot-dependent family out)
@@ -1023,7 +1029,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         }
         let predicted = {
             let view = DiskView(&disk);
-            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+            let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
             predict_tx(&c.body, &view, &cx)
         };
         // EXEC_RU_AUTO=1 [diagnostic]: a single-transaction block whose model RU differs from the header's is predicted again with the header's RU (the delta is printed), so a replay passes
@@ -1036,7 +1042,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 crate::tx_exec::RU_AUTO.lock().unwrap().insert(h, d);
                 crate::tx_exec::RU_AUTO_USED.lock().unwrap().remove(&h);
                 let view = DiskView(&disk);
-                let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
                 let _ = ops;
                 predict_tx(&c.body, &view, &cx)
             }
@@ -1069,7 +1075,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     let mut run = |delta: i64, no_off: bool| -> Option<usize> {
                         *crate::block_facts::SWEEP.lock().unwrap() = Some((h, delta, no_off));
                         let view = DiskView(&disk);
-                        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                        let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
                         predict_tx(&c.body, &view, &cx).ok().map(|(p, _)| crate::block_facts::check(h, &p).1.len())
                     };
                     for no_off in [false, true] {
@@ -1096,7 +1102,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     // the baseline breakdown (walk / off-roster / bindings / roll work and the steps taken), numbers only
                     crate::block_facts::BREAKDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
                     let view = DiskView(&disk);
-                    let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
+                    let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
                     let _ = predict_tx(&c.body, &view, &cx);
                     crate::block_facts::BREAKDOWN.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
