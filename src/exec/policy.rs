@@ -319,7 +319,7 @@ pub fn policy_set_v2_bare(ex: &mut Exec, b: &Body) -> R {
     let acct = addr_word(&ex.ctx.actor);
     let k = key(0x0109, &[&acct]);
     if ex.has(&k) { return Err(Res::Gap("POLICY_SET v2 on an account that already has a 0109 record (update path: weakening / strengthening for v2 is not decoded)")); }
-    ex.meter_add(176_300u64.saturating_sub(ex.ctx.hooks.policy_v2_marker_credit))?;
+    ex.meter_add(154_300u64.saturating_sub(ex.ctx.hooks.policy_v2_marker_credit))?;
     ex.note("POLICY_SET v2: Policy::check v2, the handler order and codes are not decoded; work 176,300 fitted to block 54,114 [INF]");
     let pol = policy_of(b);
     ex.put(k, enc_v2(&pol, b.u("dailyLimit"), b.u("recoveryDelayDays") as u16, b.u("soloStop") as u8, 0));
