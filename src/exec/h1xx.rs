@@ -146,6 +146,8 @@ pub fn leave(ex: &mut Exec, _b: &Body) -> R {
 pub fn join(ex: &mut Exec, b: &Body) -> R {
     let (w, pid, now) = (b.addr("wallet"), ex.ctx.principal, ex.ctx.now_ms);
     if ex.binding(&w).is_some() { return fail(0x2101, 0x10000); }
+    // rule 9 (wallet rules, official `wallet::check_joiner`): a joiner that has its own policy record (0109 of its address word) fails 0x2212 naming field 1; the read itself is metered (tx_exec JOIN_RULE9_EXTRA_RU)
+    if ex.ctx.rules.version >= 9 && ex.has(&key(0x0109, &[&addr_word(&w)])) { return fail(0x2212, 0x10000); }
     if rejoin_waits(ex, &w, &pid, now, ex.ctx.rules.rejoin_wait_ms) { return fail(0x210e, 0x10000); }
     let p = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
     if p.wallets >= ex.ctx.rules.max_wallets { return fail(0x210f, 0); }
