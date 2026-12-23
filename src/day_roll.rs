@@ -447,14 +447,160 @@ pub fn merge_step_cost(ov: &Ov, slot: u64) -> u64 {
 }
 /// Official `merges::queue::hook_price` + `meet` at rule version 10: `(price added to the rater's check, passed over)`. A rater no merge names costs one absent read; a rater a keyed `MergeWork[x]` names
 /// (x itself, or the identity a MERGING x merged into) costs a read plus, while the merge has no place in the queue (`duePlace` 0), a queue read, is passed over, and `meet` gives the merge its place (a write, not modelled: gap).
-fn keyed_hook(ov: &Ov, rater: &B32, p: &Principal) -> Result<(u64, bool), RollGap> {
+fn keyed_hook(ov: &Ov, rater: &B32, p: &Principal) -> (u64, bool, Option<B32>) {
     let named = if p.status == 3 { p.merged_into } else { Some(*rater) };
-    let Some(mw) = named.and_then(|n| ov.get(&key(0x0113, &[&n]))).filter(|v| v.len() >= 90) else { return Ok((HOOK_ABSENT, false)) };
+    let Some(mw) = named.and_then(|n| ov.get(&key(0x0113, &[&n]))).filter(|v| v.len() >= 90) else { return (HOOK_ABSENT, false, None) };
     let due_place = u64::from_be_bytes(mw[82..90].try_into().unwrap());
     if due_place == 0 {
-        return gap("merge-meet", format!("the rating scan meets rater {} named by a merge with no place in the queue: `merges::queue::meet` appends it (not modelled)", hex::encode(&rater[..4])));
+        let place = if ov.get(&key(0x011c, &[])).is_some() { HOOK_READ } else { HOOK_ABSENT };
+        let into: B32 = mw[36..68].try_into().unwrap();
+        return (HOOK_READ + place, true, Some(into));
     }
-    Ok((HOOK_READ, true))
+    (HOOK_READ, true, None)
+}
+/// Official `merges::queue::meet` (the hook's effect once the scan takes the step): the merge `into` gets the place at the queue's tail: `MergeDueAt[tail]` = into, `duePlace` = tail + 1, `tail` + 1; the
+/// queue row `MergeDueQueue` (0x011c, head and tail) is written (a first meeting creates it). The writes are inside the price of the step.
+fn meet(ov: &mut Ov, into: &B32) {
+    let qk = key(0x011c, &[]);
+    let (head, tail) = ov.get(&qk).filter(|v| v.len() >= 20).map(|v| (u64::from_be_bytes(v[4..12].try_into().unwrap()), u64::from_be_bytes(v[12..20].try_into().unwrap()))).unwrap_or((0, 0));
+    let mk = key(0x0113, &[into]);
+    let Some(mut mw) = ov.get(&mk) else { return };
+    ov.put(key(0x011b, &[&tail.to_be_bytes()]), crate::predict_sys::val(0x011b, &[into]));
+    mw[82..90].copy_from_slice(&(tail + 1).to_be_bytes());
+    ov.put(mk, mw);
+    ov.put(qk, crate::predict_sys::val(0x011c, &[&head.to_be_bytes(), &(tail + 1).to_be_bytes()]));
+}
+
+const STEP_PER_UNIT: u64 = 5_000;
+const STEP_ROOM: u64 = 30_000;
+const CLEARING: u64 = 5_000;
+fn bal_of(ov: &Ov, k: &[u8]) -> u128 {
+    ov.get(k).and_then(|v| v.get(4..20).map(|b| u128::from_be_bytes(b.try_into().unwrap()))).unwrap_or(0)
+}
+fn set_bal(ov: &mut Ov, k: Vec<u8>, a: u128) {
+    if a == 0 {
+        ov.del(k);
+    } else {
+        ov.put(k, crate::predict_sys::val(0x0901, &[&a.to_be_bytes()]));
+    }
+}
+/// Official `reserve::pay_fee` / `held_money::pay_fee`: the amount moves from the merge's reserve (`Balance[(5, mergeId, asset)]`) into FEE_POOL (kind 0x0b) and `FeeShares.unassigned` (0a07 bytes 20..36).
+/// Nothing moves while the reserve has no record.
+fn pay_fee(ov: &mut Ov, merge_id: &B32, asset: &B32, amount: u128) -> Result<(), RollGap> {
+    let rk = key(0x0901, &[&[5], merge_id, asset]);
+    if amount == 0 || ov.get(&rk).is_none() {
+        return Ok(());
+    }
+    let held = bal_of(ov, &rk);
+    if held < amount {
+        return gap("merge-reserve", "a merge's reserve holds less than the fee it pays (the official handler stops the block)");
+    }
+    set_bal(ov, rk, held - amount);
+    let pk = key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), asset]);
+    let pool = bal_of(ov, &pk);
+    set_bal(ov, pk, pool + amount);
+    let Some(mut v7) = ov.get(&[0x0a, 0x07]).filter(|v| v.len() == 36) else { return gap("0a07-absent", "no FeeShares record") };
+    let un = u128::from_be_bytes(v7[20..36].try_into().unwrap()) + amount;
+    v7[20..36].copy_from_slice(&un.to_be_bytes());
+    ov.put(vec![0x0a, 0x07], v7);
+    Ok(())
+}
+/// One block's MERGE_WORK step (official `merges::queue::step`, rule version 10 on), after the binding step and before the rating scan: it reads `MergeDueQueue` first and, while `head` < `tail`, runs the next unit
+/// of the merge at `MergeDueAt[head]` (a place whose merge ended or is another's costs a clearing unit of 5,000). Its first unit always runs; after it a unit starts only while `STEP_ROOM` (30,000) of the budget
+/// (the block's system budget less `before`, what the steps before it used) remain and the step has used less than half the block's system budget. Each merge unit counts `STEP_PER_UNIT` (5,000) more. Modelled
+/// units: stage 7 (q's statement slots, 3,500 each; the handle unit, 15,700, for a source with no handle) and stage 8 (the close, 5,000: q MERGED, MergeWork deleted); the reserve pays one `unitFee` per unit to
+/// FEE_POOL while `unitsPaid` is above 0, and the ending unit pays its own and the clearing's. Every other stage is a named gap. Returns the RU used.
+pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGap> {
+    if !merges_run(slot) {
+        return Ok(0);
+    }
+    let qk = key(0x011c, &[]);
+    let mut used = if ov.get(&qk).is_some() { HOOK_READ } else { HOOK_ABSENT };
+    let (mut head, tail) = ov.get(&qk).filter(|v| v.len() >= 20).map(|v| (u64::from_be_bytes(v[4..12].try_into().unwrap()), u64::from_be_bytes(v[12..20].try_into().unwrap()))).unwrap_or((0, 0));
+    let budget = (SYSTEM_BUDGET as u64).saturating_sub(before);
+    let share = SYSTEM_BUDGET as u64 / 2;
+    let dump = std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1");
+    let mut ran = false;
+    let mut units = 0u32;
+    while head < tail {
+        let left = budget.saturating_sub(used);
+        let atk = key(0x011b, &[&head.to_be_bytes()]);
+        let Some(at) = ov.get(&atk).filter(|v| v.len() >= 36) else { return gap("merge-place", format!("MergeDueAt[{head}] is absent below tail {tail}")) };
+        let into: B32 = at[4..36].try_into().unwrap();
+        let place = head + 1;
+        let mk = key(0x0113, &[&into]);
+        let rec = ov.get(&mk).and_then(|v| crate::exec::h1xx::MergeWork::dec(&v)).filter(|m| m.due_place == place);
+        let Some(before_mw) = rec else {
+            // 1. the clearing unit
+            if ran && (left < STEP_ROOM || used >= share) {
+                break;
+            }
+            ov.del(atk);
+            head = place;
+            ov.put(qk.clone(), crate::predict_sys::val(0x011c, &[&head.to_be_bytes(), &tail.to_be_bytes()]));
+            used += CLEARING;
+            ran = true;
+            continue;
+        };
+        // 2. the merge's next unit
+        if ran && !(left >= STEP_ROOM && used < share) {
+            break;
+        }
+        let mut mw = before_mw.clone();
+        let qk_p = key(0x0101, &[&mw.from]);
+        let Some(qq) = ov.get(&qk_p).and_then(|v| Principal::dec(&v)) else { return gap("merge-q", "the principal of a queued merge is absent") };
+        let ru;
+        let mut ended = false;
+        match mw.stage {
+            7 if mw.next.max(1) <= crate::exec::h1xx::MERGE_SLOTS => {
+                let slot_n = mw.next.max(1);
+                ov.del(crate::exec::statements::statement_key(&mw.from, slot_n as u8));
+                mw.next = slot_n + 1;
+                ru = crate::exec::h1xx::MERGE_STATEMENT_SLOT;
+            }
+            7 => {
+                if !qq.handle.is_empty() {
+                    return gap("merge-handle", "a queued merge whose source holds a handle (stage 7's handle unit reserves it: not modelled)");
+                }
+                ov.del(key(0x0104, &[&mw.from]));
+                mw.stage = 8;
+                ru = 15_700;
+            }
+            8 => {
+                if !qq.merged_from.is_empty() {
+                    return gap("merge-aliases", "a queued merge whose source has aliases (stage 8 re-points them: not modelled)");
+                }
+                let mut done = qq.clone();
+                done.status = 4;
+                ov.put(qk_p, done.enc());
+                ov.del(mk.clone());
+                ended = true;
+                ru = 5_000;
+            }
+            st => return gap("merge-unit", format!("a queued merge at stage {st}, matter {}, next {} (only stages 7 and 8 are modelled)", mw.matter, mw.next)),
+        }
+        used += ru + STEP_PER_UNIT;
+        ran = true;
+        units += 1;
+        if !ended {
+            let paid = mw.units_paid.min(1);
+            pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee * paid as u128)?;
+            mw.units_paid -= paid;
+            ov.put(mk, mw.enc());
+        } else {
+            // point 4: the unit's own fee, then the clearing's, then the rest back to the payer and the reserve's end
+            pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee * before_mw.units_paid.min(1) as u128)?;
+            pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee)?;
+            let rest = bal_of(ov, &key(0x0901, &[&[5], &mw.merge_id, &mw.asset]));
+            if rest != 0 {
+                return gap("merge-rest", format!("a merge ends with {rest} left in its reserve to pay back to the payer (credit_unbound not modelled)"));
+            }
+        }
+    }
+    if dump && units > 0 {
+        eprintln!("[merge-dump] MERGE_WORK step at slot {slot}: {units} units, used {used} RU (budget {budget}, share {share}), queue head {head} tail {tail}");
+    }
+    Ok(used)
 }
 fn matter3_count(ov: &Ov) -> u32 {
     ov.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0)
@@ -703,7 +849,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         let Some(rater) = rater_at(ov, scan.matter, i) else { return gap("0707-absent", format!("0707[matter {}, {i}] is absent", scan.matter)) };
         let Some(p) = ov.get(&key(0x0101, &[&rater])).and_then(|v| Principal::dec(&v)) else { return gap("rater-principal", format!("0101 of the rater at 0707[{}, {i}] is absent", scan.matter)) };
         // official `ratings::scan::step_merges` at a rule set without the keyed merges: a MERGING rater or one the merge under way names is passed over (no wallets read, no job)
-        let (hook, passed) = if merges_run(inp.slot) { keyed_hook(ov, &rater, &p)? } else { (0, merging(ov, &rater, &p)) };
+        let (hook, passed, to_meet) = if merges_run(inp.slot) { keyed_hook(ov, &rater, &p) } else { (0, merging(ov, &rater, &p), None) };
         let price = meter::scan_step_price(if passed { 0 } else { p.wallets as u64 }) + hook;
         if taken && used + price > budget {
             break;
@@ -724,6 +870,10 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         taken = true;
         out.scan_steps += 1;
         scan.next = i;
+        if let Some(into) = to_meet {
+            meet(ov, &into);
+            out.log.push(format!("merge hook: rater {} names the merge into {}: it takes place {} of the queue", hex::encode(&rater[..4]), hex::encode(&into[..4]), u64::from_be_bytes(ov.get(&key(0x0113, &[&into])).map(|v| v[82..90].try_into().unwrap()).unwrap_or([0; 8]))));
+        }
         if let Some(j) = job {
             out.log.push(format!("rating job for matter {}: {} ratings, num {} den {}", j.matter, j.next, j.num, j.den));
             ov.put(k0709.clone(), j.enc());
@@ -1438,6 +1588,55 @@ mod tests {
         with.0.insert(key(0x011c, &[]), W::rec(0x011c).u64(0).u64(0).done());
         assert_eq!((merge_step_cost(&Ov { prior: &m, m: Default::default() }, 59_100), merge_step_cost(&Ov { prior: &with, m: Default::default() }, 59_100)), (2_400, 3_700));
         assert_eq!(merge_step_cost(&Ov { prior: &m, m: Default::default() }, crate::fork_table::SLOT_R10 - 1), 0);
+    }
+
+    /// docs/EXECUTOR.md 15o: the merge of block 54,963 left at stage 7, `next` 43 (22 statement slots, the handle unit and the close to run), `unitsPaid` 25, a reserve of 25 `unitFee`. The rating scan's hook meets
+    /// rater p (price 3,700 + 2,400 for the queue's absent row) and gives the merge place 1; the next block's MERGE_WORK step reads the queue (3,700), runs the 24 units (22 x (3,500 + 5,000), the handle
+    /// 15,700 + 5,000, the close 5,000 + 5,000) and the clearing (5,000) in one block, paying 25 `unitFee` into FEE_POOL: q MERGED (4), MergeWork and the reserve gone, the queue (head 1, tail 1), no place.
+    #[test]
+    fn the_hook_gives_the_merge_a_place_and_the_queue_step_finishes_it() {
+        use crate::exec::h1xx::MergeWork;
+        let (p, q, payer, fee) = (id(0xa1), id(0xb2), [0xea; 20], 25_000_000u128);
+        let (cur, mid) = (crate::tx_exec::native_asset(), id(0x5f));
+        let mut m = Mem::default();
+        let mut pq = Principal::new(1, 100, [1; 20], "");
+        pq.status = 3;
+        pq.merged_into = Some(p);
+        m.0.insert(key(0x0101, &[&q]), pq.enc());
+        let mut pp = Principal::new(1, 100, [2; 20], "");
+        pp.merged_from = vec![q];
+        m.0.insert(key(0x0101, &[&p]), pp.enc());
+        let mw = MergeWork { from: q, into: p, day: 0x5137, stage: 7, matter: 0, next: 43, due_place: 0, merge_id: mid, unit_fee: fee, units_paid: 25, payer, asset: cur };
+        m.0.insert(key(0x0113, &[&p]), mw.enc());
+        m.0.insert(key(0x0901, &[&[5], &mid, &cur]), W::rec(0x0901).u128(25 * fee).done());
+        m.0.insert(key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur]), W::rec(0x0901).u128(1_000).done());
+        let mut v7 = vec![0u8; 36];
+        v7[..4].copy_from_slice(&[0x0a, 0x07, 0, 1]);
+        m.0.insert(vec![0x0a, 0x07], v7);
+        let slot = crate::fork_table::SLOT_R10 + 100;
+        // the hook: p is named by MergeWork[p] with no place; q (MERGING) names MergeWork[p] too
+        let pr = Principal::dec(&m.0[&key(0x0101, &[&p])]).unwrap();
+        let ov = Ov { prior: &m, m: Default::default() };
+        assert_eq!(keyed_hook(&ov, &p, &pr), (3_700 + 2_400, true, Some(p)));
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        meet(&mut ov, &p);
+        let q1 = ov.get(&key(0x011c, &[])).unwrap();
+        assert_eq!((u64::from_be_bytes(q1[4..12].try_into().unwrap()), u64::from_be_bytes(q1[12..20].try_into().unwrap())), (0, 1));
+        assert_eq!(MergeWork::dec(&ov.get(&key(0x0113, &[&p])).unwrap()).unwrap().due_place, 1);
+        assert_eq!(ov.get(&key(0x011b, &[&0u64.to_be_bytes()])).unwrap()[4..36], p);
+        let ov_pr = Principal::dec(&ov.get(&key(0x0101, &[&q])).unwrap()).unwrap();
+        assert_eq!(keyed_hook(&ov, &q, &ov_pr), (3_700, true, None), "met again by either side: the read only");
+        // the next block's step
+        let used = merge_step_run(&mut ov, slot, 0).unwrap();
+        assert_eq!(used, 3_700 + 22 * (3_500 + 5_000) + (15_700 + 5_000) + (5_000 + 5_000) + 5_000);
+        assert_eq!(Principal::dec(&ov.get(&key(0x0101, &[&q])).unwrap()).unwrap().status, 4);
+        assert!(ov.get(&key(0x0113, &[&p])).is_none() && ov.get(&key(0x0901, &[&[5], &mid, &cur])).is_none() && ov.get(&key(0x011b, &[&0u64.to_be_bytes()])).is_none());
+        let q2 = ov.get(&key(0x011c, &[])).unwrap();
+        assert_eq!((u64::from_be_bytes(q2[4..12].try_into().unwrap()), u64::from_be_bytes(q2[12..20].try_into().unwrap())), (1, 1));
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur])), 1_000 + 25 * fee);
+        assert_eq!(u128::from_be_bytes(ov.get(&[0x0a, 0x07]).unwrap()[20..36].try_into().unwrap()), 25 * fee);
+        // an empty queue costs the read alone
+        assert_eq!(merge_step_run(&mut ov, slot, 0).unwrap(), 3_700);
     }
 
     #[test]

@@ -45,6 +45,11 @@ fn the_merge_handler_makes_the_run32_row_changes() {
     ctx.principal = p2;
     ctx.actor_tag = 1;
     ctx.actor = a6;
+    // the reserve is held from entry 0's address account: base fee for RU 1,000 (unitFee 25,000,000), balance 10^12
+    let (cur, fee_ru) = (ctx.rules.asset, 1_000u128);
+    ctx.hooks.merge_ru_fee = Some(fee_ru);
+    ctx.hooks.merge_currency = cur;
+    st.insert(key(0x0901, &[&[2], &addr_word(&a6), &cur]), u128_val(0x0901, 1_000_000_000_000));
     let tx = unhex(std::fs::read_to_string("testdata/tx-54963.hex").unwrap().trim()).unwrap();
     let d = meme_node::opschema::decode_tx(&tx).unwrap();
     // the body of the real tx names another source: swap in the synthetic one
@@ -56,16 +61,28 @@ fn the_merge_handler_makes_the_run32_row_changes() {
     let (out, store) = apply(&st, ctx, &hdr, 0x113, &body);
     assert_eq!(format!("{:?}", out.status), "Ok", "{:?}", out.notes);
     let store = store.unwrap();
+    let (unit_fee, units, ran) = (fee_ru * 25_000, 73u128, 48u128);
+    // the inclusion writes of the OFFICIAL handler: q MERGING (3) with mergedInto, p's mergedFrom holds q (the aliases unit ran), MergeWork[p] (198-byte value) at stage 7, `next` 43, no queue place, the reserve
+    // (kind 5 under mergeId) keeps (U - 48) unitFee, the payer lost (U - 48) unitFee, and NO 011c row exists until the rating scan meets the merge
     let r3 = store.get(&key(0x0101, &[&p3])).unwrap();
     let r2 = store.get(&key(0x0101, &[&p2])).unwrap();
-    assert_eq!((r3.len(), r2.len()), (92, 99));
+    assert_eq!((r3.len(), r2.len(), Principal::dec(r3).unwrap().status), (92, 99, 3));
     assert_eq!(store.get(&key(0x0102, &[&a5])).unwrap(), &Binding { principal: p2, via: 5, cid: Z32, bound_cycle: 0x5137, index: 1 }.enc());
     assert!(store.get(&key(0x0103, &[&p3, &a5])).is_none() && store.get(&key(0x0103, &[&p2, &a5])).is_some());
     assert!(store.get(&key(0x010a, &[&p3, &[0]])).is_none() && store.get(&key(0x010a, &[&p2, &[1]])).is_some());
     let l = Log::dec(store.get(&key(0x0117, &[])).unwrap()).unwrap();
     assert_eq!((l.changes, l.wallets), (22_692, 22_690));
-    // RU of the real block: 527,400 = sigWork 90,000 + op work + 50 x growth (+ the envelope's 0202 growth)
-    assert_eq!(store.get(&key(0x011c, &[])).unwrap().len(), 20);
-    // growth 771 + 86 (011c) bytes x 50, op work 387,250 [INF fit], sigWork 90,000 (role 0), the envelope's new 0202 record (nonce 0) 146 bytes x 50: 527,400
-    assert_eq!(out.ru + 90_000 + 50 * 146, 527_400, "work {} growth {}", out.work, out.growth);
+    assert!(store.get(&key(0x011c, &[])).is_none(), "no queue row at inclusion");
+    let mw = store.get(&key(0x0113, &[&p2])).unwrap();
+    assert_eq!(mw.len(), 198);
+    let mw = meme_node::exec::h1xx::MergeWork::dec(mw).unwrap();
+    let id = meme_node::exec::member::object_id(&[7; 32], 0, 0x113);
+    assert_eq!((mw.from, mw.into, mw.day, mw.stage, mw.matter, mw.next, mw.due_place, mw.merge_id, mw.unit_fee, mw.units_paid, mw.payer, mw.asset), (p3, p2, 0x5137, 7, 0, 43, 0, id, unit_fee, (units - ran) as u64, a6, cur));
+    assert_eq!(Principal::dec(store.get(&key(0x0101, &[&p2])).unwrap()).unwrap().merged_from, vec![p3]);
+    let held = |k: u8, h: &[u8; 32]| store.get(&key(0x0901, &[&[k], h, &cur])).and_then(|v| rd_u128(v)).unwrap_or(0);
+    assert_eq!(held(5, &id), (units - ran) * unit_fee);
+    assert_eq!(held(2, &addr_word(&a6)), 1_000_000_000_000 - (units - ran) * unit_fee);
+    eprintln!("work {} growth {} ru {} writes {}", out.work, out.growth, out.ru, out.writes.len());
+    // RU of the real block: 527,400 = sigWork 90,000 + op work + 50 x growth; the envelope's new 0202 record (nonce 0, 146 bytes) and the consent wallet's 0904 marker (90 bytes) are written by tx_exec
+    assert_eq!(out.ru + 90_000 + 50 * (146 + 90), 527_400, "work {} growth {}", out.work, out.growth);
 }
