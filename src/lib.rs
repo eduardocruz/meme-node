@@ -45,6 +45,7 @@ pub mod predict_import;
 pub mod predict_settle;
 pub mod predict_sys;
 pub mod roster_derive;
+pub mod rule19;
 pub mod rule7_meter;
 pub mod scan;
 pub mod settle;
