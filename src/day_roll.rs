@@ -525,7 +525,12 @@ fn pay_fee(ov: &mut Ov, merge_id: &B32, asset: &B32, amount: u128) -> Result<(),
     let pk = key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), asset]);
     let pool = bal_of(ov, &pk);
     set_bal(ov, pk, pool + amount);
-    let Some(mut v7) = ov.get(&[0x0a, 0x07]).filter(|v| v.len() == 36) else { return gap("0a07-absent", "no FeeShares record") };
+    // official `fees::pool_add`: `typed::get::<FeeShares>` is the all-zero default while the record is absent (oldest u64, newest u64, unassigned u128)
+    let mut v7 = match ov.get(&[0x0a, 0x07]) {
+        Some(v) if v.len() == 36 => v,
+        Some(_) => return gap("0a07-layout", "the FeeShares record 0a07 is not 36 bytes"),
+        None => crate::predict_sys::val(0x0a07, &[&[0u8; 8], &[0u8; 8], &[0u8; 16]]),
+    };
     let un = u128::from_be_bytes(v7[20..36].try_into().unwrap()) + amount;
     v7[20..36].copy_from_slice(&un.to_be_bytes());
     ov.put(vec![0x0a, 0x07], v7);
@@ -573,7 +578,7 @@ fn reserve_end(ov: &mut Ov, merge_id: &B32, payer: &[u8; 20], asset: &B32, heigh
 /// One block's MERGE_WORK step (official `merges::queue::step`, rule version 10 on), after the binding step and before the rating scan: it reads `MergeDueQueue` first and, while `head` < `tail`, runs the next unit
 /// of the merge at `MergeDueAt[head]` (a place whose merge ended or is another's costs a clearing unit of 5,000). Its first unit always runs; after it a unit starts only while `STEP_ROOM` (30,000) of the budget
 /// (the block's system budget less `before`, what the steps before it used) remain and the step has used less than half the block's system budget. Each merge unit counts `STEP_PER_UNIT` (5,000) more. Modelled
-/// units: stage 7 (q's statement slots, 3,500 each; the handle unit, 15,700, for a source with no handle) and stage 8 (the close, 5,000: q MERGED, MergeWork deleted); the reserve pays one `unitFee` per unit to
+/// units: stage 7 (q's statement slots, 3,500 each; the handle unit, 15,700, which reserves q's handle for the cooldown and queues its end) and stage 8 (the close, 5,000 + 2,500 per alias: q MERGED, its aliases re-pointed, MergeWork deleted); the reserve pays one `unitFee` per unit to
 /// FEE_POOL while `unitsPaid` is above 0, and the ending unit pays its own and the clearing's. Every other stage is a named gap. Returns the RU used.
 pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64, height: u64) -> Result<u64, RollGap> {
     if !merges_run(slot) {
@@ -615,41 +620,25 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64, height: u64) -> Resul
         }
         let mut mw = before_mw.clone();
         let qk_p = key(0x0101, &[&mw.from]);
-        let Some(qq) = ov.get(&qk_p).and_then(|v| Principal::dec(&v)) else { return gap("merge-q", "the principal of a queued merge is absent") };
+        if ov.get(&qk_p).and_then(|v| Principal::dec(&v)).is_none() { return gap("merge-q", "the principal of a queued merge is absent"); }
         let ru;
         let mut ended = false;
         match mw.stage {
             // stages 2 to 5 (leftover, routes, q's ratings moved into p's list, p's ratings walked, the aliases unit), shared with the transaction's units (docs/EXECUTOR.md 15q)
-            2..=5 => match crate::merge_ratings::next_unit(ov, &mut mw, &mut stats) {
+            2..=5 => match crate::merge_ratings::next_unit_in(ov, &mut mw, &mut stats, &crate::merge_ratings::Ctx::at(slot, height)) {
                 Ok(Some(r)) => ru = r,
                 Ok(None) => return gap("merge-unit", "stage 5's free moves led past the aliases unit"),
                 Err(g) => return gap("merge-ratings", g.0),
             },
-            7 if mw.next.max(1) <= crate::exec::h1xx::MERGE_SLOTS => {
-                let slot_n = mw.next.max(1);
-                ov.del(crate::exec::statements::statement_key(&mw.from, slot_n as u8));
-                mw.next = slot_n + 1;
-                ru = crate::exec::h1xx::MERGE_STATEMENT_SLOT;
-            }
-            7 => {
-                if !qq.handle.is_empty() {
-                    return gap("merge-handle", "a queued merge whose source holds a handle (stage 7's handle unit reserves it: not modelled)");
+            // stages 7 (q's statement slots, then the handle unit) and 8 (the close, with q's aliases re-pointed), shared with the transaction (`merge_ratings::late_unit`)
+            7 | 8 => match crate::merge_ratings::late_unit(ov, &mut mw, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, crate::merge_ratings::HANDLE_COOLDOWN_MS) {
+                Ok(Some(l)) => {
+                    ru = l.ru;
+                    ended = l.ended;
                 }
-                ov.del(key(0x0104, &[&mw.from]));
-                mw.stage = 8;
-                ru = 15_700;
-            }
-            8 => {
-                if !qq.merged_from.is_empty() {
-                    return gap("merge-aliases", "a queued merge whose source has aliases (stage 8 re-points them: not modelled)");
-                }
-                let mut done = qq.clone();
-                done.status = 4;
-                ov.put(qk_p, done.enc());
-                ov.del(mk.clone());
-                ended = true;
-                ru = 5_000;
-            }
+                Ok(None) => return gap("merge-unit", "a queued merge at stage 7 or 8 ran no unit"),
+                Err(g) => return gap("merge-late", g.0),
+            },
             st => return gap("merge-unit", format!("a queued merge at stage {st}, matter {}, next {} (stage 6 does not exist; stages 2 to 5, 7 and 8 are modelled)", mw.matter, mw.next)),
         }
         used += ru + STEP_PER_UNIT;
@@ -681,14 +670,15 @@ fn matter3_count(ov: &Ov) -> u32 {
 fn bindings_idle(ov: &Ov, applied: u32) -> bool {
     ov.get(&key(0x010d, &[])).map(|b| b.len() >= 21 && crate::predict_sys::u32at(&b, 4) == 0 && crate::predict_sys::u32at(&b, 17) == applied).unwrap_or(false)
 }
-/// The waves import is complete when its cursor `050b` (0115 shape: file hash 32, count, next, startMs, doneHeight u64 each) has doneHeight != 0 [INF: V37 shape, V53.5].
-/// None = no cursor record (not decoded: the caller stops).
+/// Official `waves::import_completed`: `WavesImport` (0x050B: file hash 32, count, next, startMs, doneHeight u64 each) present with `next == count`. An absent record is not completed (`Some(false)`); `None` only when the
+/// record does not decode.
 fn waves_import_complete(ov: &Ov) -> Option<bool> {
-    let v = ov.get(&key(0x050b, &[]))?;
+    let Some(v) = ov.get(&key(0x050b, &[])) else { return Some(false) };
     if v.len() < 4 + 32 + 32 {
         return None;
     }
-    Some(u64::from_be_bytes(v[4 + 32 + 24..4 + 32 + 32].try_into().unwrap()) != 0)
+    let (count, next) = (u64::from_be_bytes(v[36..44].try_into().unwrap()), u64::from_be_bytes(v[44..52].try_into().unwrap()));
+    Some(count == next)
 }
 
 fn add_totals(ov: &mut Ov, tk: u8, target: &B32, matter: u8, cat: &B32, delta: i128, draters: i64) -> Result<(), RollGap> {
@@ -736,6 +726,9 @@ fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> 
     let (tk, target, cat) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
     let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);
     let Some(mut rating) = ov.get(&rk).and_then(|v| Rating::dec(&v)) else { return gap("reduce_one", "0701 row of the 0706 slot is absent") };
+    // official `ratings::scan` under the pTDH row (rule 10): a reduced rating whose `viaGrant` names a grant also lowers the grant's and the rater's summary's `used` (`ptdh::own::scan_cut`) and its unit costs the grant
+    // read (+ the summary's when the grant is live). No lent TDH has been granted on the chain, so no such rating exists; one that appears is a named gap, never silently treated as plain.
+    if rating.via_grant.is_some() { return gap("reduce_one-via-grant", "a reduced rating carries a viaGrant: the pTDH `used` rule and its price are not modelled"); }
     let bk = key(0x0703, &[&pid, &[matter]]);
     let Some(mut bud) = ov.get(&bk).and_then(|v| RaterBudget::dec(&v)) else { return gap("reduce_one", "0703 of the rater is absent") };
     let old = rating.value;
@@ -976,8 +969,7 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     if let Some(mut v) = vs.take().filter(|_| !knob("EXEC_VOTE_SCAN_OFF", "1")) {
         let before = v.clone();
         if v.matter == 0 {
-            let may = waves_import_complete(ov);
-            let Some(done) = may else { return gap("050b-absent", "the waves import cursor 050b is absent: vote_scan_gate cannot read 'import completed'") };
+            let Some(done) = waves_import_complete(ov) else { return gap("050b-layout", "the waves import cursor 050b does not decode: vote_scan_gate cannot read 'import completed'") };
             let bdone = ov.get(&key(0x010d, &[])).filter(|b| b.len() >= 21).map(|b| crate::predict_sys::u32at(&b, 17)).unwrap_or(0);
             if vote_scan_gate(true, done, applied, bdone, v.finished_day, v.matter) {
                 v = vote_scan_start_row(&v, applied);
@@ -1106,7 +1098,9 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
     // open until the waves' move is complete") `room_reads` = 1 + 3 x popcount(0) = 1 and the flag is taken as 0, so a source-1/3 voter reads N + 2 and the credit is the plain wallet cap (lent
     // TDH adds nothing). A state with any 0814 row is a named Gap. `EXEC_SCAN_PTDH_FLAG=1` adds one read for the unknown flag (probe).
     let ptdh_extra = if rules.ptdh {
-        if !ov.scan(&key(0x0814, &[])).is_empty() { return gap("vote-ptdh", "a 0814 PtdhHolder row exists: `room_reads` / lent TDH are not decoded"); }
+        // official `ptdh::credit::credit` step 1 / `room_reads`: only the VOTER's own PtdhHolder (0816, holder kind 1 = principal) changes its credit and its price; a voter with no record (every voter while no lent TDH
+        // touches it, whatever other grants exist) has the plain wallet cap and `room_reads` 1. A voter that holds one needs the Out / In reads (steps 2 to 5): a named gap.
+        if ov.get(&key(0x0816, &[&[1], &a])).is_some() { return gap("vote-ptdh", "the voter holds a PtdhHolder record (0816): its Out / In terms (`ptdh::credit::credit` steps 2 to 5) and `room_reads` are not decoded"); }
         1 + std::env::var("EXEC_SCAN_PTDH_FLAG").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
     } else { 0 };
     let (credit, reads) = match d.credit_source {
@@ -1144,58 +1138,85 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
     });
     Ok(VoterPlan { price: voter_step_price(false, reads), job, finished: None })
 }
-/// The 0611 job step's name for the one write set the spec does not pin (V96 8.2 table, step 1 vs 2b: `votes::release` or `votes::remove` for an item that goes to zero, and whether the step-1 spent
-/// subtraction and the step-4 formula both apply to one item).
-pub const JOB_ITEM_RELEASE_VS_REMOVE: &str = "vote-job-remove";
-/// One planned job step: the price, the writes in the binary's order (`None` = delete) and the number of `entry::change` calls (each takes one EntryOrdinal).
+/// One planned job step: the price, the writes in the official order (`None` = delete) and the number of `entry::change` calls (each takes one EntryOrdinal).
 struct JobPlan {
     price: u64,
     writes: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     entry_changes: u32,
 }
-/// One step of the running vote reduction job (`scan::step` with a 0611 row, V94.2 + V96 2, [BIN]). Item = the voter's vote at 060e index `next - 1`: mode 1 or an unchanged result only moves the cursor
-/// (put 0611, 22,700); a result that shrinks to a NONZERO amount puts 0607 (new amount, version and index kept), `entry::change` (the shared `exec::vote::entry_change`: prune, 0604 row, integral,
-/// total - old + new, the EntryOrdinal + 1) with the put of 0603, the 0609 with spent - (|old| - |new|) (`budget_store`: f1 != 0 puts it) and the cursor (34,600). **Named Gaps (spec silent):**
-/// `vote-job-remove` (an item that reaches 0 or whose entry is inactive: `votes::release` vs `votes::remove`, V96 2 steps 1 / 2b / 4 are not separated), `vote-job-finish` (the step at `next == 0`: the
-/// price and whether 0612 is re-put are not pinned; the writes are decoded in V94.2: mode 1 ends when B <= num else re-opens as mode 2, mode 2 ends and lowers f4 for scope 2), `vote-job-decision` (a
-/// job whose decision is not status 2 is removed, price unknown) and the 0612 re-put per item (none is made: 19 of 36 commits of day 20788 show no 0612 change, V54.3 b).
+/// Official `votes::budget_store` (decisions/votes.rs): a budget that holds a vote is put; one with none leaves VoterAt first when it is listed (`leave_list`: the last budget moves into its place, `scanNext` is
+/// clamped, 0612 and the moved 0609 are written) and is deleted. The writes are appended to `writes`.
+fn budget_store_writes(ov: &Ov, voter: &B32, dec: &B32, b: &crate::exec::decisions::VoterBudget, writes: &mut Vec<(Vec<u8>, Option<Vec<u8>>)>) -> Result<(), RollGap> {
+    use crate::exec::decisions::{budget_key, scan_dec, scan_key, scan_value, voter_at_key};
+    let bk = budget_key(dec, voter);
+    if b.f1 != 0 {
+        writes.push((bk, Some(b.enc())));
+        return Ok(());
+    }
+    if b.f3 != u32::MAX {
+        let Some(mut sc) = ov.get(&scan_key()).and_then(|v| scan_dec(&v)) else { return gap("0612-absent", "the vote scan record 0612 is absent: leave_list cannot run") };
+        let (n, slot) = (sc.0, b.f3);
+        if n == 0 || slot > n - 1 { return gap("leave-list", format!("leave_list of 060f[{slot}] with {n} voters (an invariant of the official code)")); }
+        let last = n - 1;
+        if slot < last {
+            let Some(row) = ov.get(&voter_at_key(last)).filter(|r| r.len() == 68) else { return gap("060f-absent", format!("060f[{last}] (the last voter) is absent")) };
+            let (mv, md): (B32, B32) = (row[4..36].try_into().unwrap(), row[36..68].try_into().unwrap());
+            let mk = budget_key(&md, &mv);
+            let Some(mut mb) = ov.get(&mk).and_then(|x| crate::exec::decisions::VoterBudget::dec(&x)) else { return gap("0609-absent", "0609 of the voter moved into the freed slot is absent") };
+            mb.f3 = slot;
+            writes.push((voter_at_key(slot), Some(row)));
+            writes.push((mk, Some(mb.enc())));
+        }
+        writes.push((voter_at_key(last), None));
+        sc.0 = last;
+        sc.3 = sc.3.min(last);
+        writes.push((scan_key(), Some(scan_value(sc))));
+    }
+    writes.push((bk, None));
+    Ok(())
+}
+/// One step of the running vote reduction (0611 = the official `VoteReduce`), after `chain-exec/src/decisions/scan.rs` and `votes.rs` of github.com/6529-Collections/6529-validator v0.31.18 (Apache-2.0; logic re-expressed, no file copied): `decisions::scan::reduction_step` and its `unit_price` (decisions/scan.rs, read in full; the scan prices are `Work::at(3,700, ..)`):
+/// * the decision is no longer PUBLISHED: the reduction ends (0611 deleted, `budget_store`), `scan_step` 11,100 (+ `scan_end_empty` 7,400 when the budget holds no vote);
+/// * at `next` 0, phase 1 (RELEASE, mode 1): `walkedHeight := start`; a budget within `num` (peak for ENTRY scope, else spent) ends it, else phase 2 (CUT, mode 2) starts with `den := spent`, `next := activeVotes`: 11,100 (+ 7,400 on an
+///   empty budget that ends); phase 2: ENTRY scope `peak := min(peak, num)`, ends;
+/// * an item (VoteAt[next - 1]): an entry no longer ACTIVE releases the vote (`spent -= |v|`, and in phase 2 under DECISION scope `den -= |v|`) at 31,600; phase 1 on an ACTIVE entry keeps it, 19,000; phase 2 cuts it:
+///   unchanged 22,700, cut to a nonzero amount 34,600 (`entry::change`, spent lowered, the vote put), cut to 0 42,000 (the same, the vote removed by swap, `votes::remove`).
 fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<JobPlan, RollGap> {
-    use crate::exec::decisions::{budget_key, job_step_price, reduce_vote, vote_at_key, vote_dec, vote_key, vote_value, JobVote, VoterBudget, ENTRY_ACTIVE};
+    use crate::exec::decisions::{budget_key, job_step_price, reduce_vote, remove_at, release_at, vote_at_key, vote_dec, vote_key, vote_value, JobVote, VoterBudget, ENTRY_ACTIVE};
     use crate::exec::vote::{entry_change, hist_key, DecView, EntryView};
+    const STEP: u64 = 11_100; // `scan_step`: 3 reads
+    const WALK_READ: u64 = 7_900; // 2 reads + 500
+    const RELEASE_MORE: u64 = 12_600; // 3 reads + 1,500
+    const END_EMPTY: u64 = 7_400; // 2 reads
     let dk = key(0x0601, &[&job.decision]);
     let Some(dv) = ov.get(&dk) else { return gap("0601-absent", "0601 of the running job's decision is absent") };
     let d = DecView::parse(&dv).map_err(|e| layout_gap(e, &job.decision, &dv))?;
-    if d.status != 2 {
-        return gap("vote-job-decision", format!("the job's decision has status {}: V94.2 says the job is removed; the step's price and writes are not pinned", d.status));
-    }
     let bk = budget_key(&job.decision, &job.voter);
     let Some(mut bud) = ov.get(&bk).and_then(|v| VoterBudget::dec(&v)) else { return gap("0609-absent", "0609 of the running job's voter is absent or malformed") };
+    let entry_scope = d.scope == 2;
+    let k0611 = key(0x0611, &[]);
+    let mut writes: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![];
+    if d.status != 2 {
+        writes.push((k0611, None));
+        budget_store_writes(ov, &job.voter, &job.decision, &bud, &mut writes)?;
+        return Ok(JobPlan { price: STEP + if bud.f1 == 0 { END_EMPTY } else { 0 }, writes, entry_changes: 0 });
+    }
     if job.next == 0 {
-        // V94.2 / EXECUTOR-VOTE-SCAN 6.1 [BIN]: finish, mode 2: scope 2 `f4 := min(f4, num)`, remove 0611, `budget_store`; finish, mode 1: `f2 := the row's start`, then `B <= num` (B = f4 for scope 2 else f0):
-        // remove 0611 + `budget_store`, else a fresh mode-2 job (`next = f1`, `num` kept, `den = f0`, `start` kept) put at 0611 and a direct put of 0609. Price w3 11,100 (+ w9 7,400 when f1 == 0 and the budget is stored).
-        let mut writes: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![];
-        let reopen;
+        let held;
         if job.mode == 1 {
             bud.f2 = job.start;
-            let b = if d.scope == 2 { bud.f4 } else { bud.f0 };
-            reopen = b > job.num;
-        } else {
-            if d.scope == 2 { bud.f4 = bud.f4.min(job.num); }
-            reopen = false;
-        }
-        let mut price = 11_100u64;
-        if reopen {
-            writes.push((key(0x0611, &[]), Some(VoteJob { mode: 2, next: bud.f1, den: bud.f0, ..job.clone() }.enc())));
-            writes.push((bk, Some(bud.enc())));
-        } else {
-            writes.push((key(0x0611, &[]), None));
-            match bud.store_action() {
-                "put" => writes.push((bk, Some(bud.enc()))),
-                "remove" => { writes.push((bk, None)); price += 7_400; }
-                _ => return gap("vote-job-finish-leave-list", "the finishing step leaves the budget row with no live vote and a list slot: `budget_store` runs `votes::leave_list` (swap-remove of 060f, 0612 voters - 1) first; not wired for a job step"),
+            held = if entry_scope { bud.f4 } else { bud.f0 };
+            if held > job.num {
+                writes.push((k0611, Some(VoteJob { mode: 2, next: bud.f1, den: bud.f0, ..job.clone() }.enc())));
+                writes.push((bk, Some(bud.enc())));
+                return Ok(JobPlan { price: STEP, writes, entry_changes: 0 });
             }
+        } else if entry_scope {
+            bud.f4 = bud.f4.min(job.num);
         }
-        return Ok(JobPlan { price, writes, entry_changes: 0 });
+        writes.push((k0611, None));
+        budget_store_writes(ov, &job.voter, &job.decision, &bud, &mut writes)?;
+        return Ok(JobPlan { price: STEP + if bud.f1 == 0 { END_EMPTY } else { 0 }, writes, entry_changes: 0 });
     }
     let idx = job.next - 1;
     let at = vote_at_key(&job.voter, &job.decision, idx);
@@ -1205,16 +1226,52 @@ fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<J
     let ek = key(0x0603, &[&eid]);
     let Some(ev) = ov.get(&ek) else { return gap("0603-absent", "0603 of the job's item is absent") };
     let entry = EntryView::parse(&ev).map_err(|e| RollGap { name: "0603-layout", need: format!("{e:?}") })?;
-    let cursor = |n: u32| (key(0x0611, &[]), Some(VoteJob { next: n, ..job.clone() }.enc()));
+    let cursor = |n: u32, den: u64| (k0611.clone(), Some(VoteJob { next: n, den, ..job.clone() }.enc()));
+    // a scratch executor over the rows `votes::release` / `votes::remove` touch (the list's slot, its last slot, the votes)
+    let scratch = |extra: &[Vec<u8>]| -> crate::exec::Exec {
+        let mut st = std::collections::BTreeMap::new();
+        let last = bud.f1.saturating_sub(1);
+        for k in [vk.clone(), at.clone(), vote_at_key(&job.voter, &job.decision, last)].iter().chain(extra.iter()) {
+            if let Some(r) = ov.get(k) { st.insert(k.clone(), r); }
+        }
+        if let Some(m) = ov.get(&vote_at_key(&job.voter, &job.decision, last)).filter(|r| r.len() == 36) {
+            let moved: B32 = m[4..36].try_into().unwrap();
+            let mk = vote_key(&job.voter, &job.decision, &moved);
+            if let Some(r) = ov.get(&mk) { st.insert(mk, r); }
+        }
+        let mut ctx = crate::exec::Ctx::new(crate::exec::Rules::chain(crate::fork_table::rule_at_slot(inp.slot).max(7)));
+        ctx.height = inp.height;
+        crate::exec::Exec::new(st, ctx, 0)
+    };
+    let push_ex = |ex: &crate::exec::Exec, writes: &mut Vec<(Vec<u8>, Option<Vec<u8>>)>| {
+        for w in &ex.writes {
+            writes.push((w.key.clone(), if w.removed { None } else { ex.st.get(&w.key).cloned() }));
+        }
+    };
+    let (mut den, mut b2) = (job.den, bud.clone());
     if entry.active != ENTRY_ACTIVE {
-        return gap(JOB_ITEM_RELEASE_VS_REMOVE, "an item of an inactive entry: V94.2 releases it (den -= |amount|, the vote removed), V96 2 does not separate `votes::release` (spent -= |amount|) from `votes::remove` for it");
+        // `votes::release`: the vote leaves by swap and `spent` falls by its size; phase 2 under DECISION scope lowers `den` by it
+        let mut ex = scratch(&[]);
+        release_at(&mut ex, &job.voter, &job.decision, &mut b2, idx, &eid, bud.f1).map_err(|e| RollGap { name: "vote-job-release", need: format!("{e:?}") })?;
+        if job.mode == 2 && !entry_scope {
+            den = den.checked_sub(old.unsigned_abs()).ok_or(RollGap { name: "vote-job-den", need: "a share's den below a vote (an invariant of the official code)".into() })?;
+        }
+        push_ex(&ex, &mut writes);
+        writes.push(cursor(idx, den));
+        writes.push((bk, Some(b2.enc())));
+        return Ok(JobPlan { price: STEP + WALK_READ + RELEASE_MORE, writes, entry_changes: 0 });
+    }
+    if job.mode == 1 {
+        // phase 1 on an ACTIVE entry: kept, only the cursor moves
+        writes.push(cursor(idx, den));
+        writes.push((bk, Some(bud.enc())));
+        return Ok(JobPlan { price: STEP + WALK_READ, writes, entry_changes: 0 });
     }
     let new = reduce_vote(old, d.scope, job.mode, job.num, job.den);
     if new == old {
-        return Ok(JobPlan { price: job_step_price(JobVote::Unchanged), writes: vec![cursor(idx)], entry_changes: 0 });
-    }
-    if new == 0 {
-        return gap(JOB_ITEM_RELEASE_VS_REMOVE, format!("the item's vote {old} is reduced to 0: `votes::release` (spent -= |amount|) or `votes::remove` is not pinned (V96 2 steps 1 / 2b / 4)"));
+        writes.push(cursor(idx, den));
+        writes.push((bk, Some(bud.enc())));
+        return Ok(JobPlan { price: job_step_price(JobVote::Unchanged), writes, entry_changes: 0 });
     }
     // entry::change on a scratch executor over the keys it reads (the entry and its 0604 rows), at the block time with the running EntryOrdinal
     let mut st = std::collections::BTreeMap::new();
@@ -1230,15 +1287,23 @@ fn vote_job_plan(ov: &Ov, inp: &RollIn, job: &VoteJob, ordinal: u32) -> Result<J
     ctx.now_ms = now;
     ctx.hooks.entry_ordinal = Some(ordinal);
     let mut ex = crate::exec::Exec::new(st, ctx, 0);
-    let mut writes: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(vk.clone(), Some(vote_value(new, version, index)))];
     entry_change(&mut ex, &eid, &ek, ev, &entry, &d, old, new, now, inp.height).map_err(|e| RollGap { name: "vote-job-entry-change", need: format!("{e:?}") })?;
-    for w in &ex.writes {
-        writes.push((w.key.clone(), if w.removed { None } else { ex.st.get(&w.key).cloned() }));
+    push_ex(&ex, &mut writes);
+    b2.f0 = b2.f0.checked_sub(old.unsigned_abs() - new.unsigned_abs()).ok_or(RollGap { name: "vote-job-spent", need: "0609 spent underflow (0x19)".into() })?;
+    let price;
+    if new == 0 {
+        // `votes::remove`: the vote leaves by swap, `spent` already lowered by its whole size
+        let mut ex = scratch(&[]);
+        remove_at(&mut ex, &job.voter, &job.decision, &mut b2, idx, &eid, bud.f1).map_err(|e| RollGap { name: "vote-job-remove", need: format!("{e:?}") })?;
+        push_ex(&ex, &mut writes);
+        price = job_step_price(JobVote::Removed);
+    } else {
+        writes.push((vk.clone(), Some(vote_value(new, version, index))));
+        price = job_step_price(JobVote::Shrunk);
     }
-    bud.f0 = bud.f0.checked_sub(old.unsigned_abs() - new.unsigned_abs()).ok_or(RollGap { name: "vote-job-spent", need: "0609 spent underflow (0x19)".into() })?;
-    writes.push((bk, Some(bud.enc())));
-    writes.push(cursor(idx));
-    Ok(JobPlan { price: job_step_price(JobVote::Shrunk), writes, entry_changes: 1 })
+    writes.push(cursor(idx, den));
+    writes.push((bk, Some(b2.enc())));
+    Ok(JobPlan { price, writes, entry_changes: 1 })
 }
 /// What one scan voter step does: its price, a 0611 job to put, or the finished-decision leave.
 struct VoterPlan {
@@ -1725,6 +1790,50 @@ mod tests {
         assert_eq!(u128::from_be_bytes(ov.get(&[0x0a, 0x07]).unwrap()[20..36].try_into().unwrap()), 25 * fee);
         // an empty queue costs the read alone
         assert_eq!(merge_step_run(&mut ov, slot, 0, 0).unwrap(), 3_700);
+    }
+
+    /// Official `unit_in` stages 7 and 8 (docs/EXECUTOR.md 16b): the handle unit gives q's handle a RESERVED record with no principal (`since` the block time, `reservedUntil` + 30 days), adds a HANDLE_COOLDOWN_END item (0x0f32) to the
+    /// expiry queue and empties q's handle (15,700 RU); the close re-points each alias of q at p, makes q MERGED with no aliases and deletes MergeWork (5,000 + 2,500 per alias).
+    #[test]
+    fn the_merge_step_reserves_qs_handle_and_the_close_repoints_qs_aliases() {
+        use crate::exec::h1xx::MergeWork;
+        let (p, q, a, cur, mid) = (id(0xa1), id(0xb2), id(0xc3), crate::tx_exec::native_asset(), id(0x5f));
+        let mut m = Mem::default();
+        let mut pq = Principal::new(1, 100, [1; 20], "alice");
+        pq.status = 3;
+        pq.merged_into = Some(p);
+        pq.merged_from = vec![a];
+        m.0.insert(key(0x0101, &[&q]), pq.enc());
+        let mut pa = Principal::new(1, 90, [3; 20], "");
+        pa.status = 4;
+        pa.merged_into = Some(q);
+        m.0.insert(key(0x0101, &[&a]), pa.enc());
+        let mut pp = Principal::new(1, 100, [2; 20], "");
+        pp.merged_from = vec![q];
+        m.0.insert(key(0x0101, &[&p]), pp.enc());
+        m.0.insert(key(0x0104, &[&q]), W::rec(0x0104).u32(1).bytes(b"{}").u64(5).done());
+        let mw = MergeWork { from: q, into: p, day: 0x5137, stage: 7, matter: 0, next: 65, due_place: 1, merge_id: mid, unit_fee: 0, units_paid: 0, payer: [0xea; 20], asset: cur };
+        m.0.insert(key(0x0113, &[&p]), mw.enc());
+        m.0.insert(key(0x011b, &[&0u64.to_be_bytes()]), crate::predict_sys::val(0x011b, &[&p]));
+        m.0.insert(key(0x011c, &[]), W::rec(0x011c).u64(0).u64(1).done());
+        let slot = crate::fork_table::SLOT_R10 + 100;
+        let now = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let used = merge_step_run(&mut ov, slot, 0, 54_965).unwrap();
+        // the queue read, the handle unit, the close with one alias (each + the step's 5,000), then the clearing unit of the ended merge's place
+        assert_eq!(used, 3_700 + (15_700 + 5_000) + (5_000 + 2_500 + 5_000) + 5_000);
+        let hk = key(0x0105, &[&5u32.to_be_bytes(), b"alice"]);
+        assert_eq!(ov.get(&hk).unwrap(), W::rec(0x0105).raw(&[0u8; 32]).u8(2).u64(now).u64(now + 2_592_000_000).done());
+        // the queue: head (day of the block, 0, 1), the bucket of the due day with one item (kind 0x0f32, due, no object, the handle)
+        let day = (now + 2_592_000_000) / 86_400_000;
+        assert_eq!(ov.get(&key(0x1104, &[&[1], &day.to_be_bytes()])).unwrap(), W::rec(0x1104).u64(1).done());
+        assert_eq!(ov.get(&key(0x1102, &[&[1], &day.to_be_bytes(), &0u64.to_be_bytes()])).unwrap(), W::rec(0x1102).u16(0x0f32).u64(now + 2_592_000_000).raw(&[0u8; 32]).bytes(b"alice").done());
+        assert_eq!(ov.get(&key(0x1101, &[&[1]])).unwrap(), W::rec(0x1101).u64(now / 86_400_000).u64(0).u64(1).done());
+        assert!(ov.get(&key(0x0104, &[&q])).is_none(), "q's profile goes");
+        let done = Principal::dec(&ov.get(&key(0x0101, &[&q])).unwrap()).unwrap();
+        assert_eq!((done.status, done.handle.as_str(), done.merged_from.len(), done.merged_into), (4, "", 0, Some(p)));
+        assert_eq!(Principal::dec(&ov.get(&key(0x0101, &[&a])).unwrap()).unwrap().merged_into, Some(p), "the alias now names p");
+        assert!(ov.get(&key(0x0113, &[&p])).is_none(), "MergeWork is deleted");
     }
 
     /// docs/EXECUTOR.md 16a (54,965): the merge's reserve held more than its units cost (`reserve::end`, official `merges::reserve`): the ending unit pays its own `unitFee` and the clearing's, then what is left goes to
@@ -2318,7 +2427,7 @@ mod tests {
         m.0.insert(key(0x0611, &[]), VoteJob { voter, decision: dec, mode, next, num, den, start: 700 }.enc());
         (m, voter, dec, eid)
     }
-    /// V94.2 / V96 2: a job item that shrinks to a nonzero amount puts 0607, `entry::change` (0603, EntryOrdinal + 1), 0609 (spent - (|old| - |new|)) and the cursor, 34,600; an unchanged one (mode 1) only
+    /// Official `reduction_step`: a job item that shrinks to a nonzero amount puts 0607, `entry::change` (0603, EntryOrdinal + 1), 0609 (spent - (|old| - |new|)) and the cursor, 34,600; kept (mode 1) 19,000; unchanged 22,700; to 0 42,000; released 31,600; an ended decision ends the job.
     /// the cursor, 22,700; the items the spec does not separate (release vs remove, the finish step) are named Gaps.
     #[test]
     fn a_vote_job_step_shrinks_a_vote_or_moves_the_cursor() {
@@ -2335,19 +2444,50 @@ mod tests {
         assert_eq!(VoterBudget::dec(&ov.get(&budget_key(&dec, &voter)).unwrap()).unwrap().f0, 120 - 50);
         assert_eq!(VoteJob::dec(&ov.get(&key(0x0611, &[])).unwrap()).unwrap().next, 1);
         assert!(out.log.iter().any(|l| l.contains("vote job step") && l.contains("price 34600")), "{:?}", out.log);
-        // mode 1 moves the cursor only
+        // mode 1 (the RELEASE phase) on an ACTIVE entry keeps the vote: only the cursor moves; official `unit_price` = `scan_step` + `walk_read` = 19,000
         let (m, _, _, _) = vote_job_state(100, 1, 60, 120, 2, 1);
         let mut ov = Ov { prior: &m, m: Default::default() };
         let out = run(&mut ov, &rin()).unwrap();
         assert_eq!(out.entry_changes, 0);
-        assert!(out.log.iter().any(|l| l.contains("price 22700")));
-        assert_eq!(ov.m.keys().cloned().collect::<Vec<_>>(), vec![key(0x0611, &[])], "the cursor only");
-        // named Gaps: an item that reaches 0 (release vs remove), an inactive entry, the finish step
-        for (old, num, den, next, active, name) in [(1, 1, 3, 2, 1, "vote-job-remove"), (100, 60, 120, 2, 3, "vote-job-remove")] {
-            let (m, _, _, _) = vote_job_state(old, 2, num, den, next, active);
-            let mut ov = Ov { prior: &m, m: Default::default() };
-            assert_eq!(run(&mut ov, &rin()).unwrap_err().name, name);
-        }
+        assert!(out.log.iter().any(|l| l.contains("price 19000")), "{:?}", out.log);
+        let mut keys_written = ov.m.keys().cloned().collect::<Vec<_>>();
+        keys_written.sort();
+        assert_eq!(keys_written, vec![key(0x0609, &[&id(0xa1), &id(0xd1)]), key(0x0611, &[])], "the cursor and the unchanged budget");
+        // mode 2, an unchanged result (den <= num): the cursor only, 22,700
+        let (m, _, _, _) = vote_job_state(100, 2, 120, 120, 2, 1);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert!(out.log.iter().any(|l| l.contains("price 22700")), "{:?}", out.log);
+        // a vote cut to 0 (1 x 1 / 3): `entry::change`, the vote removed by swap (060e[1] was the last place), spent lowered by its whole size, 42,000
+        let (m, voter, dec, eid) = vote_job_state(1, 2, 1, 3, 2, 1);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert_eq!(out.entry_changes, 1);
+        assert!(out.log.iter().any(|l| l.contains("price 42000")), "{:?}", out.log);
+        assert!(ov.get(&vote_key(&voter, &dec, &eid)).is_none());
+        assert!(ov.get(&crate::exec::decisions::vote_at_key(&voter, &dec, 1)).is_none());
+        let b = VoterBudget::dec(&ov.get(&budget_key(&dec, &voter)).unwrap()).unwrap();
+        assert_eq!((b.f0, b.f1), (20, 1));
+        assert_eq!(VoteJob::dec(&ov.get(&key(0x0611, &[])).unwrap()).unwrap().next, 1);
+        // an item of an entry no longer ACTIVE is released (`votes::release`): spent and den fall by its size, 11,100 + 7,900 + 12,600
+        let (m, voter, dec, eid) = vote_job_state(100, 2, 60, 120, 2, 3);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert_eq!(out.entry_changes, 0);
+        assert!(out.log.iter().any(|l| l.contains("price 31600")), "{:?}", out.log);
+        assert!(ov.get(&vote_key(&voter, &dec, &eid)).is_none());
+        let b = VoterBudget::dec(&ov.get(&budget_key(&dec, &voter)).unwrap()).unwrap();
+        assert_eq!((b.f0, b.f1), (20, 1));
+        let j = VoteJob::dec(&ov.get(&key(0x0611, &[])).unwrap()).unwrap();
+        assert_eq!((j.next, j.den), (1, 20));
+        // the job's decision no longer PUBLISHED: the reduction ends (0611 deleted, the budget stored), 11,100
+        let (mut m, voter, dec, _) = vote_job_state(100, 2, 60, 120, 2, 1);
+        m.0.get_mut(&key(0x0601, &[&dec])).unwrap()[40] = 3;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &rin()).unwrap();
+        assert!(out.log.iter().any(|l| l.contains("price 11100")), "{:?}", out.log);
+        assert!(ov.get(&key(0x0611, &[])).is_none());
+        assert!(ov.get(&budget_key(&dec, &voter)).is_some());
     }
     /// V94.2 finish arms (EXECUTOR-VOTE-SCAN 6.1): mode 1 with B <= num ends; mode 1 with B > num re-opens as mode 2 (next = f1, den = f0, start kept, f2 = start); mode 2 ends.
     #[test]
@@ -2413,9 +2553,10 @@ mod tests {
         let (o, j) = go(Some(creditor), Some(rating(40)), rk.clone()).unwrap();
         assert_eq!(j.unwrap().num, 40);
         assert_eq!(o.spent as u64, 14_100 + 3_700);
-        // negative or absent: credit 0, a job whose first item would go to 0: the named Gap of the unpinned release / remove (the job was opened with num 0)
-        assert_eq!(go(Some(creditor), Some(rating(-5)), rk.clone()).unwrap_err().name, "vote-job-remove");
-        assert_eq!(go(Some(creditor), None, rk).unwrap_err().name, "vote-job-remove");
+        // negative or absent: credit 0, a job with num 0 whose first item is cut to 0; this state's budget (spent 90) is below the votes' sizes (3 x 100), which the official `votes::release` / the cut refuse
+        // as a broken invariant (`spent below a vote's size`): the planned step is a named stop
+        assert_eq!(go(Some(creditor), Some(rating(-5)), rk.clone()).unwrap_err().name, "vote-job-spent");
+        assert_eq!(go(Some(creditor), None, rk).unwrap_err().name, "vote-job-spent");
         // no creditor: the 0704 total (99 >= spent 90: no job; 50: a job)
         let (_, j) = go(None, Some(Total { sum: 99, raters: 1 }.enc()), tk.clone()).unwrap();
         assert!(j.is_none());
