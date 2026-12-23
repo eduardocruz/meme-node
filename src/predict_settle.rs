@@ -88,7 +88,15 @@ pub(crate) fn walk_after(prior: (u32, u32, u32), leavers: u32, finished: bool, o
     (count, next + off_done, left.saturating_sub(off_done))
 }
 
-pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+/// Which part of a block's walk work the system steps see (docs/EXECUTOR.md 15g, official `system::run_with_imports`): `(already spent when the rating scan runs, spent when the roster scan and `attest::clean` run)`.
+/// A deferred off-roster call (`off_only`, rule 7, block 49,218) is the best-effort walk, which runs after the rating, grant and vote scans on the room they left and has no settle chunk (no `P_BASE`): the
+/// rating scan sees nothing of it, the steps after it see its work only. Any other walk block is the settle chunk, before the scans: everything is seen by both.
+pub fn work_split(walk_work: Option<u32>, off_work: u32, off_only: bool) -> (u32, u32) {
+    let w = walk_work.unwrap_or(0);
+    if off_only { (0, off_work) } else { (w, w) }
+}
+
+pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -613,7 +621,7 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
             order.push(a.clone());
         }
     }
-    Some((walk_work, off_work, order))
+    Some((walk_work, off_work, order, off_only))
 }
 
 #[cfg(test)]
@@ -666,7 +674,8 @@ mod defer_tests {
         assert!(run(slot_ok).0.is_none(), "no finish observed: the step must not run");
         *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
         let (r, w) = run(slot_ok);
-        let (_, off, order) = r.expect("the deferred call runs");
+        let (_, off, order, off_only) = r.expect("the deferred call runs");
+        assert!(off_only, "the deferred call is flagged: its work runs after the rating scan");
         assert!(off > 0 && order.len() == 1, "{off} {order:?}");
         let put = w.get(&key(0x0916, &[&acct, &[0u8; 32]])).and_then(|v| v.clone()).expect("0916 put");
         assert_eq!((u32at(&put, 4), u32at(&put, 8), u32at(&put, 12)), (0, 0, 20788));
@@ -682,6 +691,16 @@ mod defer_tests {
         let mut ov = Ov { prior: &view, m: Default::default() };
         *FINISH_SLOT.lock().unwrap() = Some(slot_ok);
         assert!(settle(&mut ov, 20789, true, slot_ok + 8).is_none());
+    }
+
+    /// 49,218 (docs/EXECUTOR.md 15g): the deferred off-roster call (P_BASE 18,500 + step 63,200 + X 2,200 in the model) runs after the rating scan, so the scan sees none of it.
+    #[test]
+    fn a_deferred_off_roster_call_is_not_work_the_rating_scan_sees() {
+        let (p_base, step, x) = (18_500u32, 63_200u32, OFF_X);
+        assert_eq!(work_split(Some(p_base + step + x), step + x, true), (0, step + x));
+        // the finishing block (and any settle chunk) is before the scans: seen by both, off-roster step included before rule 7
+        assert_eq!(work_split(Some(185_100), 65_400, false), (185_100, 185_100));
+        assert_eq!(work_split(None, 0, false), (0, 0));
     }
 
     /// Official `_finish` (settle.rs:2194): the block in which the walk ends runs `OffRosterWalk::top_up` (wrap `next >= count` to 0, `left` = min(count, left + ceil(count / 7))), also when the
