@@ -307,16 +307,17 @@ pub static RU_AUTO: std::sync::Mutex<std::collections::BTreeMap<u64, i64>> = std
 /// Heights whose `RU_AUTO` delta was already applied to a tx: a block with several txs takes the delta once, on its first tx (diagnostic; the split between the txs is unknown).
 pub static RU_AUTO_USED: std::sync::Mutex<std::collections::BTreeSet<u64>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// [INF] RU the rule-9 IDENTITY_JOIN needs beyond the model (164 bytes x 50), fitted to block 54,447.
-pub const JOIN_RULE9_EXTRA_RU: u64 = 8_200;
+/// RU the rule-9 IDENTITY_JOIN meters beyond the rule-8 model: `wallet::check_joiner` reads the joiner's own policy record once at the read price (3,700; official chain-exec `wallet.rs`
+/// `check_joiner`, run from rule 9 = `wallet_policies`). Until 0.3.19 this was 8,200 (fitted to block 54,447); the other 4,500 RU are the joiner's new 0904 marker, now written for real (`env_grow`).
+pub const JOIN_RULE9_EXTRA_RU: u64 = 3_700;
 
 #[cfg(test)]
 mod join_ru_tests {
     #[test]
     fn the_rule9_join_constant_is_the_54447_gap() {
         assert_eq!(2 * 90_000 + 52_300 + 50 * 1_017, 283_150);
-        assert_eq!(283_150 - 274_950, super::JOIN_RULE9_EXTRA_RU);
-        assert_eq!(super::JOIN_RULE9_EXTRA_RU, 50 * 164);
+        // 54,447 = the check_joiner read (3,700) + the joiner's 90-byte 0904 marker (4,500), no longer fitted but written
+        assert_eq!(super::JOIN_RULE9_EXTRA_RU + 50 * 90, 283_150 - 274_950);
         // 55,059: header 208,950, model 206,550
         assert_eq!(super::RATING_RULE10_EXTRA_RU, 208_950 - 206_550);
         assert_eq!(super::RATING_RULE10_EXTRA_RU, 50 * 48);
@@ -508,7 +509,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         0x10f => {
             // the joining wallet's binding and LeftAt row, the principal's wallets (0103 rows, 0101 above), the kind-5 counter, the membership log head and Meta (the bound cycle)
             let w = b.addr("wallet");
-            want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[])]);
+            want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x0904, &[&w]), ekey(0x0109, &[&addr_word(&w)])]);
             for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
                 want.push(kv.0);
             }
@@ -712,6 +713,18 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
         }
     }
+    // IDENTITY_JOIN (block 54,447, rule 9; official `tx::envelope_writes_in`, `prove_joiner`): the joiner's role-4 signature proves ITS address, so `0904 || joiner` (empty value, 90 bytes = 4,500 RU) is
+    // written whatever the handler does, when it is absent. The joiner of 54,447 had only received a BALANCE_TRANSFER (54,446, which writes no marker), so the marker was new; the joiner of the rule-8 join
+    // 49,339 had signed before (47,964..49,335), which is why that block needed no marker. Before 0.3.20 the 4,500 RU were hidden in the fitted `JOIN_RULE9_EXTRA_RU` (8,200) and the row was never
+    // written, which is the state-root mismatch of 54,447. `EXEC_JOIN_MARKER=0` restores the 0.3.19 behaviour (no marker; pair it with the old 8,200 via `EXEC_RU_DELTA`).
+    if join && !session && std::env::var("EXEC_JOIN_MARKER").map_or(true, |v| v != "0") {
+        let jw = b.addr("wallet");
+        let mk = key(0x0904, &[&jw]);
+        if ov.get(&mk).is_none() {
+            put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+            notes.push("IDENTITY_JOIN: the joiner's Receivable marker 0904 written (envelope prove_joiner; 90 bytes)".into());
+        }
+    }
     // Rule-9 wallet rules (block 54,114): `tx::envelope_writes` of the official chain-exec (tx.rs lines 1662 to 1666) proves, whatever the handler does, the key of the wallet's entry 0 AND of every
     // NEW_SIGNER entry (role 6): a Receivable marker (`0904 || key address`, empty value) written when absent. The NEW_SIGNER of a first POLICY_SET is the member that step 9 found `needed`, i.e. a
     // wallet member other than the signer whose Receivable is absent (`wallet::needed`, chain-tx `needs_new_signer`), so the marker is written exactly when it is absent. Its 90 bytes are +4,500 RU,
@@ -793,9 +806,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
         }
     }
-    // [INF] fitted constant: the one rule-9 IDENTITY_JOIN on chain (54,447) has header RU 283,150 = 2 x 90,000 + 52,300 + 50 x 1,017 while the model counts 853 new bytes (the rule-8 join of 49,339
-    // is 853): 164 bytes = 8,200 RU the executor does not locate (the join of rule 9 writes or meters 164 bytes more than rule 8; the state root of 54,447 matches with the header RU, Mac run41 RU_AUTO).
-    // Switch off with EXEC_JOIN_EXTRA=0 to see the model number. Valid for rule 9 and 10 only until a second rule-9+ join is observed.
+    // Rule-9 IDENTITY_JOIN (54,447): header RU 283,150 = 2 x 90,000 + 52,300 + 50 x 1,017; the model counts 853 bytes. The 164 bytes are 74 bytes' worth (3,700) of the `check_joiner` read and the joiner's 90-byte
+    // 0904 marker (written above since 0.3.20). Switch off the read with EXEC_JOIN_EXTRA=0.
     let join_extra = if op == 0x10f && e.rule_version >= 9 && std::env::var("EXEC_JOIN_EXTRA").map_or(true, |v| v != "0") { JOIN_RULE9_EXTRA_RU } else { 0 };
     // [INF] fitted constant: the first RATING_SET of rule 10 (block 55,059, a new 0701 row of a rater with no 0703 row) has header RU 208,950, the model 206,550: +48 bytes = 2,400 RU. Which row grows by
     // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
@@ -1487,6 +1499,61 @@ mod tests {
         let m = pre_state(2, false);
         let (r, _) = run(&m, &hex::decode(TX_39596).unwrap());
         assert_eq!(r.unwrap().used_ru, 167_950 + 4_500);
+    }
+
+    /// Block 54,447 (the only rule-9 IDENTITY_JOIN): the real tx, principal `5039..` signed by `c7b7..`, joiner `04d7..`. Header RU 283,150. The joiner had only RECEIVED funds (54,446), so its
+    /// Receivable marker `0904 || joiner` is new (90 bytes = 4,500 RU, the envelope's `prove_joiner`), and `check_joiner` meters one read (3,700): 3,700 + 4,500 = the 8,200 once fitted as a constant.
+    fn pre_state_54447(joiner_marker: bool) -> (M, [u8; 20]) {
+        use crate::exec::rec::{Binding, Principal};
+        let native = native_asset();
+        let tx = hex::decode(std::fs::read_to_string("testdata/tx-54447-join.hex").unwrap().trim()).unwrap();
+        let x = parse_tx(&tx).unwrap();
+        let pid = x.env.principal;
+        let signer: [u8; 20] = x.env.key_id[12..].try_into().unwrap();
+        let joiner: [u8; 20] = hex::decode("04d7c2ee4cdbac9a0fc46d3e35e79aba5cca471d").unwrap().try_into().unwrap();
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0a05, &[&[1]]), val(0x0a05, &[&1_600_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a05, &[&[2]]), val(0x0a05, &[&16_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0a07, &[]), val(0x0a07, &[&1u64.to_be_bytes(), &58_583u64.to_be_bytes(), &0u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[0x0b], &fee_pool(), &native]), val(0x0901, &[&2u128.to_be_bytes()]));
+        m.insert(key(0x0901, &[&[1], &pid, &native]), val(0x0901, &[&500_000_000_000_000_000_000u128.to_be_bytes()]));
+        m.insert(key(0x0001, &[]), val(0x0001, &[&20_790u32.to_be_bytes()]));
+        m.insert(key(0x0003, &[&[5], &pid]), val(0x0003, &[&1u64.to_be_bytes()]));
+        m.insert(key(0x0904, &[&signer]), val(0x0904, &[]));
+        if joiner_marker {
+            m.insert(key(0x0904, &[&joiner]), val(0x0904, &[]));
+        }
+        m.insert(key(0x0117, &[]), crate::exec::rec::Log { head: [7u8; 32], changes: 40, wallets: 30 }.enc());
+        m.insert(key(0x0202, &[&pid, &x.env.key_id, &0u32.to_be_bytes()]), val(0x0202, &[&0u64.to_be_bytes()]));
+        let mut p = Principal::new(1, 1000, signer, "joiner-test");
+        p.wallets = 1;
+        m.insert(key(0x0101, &[&pid]), p.enc());
+        m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
+        m.insert(key(0x0103, &[&pid, &signer]), val(0x0103, &[]));
+        m.insert(key(0x010a, &[&pid, &[0u8]]), val(0x010a, &[&signer]));
+        (M(m), joiner)
+    }
+
+    fn run_54447(m: &M) -> (anyhow::Result<TxReport>, Ov<'_>) {
+        let tx = hex::decode(std::fs::read_to_string("testdata/tx-54447-join.hex").unwrap().trim()).unwrap();
+        let mut ov = Ov { prior: m, m: BTreeMap::new() };
+        let r = execute_txs(&[tx], &mut ov, 54447, 58_584, 1_796_328_720_000, Some(58_583));
+        (r, ov)
+    }
+
+    #[test]
+    fn join_of_54447_writes_the_joiners_marker_and_matches_the_header_ru() {
+        let (m, joiner) = pre_state_54447(false);
+        let (r, ov) = run_54447(&m);
+        let rep = r.expect("the join executes");
+        assert_eq!(rep.used_ru, 283_150, "the header RU of block 54,447");
+        assert!(ov.m.get(&key(0x0904, &[&joiner])).is_some_and(|v| v.is_some()), "the joiner's Receivable marker is written");
+        assert!(ov.m.get(&key(0x0102, &[&joiner])).is_some_and(|v| v.is_some()), "the binding");
+        // a joiner that signed before (49,339) has a marker: nothing is written for it and the RU is 4,500 lower
+        let (m2, joiner2) = pre_state_54447(true);
+        let (r2, ov2) = run_54447(&m2);
+        assert_eq!(r2.expect("executes").used_ru, 283_150 - 4_500);
+        assert!(!ov2.m.contains_key(&key(0x0904, &[&joiner2])), "an existing marker is not rewritten");
     }
 
     #[test]
