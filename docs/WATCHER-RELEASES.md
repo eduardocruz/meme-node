@@ -214,7 +214,30 @@ file). It opens no connection other than loopback.
 
 ## 7. What people read (plain language)
 
-`update/status.json` carries a `plain` sentence for the menu and the dashboard: "You have the newest version (X).", "A newer version is available: X.", "Updating...", "Updated to version X. Restart Meme Watcher to use it.", "Went back to the previous version. Restart Meme Watcher to use it.", "Update failed, kept the old version (reason).", "Could not check for a newer version just now (reason). Nothing was changed." The states are `up-to-date`, `available`, `updating`, `installed`, `rolled-back`, `update-failed`, `check-failed`.
+`update/status.json` carries a `plain` sentence for the menu and the dashboard: "You're up to date (version X).", "A newer version is available (X). To get it, choose "Install update" in the menu bar app (or run `meme-watcher update`), then restart Meme Watcher.", "Updating...", "Updated to version X. Restart Meme Watcher to use it.", "Went back to the previous version. Restart Meme Watcher to use it.", "Update failed, kept the old version (reason).", "Couldn't check: <plain reason>. Nothing was changed." The states are `up-to-date`, `available`, `updating`, `installed`, `rolled-back`, `update-failed`, `check-failed`.
+
+The dashboard has a "Check for update" button (0.3.8) that calls `GET /api/update-check`. That route runs the same check as `meme-watcher update --check` (network read of the public release list, nothing installed), records the outcome in `update/status.json`, and always answers JSON with a `plain` sentence, the UTC time of the check and, on a failure, the raw error in `detail`. The page shows the sentence and "Last checked ..." next to the button, disables the button while it runs and shows a plain failure for a network error, a non-JSON answer or a 2 minute timeout. Failure reasons (`plain_reason` in `src/update/mod.rs`) read like: "the place where updates are published could not be found (it does not exist or is not public), so no update has been published for this version yet" (HTTP 404), "this computer could not reach the update server, check that you are online", "the update on offer is not signed by a key this version trusts, so it was refused", "the update server is limiting requests right now" (403/429). The menu bar's "Check for updates" starts the same check in the background and discards its output; its result shows in the menu and the dashboard from `status.json`.
+
+## 7b. What is needed for updates to really work (state on 2026-12-23)
+
+What the Watcher does today: it asks `https://api.github.com/repos/eduardocruz/meme-node/releases` **without any login** (`DEFAULT_RELEASE_REPO` in `src/update/mod.rs`; override with `MEME_WATCHER_RELEASE_REPO=owner/name` or `--repo`). Facts checked against GitHub:
+
+- `eduardocruz/meme-node` is **private**. The anonymous API answers HTTP 404 for a private repository, so every check on a user's Mac fails with "release repo not found or private". The updater never sends a token and must not (a token on a user's machine is a secret).
+- The repo has **one** release, `v0.1.0` (29 Nov 2026), with signed archives for linux-x86_64, linux-aarch64, macos-aarch64 and macos-x86_64. It was signed by key `7709b0c8b8d9517b`, which is the key embedded in `data/release-keys.json`, so signature checking works end to end. Nothing newer than 0.1.0 has been published, so even with a public repo a Watcher on 0.3.x would say "up to date" (it is already past 0.1.0) and a Watcher on 0.1.0 would only see 0.1.0.
+
+To make updates real, all of these are needed:
+
+1. **A public place to publish.** Either make `eduardocruz/meme-node` public (this exposes the whole source and history) or, better, create a small public releases-only repository (for example `eduardocruz/meme-watcher-releases`, no source) and change `DEFAULT_RELEASE_REPO` to it in one line (a new Watcher version is needed for the default to change; already installed copies can be pointed there with `MEME_WATCHER_RELEASE_REPO` in the tray's environment or `~/.meme-watcher`'s `MEME_WATCHER_UPDATE_ARGS --repo`). The repo is not trusted for security, only for hosting: release keys decide what is installed.
+2. **A signed release per version**, tag `vX.Y.Z`, not a draft or pre-release, carrying for each target the three assets `meme-watcher-X.Y.Z-<target>.tar.gz`, `.tar.gz.manifest.json` and `.tar.gz.sig` (targets: `macos-aarch64`, `macos-x86_64`, `linux-x86_64`, `linux-aarch64`). The manifest is JSON (`schema` 1, `product` `meme-watcher`, `version`, `target`, `artifact`, `sha256`, `size`, `min_version`, `created`). The `.sig` is JSON `{"alg":"ed25519","key_id","sig"}` where `sig` is Ed25519 over `"meme-watcher release v1\0" || exact manifest bytes`. Built and signed with `scripts/package_mac_app.sh` (on the Mac) then `MEME_WATCHER_KEY=<key file> scripts/release.sh --publish` (section 5).
+3. **The signing key.** The private key (seed) for `7709b0c8b8d9517b` lives only on Eduardo's release Mac (`~/.meme-watcher-release/release.key`, mode 0600, never in a repository, never in this sandbox). If it is lost, a new key must be added to `data/release-keys.json` and shipped by a manual install (section 3 rotation rules). Releases that are not signed by an embedded, non-revoked key are refused.
+4. **A version newer than what people run.** The release version must be above the installed one (anti-downgrade), and `min_version` must not be above it.
+
+Decisions only Eduardo can take (nothing here has been done, and this change publishes nothing, creates no repo and touches no key):
+
+- Approve **where releases live**: make `eduardocruz/meme-node` public, or approve creating a public releases-only repo (and the one-line default change).
+- Approve **publishing a signed release** (for example 0.3.8): he runs the build, signs it with his key on his Mac and publishes (`release.sh --publish`). This is the first public release since 0.1.0 and is visible to anyone.
+- Approve **use of the signing key** for that release (the key never leaves his Mac; nobody else signs).
+- Say whether he wants **automatic checks** left on (default every 6 hours, only records, never installs) and whether installs stay manual ("Install update" in the menu).
 
 ## 8. Audit of the requirements (0.2.0)
 

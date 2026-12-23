@@ -2,6 +2,11 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.8
+
+- **"Check for update" now always tells you what happened.** The Watcher page has a "Check for update" button. While it works the button is greyed out and the line next to it says "Checking for a newer version...". It then shows one plain sentence and when the check was made: "You're up to date (version X).", "A newer version is available (Y)" with what to do (choose "Install update" in the menu bar app, then restart), or "Couldn't check: ..." with the reason in plain words (no internet, the update server is busy, the update is not signed by a trusted key, or "the place where updates are published could not be found (it does not exist or is not public), so no update has been published for this version yet"). A network error or an unreadable answer shows a plain message too, never silence.
+- **Why it seemed to do nothing before:** the check ran but its answer (the error "release repo not found or private, HTTP 404") was only written to a status file and thrown away by the menu's "Check for updates" action, and the page had no button. Today the real cause is on the publishing side: the release repository is private, so the public check cannot see it. What is needed to make updates work, and what Eduardo has to approve, is in `docs/WATCHER-RELEASES.md` section 7b.
+
 ## What's new in 0.3.7
 
 - **Connects over the normal internet when Tor cannot reach the peers.** If every onion dial of a round fails, the Watcher now tries each peer's own internet address (tcp first), with the same waiting between tries. The page tells you when this happens ("Connected over the normal internet, so the other computers can see your IP address."), and `/api/status` has a `transport` field (`onion` or `direct internet`). Still read-only: it publishes and relays nothing. Turn it off with `MEME_WATCHER_CLEARNET=0` or `"clearnet": false` in `~/.meme-watcher/config.json`. Details: `docs/FOLLOWER.md` section 6b.
