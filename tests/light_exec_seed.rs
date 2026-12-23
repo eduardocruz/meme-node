@@ -884,3 +884,196 @@ fn seed_kept_takes_the_parent_slot_from_the_header_and_validates_borrowed_roster
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The background ledger replay: from the OLDEST kept snapshot whose next block is stored, over the stored blocks, with no peer (docs/EXECUTOR.md update 15j).
+
+/// Like `chain`, but the header of block `bad` (1-based) carries a wrong state root (every state is still the good one: only that block's header differs).
+fn chain_bad(kp: &(blst::min_pk::SecretKey, Vec<u8>), seed_dir: &Path, work: &Path, h0: u64, slot0: u64, n: u64, bad: u64) -> Vec<(BlockMessage, Vec<u8>)> {
+    let mut o = Oracle::new(seed_dir, work);
+    let mut parent = PARENT_ROOT;
+    let mut out = vec![];
+    for i in 1..=n {
+        let (height, slot) = (h0 + i, slot0 + i);
+        let mut sr = o.next(&parent, height, slot, 8);
+        if i == bad {
+            sr[0] ^= 0xff;
+        }
+        let (m, raw) = signed_block(&kp.0, &kp.1, &parent, height, slot, 8, sr);
+        parent = m.root;
+        out.push((m, raw));
+    }
+    out
+}
+
+struct ReplayRig {
+    dir: PathBuf,
+    kept: PathBuf,
+    kp: (blst::min_pk::SecretKey, Vec<u8>),
+    h0: u64,
+    blocks: Vec<(BlockMessage, Vec<u8>)>,
+    clean: Vec<PathBuf>,
+}
+
+/// A node with 10 blocks verified (all stored in `recent/`), a kept snapshot at h0 and at h0 + `mid`, and a LIVE executor store that starts at h0 + `mid` (what the Watcher has
+/// after it re-anchored). `bad`: block (1-based) whose header state root is wrong. The node is not opened yet.
+fn replay_rig(tag: &str, mid: u64, bad: Option<u64>) -> ReplayRig {
+    let kp = keys();
+    let (h0, slot0, n) = (49_160u64, 53_290u64, 10u64);
+    let (dir, sd, kept, ow, w0) = (tmp(&format!("{tag}-node")), tmp(&format!("{tag}-seed")), tmp(&format!("{tag}-kept")), tmp(&format!("{tag}-o")), tmp(&format!("{tag}-w0")));
+    seed(&sd, h0, slot0);
+    let good = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+    let blocks = match bad {
+        Some(b) => chain_bad(&kp, &sd, &ow.join("o2"), h0, slot0, n, b),
+        None => good.clone(),
+    };
+    // the kept snapshots come from an executor that is shown the right state root for the bad block (its header carries a wrong one), so it runs on through the chain
+    let mut ex = ExecCheck::open(&w0.join("exec"), Some(&sd), vec![]).unwrap();
+    assert_eq!(ex.keep_snapshot(&kept).unwrap(), h0);
+    for (i, (m, _)) in blocks.iter().take(mid as usize).enumerate() {
+        let mut hdr = m.header.clone();
+        if bad == Some(i as u64 + 1) {
+            hdr.state_root = good[i].0.header.state_root;
+        }
+        let o = ex.on_block(&hdr, &m.root, &m.body);
+        assert_eq!(o, ExecOutcome::Match, "block {} {:?}", i + 1, ex.failures());
+    }
+    assert_eq!(ex.keep_snapshot(&kept).unwrap(), h0 + mid);
+    drop(ex);
+    // node A (no executor) verifies and stores the whole chain; headers.log, the checkpoint and recent/ are written
+    let mut a = open_node(&dir, NodeCfg::default(), &kp, Some((h0, slot0)));
+    for (m, raw) in &blocks {
+        assert!(a.on_chain_block(m, raw).accepted);
+    }
+    a.checkpoint().unwrap();
+    drop(a);
+    // the live store of the Watcher: already re-anchored on the snapshot above (the replay's job is what is below it)
+    let live = ExecCheck::open_from_kept_pick(&dir.join("light/exec"), &kept, h0 + mid, vec![], true).unwrap();
+    assert_eq!(live.height(), h0 + mid);
+    drop(live);
+    ReplayRig { dir: dir.clone(), kept: kept.clone(), kp, h0, blocks, clean: vec![dir, sd, kept, ow, w0] }
+}
+
+impl ReplayRig {
+    fn open(&self) -> meme_node::light::LightNode {
+        open_node(&self.dir, NodeCfg { kept_dir: Some(self.kept.clone()), ..Default::default() }, &self.kp, None)
+    }
+    fn done(self) {
+        for d in self.clean {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// Runs the replay until it is not running (done, stopped or waiting), at most 2 s; returns its state.
+fn run_replay(n: &mut meme_node::light::LightNode) -> String {
+    let t0 = std::time::Instant::now();
+    loop {
+        n.replay_tick(100);
+        let st = n.status().exec_replay.map(|r| r.state.to_string()).unwrap_or_else(|| "none".into());
+        if st != "running" || t0.elapsed() > std::time::Duration::from_secs(20) {
+            return st;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn the_replay_runs_the_stored_blocks_from_the_oldest_kept_snapshot_and_turns_them_green() {
+    let rig = replay_rig("rp-ok", 6, None);
+    let h0 = rig.h0;
+    let mut b = rig.open();
+    assert_eq!(b.v.exec.as_ref().unwrap().pre_state_height(), h0 + 6, "the live check starts at the newer snapshot");
+    // before the replay: only the live check's blocks are matched
+    let before = b.status();
+    assert_eq!(before.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 7, h0 + 10]]);
+    let rp = before.exec_replay.expect("a replay is running");
+    assert_eq!((rp.state, rp.from, rp.at, rp.to), ("running", h0, h0, h0 + 6));
+    assert_eq!(rp.plain, format!("Recomputing the ledger from block {}, now at {} of {}", h0 + 1, h0, h0 + 6));
+    assert!(b.verification_summary().contains(&rp.plain), "{}", b.verification_summary());
+    // paced: one step runs at most 8 blocks and the next one is not due at once
+    assert_eq!(b.replay_tick(100), 6);
+    assert_eq!(b.replay_tick(100), 0, "not due yet");
+    assert_eq!(run_replay(&mut b), "done");
+    let st = b.status();
+    assert_eq!(st.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "the replay's blocks join the live check's run: everything from the oldest snapshot is green");
+    let rp = st.exec_replay.unwrap();
+    assert_eq!((rp.state, rp.matched, rp.failures), ("done", 6, 0), "the replay's own blocks");
+    assert!(rp.plain.starts_with("Recomputed the ledger from block"), "{}", rp.plain);
+    assert!(b.status().exec.unwrap().failures.is_empty());
+    // its store is gone (it is a full copy of the ledger), a marker stays, and the live store was never touched
+    assert!(!rig.dir.join("light").join(meme_node::light::node::REPLAY_DIR).exists());
+    assert!(rig.dir.join("light").join(meme_node::light::node::REPLAY_DONE_FILE).exists());
+    assert_eq!(b.v.exec.as_ref().unwrap().height(), h0 + 10);
+    drop(b);
+    // a restart does not start it again and still reports its runs
+    let b2 = rig.open();
+    let st = b2.status();
+    assert_eq!(st.exec_replay.as_ref().map(|r| r.state), Some("done"));
+    assert_eq!(st.exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 6]], "the replay's runs are still reported (the live check's own runs start again with the process)");
+    drop(b2);
+    rig.done();
+}
+
+#[test]
+fn the_replay_stops_at_a_mismatch_records_it_and_re_anchors_on_the_next_kept_snapshot() {
+    let rig = replay_rig("rp-bad", 6, Some(4));
+    let h0 = rig.h0;
+    // an older failure of the live list is never deleted
+    let old = serde_json::json!({"failures": [{"height": h0 - 5, "kind": "unsupported", "reason": "old", "plain": "old one", "predicted_root": null, "header_root": null, "first_family": null, "families_written": [], "anchor_height": h0 - 1, "at": 1}]});
+    std::fs::write(rig.dir.join("light/exec-failures.json"), old.to_string()).unwrap();
+    let mut b = rig.open();
+    assert_eq!(run_replay(&mut b), "done");
+    let st = b.status();
+    let ex = st.exec.unwrap();
+    // blocks 1..=3 matched; 4 is the bad one; 5 and 6 were skipped behind it up to the snapshot at h0 + 6; the live check matched 7..=10
+    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 7, h0 + 10]]);
+    let f: Vec<(u64, &str, Option<u64>)> = ex.failures.iter().map(|f| (f.height, f.kind.as_str(), f.anchor_height)).collect();
+    assert_eq!(f, vec![(h0 - 5, "unsupported", Some(h0 - 1)), (h0 + 4, "state_root_mismatch", Some(h0 + 6))]);
+    let file = std::fs::read_to_string(rig.dir.join("light/exec-failures.json")).unwrap();
+    assert!(file.contains("old one") && file.contains(&format!("\"height\":{}", h0 + 4)), "{file}");
+    assert_eq!(st.exec_replay.map(|r| (r.state, r.matched, r.failures)), Some(("done", 3, 1)));
+    drop(b);
+    rig.done();
+}
+
+#[test]
+fn the_replay_waits_for_a_block_that_is_not_stored_and_never_runs_past_it() {
+    let rig = replay_rig("rp-gap", 6, None);
+    let h0 = rig.h0;
+    let gone = std::fs::read_dir(rig.dir.join("light/recent")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(&format!("{:012}-", h0 + 3))).unwrap().path();
+    std::fs::remove_file(gone).unwrap();
+    let mut b = rig.open();
+    assert_eq!(run_replay(&mut b), "waiting_for_blocks");
+    let rp = b.status().exec_replay.unwrap();
+    assert_eq!((rp.at, rp.matched), (h0 + 2, 2), "{rp:?}");
+    assert!(rp.plain.contains(&format!("block {} is not stored on this computer", h0 + 3)), "{}", rp.plain);
+    assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 2], [h0 + 7, h0 + 10]], "nothing after the hole is shown green by the replay");
+    drop(b);
+    rig.done();
+}
+
+#[test]
+fn the_oldest_snapshot_without_stored_blocks_is_skipped_and_none_is_needed_when_the_live_check_started_there() {
+    // the snapshot at h0 has no stored block after it: the replay starts from the next one up, which is the live check's own start: nothing to replay
+    let rig = replay_rig("rp-skip", 6, None);
+    let h0 = rig.h0;
+    let gone = std::fs::read_dir(rig.dir.join("light/recent")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(&format!("{:012}-", h0 + 1))).unwrap().path();
+    std::fs::remove_file(gone).unwrap();
+    let mut b = rig.open();
+    assert!(b.status().exec_replay.is_none(), "no usable snapshot below the live check's start");
+    assert!(b.drain_log().join("\n").contains("no background ledger replay"));
+    assert_eq!(b.replay_tick(100), 0);
+    drop(b);
+    rig.done();
+    // the live check started from the oldest snapshot itself: nothing to replay either
+    let rig = replay_rig("rp-same", 6, None);
+    std::fs::remove_dir_all(rig.dir.join("light/exec")).unwrap();
+    let live = ExecCheck::open_from_kept(&rig.dir.join("light/exec"), &rig.kept, rig.h0 + 10, vec![]).unwrap();
+    assert_eq!(live.height(), rig.h0);
+    drop(live);
+    let b = rig.open();
+    assert!(b.status().exec_replay.is_none());
+    drop(b);
+    rig.done();
+}

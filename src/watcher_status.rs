@@ -789,6 +789,8 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     v["bodies_line"] = v["bodies"]["plain"].clone();
     v["bodies_warning"] = v["bodies"]["warning"].clone();
     v["exec_catchup"] = light.as_ref().map(|l| l.report["exec_catchup"].clone()).unwrap_or(Value::Null);
+    // the background ledger replay over the blocks stored on this computer (null when there is none): state, from / at / to, matched, failures, one plain line
+    v["exec_replay"] = light.as_ref().map(|l| l.report["exec_replay"].clone()).unwrap_or(Value::Null);
     v["peers_connected"] = PEERS.load(Ordering::SeqCst).into();
     // plain words: how the peer connection runs (null while no peer is connected); the note is only there for a direct connection
     let tl = transport_label();
