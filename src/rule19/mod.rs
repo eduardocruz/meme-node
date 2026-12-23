@@ -20,6 +20,7 @@
 pub mod commit;
 pub mod families;
 pub mod items;
+pub mod ops;
 pub mod pipeline;
 pub mod pool;
 pub mod queues;
