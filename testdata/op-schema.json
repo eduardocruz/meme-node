@@ -1147,6 +1147,61 @@
    ]
   },
   {
+   "id": 292,
+   "name": "DELEGATION_RENOUNCE",
+   "primary": "DelegationRenounce",
+   "flag": 0,
+   "fields": [
+    [
+     "scope",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "holder",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "collection",
+     [
+      "address"
+     ]
+    ],
+    [
+     "delegate",
+     [
+      "address"
+     ]
+    ],
+    [
+     "useCase",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "allTokens",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "tokenId",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 513,
    "name": "NONCE_SKIP",
    "primary": "NonceSkip",

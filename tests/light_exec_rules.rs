@@ -217,10 +217,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
     seed(&sd2, 49_158, 53_281);
     let ex2 = ExecCheck::open(&work2.join("exec"), Some(&sd2), vec![]).unwrap();
     let mut v2 = verifier(&kp, (49_158, 53_279), Some(ex2));
-    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 12, [3; 32]);
+    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 20, [3; 32]);
     let rep9 = v2.on_block(&m9);
     assert!(rep9.accepted, "{rep9:?}");
-    assert!(rep9.partial.iter().any(|p| p.contains("header rule 12")), "{:?}", rep9.partial);
+    assert!(rep9.partial.iter().any(|p| p.contains("header rule 20")), "{:?}", rep9.partial);
     assert_eq!(v2.counters["exec_root"].pass, 0);
     assert_eq!(v2.fully_recomputed, 0);
     for d in [work, sd, work2, sd2] {
