@@ -79,7 +79,7 @@ pub struct Config {
     pub status_port: Option<u16>,
     /// Checkpoint and status line every this many seconds in the follow loop (light mode).
     pub status_every_secs: u64,
-    /// Fallback to the direct internet (docs/FOLLOWER.md section 7): after a whole round of onion dials failed, dial each peers-file machine's own
+    /// Fallback to the direct internet (docs/FOLLOWER.md section 6b): as soon as a machine's onion dial failed, dial that machine's own
     /// `/ip4/<ip>/tcp/...` addresses. Off here (`meme-node follow` stays Tor only); `meme-watcher` turns it on unless `MEME_WATCHER_CLEARNET=0`.
     pub clearnet: bool,
 }
@@ -253,6 +253,9 @@ pub async fn run(cfg: Config) -> Result<Summary> {
     }
     s.log.line(&format!("stage {:?}, {} peers, socks on loopback, direct-internet fallback {}", s.cfg.stage, peers.len(), if s.cfg.clearnet { "on" } else { "off" }));
 
+    if s.cfg.clearnet && !peers.iter().any(|m| !m.direct.is_empty()) {
+        s.log.line("the peers file has onion addresses only, so the direct-internet fallback has nothing to dial: use the one-row-per-machine layout (docs/FOLLOWER.md section 6b)");
+    }
     // The executor's catch-up from blocks already on disk needs no peer: run it now, before the first dial.
     s.pump_local_all().await;
     let mut failures = 0u32;

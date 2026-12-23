@@ -2,9 +2,9 @@
 //!
 //! The peers file holds, per machine, a PeerId, an onion3 address and (in the spec repository's `bootstrap.txt` layout) clearnet
 //! multiaddrs, all on one whitespace-separated line; a bare `/onion3/...` line (the older layout) is a machine with an onion only.
-//! Order inside one round: every onion address first (the file's machines, then the ones learned from identify), and only when all of
-//! those failed and the fallback is on, each machine's direct addresses, tcp first (`/tcp/4001`, then `/tcp/443/tls/ws`). Direct
-//! addresses come from the file only, never from the wire. IPv4 only (the log redaction knows IPv4, `policy::redact`). QUIC is not dialed.
+//! Order inside one round, machine by machine: the machine's onion address, and when that dial failed and the fallback is on, at once that
+//! machine's own direct addresses, tcp first (`/tcp/4001`, then `/tcp/443/tls/ws`); then the next machine. The onions learned from identify
+//! come last. Direct addresses come from the file only, never from the wire. IPv4 only (the log redaction knows IPv4, `policy::redact`). QUIC is not dialed.
 //! Logs and status carry the machine index and the transport kind only, never an IP, onion or PeerId.
 use super::socks::onion_target;
 use anyhow::{anyhow, bail, ensure, Result};
@@ -152,24 +152,24 @@ impl Attempt {
     }
 }
 
-/// The dials of one round over the list, in order. Onion first for everyone; the direct addresses only when `clearnet` is on, and only
-/// reached by the caller when no onion dial connected (the caller stops at the first success).
+/// The dials of one round over the list, in order, machine by machine: the onion address, then (when `clearnet` is on) that machine's direct
+/// addresses, which the caller reaches only when the onion dial failed (it stops at the first success). The learned onions come last.
+/// Interleaving matters: a round of 7 onions with the usual backoff takes about 15 minutes, so a fallback that waited for the whole round
+/// would not start for a quarter of an hour.
 pub fn round_plan(machines: &[Machine], learned: &[Multiaddr], clearnet: bool) -> Vec<Attempt> {
     let mut v: Vec<Attempt> = Vec::new();
     for m in machines {
         if let Some(o) = &m.onion {
             v.push(Attempt { machine: Some(m.index), kind: Kind::Onion, addr: with_peer(o, m.peer.as_ref()) });
         }
-    }
-    for a in learned {
-        v.push(Attempt { machine: None, kind: Kind::Onion, addr: a.clone() });
-    }
-    if clearnet {
-        for m in machines {
+        if clearnet {
             for (k, a) in &m.direct {
                 v.push(Attempt { machine: Some(m.index), kind: *k, addr: with_peer(a, m.peer.as_ref()) });
             }
         }
+    }
+    for a in learned {
+        v.push(Attempt { machine: None, kind: Kind::Onion, addr: a.clone() });
     }
     v
 }
@@ -200,8 +200,9 @@ pub enum Outcome {
     Limit,
 }
 
-/// Walk one plan. `failures` (the backoff exponent) and `dialed` (attempts so far) carry over between rounds. No wait between a machine's
-/// own direct addresses (they are two doors of one house, and a refused port answers at once); every other failure waits `backoff`.
+/// Walk one plan. `failures` (the backoff exponent) and `dialed` (attempts so far) carry over between rounds. A machine's own addresses
+/// (onion, then tcp, then websocket) are doors of one house: no wait between them, and the whole machine counts as one failure; the wait
+/// (`backoff`) comes after its last door.
 pub async fn drive<D: Dialer>(d: &mut D, plan: &[Attempt], failures: &mut u32, dialed: &mut u32, max_dials: Option<u32>) -> Outcome {
     for (i, a) in plan.iter().enumerate() {
         if d.stopped() {
@@ -214,9 +215,13 @@ pub async fn drive<D: Dialer>(d: &mut D, plan: &[Attempt], failures: &mut u32, d
         match d.dial(*dialed, a).await {
             Ok(()) => return Outcome::Done(a.clone()),
             Err(e) => {
-                *failures += 1;
-                let same_house = a.kind.is_direct() && plan.get(i + 1).is_some_and(|n| n.kind.is_direct() && n.machine == a.machine);
-                let back = if same_house { Duration::ZERO } else { backoff(*failures, 0) };
+                let same_house = a.machine.is_some() && plan.get(i + 1).is_some_and(|n| n.kind.is_direct() && n.machine == a.machine);
+                let back = if same_house {
+                    Duration::ZERO
+                } else {
+                    *failures += 1;
+                    backoff(*failures, 0)
+                };
                 d.failed(a, &e, back).await;
             }
         }
@@ -288,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_is_onion_first_then_direct_tcp_before_websocket() {
+    fn plan_is_machine_by_machine_onion_then_direct_tcp_before_websocket() {
         let m = parse_machines(&file(3)).unwrap();
         let p = round_plan(&m, &[], true);
         let order: Vec<(Option<usize>, Kind)> = p.iter().map(|a| (a.machine, a.kind)).collect();
@@ -296,12 +301,12 @@ mod tests {
             order,
             [
                 (Some(0), Kind::Onion),
-                (Some(1), Kind::Onion),
-                (Some(2), Kind::Onion),
                 (Some(0), Kind::DirectTcp),
                 (Some(0), Kind::DirectWs),
+                (Some(1), Kind::Onion),
                 (Some(1), Kind::DirectTcp),
                 (Some(1), Kind::DirectWs),
+                (Some(2), Kind::Onion),
                 (Some(2), Kind::DirectTcp),
                 (Some(2), Kind::DirectWs),
             ]
@@ -315,9 +320,10 @@ mod tests {
         let m = parse_machines(&file(2)).unwrap();
         let l: Multiaddr = onion(40).parse().unwrap();
         let p = round_plan(&m, &[l], true);
-        assert_eq!(p[2].machine, None);
-        assert_eq!(p[2].kind, Kind::Onion);
-        assert!(p[3..].iter().all(|a| a.kind.is_direct() && a.machine.is_some()));
+        let last = p.last().unwrap();
+        assert_eq!((last.machine, last.kind), (None, Kind::Onion));
+        assert_eq!(p.iter().filter(|a| a.machine.is_none()).count(), 1);
+        assert!(p.iter().filter(|a| a.kind.is_direct()).all(|a| a.machine.is_some()));
     }
 
     #[test]
@@ -386,19 +392,55 @@ mod tests {
         let mut f = fake(&[(Some(1), Kind::Onion)]);
         let (o, fails, dialed) = run(&mut f, &plan, None);
         assert!(matches!(o, Outcome::Done(a) if a.machine == Some(1) && a.kind == Kind::Onion));
-        assert_eq!((fails, dialed), (1, 2));
-        assert!(f.log.iter().all(|(_, k)| *k == Kind::Onion), "nothing direct was tried");
+        // machine 0: onion, tcp, ws all failed (one failure for the whole machine), then machine 1's onion worked
+        assert_eq!((fails, dialed), (1, 4));
+        assert!(f.log.iter().filter(|(m, _)| *m == Some(1)).all(|(_, k)| *k == Kind::Onion), "nothing direct for the machine whose onion worked");
     }
 
     #[test]
-    fn all_onions_failing_falls_back_to_direct_tcp_first() {
+    fn the_first_onion_refusal_tries_that_machines_direct_tcp_at_once() {
+        let plan = round_plan(&parse_machines(&file(7)).unwrap(), &[], true);
+        let mut f = fake(&[(Some(0), Kind::DirectTcp)]);
+        let (o, fails, dialed) = run(&mut f, &plan, None);
+        assert!(matches!(o, Outcome::Done(a) if a.machine == Some(0) && a.kind == Kind::DirectTcp));
+        assert_eq!((fails, dialed), (0, 2), "the second dial of the whole run is direct, no backoff before it");
+        assert_eq!(f.log, [(Some(0), Kind::Onion), (Some(0), Kind::DirectTcp)]);
+        assert_eq!(f.waits, [0], "no wait between a machine's onion and its direct address");
+    }
+
+    #[test]
+    fn all_onions_refused_still_reaches_a_later_machines_direct_tcp_in_one_round() {
         let plan = round_plan(&parse_machines(&file(3)).unwrap(), &[], true);
         let mut f = fake(&[(Some(1), Kind::DirectTcp)]);
         let (o, _, dialed) = run(&mut f, &plan, None);
         assert!(matches!(o, Outcome::Done(a) if a.machine == Some(1) && a.kind == Kind::DirectTcp));
-        // 3 onions, machine 0's tcp and websocket, then machine 1's tcp
-        assert_eq!(dialed, 6);
-        assert_eq!(&f.log[3..], [(Some(0), Kind::DirectTcp), (Some(0), Kind::DirectWs), (Some(1), Kind::DirectTcp)]);
+        assert_eq!(dialed, 5);
+        assert_eq!(f.log[3..], [(Some(1), Kind::Onion), (Some(1), Kind::DirectTcp)]);
+    }
+
+    /// The bug of 0.3.8: 7 onion-only dials with the usual backoff take ~15 minutes, so a fallback after the round never fired in 10.
+    #[test]
+    fn within_the_first_ten_minutes_of_backoff_a_direct_dial_has_been_made() {
+        let plan = round_plan(&parse_machines(&file(7)).unwrap(), &[], true);
+        let mut f = fake(&[]);
+        let (_, _, _) = run(&mut f, &plan, None);
+        // elapsed time before each dial = sum of the waits so far
+        let mut t = 0u64;
+        let mut first_direct_at = None;
+        for (i, (_, k)) in f.log.iter().enumerate() {
+            if k.is_direct() && first_direct_at.is_none() {
+                first_direct_at = Some(t);
+            }
+            t += f.waits[i];
+        }
+        assert_eq!(first_direct_at, Some(0), "direct comes right after the first onion refusal");
+    }
+
+    #[test]
+    fn a_bare_onion_file_has_nothing_to_dial_directly() {
+        let o = onion(1);
+        let plan = round_plan(&parse_machines(&format!("{o}\n{}", onion(2))).unwrap(), &[], true);
+        assert!(plan.iter().all(|a| a.kind == Kind::Onion));
     }
 
     #[test]
@@ -407,9 +449,9 @@ mod tests {
         let mut f = fake(&[(Some(0), Kind::DirectWs)]);
         let (o, fails, _) = run(&mut f, &plan, None);
         assert!(matches!(o, Outcome::Done(a) if a.kind == Kind::DirectWs));
-        assert_eq!(fails, 2);
-        // onion failed (wait 10 s), tcp failed and the websocket address of the same machine is next (no wait)
-        assert_eq!(f.waits, [10, 0]);
+        assert_eq!(fails, 0);
+        // onion failed and tcp is next (no wait), tcp failed and the websocket address of the same machine is next (no wait)
+        assert_eq!(f.waits, [0, 0]);
     }
 
     #[test]
@@ -418,9 +460,9 @@ mod tests {
         let mut f = fake(&[]);
         let (o, fails, dialed) = run(&mut f, &plan, None);
         assert_eq!(o, Outcome::AllFailed);
-        assert_eq!((fails, dialed), (6, 6));
-        // onion, onion, then per machine: tcp (no wait, ws follows), ws (wait)
-        assert_eq!(f.waits, [10, 20, 0, 80, 0, 300]);
+        // one failure per machine (onion, tcp, ws), the wait only after a machine's last address
+        assert_eq!((fails, dialed), (2, 6));
+        assert_eq!(f.waits, [0, 0, 10, 0, 0, 20]);
     }
 
     #[test]
