@@ -29,10 +29,17 @@ button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--li
 <div id="live" class="sub"></div>
 <div id="nu" class="sub fail" style="font-weight:600"></div>
 <div id="tr" class="sub"></div>
-<div class="sub"><span id="intro">Independent 6529 validator, read-only verify mode. Local page, nothing leaves this machine.</span> <button onclick="load()">Refresh</button></div>
+<div class="sub"><span id="intro">Independent 6529 validator, read-only verify mode. Local page: it only reads and verifies, and publishes nothing.</span> <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
 </main>
 <script>
+// The footer sentence follows how the Watcher is connected right now: over Tor ("onion"), over the normal internet ("direct internet") or not at all yet.
+function introText(st){const base='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and it publishes nothing.';
+  const t=st&&st.transport;
+  if(t==='direct internet')return base+' To find other computers on the network it connects to them over the normal internet, so they can see your IP address.';
+  if(t==='onion')return base+' To find other computers on the network it connects to them, so they can see its address; it does this over Tor, which hides your IP address.';
+  return base+' To find other computers on the network it connects to them, so they can see its address (over Tor when it can).'}
+function viaText(st){const t=st&&st.transport;return t==='direct internet'?'over the normal internet, so peers see your IP address':t==='onion'?'privately, through Tor':'trying Tor first'}
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 let D=null,sel=null;
 function updTime(iso){const d=iso?new Date(iso):null;return d&&!isNaN(d)?' Last checked '+d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})+'.':''}
@@ -130,24 +137,7 @@ function drawGrid(){
   document.getElementById('bgrid').onclick=ev=>{const t=ev.target;if(t.dataset&&t.dataset.i!=null){selCell=+t.dataset.i;drawGrid()}};
 }
 
-let TX=null,txOpen=true,txT=0;const BTX={},BTXQ={};
-async function loadTx(){
-  if(TX)drawTx();
-  if(Date.now()-txT<60000)return;txT=Date.now();
-  try{TX=await (await fetch('/api/txtypes')).json();drawTx()}catch(_){if(!TX){const e=document.getElementById('txapp');if(e)e.innerHTML='<h2>Transaction types</h2><p class="sub">Could not load the list right now.</p>'}}
-}
-function txRow(x){
-  const seen=x.seen==null?(x.counted_under?`counted under "${esc(x.counted_under)}"`:(x.codes.length?'':'not on the chain yet')):(x.seen===1?'seen once':x.seen>0?'seen '+nf(x.seen)+' times':'none seen');
-  return `<div class="txr"><span class="ic" aria-hidden="true">${x.icon}</span><div><b>${esc(x.name)}</b><span class="tb ${x.status}">${esc(x.status_text)}</span>${seen?`<small>${seen}</small>`:''}${x.note?`<small>${esc(x.note)}</small>`:''}</div></div>`}
-function drawTx(){
-  const e=document.getElementById('txapp');if(!e||!TX)return;const t=TX.totals;
-  let h=`<h2 id="txh">Transaction types</h2><p class="sub">Every kind of transaction we know about, named as in the official app. ${nf(t.checked)} are checked by the Watcher, ${nf(t.understood)} are understood but not yet verified, ${nf(t.not_yet)} are not understood yet. ${TX.blocks_scanned?'Counts come from the '+nf(TX.blocks_scanned)+' blocks whose contents are on this computer'+(TX.scan_complete?'':' (still counting)')+'.':'No block contents are on this computer yet, so there are no counts.'} <button class="txbtn" id="txbtn" aria-expanded="${txOpen}">${txOpen?'Hide the list':'Show the list'}</button></p>`;
-  if(txOpen){
-    for(const g of TX.groups)h+=`<h3 style="font-size:14px;margin:14px 0 4px">${esc(g)}</h3><div class="txg">${TX.types.filter(x=>x.group===g).map(txRow).join('')}</div>`;
-    if((TX.unknown||[]).length)h+=`<h3 style="font-size:14px;margin:14px 0 4px">Not in our list</h3><div class="txg">${TX.unknown.map(x=>`<div class="txr"><span class="ic" aria-hidden="true">${x.icon}</span><div><b>${esc(x.name)}</b><small>seen ${nf(x.seen)} ${x.seen===1?'time':'times'}</small></div></div>`).join('')}</div>`;
-  }
-  e.innerHTML=h;document.getElementById('txbtn').onclick=()=>{txOpen=!txOpen;drawTx()};
-}
+const BTX={},BTXQ={};
 function btxHtml(ht){
   const j=BTX[ht];
   if(!j){if(!BTXQ[ht]){BTXQ[ht]=1;fetch('/api/block/'+ht+'/txs').then(r=>r.json()).then(v=>{BTX[ht]=v}).catch(()=>{BTX[ht]={available:false,types:[],plain:'Could not look inside this block right now.'}}).then(()=>{delete BTXQ[ht];const e=document.getElementById('btx');if(e&&e.dataset.h==ht){const b=e.querySelector('.btxb');if(b)b.innerHTML=btxHtml(ht)}})}
@@ -222,7 +212,7 @@ function needsUpdate(st){return st.update_required===true}
 function partialOnly(st){return !needsUpdate(st)&&!!st.partial_verification_note}
 function renderWatcher(st){SUM=st.verification_summary||'';
   window._st=st;
-  document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
+  document.getElementById('intro').textContent=introText(st);
   const L=st.light||{},bad=(L.verify_failures||0)+(L.hard_refusals||0),vh=st.verified_height,net=st.network_height;
   const checked=L.blocks_verified!=null?L.blocks_verified:vh;
   const pct=(vh!=null&&net)?Math.min(100,Math.floor(100*vh/net)):null;
@@ -245,10 +235,10 @@ function renderWatcher(st){SUM=st.verification_summary||'';
   h+='</div>';
   h+='<div class="cards">'+
    `<div class="card"><b class="${bad?'fail':'pass'}">${bad?'Problems found':'Yes'}</b><span>Is the chain honest so far?<br>${bad?nf(bad)+' failed checks':nf(checked)+' blocks checked, none failed'}</span></div>`+
-   `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?'privately, through Tor':'trying to reconnect'}</span></div>`+
+   `<div class="card"><b class="${connected?'pass':'fail'}">${connected?'Yes':'No'}</b><span>Connected to the network<br>${connected?viaText(st):'trying to reconnect'}</span></div>`+
    `<div class="card"><b>${esc(ago(st.last_block_seconds_ago))}</b><span>Last block seen<br>block ${nf(vh)}</span></div></div>`;
   const A=st.activity||[],T=st.activity_totals||{},tk=Object.entries(T);
-  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div><div id="gridapp"></div><div id="txapp"></div>';
+  h+='<h2>Which days are checked</h2><div id="calapp">'+calendar(st)+'</div><div id="gridapp"></div><p class="sub" style="margin-top:14px"><a href="/types">See every kind of transaction -&gt;</a></p>';
   h+='<h2>What is happening on the chain</h2>';
   if(tk.length)h+='<p class="sub">Seen since this app started: '+tk.map(([k,n])=>nf(n)+' '+k+(n>1&&!/s$/.test(k)?'s':'')).join(', ')+'.</p>';
   if(A.length)h+='<div class="scroll"><table><tr><th>Block</th><th>What it contained</th><th>Seen</th></tr>'+A.map(a=>`<tr><td>${nf(a.height)}</td><td>${esc(words(a.txs))}</td><td>${esc(ago(a.seconds_ago))}</td></tr>`).join('')+'</table></div>';
@@ -264,7 +254,7 @@ function renderWatcher(st){SUM=st.verification_summary||'';
    <div class="card"><b>${nf(st.partially_verified_blocks||0)}</b><span>partly verified blocks (new rules)</span></div>
    <div class="card"><b>${(L.blocks_per_s||0).toFixed(1)}</b><span>average blocks per second since the app started (not live)</span></div></div>`+(st.error?'<p class="sub">'+esc(st.error)+'</p>':'')+'</details>';
   document.getElementById('app').innerHTML=h;
-  loadGrid();loadTx()
+  loadGrid()
 }
 function blockOf(c){const m=/^block (\d+)\b/.exec(c.subject);return m?+m[1]:null}
 function render(){
