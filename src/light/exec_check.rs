@@ -105,6 +105,8 @@ pub struct ExecStatus {
     pub matched_ranges: Vec<[u64; 2]>,
     /// Every recorded failure (`exec-failures.json`), oldest first.
     pub failures: Vec<ExecFailure>,
+    /// Ranges the background replay of THIS version found unchecked or mismatching (failed block up to its re-anchor): shown green before by an older version, they turn non-green.
+    pub retracted_ranges: Vec<[u64; 2]>,
 }
 
 /// A kept snapshot: `<kept>/<height>/{state.snap.gz, exec-resume.json}`.
@@ -220,7 +222,16 @@ pub struct ExecFailure {
     /// The kept snapshot height the executor re-anchored on; None while it is still waiting for one.
     pub anchor_height: Option<u64>,
     pub at: u64,
+    /// The binary version that wrote this entry (None: written by a version before 0.3.25, which did not record it).
+    #[serde(default)]
+    pub version: Option<String>,
+    /// True when the background replay found it (`adopt_failures`): such an entry written by an OLDER version is shown as "from an older version (will be rechecked)".
+    #[serde(default)]
+    pub replay: bool,
 }
+
+/// The version of this binary: stamped on every failure and on the background replay's progress and done files, so a new version recomputes what an older one decided.
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
@@ -325,7 +336,7 @@ impl ExecCheck {
         }
         let tdh = load_tdh(&tdh_dirs)?;
         let leaves = WalletLeaves::load(&tdh_dirs).unwrap_or_default();
-        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![] };
+        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![] };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
@@ -482,7 +493,8 @@ impl ExecCheck {
         let mut changed = false;
         for f in from {
             let anchor = f.anchor_height.or(open_until);
-            match self.failures.iter().position(|x| x.height == f.height && x.kind == f.kind && x.reason == f.reason) {
+            // the same entry (height, kind, reason) written by the same version; an entry of another version at the same height is a different, older finding and stays next to the new one
+            match self.failures.iter().position(|x| x.height == f.height && x.kind == f.kind && x.reason == f.reason && x.version == f.version) {
                 Some(i) => {
                     // an adopted one: follow the replay's anchor; one of this store's own (skipping index) is never touched
                     if self.skipping != Some(i) && self.failures[i].anchor_height != anchor && self.failures[i].at == f.at {
@@ -490,8 +502,8 @@ impl ExecCheck {
                         changed = true;
                     }
                 }
-                None if !self.failures.iter().any(|x| x.height == f.height && x.kind == f.kind) => {
-                    self.failures.push(ExecFailure { anchor_height: anchor, ..f.clone() });
+                None if !self.failures.iter().any(|x| x.height == f.height && x.kind == f.kind && x.version == f.version) => {
+                    self.failures.push(ExecFailure { anchor_height: anchor, replay: true, ..f.clone() });
                     changed = true;
                 }
                 None => {}
@@ -803,7 +815,7 @@ impl ExecCheck {
         let idx = match self.failures.iter().position(|f| f.height == h.height && f.anchor_height.is_none()) {
             Some(i) => i,
             None => {
-                self.failures.push(ExecFailure { height: h.height, kind: kind.into(), reason: reason.clone(), plain, predicted_root: predicted, header_root, first_family: None, families_written: families, anchor_height: None, at: now_secs() });
+                self.failures.push(ExecFailure { height: h.height, kind: kind.into(), reason: reason.clone(), plain, predicted_root: predicted, header_root, first_family: None, families_written: families, anchor_height: None, at: now_secs(), version: Some(BUILD_VERSION.into()), replay: false });
                 self.failures.len() - 1
             }
         };
