@@ -369,6 +369,8 @@ so it may fail even when reachable, and then only `tcp/4001` can work.
 | `sync.rs` | `/sync/*` request bodies, refused answer |
 | `policy.rs` | allow/deny table for network actions, forbidden paths, redaction |
 
+**The ledger replay (0.3.21).** `follower/live/run.rs` drives the light node's executor from its idle loops (`pump_chunk`, `sleep_pumping`, `idle`): the live check's catch-up from blocks on disk first, and when that has nothing to run, one paced step of the background ledger replay (`LightNode::replay_tick`, at most 8 stored blocks, then it waits as long as the step took; the sleep loop looks again every 250 ms while a replay is active). The replay reads blocks only from this computer (`light/recent`, `light/bodies`), never asks the peer for anything, and does not delay following the tip: a step is under about half a second. It starts from the oldest kept snapshot that has stored blocks after it and runs up to the state the live check started from; see docs/EXECUTOR.md update 15k. `/api/status` `exec_replay` and the last sentence of `verification_summary` show where it is ("Recomputing the ledger from block A, now at B of C").
+
 Tests use bytes taken from the spec captures (Status answers, the 259-byte vote, sync request frames, protocol lists, the anchor) and `testdata/blocks-dump.txt`.
 
 ## Fork schedule

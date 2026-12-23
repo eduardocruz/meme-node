@@ -17,6 +17,22 @@ pub struct ExecCatchup {
     pub peer_blocks: u64,
 }
 
+/// The background ledger replay from the oldest kept snapshot over the blocks stored on this computer (`LightNode::replay_tick`, docs/EXECUTOR.md update 15j).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ExecReplay {
+    /// `running`, `waiting_for_blocks` (the next block is not stored here), `waiting_for_snapshot` (behind a failed block, no kept snapshot above it yet), `done` or `stopped`.
+    pub state: &'static str,
+    /// The kept snapshot it started from, the height it has run up to, and where it ends (the state the live check started from, or the tip).
+    pub from: u64,
+    pub at: u64,
+    pub to: u64,
+    /// Blocks whose recomputed ledger equalled the header's, and failures it recorded.
+    pub matched: u64,
+    pub failures: u64,
+    /// One line for people.
+    pub plain: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Status {
     pub product: &'static str,
@@ -64,6 +80,9 @@ pub struct Status {
     /// `waiting_for_peer` = the next block is not on disk and no request was answered yet, `peer` = being fetched from the peer). None when it is at the tip or off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec_catchup: Option<ExecCatchup>,
+    /// The background ledger replay over stored blocks (None when there is nothing to replay).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec_replay: Option<ExecReplay>,
     /// One line for people (menu, log) when `needs_update`.
     pub unsupported: Option<String>,
     pub compat: super::compat::Compat,
