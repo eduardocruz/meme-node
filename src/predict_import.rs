@@ -333,6 +333,34 @@ impl ImportOracle {
         ImportOracle { units, log_units, log_pids, budget, totals: tot, raters: rc }
     }
 
+    /// The oracle of a parsed Identities file (`import_file`): the units are already in the official order; the rater budgets, the totals and the
+    /// per-matter rater counts are derived from the rating units exactly as `from_commits` derives them.
+    pub fn from_units(units: Vec<Unit>) -> ImportOracle {
+        let mut budget: BTreeMap<(B32, u8), (u64, u32)> = BTreeMap::new();
+        let mut tot: BTreeMap<(u8, B32, u8, B32), (i128, u64)> = BTreeMap::new();
+        let mut rc = [0u32; 2];
+        for u in &units {
+            match u {
+                Unit::Rating { rater, matter, tk, target, category, value, .. } => {
+                    let b = budget.entry((*rater, *matter)).or_default();
+                    b.0 += value.unsigned_abs();
+                    b.1 += 1;
+                    let t = tot.entry((*tk, *target, *matter, *category)).or_default();
+                    t.0 += *value as i128;
+                    t.1 += (*value != 0) as u64;
+                    if *matter == 1 {
+                        let t = tot.entry((*tk, *target, *matter, [0xff; 32])).or_default();
+                        t.0 += *value as i128;
+                        t.1 += (*value != 0) as u64;
+                    }
+                }
+                Unit::Rater { matter, .. } => rc[(*matter as usize).saturating_sub(1).min(1)] += 1,
+                _ => {}
+            }
+        }
+        ImportOracle { units, log_units: BTreeMap::new(), log_pids: BTreeMap::new(), budget, totals: tot, raters: rc }
+    }
+
     /// Units of the identity phase whose derived principal id differs from the log's (0 when the rule holds).
     pub fn pid_mismatches(&self) -> usize {
         self.log_pids.iter().filter(|(i, pid)| match &self.units[**i] {
@@ -418,7 +446,12 @@ pub fn step(o: &ImportOracle, get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, height: u6
             Unit::Delegation { key: k, val } => {
                 // 0120 key: scope u8, holder b32, collection a20, delegate a20, useCase u16, allTokens u8, tokenId b32
                 let (scope, holder, coll, dele, rest_) = (&k[0..1], &k[1..33], &k[33..53], &k[53..73], &k[73..]);
-                put(key(0x0120, &[k]), rec(0x0120, &[val]));
+                // `setHeight` (value bytes 9..17) is the block of the call: a unit read from the file carries 0 there, a unit read from the log already has it
+                let mut val = val.clone();
+                if val.len() == 49 {
+                    val[9..17].copy_from_slice(&h);
+                }
+                put(key(0x0120, &[k]), rec(0x0120, &[&val]));
                 put(key(0x0121, &[dele, scope, holder, coll, rest_]), rec(0x0121, &[]));
                 put(key(0x0122, &[coll, scope, holder, dele, rest_]), rec(0x0122, &[]));
             }
