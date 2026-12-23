@@ -226,6 +226,41 @@ pub fn forget_exec_above(h: u64) {
     }
 }
 
+/// `ranges` without the heights `lo..=hi`.
+fn cut_ranges(ranges: &[(u64, u64)], lo: u64, hi: u64) -> Vec<(u64, u64)> {
+    let mut out = vec![];
+    for &(a, b) in ranges {
+        if b < lo || a > hi {
+            out.push((a, b));
+            continue;
+        }
+        if a < lo {
+            out.push((a, lo - 1));
+        }
+        if b > hi {
+            out.push((hi + 1, b));
+        }
+    }
+    out
+}
+
+/// Heights `lo..=hi` are not green any more (this version's replay found them unchecked). Saved like `note_exec_range`.
+pub fn forget_exec_range(lo: u64, hi: u64) {
+    let mut g = GREEN.lock().unwrap_or_else(|e| e.into_inner());
+    let before = g.clone();
+    let out = cut_ranges(&before, lo, hi);
+    if out != before {
+        *g = out;
+        if let Some(dir) = DIR.get() {
+            let doc = json!({"ranges": g.iter().map(|r| json!([r.0, r.1])).collect::<Vec<_>>()});
+            let tmp = dir.join("green-ranges.json.tmp");
+            if std::fs::write(&tmp, doc.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, green_file(dir));
+            }
+        }
+    }
+}
+
 pub fn set_fork_stall(w: Option<String>) {
     *FORK_STALL.lock().unwrap_or_else(|e| e.into_inner()) = w;
 }
@@ -237,6 +272,15 @@ pub fn set_light(l: Light) {
 
 /// What the executor level reports for the day view: its matched runs (green, remembered and saved) and its failures (purple).
 fn apply_exec_report(e: &Value) {
+    // blocks this version's background replay found unchecked or mismatching are not green any more (an older version's replay may have shown them green); everything else it showed stays
+    // until the new replay has run over it
+    if let Some(rs) = e["retracted_ranges"].as_array() {
+        for r in rs {
+            if let (Some(a), Some(b)) = (r[0].as_u64(), r[1].as_u64()) {
+                forget_exec_range(a, b);
+            }
+        }
+    }
     // the executor's matched runs are fully verified: remembered (and saved) so the day view shows those blocks green. After a re-anchor there are several runs.
     if let Some(rs) = e["matched_ranges"].as_array() {
         for r in rs {
@@ -252,6 +296,14 @@ fn apply_exec_report(e: &Value) {
     if let Some(f) = e["failures"].as_array() {
         set_failures(f.clone());
     }
+}
+
+/// The note shown for a replay failure that an older version of this program wrote: this version's replay runs over the block again.
+pub const OLDER_VERSION_NOTE: &str = "from an older version (will be rechecked)";
+
+/// A failure the background replay found and an OLDER version of this program wrote (or one written before versions were recorded): not a finding of this version, the replay checks the block again.
+fn older_replay_failure(f: &Value) -> bool {
+    f["replay"].as_bool() == Some(true) && f["version"].as_str() != Some(env!("CARGO_PKG_VERSION"))
 }
 
 /// Blocks whose re-executed ledger did not match the header's, and the blocks skipped behind each (`exec-failures.json`, written by the executor level). Shown purple in the day view.
@@ -278,11 +330,16 @@ fn load_failures(dir: &Path) {
 
 /// `(from, to, plain reason, failed height)` of every block range the checker skipped behind a failed block: from the failed block up to the snapshot it re-anchored on, or to the tip while it waits.
 fn purple_ranges() -> Vec<(u64, u64, String, u64)> {
-    FAILS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    purple_of(&FAILS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn purple_of(fails: &[Value]) -> Vec<(u64, u64, String, u64)> {
+    fails
         .iter()
         .filter_map(|f| {
+            if older_replay_failure(f) {
+                return None;
+            }
             let h = f["height"].as_u64()?;
             let plain = f["plain"].as_str().unwrap_or("The checker skipped this block").to_string();
             Some((h, f["anchor_height"].as_u64().unwrap_or(u64::MAX), plain, h))
@@ -292,8 +349,27 @@ fn purple_ranges() -> Vec<(u64, u64, String, u64)> {
 
 /// `/api/failures`: the failures list in full, plain words first (public data: heights, roots, reasons).
 pub fn failures_json() -> Value {
-    let f = FAILS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    json!({"count": f.len(), "open": f.iter().filter(|x| x["anchor_height"].is_null()).count(), "failures": f, "skipped_ranges": purple_ranges().iter().map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2})).collect::<Vec<_>>()})
+    failures_view(FAILS.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+fn failures_view(all: Vec<Value>) -> Value {
+    // a replay failure an older version wrote stays in the list (nothing is deleted), marked, and is not counted: this version's replay checks that block again
+    let older = all.iter().filter(|x| older_replay_failure(x)).count();
+    let f: Vec<Value> = all
+        .into_iter()
+        .map(|mut x| {
+            let o = older_replay_failure(&x);
+            if let Some(m) = x.as_object_mut() {
+                m.insert("from_older_version".into(), o.into());
+                if o {
+                    m.insert("note".into(), OLDER_VERSION_NOTE.into());
+                }
+            }
+            x
+        })
+        .collect();
+    let now = f.len() - older;
+    json!({"count": now, "older_version_count": older, "older_version_note": if older > 0 { Value::from(OLDER_VERSION_NOTE) } else { Value::Null }, "open": f.iter().filter(|x| x["anchor_height"].is_null() && x["from_older_version"] != true).count(), "failures": f, "skipped_ranges": purple_of(&f).iter().map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2})).collect::<Vec<_>>()})
 }
 
 /// Inclusive height ranges whose state root the executor re-executed and found equal to the header's (merged, sorted). Saved in `green-ranges.json`
@@ -810,7 +886,7 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     // the blocks the ledger check skipped behind a failed block (count and the first few, in plain words; the full list is /api/failures)
     {
         let f = failures_json();
-        v["exec_failures"] = json!({"count": f["count"], "open": f["open"], "first": f["failures"].as_array().map(|a| a.iter().take(5).map(|x| json!({"height": x["height"], "plain": x["plain"], "anchor_height": x["anchor_height"], "kind": x["kind"]})).collect::<Vec<_>>()).unwrap_or_default()});
+        v["exec_failures"] = json!({"count": f["count"], "older_version_count": f["older_version_count"], "older_version_note": f["older_version_note"], "open": f["open"], "first": f["failures"].as_array().map(|a| a.iter().filter(|x| x["from_older_version"] != true).take(5).map(|x| json!({"height": x["height"], "plain": x["plain"], "anchor_height": x["anchor_height"], "kind": x["kind"]})).collect::<Vec<_>>()).unwrap_or_default()});
     }
     v["activity_totals"] = json!(*TOTALS.lock().unwrap_or_else(|e| e.into_inner()));
     v["update_available"] = update_available;
@@ -1111,5 +1187,31 @@ mod tests {
         assert!(v["error"].as_str().unwrap().contains("protocol is newer"));
         *PROTOCOL.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod replay_version_tests {
+    use super::*;
+
+    #[test]
+    fn a_replay_failure_of_an_older_version_is_listed_marked_and_not_counted_nor_purple() {
+        let me = env!("CARGO_PKG_VERSION");
+        let mk = |h: u64, v: Option<&str>, replay: bool| json!({"height": h, "kind": "state_root_mismatch", "plain": "p", "anchor_height": h + 5, "version": v, "replay": replay});
+        let all = vec![mk(1_000, Some("0.3.21"), true), mk(2_000, None, true), mk(3_000, Some(me), true), mk(4_000, Some("0.3.21"), false)];
+        let f = failures_view(all.clone());
+        // the two old replay entries are marked and left out of the count; this version's own and a live check's failure are counted
+        assert_eq!((f["count"].as_u64(), f["older_version_count"].as_u64()), (Some(2), Some(2)));
+        assert_eq!(f["failures"].as_array().unwrap().len(), 4, "nothing is removed from the list");
+        assert_eq!(f["failures"][0]["note"], OLDER_VERSION_NOTE);
+        assert_eq!(f["failures"][2]["from_older_version"], false);
+        assert_eq!(purple_of(&all).iter().map(|r| r.0).collect::<Vec<_>>(), vec![3_000, 4_000]);
+    }
+
+    #[test]
+    fn forgetting_a_range_cuts_it_out_of_the_green_ranges() {
+        assert_eq!(cut_ranges(&[(10, 50), (60, 70)], 20, 62), vec![(10, 19), (63, 70)]);
+        assert_eq!(cut_ranges(&[(10, 50)], 0, 100), vec![]);
+        assert_eq!(cut_ranges(&[(10, 50)], 51, 60), vec![(10, 50)]);
     }
 }

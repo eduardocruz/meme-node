@@ -1077,3 +1077,112 @@ fn the_oldest_snapshot_without_stored_blocks_is_skipped_and_none_is_needed_when_
     drop(b);
     rig.done();
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The replay under another version of the program (docs/EXECUTOR.md update 15n): the result of an older version is not final.
+
+fn old_failure(h: u64, anchor: u64, version: Option<&str>) -> serde_json::Value {
+    serde_json::json!({"height": h, "kind": "state_root_mismatch", "reason": "old reason", "plain": "old plain", "predicted_root": null, "header_root": null, "first_family": null, "families_written": [], "anchor_height": anchor, "at": 1, "version": version, "replay": true})
+}
+
+/// What a replay of an OLDER version left: a done marker (its runs, one failure) and the failure in the live list.
+fn leave_old_result(rig: &ReplayRig, version: Option<&str>) {
+    let h0 = rig.h0;
+    let done = serde_json::json!({"from": h0, "to": h0 + 6, "matched": 3, "failures": 1, "runs": [[h0 + 1, h0 + 3]], "version": version});
+    std::fs::write(rig.dir.join("light").join(meme_node::light::node::REPLAY_DONE_FILE), done.to_string()).unwrap();
+    std::fs::write(rig.dir.join("light/exec-failures.json"), serde_json::json!({"failures": [old_failure(h0 + 4, h0 + 6, version)]}).to_string()).unwrap();
+}
+
+#[test]
+fn a_replay_that_failed_under_an_older_version_runs_again_under_this_one_and_goes_green() {
+    let rig = replay_rig("rp-ver", 6, None);
+    let h0 = rig.h0;
+    let me = env!("CARGO_PKG_VERSION");
+    leave_old_result(&rig, Some("0.3.23"));
+    let mut b = rig.open();
+    // the old done marker does not stop the replay: it runs again from the oldest usable snapshot ...
+    let rp = b.status().exec_replay.expect("the replay runs again");
+    assert_eq!((rp.state, rp.from, rp.version), ("running", h0, me));
+    assert_eq!(rp.again_of.as_deref(), Some("0.3.23"));
+    assert!(rp.plain.contains("again after an update") && rp.plain.contains("0.3.23"), "{}", rp.plain);
+    assert!(b.drain_log().join("\n").contains("the earlier result was from 0.3.23"));
+    // ... and the greens of the older run stay on show meanwhile (never back to amber), together with the live check's
+    assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 7, h0 + 10]]);
+    assert_eq!(run_replay(&mut b), "done");
+    let st = b.status();
+    let ex = st.exec.unwrap();
+    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 10]], "the new replay covers the block the older one failed on");
+    assert!(ex.retracted_ranges.is_empty());
+    let rp = st.exec_replay.unwrap();
+    assert_eq!((rp.state, rp.matched, rp.failures, rp.version), ("done", 6, 0, me));
+    // the older failure is NOT deleted: it stays in the list, written by 0.3.23, and the new run adds none
+    assert_eq!(ex.failures.len(), 1);
+    assert_eq!((ex.failures[0].version.as_deref(), ex.failures[0].replay), (Some("0.3.23"), true));
+    let done = std::fs::read_to_string(rig.dir.join("light").join(meme_node::light::node::REPLAY_DONE_FILE)).unwrap();
+    assert!(done.contains(&format!("\"version\":\"{me}\"")), "{done}");
+    drop(b);
+    // the same version again: nothing runs a second time
+    let b2 = rig.open();
+    assert_eq!(b2.status().exec_replay.map(|r| (r.state, r.again_of)), Some(("done", None)));
+    drop(b2);
+    rig.done();
+}
+
+#[test]
+fn a_block_the_new_version_cannot_match_turns_non_green_even_when_an_older_replay_showed_it_green() {
+    let rig = replay_rig("rp-ver-bad", 6, Some(4));
+    let h0 = rig.h0;
+    // the older version's replay "matched" 1..=6 and recorded no failure; no version is recorded on its marker
+    let done = serde_json::json!({"from": h0, "to": h0 + 6, "matched": 6, "failures": 0, "runs": [[h0 + 1, h0 + 6]]});
+    std::fs::write(rig.dir.join("light").join(meme_node::light::node::REPLAY_DONE_FILE), done.to_string()).unwrap();
+    let mut b = rig.open();
+    let rp = b.status().exec_replay.expect("a marker without a version is an older result");
+    assert_eq!(rp.again_of.as_deref(), Some("an older version"));
+    assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "kept until the new replay has run over them");
+    assert_eq!(run_replay(&mut b), "done");
+    let ex = b.status().exec.unwrap();
+    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 7, h0 + 10]], "the failed block and the ones skipped behind it are not green");
+    assert_eq!(ex.retracted_ranges, vec![[h0 + 4, h0 + 5]]);
+    assert_eq!(ex.failures.len(), 1);
+    assert_eq!(ex.failures[0].version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    drop(b);
+    // a restart keeps both facts
+    let b2 = rig.open();
+    let ex = b2.status().exec.unwrap();
+    assert_eq!((ex.matched_ranges, ex.retracted_ranges), (vec![[h0 + 1, h0 + 3]], vec![[h0 + 4, h0 + 5]]));
+    drop(b2);
+    rig.done();
+}
+
+#[test]
+fn a_failure_of_the_same_height_written_by_another_version_is_kept_next_to_the_new_one() {
+    let rig = replay_rig("rp-ver-both", 6, Some(4));
+    let h0 = rig.h0;
+    leave_old_result(&rig, Some("0.3.23"));
+    let mut b = rig.open();
+    assert_eq!(run_replay(&mut b), "done");
+    let f: Vec<(u64, Option<String>)> = b.status().exec.unwrap().failures.iter().map(|f| (f.height, f.version.clone())).collect();
+    assert_eq!(f, vec![(h0 + 4, Some("0.3.23".to_string())), (h0 + 4, Some(env!("CARGO_PKG_VERSION").to_string()))]);
+    drop(b);
+    rig.done();
+}
+
+#[test]
+fn a_replay_store_that_cannot_be_opened_is_replaced_instead_of_blocking_the_replay_for_good() {
+    let rig = replay_rig("rp-broken", 6, None);
+    let h0 = rig.h0;
+    // what a killed process can leave: a progress file of this version and a store whose files do not fit together
+    let work = rig.dir.join("light").join(meme_node::light::node::REPLAY_DIR);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("exec-resume.json"), b"{ not a resume record").unwrap();
+    let prog = serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "from": h0, "runs": [[h0 + 1, h0 + 2]]});
+    std::fs::write(rig.dir.join("light/exec-replay-progress.json"), prog.to_string()).unwrap();
+    let mut b = rig.open();
+    let rp = b.status().exec_replay.expect("the replay is not blocked by the broken store");
+    assert_eq!((rp.state, rp.from), ("running", h0));
+    assert!(b.drain_log().join("\n").contains("cannot be used"));
+    assert_eq!(run_replay(&mut b), "done");
+    assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]]);
+    drop(b);
+    rig.done();
+}

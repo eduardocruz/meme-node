@@ -29,6 +29,10 @@ pub struct ExecReplay {
     /// Blocks whose recomputed ledger equalled the header's, and failures it recorded.
     pub matched: u64,
     pub failures: u64,
+    /// The version of this program, which made (or is making) this result.
+    pub version: &'static str,
+    /// The version whose result this run replaces, when it runs again after an update (None for a first run).
+    pub again_of: Option<String>,
     /// One line for people.
     pub plain: String,
 }
