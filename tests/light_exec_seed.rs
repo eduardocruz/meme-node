@@ -989,7 +989,10 @@ fn the_replay_runs_the_stored_blocks_from_the_oldest_kept_snapshot_and_turns_the
     assert_eq!(before.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 7, h0 + 10]]);
     let rp = before.exec_replay.expect("a replay is running");
     assert_eq!((rp.state, rp.from, rp.at, rp.to), ("running", h0, h0, h0 + 6));
-    assert_eq!(rp.plain, format!("Recomputing the ledger from block {}, now at {} of {}", h0 + 1, h0, h0 + 6));
+    assert!(rp.plain.starts_with(&format!("Recomputing the ledger from block {}, now at {} of {}", h0 + 1, h0, h0 + 6)), "{}", rp.plain);
+    // without the identity import data the replay starts from the oldest kept snapshot, and says what Nov 30 and Dec 1 need
+    assert_eq!(rp.seed, format!("kept snapshot {h0}"));
+    assert!(rp.plain.contains("Nov 30 and Dec 1 need the identity import data (a file inside the official app): put it at ~/.meme-watcher/genesis/identities"), "{}", rp.plain);
     assert!(b.verification_summary().contains(&rp.plain), "{}", b.verification_summary());
     // paced: one step runs at most 8 blocks and the next one is not due at once
     assert_eq!(b.replay_tick(100), 6);
@@ -1061,7 +1064,8 @@ fn the_oldest_snapshot_without_stored_blocks_is_skipped_and_none_is_needed_when_
     let gone = std::fs::read_dir(rig.dir.join("light/recent")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(&format!("{:012}-", h0 + 1))).unwrap().path();
     std::fs::remove_file(gone).unwrap();
     let mut b = rig.open();
-    assert!(b.status().exec_replay.is_none(), "no usable snapshot below the live check's start");
+    let rp = b.status().exec_replay.expect("only the sentence about the identity import data");
+    assert_eq!((rp.state, rp.seed.as_str(), rp.plain.as_str()), ("not_started", "none", IDENTITIES_MISSING), "no usable snapshot below the live check's start");
     assert!(b.drain_log().join("\n").contains("no background ledger replay"));
     assert_eq!(b.replay_tick(100), 0);
     drop(b);
@@ -1073,7 +1077,8 @@ fn the_oldest_snapshot_without_stored_blocks_is_skipped_and_none_is_needed_when_
     assert_eq!(live.height(), rig.h0);
     drop(live);
     let b = rig.open();
-    assert!(b.status().exec_replay.is_none());
+    let rp = b.status().exec_replay.expect("only the sentence about the identity import data");
+    assert_eq!((rp.state, rp.matched, rp.plain.as_str()), ("not_started", 0, IDENTITIES_MISSING));
     drop(b);
     rig.done();
 }
@@ -1185,4 +1190,185 @@ fn a_replay_store_that_cannot_be_opened_is_replaced_instead_of_blocking_the_repl
     assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]]);
     drop(b);
     rig.done();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// The pinned start state of the background replay (docs/EXECUTOR.md update 15s): seed selection and the fallback. The start state here is a synthetic one given through
+// `NodeCfg::replay_seed` (the bundled state at 37,414 is the real chain's and cannot run synthetic blocks); `light::replay_seed::tests` covers the bundled files.
+use meme_node::light::replay_seed::{Identities, Override, IDENTITIES_MISSING};
+
+fn copy_kept(from: &Path, to: &Path, h: u64) {
+    let (a, b) = (from.join(h.to_string()), to.join(h.to_string()));
+    std::fs::create_dir_all(&b).unwrap();
+    for e in std::fs::read_dir(a).unwrap().flatten() {
+        std::fs::copy(e.path(), b.join(e.file_name())).unwrap();
+    }
+}
+
+impl ReplayRig {
+    /// The rig's snapshot at h0 as the pinned start state (a folder of its own); `drop_from_kept`: take it out of the kept snapshots, as the bundled state never is one of them.
+    fn pinned(&self, identities: Identities, drop_from_kept: bool) -> Override {
+        let root = self.dir.join("pinned-seed-root");
+        if !root.join(self.h0.to_string()).exists() {
+            copy_kept(&self.kept, &root, self.h0);
+        }
+        if drop_from_kept {
+            let _ = std::fs::remove_dir_all(self.kept.join(self.h0.to_string()));
+        }
+        Override { height: self.h0, dir: root, identities }
+    }
+    fn open_with(&self, o: Override, keep_from: Option<u64>) -> meme_node::light::LightNode {
+        open_node(&self.dir, NodeCfg { kept_dir: Some(self.kept.clone()), replay_seed: Some(o), keep_bodies_from: keep_from, ..Default::default() }, &self.kp, None)
+    }
+}
+
+#[test]
+fn with_the_identity_data_and_the_blocks_the_replay_starts_from_the_pinned_state_and_stays_final() {
+    let rig = replay_rig("rp-pin", 6, None);
+    let h0 = rig.h0;
+    // the only kept snapshot is the live check's own start (h0 + 6): the earlier behaviour would have had nothing to replay
+    let o = rig.pinned(Identities::Ready, true);
+    let mut b = rig.open_with(o.clone(), None);
+    let rp = b.status().exec_replay.expect("the pinned replay is running");
+    assert_eq!((rp.state, rp.from, rp.at, rp.to, rp.seed.as_str()), ("running", h0, h0, h0 + 6, format!("pinned {h0}").as_str()));
+    assert!(!rp.plain.contains("identity import data"), "{}", rp.plain);
+    assert_eq!(run_replay(&mut b), "done");
+    let st = b.status();
+    assert_eq!(st.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "the pinned replay's blocks join the live check's run");
+    let rp = st.exec_replay.unwrap();
+    assert_eq!((rp.state, rp.matched, rp.failures, rp.seed.as_str()), ("done", 6, 0, format!("pinned {h0}").as_str()));
+    assert!(b.drain_log().join("\n").contains("bundled start state"));
+    drop(b);
+    // a restart does not run it again, whatever the identity data says now, and the seed is still reported
+    let b2 = rig.open_with(Override { identities: Identities::Absent, ..o.clone() }, None);
+    let rp = b2.status().exec_replay.unwrap();
+    assert_eq!((rp.state, rp.seed.as_str()), ("done", format!("pinned {h0}").as_str()));
+    assert!(!rp.plain.contains("identity import data"), "{}", rp.plain);
+    drop(b2);
+    // a pinned result that ran without the waves file (block 46,328 could not run) is not final once the file has come: it runs again
+    std::fs::create_dir_all(rig.dir.join("genesis")).unwrap();
+    std::fs::write(rig.dir.join("genesis/waves"), b"not parsed here").unwrap();
+    let mut b3 = rig.open_with(o.clone(), None);
+    let rp = b3.status().exec_replay.unwrap();
+    assert_eq!((rp.state, rp.seed.as_str()), ("running", format!("pinned {h0}").as_str()));
+    assert!(rp.again_of.as_deref().is_some_and(|a| a.contains("waves")), "{rp:?}");
+    assert_eq!(run_replay(&mut b3), "done");
+    drop(b3);
+    // and that result (the file was there) is final
+    let b4 = rig.open_with(o, None);
+    assert_eq!(b4.status().exec_replay.map(|r| r.state), Some("done"));
+    drop(b4);
+    rig.done();
+}
+
+#[test]
+fn a_replay_from_a_kept_snapshot_runs_again_from_the_pinned_state_once_the_identity_data_is_there() {
+    let rig = replay_rig("rp-again", 6, None);
+    let h0 = rig.h0;
+    // no identity data: the replay from the oldest kept snapshot, with the plain sentence
+    let o = rig.pinned(Identities::Absent, false);
+    let mut b = rig.open_with(o.clone(), None);
+    let rp = b.status().exec_replay.unwrap();
+    assert_eq!(rp.seed, format!("kept snapshot {h0}"));
+    assert!(rp.plain.contains(IDENTITIES_MISSING), "{}", rp.plain);
+    assert_eq!(run_replay(&mut b), "done");
+    let rp = b.status().exec_replay.unwrap();
+    assert_eq!((rp.seed.as_str(), rp.matched), (format!("kept snapshot {h0}").as_str(), 6));
+    assert!(rp.plain.contains(IDENTITIES_MISSING), "the sentence stays while Nov 30 and Dec 1 are not recomputed: {}", rp.plain);
+    drop(b);
+    // the file is put in place: this version's result from a kept snapshot is not final, the replay runs again from the pinned state
+    let mut b2 = rig.open_with(Override { identities: Identities::Ready, ..o.clone() }, None);
+    let rp = b2.status().exec_replay.unwrap();
+    assert_eq!((rp.state, rp.seed.as_str()), ("running", format!("pinned {h0}").as_str()));
+    assert!(rp.again_of.as_deref().is_some_and(|a| a.contains("kept snapshot")), "{rp:?}");
+    assert!(b2.status().exec.unwrap().matched_ranges.iter().any(|r| r[0] <= h0 + 1), "the earlier greens stay on show while it runs");
+    assert_eq!(run_replay(&mut b2), "done");
+    let rp = b2.status().exec_replay.unwrap();
+    // (the live check's store had moved on to h0 + 10 by then: its start is the replay's end)
+    assert_eq!((rp.state, rp.seed.as_str(), rp.matched), ("done", format!("pinned {h0}").as_str(), 10));
+    drop(b2);
+    rig.done();
+}
+
+#[test]
+fn the_pinned_start_waits_for_arriving_blocks_and_falls_back_when_they_cannot_come() {
+    let rig = replay_rig("rp-pin-wait", 6, None);
+    let h0 = rig.h0;
+    let gone = std::fs::read_dir(rig.dir.join("light/recent")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(&format!("{:012}-", h0 + 1))).unwrap().path();
+    std::fs::remove_file(gone).unwrap();
+    // the saved contents are still being fetched (keep_bodies_from set, nothing planned yet): no replay starts, not even one from a kept snapshot that would be final
+    let o = rig.pinned(Identities::Ready, false);
+    let mut b = rig.open_with(o.clone(), Some(h0 + 1));
+    let rp = b.status().exec_replay.expect("the wait is shown");
+    assert_eq!((rp.state, rp.seed.as_str()), ("waiting_for_blocks", format!("pinned {h0}").as_str()));
+    assert!(rp.plain.contains("waiting for the saved block contents"), "{}", rp.plain);
+    assert_eq!(b.replay_tick(100), 0);
+    assert!(!b.replay_active());
+    drop(b);
+    // nothing is arriving (the setting is off): the replay from the kept snapshot runs as before and the sentence says what is missing
+    let b = rig.open_with(o, None);
+    let rp = b.status().exec_replay.unwrap();
+    // (the live check's store moved on to h0 + 10 in the first open: the kept snapshot at h0 + 6 is the oldest one with a stored next block)
+    assert_eq!(rp.seed, format!("kept snapshot {}", h0 + 6));
+    assert!(rp.plain.contains("are not stored on this computer"), "{}", rp.plain);
+    drop(b);
+    rig.done();
+}
+
+#[test]
+fn nothing_to_start_from_is_said_in_plain_words() {
+    let rig = replay_rig("rp-pin-none", 6, None);
+    let h0 = rig.h0;
+    let gone = std::fs::read_dir(rig.dir.join("light/recent")).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(&format!("{:012}-", h0 + 1))).unwrap().path();
+    std::fs::remove_file(gone).unwrap();
+    let o = rig.pinned(Identities::Absent, true);
+    let b = rig.open_with(o, None);
+    let rp = b.status().exec_replay.expect("the missing identity data is shown even with no replay");
+    assert_eq!((rp.state, rp.seed.as_str(), rp.matched), ("not_started", "none", 0));
+    assert_eq!(rp.plain, IDENTITIES_MISSING);
+    drop(b);
+    rig.done();
+}
+
+/// The BUNDLED start state and TDH inputs (`light::replay_seed`) on the real chain, through the code the Watcher runs (`ExecCheck::open_from_kept_exact` over the installed seed folder):
+/// blocks 37,415..=43,510 (rules 1..5, 6,096 blocks) must all match their header's state root with no file of the spec repo but the blocks (`MEME_WATCHER_REAL_BODIES` = a spec
+/// `data` folder with `canonical-chain.txt` and `bodies-all/`). Block 43,511 starts the rule-6 identity import: without the identity file it is the named gap, and with
+/// `MEME_IDENTITIES_FILE` set the run goes on (set `MEME_WATCHER_REAL_TO` to 46327 and, with `MEME_WAVES_FILE` too, to 47659).
+#[test]
+#[ignore]
+fn bundled_pinned_seed_real_chain_37415_to_43510() {
+    let Some(data) = std::env::var_os("MEME_WATCHER_REAL_BODIES").map(PathBuf::from) else { panic!("set MEME_WATCHER_REAL_BODIES to a spec data folder") };
+    let to: u64 = std::env::var("MEME_WATCHER_REAL_TO").ok().and_then(|x| x.parse().ok()).unwrap_or(43_510);
+    let light = tmp("pinned-real-light");
+    let root = meme_node::light::replay_seed::install_seed(&light).unwrap();
+    let inputs = meme_node::light::replay_seed::install_inputs(&light).unwrap();
+    let work = tmp("pinned-real-work");
+    // the Watcher's folders for the replay: its light folder, then the bundled inputs (NOT the spec data folder: the bundled files are what is under test)
+    let mut ex = ExecCheck::open_from_kept_exact(&work.join("exec"), &root, 37_414, vec![light.clone(), inputs]).expect("seed");
+    let blocks = meme_node::execute::canonical_blocks(&data, 37_415, to + 1).expect("canonical blocks");
+    let t0 = std::time::Instant::now();
+    let mut matched = 0u64;
+    for h in 37_415..=to {
+        let (hb, body) = blocks.get(&h).unwrap_or_else(|| panic!("block {h} is not in the chain export"));
+        let hdr = header::parse_header(hb).unwrap();
+        match ex.on_block(&hdr, &header::block_root(&hdr), body) {
+            ExecOutcome::Match => matched += 1,
+            o => panic!("block {h}: {o:?} (blocks 37415..{} before it matched)", h - 1),
+        }
+    }
+    eprintln!("{matched} block(s) fully verified (state recomputed) in {:.1} s", t0.elapsed().as_secs_f64());
+    assert_eq!(matched, to - 37_414);
+    if to == 43_510 {
+        let (hb, body) = &blocks[&43_511];
+        let hdr = header::parse_header(hb).unwrap();
+        if std::env::var_os("MEME_IDENTITIES_FILE").is_none() {
+            match ex.on_block(&hdr, &header::block_root(&hdr), body) {
+                ExecOutcome::Skip { why, unsupported } => assert!(unsupported && why.contains("identity import file"), "{why}"),
+                o => panic!("block 43511 without the identity import file: {o:?}"),
+            }
+        }
+    }
+    for d in [light, work] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
