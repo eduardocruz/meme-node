@@ -727,6 +727,21 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
             let act = crate::state::GENESIS_MS + crate::fork_table::SLOT_R7 * crate::state::SLOT_MS;
             let step = crate::predict_waves::step(plan, &|k| ov.get(k), h, act, left)?;
+            if std::env::var("EXEC_WAVES_DUMP").is_ok_and(|v| v == "1") && (!step.ops.is_empty() || h <= crate::predict_waves::FIRST_CALL + 12) {
+                // docs/EXECUTOR.md 15u: numbers only (units, families, counts, compute), never a row or a key's bytes of the file
+                let cursor_after = step.ops.iter().find(|(k, _)| k.starts_with(&[0x05, 0x0b])).and_then(|(_, v)| v.as_ref()).filter(|v| v.len() == 68).map(|v| u64::from_be_bytes(v[44..52].try_into().expect("8")));
+                eprintln!(
+                    "[waves-dump] block {h}: units {}, compute used by the other system steps {}, left {left}, cursor next after {}, done {}, {}",
+                    step.units,
+                    SYSTEM_BUDGET as u64 - left,
+                    cursor_after.map_or("-".to_string(), |n| n.to_string()),
+                    step.done,
+                    crate::predict_waves::family_counts(&step.ops)
+                );
+                // the first-block systems that sit beside the import: the queue head and the membership record of the day (numbers)
+                let head = ov.get(&key(0x1101, &[&[1]])).filter(|v| v.len() >= 28).map(|v| (u64at(&v, 4), u64at(&v, 12), u64at(&v, 20)));
+                eprintln!("[waves-dump] block {h}: queue 1 head {head:?}, 0118 rows {}, 1104 rows {}, 0117 present {}", ov.scan(&[0x01, 0x18]).len(), ov.scan(&[0x11, 0x04]).len(), ov.get(&key(0x0117, &[])).is_some());
+            }
             for (k, v) in step.ops {
                 match v {
                     Some(v) => ov.put(k, v),

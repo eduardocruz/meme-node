@@ -889,6 +889,16 @@ pub const FAMILIES: [u16; 33] = [
     0x0003, 0x0004, 0x0005, 0x0108, 0x0401, 0x0402, 0x0404, 0x0501, 0x0502, 0x050B, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x0607, 0x0609, 0x060A, 0x060B, 0x060D, 0x060E, 0x060F, 0x0610, 0x0612, 0x0614, 0x0701, 0x0702, 0x0703, 0x0704, 0x0705, 0x0706, 0x0707, 0x070A,
 ];
 
+/// `family:puts/deletes` per family of the ops, ascending, e.g. `0108:p28/d0 0401:p28/d0` (the `EXEC_WAVES_DUMP` line; counts only).
+pub fn family_counts(ops: &[Op]) -> String {
+    let mut m: BTreeMap<u16, (usize, usize)> = BTreeMap::new();
+    for (k, v) in ops.iter().filter(|(k, _)| k.len() >= 2) {
+        let e = m.entry(u16::from_be_bytes([k[0], k[1]])).or_default();
+        if v.is_some() { e.0 += 1 } else { e.1 += 1 }
+    }
+    m.iter().map(|(f, (p, d))| format!("{f:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" ")
+}
+
 /// The set of families of the ops of a step, for the tests.
 pub fn families(ops: &[Op]) -> BTreeSet<u16> {
     ops.iter().filter(|(k, _)| k.len() >= 2).map(|(k, _)| u16::from_be_bytes([k[0], k[1]])).collect()
