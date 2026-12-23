@@ -1,0 +1,81 @@
+# Cloud replay (no Mac round trip)
+
+The ledger replay (`meme-node execute`) runs in a cloud container from the pinned seed (state snapshot 37,414) with the same inputs the Mac uses, so fixes
+can be tested here, several at a time. `scripts/cloud_replay.sh` wraps the steps. Measured on 4 cores: **37,414 to 47,659 in 185 s** (peak RSS about 250 MB),
+37,414 to 38,000 in 8 s, a resume from a snapshot at 47,659 to 55,000 in 389 s.
+
+## What is private, and where it lives
+
+| What | Where (relative to the project storage) | Rule |
+|---|---|---|
+| "Identities v1" file (7,217,447 bytes) and "Waves v1" file (595,476 bytes) | `private/genesis/identities`, `private/genesis/waves` | Never in GitHub or any repo. Never print rows, wallets or handles. The `*-check` commands print counts and hashes only. |
+| State dirs and snapshots (hold identity rows) | `scratch/state-*`, `scratch/snaps/` | Local only, never committed. |
+| Public chain data copy (`REPLAY_DATA`) | `scratch/replay-data` | Public data, but 500 MB: not committed here. |
+
+`GENESIS_DIR` and `WORK` come from the environment (script header). The network mount used here does not support `chmod` (files show as 644) or
+symlinks and is `noexec` (run the script with `bash scripts/cloud_replay.sh`, not directly): keep the files in the private folder and out of every repo.
+
+## Setup (once)
+
+```
+export CARGO_TARGET_DIR=/tmp/claude-0/target-shared WORK=/mnt/project-files/scratch
+cargo build --release                       # in a meme-node clone (main)
+bash scripts/cloud_replay.sh data           # clones the private spec repo (main + branch data/chain-exports, LFS skipped) and copies spec/data side by side
+bash scripts/cloud_replay.sh genesis        # git lfs pull validator-0.29.0/validator (215 MB, never run), extract both files, delete the binary
+```
+
+`genesis` runs `meme-node identities-check --extract-from <binary> --out <file>` and `meme-node waves-check --extract-from ...`. Both files are in the
+0.29.0 binary (identities at offset 74,152,865; waves at 81,370,317, two copies each); their keccak256 equal the schedule's hashes
+(`9ec9a51b...3f0a5`, `b25f07ff...cd1c9`) and the identities import units equal the chain's count (194,353).
+
+`REPLAY_DATA` = spec `main` `spec/data` with the `data/chain-exports` branch copied over it (the branch holds only the files an export adds; its body chunks are
+supersets and `data::body_chunk_files` keeps the highest range). It holds bodies and headers to **55,539** (and a Watcher export 57,776..110,586 with nothing
+between 55,540 and 57,775), the 37,414 seed (`state-full/state-snapshot-37414.snap.gz`), TDH tables (`tdh-account-weights-all-*`, `tdh-wallet-leaves-own-*`), rosters,
+cycles and the census files. The kept 47,659 / 49,502 snapshots are NOT in the spec repo, only their family summaries.
+
+## Run
+
+```
+bash scripts/cloud_replay.sh run 37414 47659 a            # state dir $WORK/state-a, logs $WORK/logs/a.{log,err}, report a.report.json
+SNAPSHOT=$WORK/snaps/<file> bash scripts/cloud_replay.sh run 47659 54963 b   # continue from a snapshot at 47659
+EXTRA_ENV="EXEC_DUMP_RANGE=46360-46366" bash scripts/cloud_replay.sh run 37414 47659 dump
+```
+
+The script is the long form of:
+
+```
+MEME_IDENTITIES_FILE=<genesis>/identities MEME_WAVES_FILE=<genesis>/waves MEME_SPEC_DATA=<replay-data> EXEC_CONTINUE=1 EXEC_FACTS=1 EXEC_TDH_DUMP=1 \
+  meme-node execute --data <replay-data> --from 37414 --to 47659 --state-dir <state> --save-resume
+```
+
+Run several at once with different `LABEL`s (each has its own state dir and logs; each needs about 250 MB of RAM and 120 MB of disk).
+
+### Saving a state and continuing from it
+
+`execute` keeps its state in `--state-dir` (an LSM store). `--save-resume` writes `exec-resume.json` and checkpoints it only when the run ends consistent (every block
+matched or it stopped before a block it cannot execute). A mismatching run leaves a state that is wrong, so never seed from it for a real test.
+To continue from a state, turn it into a `6529STATE1` snapshot and pass it with `--snapshot`:
+
+```
+bash scripts/cloud_replay.sh snap $WORK/state-a 47659 $WORK/snaps/47659.snap.gz     # examples/state_to_snapshot.rs (read-only helper, no executor change)
+SNAPSHOT=$WORK/snaps/47659.snap.gz bash scripts/cloud_replay.sh run 47659 54963 b
+```
+
+Work on a copy of the state dir if it must stay byte-identical (the store replays its WAL on open). A snapshot at a later day also needs the day rosters
+(`EXEC_ROSTERS_FROM=<exec-resume.json>`, see `EXEC_ROSTERS_FROM` in docs/EXECUTOR.md, or `meme-node seed-kept`).
+
+## Results (main 0.3.34, 2026-12-23)
+
+* **37,414 to 47,659** (185 s): `executed 10245, state_root matched 8948/10245; write sets equal to the real commit 2452/10245`. Same as the Mac (0.3.31 / 0.3.32 / 0.3.34).
+  **First divergence at 46,363** (TdhDailyApply of day 20788): predicted `b29a48b0...6c3d87`, header `883dd4c8...026c83`. Predicted writes by family at 46,363:
+  `0001 p1, 0911 p1, 0912 p1, 0922 p1, 0923 p52, 0924 p52, 0a05 p2, 0a06 p13, 0a07 p1, 0c10 p1, 0c11 p1, 0d03 p1/d1, 0d05 p2, 0d06 p2, 0d07 p52, 0d08 p1, 0d09 p1/d1, 0d0a p1, 0d0b p52`.
+  With the validator's own day-20788 list the TDH dump now reads `wallet_root`, `wallet_count` (11,195), `identity_count` (10,247) and `total_tdh` EQUAL to the item of the real body;
+  `token_root`, `changes_root`, `pairs_root`, `actors_root`, `tdh_rule_id` and the cutoff fields are "not computable here (token list is not served)", so the difference at 46,363 is in
+  a part of the item or a row the tables do not cover. The words line: `tdh 59fa5d36...` is the executor's tdh word. All 1,297 blocks 46,363..=47,659 differ afterwards (the error carries on).
+* **47,659 to 55,000 from the (wrong) state above** (389 s, 7,305 blocks): 0 matched, as expected; the first hard stop is block **54,965**:
+  `unsupported: day roll [merge-rest]: a merge ends with 800000000000000 left in its reserve to pay back to the payer (credit_unbound not modelled)`. The merge tx of 54,963 itself executes.
+  This is indicative only: it says nothing about the real state at 54,963 (a replay from the Mac's real 47,659 snapshot is needed for that).
+* Because roots are wrong from 46,363, no valid state at 47,659, 54,962 or 57,812 can be produced here. Heights past 55,539 also lack bodies between 55,540 and 57,775 in the data. The tainted
+  47,659 snapshot (26 MB) and its state dir are kept only to show the mechanics (`snaps/tainted-47659-diverged-at-46363.snap.gz`, `state-a`).
+
+Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 s per try), then the saved states and snapshots at 47,659 / 54,962 follow with the commands above.
