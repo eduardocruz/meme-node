@@ -41,8 +41,12 @@ impl std::error::Error for Unsupported {}
 /// fields are repeated at the top level of the status document). Counters are per process run; `acc_gap_since` is persisted.
 #[derive(Default, Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Compat {
-    /// The chain or the peer signals something newer than this build (state `needs_update`). Sticky for the process.
+    /// Something was only partly checked or not readable (any `note`). Sticky for the process. Not by itself a reason to update: see `update_required`.
     pub needs_update: bool,
+    /// The cause is truly a version this build does not know: a rule newer than its schedule, an unreadable record, body or section format, a transaction
+    /// type or item kind it has no name for, or gossip in an unknown format. Only this sets the state `needs_update` and says "needs an update".
+    /// Known work that is not modelled yet (ledger recomputation, a missing state snapshot, rules whose state is not recomputed) never sets it.
+    pub update_required: bool,
     /// Accepted blocks that were only partly checked.
     pub partially_verified_blocks: u64,
     /// Accepted blocks with at least one transaction of an unknown type.
@@ -74,7 +78,13 @@ pub struct Compat {
 impl Compat {
     /// Record something unsupported. `height` is None for a message whose header could not be read.
     pub fn note(&mut self, height: Option<u64>, reason: &str) {
+        let upd = reason_requires_update(reason);
+        self.note_with(height, reason, upd);
+    }
+    /// `note` with the classification given by the caller (which knows more than the text does).
+    pub fn note_with(&mut self, height: Option<u64>, reason: &str, requires_update: bool) {
         self.needs_update = true;
+        self.update_required |= requires_update;
         if self.first_unsupported_reason.is_none() {
             self.first_unsupported_height = height;
             self.first_unsupported_reason = Some(reason.to_string());
@@ -85,17 +95,41 @@ impl Compat {
             self.reasons.push(reason.to_string());
         }
     }
-    /// The one-line reason for a status or menu.
+    /// Verification stops at `height` (its block cannot be read): that always means a newer version is needed.
+    pub fn stop_at(&mut self, height: Option<u64>) {
+        self.stopped_at = self.stopped_at.or(height);
+        self.update_required = true;
+    }
+    /// The one-line reason for a status or menu. "Needs update" only when `update_required`; otherwise a plain note that no update is needed.
     pub fn headline(&self) -> Option<String> {
         if !self.needs_update {
             return None;
         }
         let r = self.last_unsupported_reason.as_deref().or(self.first_unsupported_reason.as_deref()).unwrap_or("newer chain rules");
-        Some(match self.stopped_at {
-            Some(h) => format!("Needs update: verification stopped at height {h}: {r}"),
-            None => format!("Needs update: new chain rules seen, blocks are only partially verified: {r}"),
+        Some(match (self.update_required, self.stopped_at) {
+            (true, Some(h)) => format!("Needs update: verification stopped at height {h}: {r}"),
+            (true, None) => format!("Needs update: this version does not know part of the chain data, blocks are only partially verified: {r}"),
+            (false, _) => format!("{PARTIAL_PLAIN} Detail: {r}"),
         })
     }
+}
+
+/// The plain sentence for blocks that are checked for signatures and block makers but whose ledger is not (yet) recomputed. No update is needed for this.
+pub const PARTIAL_PLAIN: &str = "Blocks are still being checked for signatures and block makers; the full ledger check is not available for these blocks yet (no update needed).";
+
+/// Is this reason (as recorded by `Compat::note`) truly about a version this build does not know? Work that is known but not modelled
+/// (the state root not recomputed, no state snapshot, a missing roster or TDH table, an op whose handler is missing) is not.
+pub fn reason_requires_update(reason: &str) -> bool {
+    if reason.starts_with("state root not re-executed") || reason.contains("state root is not recomputed") || reason.contains("no state snapshot") {
+        return false;
+    }
+    if let Some(k) = reason.strip_prefix("unknown tx type ") {
+        // an op of the rule-19 registry is known by name (its per-op work is not modelled): not an update matter
+        return !crate::tx_types::parse_type_key(k).is_some_and(|(c, v)| crate::tx_types::registry_op(c, v).is_some());
+    }
+    ["unknown tx envelope", "unreadable transaction", "unknown body section", "unknown section-4 item kind", "vote participation version", "record version", "record tag", "body version", "newer than this build", "claims rule", "internal error while verifying", "gossip messages", "this build reads"]
+        .iter()
+        .any(|p| reason.contains(p))
 }
 
 /// `unknown tx type 0x0a01 v1` and the like; None when the transaction is understood (a BalanceTransfer: its txId is computable).
@@ -252,8 +286,28 @@ mod tests {
         c.note(Some(13), "b");
         assert_eq!((c.first_unsupported_height, c.first_unsupported_reason.as_deref()), (Some(10), Some("a")));
         assert_eq!((c.last_unsupported_height, c.reasons.len()), (Some(13), 2));
-        assert!(c.headline().unwrap().contains("partially verified"));
+        // "a" and "b" are not versions this build fails to know: plain wording, no update
+        assert!(!c.update_required && !c.headline().unwrap().contains("Needs update") && c.headline().unwrap().contains("no update needed"));
+        c.note(Some(14), "unknown body section 9 (1 items)");
+        assert!(c.update_required && c.headline().unwrap().contains("partially verified"));
         c.stopped_at = Some(12);
         assert!(c.headline().unwrap().contains("stopped at height 12"));
+    }
+
+    #[test]
+    fn reasons_are_classified_into_needs_update_and_known_work() {
+        // truly newer than this build
+        for r in ["unknown tx type 0x7fff v9", "unknown tx envelope version 0x0002", "unknown body section 9 (1 items)", "unknown section-4 item kind 9", "vote participation version 2 (this build reads 1)", "block record version 0x0002 (this build reads 0x0001)", "body version 2 (this build reads 1)", "rule 20 is newer than this build knows (up to 19): the rules of this block cannot be checked", "block claims rule 20 but this build knows rules up to 19: the refusal may be because of newer chain rules", "x (seen in 3 gossip messages)", "unreadable transaction (3 bytes)"] {
+            assert!(reason_requires_update(r), "{r}");
+        }
+        // known work that is not modelled yet: never an update
+        for r in ["no state snapshot to start the recomputation from", "state root not re-executed from here: unsupported: op 0x0b01 PROFILE_STATEMENT_SET in a principal-bound tx", "rule 6 is in the schedule but its state root is not recomputed for this block: the rule-6 schedule entry is unknown", "no data for a roster of a day", "no data for TDH weights of a day", "day roll [N-layout] State(\"N value size is not N + N g\")"] {
+            assert!(!reason_requires_update(r), "{r}");
+        }
+        let mut c = Compat::default();
+        c.note(Some(1), "state root not re-executed from here: unsupported: op x");
+        assert!(c.needs_update && !c.update_required);
+        c.stop_at(Some(5));
+        assert!(c.update_required && c.stopped_at == Some(5));
     }
 }

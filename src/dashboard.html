@@ -62,11 +62,11 @@ async function loadVersion(){
   }catch(_){}
   try{const L=await (await fetch('/api/live')).json(),e=document.getElementById('live');
     const ok=L.available&&!L.stale;e.className='sub'+(ok&&L.state!=='following'?' avail':'');
-    e.textContent=(L.plain||'No recent update')+(ok&&L.peers_connected!=null?' · '+L.peers_connected+(L.peers_connected===1?' peer':' peers'):'')+(ok&&L.lag_minutes?' · about '+L.lag_minutes+(L.lag_minutes===1?' minute':' minutes')+' behind':'');
+    e.textContent=(L.plain||'No recent update')+(ok&&L.peers_connected!=null?' · '+L.peers_connected+(L.peers_connected===1?' peer':' peers'):'')+(ok&&L.lag_text&&L.state==='behind'?' · '+L.lag_text+' behind':'');
     e.title=L.updated_at?('Updated '+L.updated_at):''}catch(_){document.getElementById('live').textContent='No recent update'}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
     document.getElementById('tr').textContent=st.transport==='direct internet'?(st.transport_note||'Connected over the normal internet, so the other computers can see your IP address.'):'';
-    n.textContent=(st.needs_update&&!partialOnly(st))?'This version needs an update to keep checking the chain.'+(st.update_available?' Version '+st.update_available+' is available.':''):''}catch(_){}
+    n.textContent=needsUpdate(st)?'This version needs an update to keep checking the chain.'+(st.update_available?' Version '+st.update_available+' is available.':''):(st.partial_verification_note||'')}catch(_){}
 }
 async function load(){
   loadVersion();
@@ -88,9 +88,10 @@ function eta(h,net){
   const sec=(net-h)/r;
   if(sec<90)return 'about a minute';
   if(sec<5400)return 'about '+Math.round(sec/60)+' minutes';
-  return 'about '+(sec/3600).toFixed(sec<36000?1:0)+' hours';
+  if(sec<172800)return 'about '+(sec/3600).toFixed(sec<36000?1:0)+' hours';
+  const d=sec/86400;return 'about '+(d<10?d.toFixed(1):Math.round(d))+' days';
 }
-function ago(s){if(s==null)return 'n/a';if(s<10)return 'just now';if(s<90)return s+' seconds ago';if(s<5400)return Math.round(s/60)+' minutes ago';return Math.round(s/3600)+' hours ago'}
+function ago(s){if(s==null)return 'n/a';if(s<10)return 'just now';if(s<90)return s+' seconds ago';if(s<5400)return Math.round(s/60)+' minutes ago';if(s<172800)return Math.round(s/3600)+' hours ago';const d=s/86400;return (d<10?d.toFixed(1):Math.round(d))+' days ago'}
 function words(txs){return txs.map(t=>t.count+' '+t.kind+(t.count>1&&!/s$/.test(t.kind)?'s':'')).join(', ')}
 const G0=20770*86400+43200;
 const slotMs=sl=>(G0+30*sl)*1000;
@@ -215,7 +216,10 @@ function failuresCard(st){
   const rows=(f.first||[]).map(x=>`<li>Block ${nf(x.height)}: ${esc(x.plain||'the ledger did not match')}. ${x.anchor_height!=null?'The checker continued from the saved state at block '+nf(x.anchor_height)+'.':'It is waiting for a saved state snapshot above this block.'}</li>`).join('');
   return `<div class="cards"><div class="card" style="grid-column:1/-1"><b>Blocks the ledger check could not match</b><span>${nf(f.count)} block(s) (${nf(f.open||0)} still waiting for a saved state snapshot). These are shown purple; the signature, block maker and vote checks still passed for them. The full list: <a href="/api/failures">/api/failures</a>.</span><ul>${rows}</ul></div></div>`;
 }
-function partialOnly(st){return !!st.needs_update&&!(st.unknown_tx_blocks>0)&&/rule \d+/.test(st.first_unsupported_reason||'')&&!/unknown|unreadable|unsupported/i.test(st.first_unsupported_reason||'')&&!st.update_available&&!/protocol/.test(st.error||'')}
+// Only a version this build does not know (a newer rule, an unreadable format, an unknown transaction type, a newer peer protocol) needs an update: the server sets update_required.
+// Blocks that are only partly verified because known work is not modelled yet (ledger recomputation, no state snapshot) never do: they carry partial_verification_note.
+function needsUpdate(st){return st.update_required===true}
+function partialOnly(st){return !needsUpdate(st)&&!!st.partial_verification_note}
 function renderWatcher(st){SUM=st.verification_summary||'';
   window._st=st;
   document.getElementById('intro').textContent='Meme Watcher checks the 6529 chain on this computer. It only reads and verifies: it never sends, votes or signs anything, and nothing leaves this machine.';
@@ -225,18 +229,19 @@ function renderWatcher(st){SUM=st.verification_summary||'';
   const behind=net?(net-vh>3):true;
   const connected=st.state==='following'||st.state==='synced'||st.state==='needs_update';
   let head,cls='';
-  if(st.state==='needs_update'&&!partialOnly(st)){head='Needs an update: the network changed its rules and this version can no longer fully check new blocks.';cls='warn'}
+  if(st.state==='needs_update'&&needsUpdate(st)){head='Needs an update: this version does not know part of the chain data (a newer rule or format), so it can no longer fully check new blocks.';cls='warn'}
   else if(st.state==='offline'||st.state==='error'){head='Not connected right now. '+(st.error||'');cls='bad'}
   else if(st.state==='starting'||vh==null){head='Starting up: connecting to the network.'}
   else if(st.last_block_seconds_ago!=null&&st.last_block_seconds_ago>150&&behind){head='Stalled: no new block for '+ago(st.last_block_seconds_ago).replace(' ago','')+'. Stuck at block '+nf(vh)+' of about '+nf(net||0)+'. The app keeps retrying; this usually means the peer is not answering or the computer was asleep.';cls='warn'}
   else if(bad>0){head=nf(bad)+' block(s) failed our checks. Details below.';cls='bad'}
   else if(net==null){head='Checking the chain: '+nf(checked)+' blocks checked so far. Measuring how long the full chain is.'}
   else if(behind){const t=eta(vh,net);head='Catching up: checked '+nf(vh)+' of about '+nf(net)+' blocks ('+pct+'%)'+(t?', '+t+' left':'')+'.'}
-  else if(partialOnly(st)){head='Up to date. Signatures, block makers and votes are checked. The state (ledger) check is not available for the newest rules yet'+(st.verification_summary?': '+st.verification_summary:'.');cls='warn'}
+  else if(partialOnly(st)){head='Up to date. Signatures, block makers and votes are checked. The full ledger check is not available for these blocks yet (no update needed)'+(st.verification_summary?': '+st.verification_summary:'.');cls='warn'}
   else{head='Up to date: every block checked, none failed, and the network agrees.';cls='good'}
   let h=`<div class="hero ${cls}"><div class="hl">${esc(head)}</div>`;
   if(pct!=null)h+=`<div class="bar big"><i style="width:${pct}%"></i></div><div class="sub">${pct}% of the chain checked (block ${nf(vh)} of about ${nf(net)}).</div>`;
   if(st.head_slot!=null)h+=`<div class="sub" style="margin-top:6px">Checked everything up to <b>${esc(fmt.format(new Date(slotMs(st.head_slot))))}</b> (your time).</div>`;
+  if(partialOnly(st)&&!/^Up to date/.test(head))h+=`<div class="sub" style="margin-top:6px">${esc(st.partial_verification_note)}</div>`;
   h+='</div>';
   h+='<div class="cards">'+
    `<div class="card"><b class="${bad?'fail':'pass'}">${bad?'Problems found':'Yes'}</b><span>Is the chain honest so far?<br>${bad?nf(bad)+' failed checks':nf(checked)+' blocks checked, none failed'}</span></div>`+
