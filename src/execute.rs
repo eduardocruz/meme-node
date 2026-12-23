@@ -147,6 +147,76 @@ pub fn daily_items(body: &Body) -> Vec<(u32, &[u8])> {
     body.sections.iter().filter(|s| s.0 == 2).flat_map(|s| s.1.iter()).filter(|it| it.len() == 286 && be(&it[..2]) == 1).map(|it| (be(&it[2..6]) as u32, it.as_slice())).collect()
 }
 
+/// `EXEC_TDH_DUMP=1` (docs/EXECUTOR.md 15x): at a `TdhDailyApply` block, field by field, the 286-byte item of the real block body against what the tables in force give. Numbers and public
+/// chain roots only, no wallet. `leaves`/`tdh` are the tables the replay prices with; `derived` is `tdh-daily-item-derived-<day>.json` when the folder has one (its token root / token count and the
+/// other fields the wallet list cannot give). A field the tables cannot give is `ours n/a`.
+pub fn tdh_dump_lines(h: u64, day: u32, item: &[u8], tdh: &TdhTables, leaves: &crate::day_roll::WalletLeaves, derived: Option<&[u8]>, dw: &BTreeMap<u64, DayW>) -> Vec<String> {
+    use crate::follower::tdh_lists::{list_root_of, Entry, ListKind};
+    let mut out = vec![];
+    let src = if tdh.is_own(day) { "validator's OWN wallet list" } else if tdh.has_day(day) { "Ethereum-DERIVED table (substitute; fails the chain's numbers for day 20788)" } else { "NO table" };
+    let (lsrc, ldays) = (if leaves.is_own(day) { "own list" } else if leaves.has_day(day) { "derived list" } else { "none" }, leaves.days());
+    out.push(format!("[tdh-dump] block {h} day {day}: account-weight table source: {src}; wallet-leaf list source: {lsrc} (leaf days loaded {ldays:?}); a root mismatch with source DERIVED is the table's, not the executor's"));
+    if let Some(t) = tdh.day_table(day) {
+        out.push(format!("[tdh-dump] block {h} day {day}: account table {} accounts, total_tdh {}", t.by_addr.len(), t.total_tdh));
+    }
+    let be4 = |a: usize| u32::from_be_bytes(item[a..a + 4].try_into().unwrap()) as u64;
+    let be8 = |a: usize| u64::from_be_bytes(item[a..a + 8].try_into().unwrap());
+    let r32 = |a: usize| format!("0x{}", hex::encode(&item[a..a + 32]));
+    // (field, body value, ours)
+    let mut rows: Vec<(&str, String, Option<String>)> = vec![];
+    let dv = |f: &dyn Fn(&[u8]) -> String| derived.filter(|d| d.len() == 286).map(f);
+    let (mut wc, mut ic, mut tt, mut wr): (Option<String>, Option<String>, Option<String>, Option<String>) = (None, None, None, None);
+    if let Some(l) = leaves.day(day) {
+        let mut per_cid: BTreeMap<[u8; 32], u64> = BTreeMap::new();
+        let mut entries = vec![];
+        for (w, x) in l {
+            per_cid.insert(x.cid, x.identity_final);
+            entries.push(Entry::Wallet { wallet: *w, cid: x.cid, identity_final: x.identity_final, wallet_final: x.wallet_final, n_wallets: x.n_wallets });
+        }
+        wc = Some(l.len().to_string());
+        ic = Some(per_cid.len().to_string());
+        tt = Some(per_cid.values().sum::<u64>().to_string());
+        wr = Some(format!("0x{}", hex::encode(list_root_of(ListKind::Wallets, &entries))));
+    } else if let Some(t) = tdh.day_table(day) {
+        wc = Some(t.by_addr.len().to_string());
+        tt = Some(t.total_tdh.to_string());
+    }
+    let hx = |d: &[u8], a: usize| format!("0x{}", hex::encode(&d[a..a + 32]));
+    let n4 = |d: &[u8], a: usize| u32::from_be_bytes(d[a..a + 4].try_into().unwrap()).to_string();
+    let n8 = |d: &[u8], a: usize| u64::from_be_bytes(d[a..a + 8].try_into().unwrap()).to_string();
+    rows.push(("day", be4(2).to_string(), Some(day.to_string())));
+    rows.push(("cycle_ts", be8(6).to_string(), Some((day as u64 * 86_400).to_string())));
+    rows.push(("tdh_rule_id", r32(14), dv(&|d| hx(d, 14))));
+    rows.push(("cutoff_number", be8(46).to_string(), dv(&|d| n8(d, 46))));
+    rows.push(("cutoff_hash", r32(54), dv(&|d| hx(d, 54))));
+    rows.push(("cutoff_timestamp", be8(86).to_string(), dv(&|d| n8(d, 86))));
+    rows.push(("wallet_root", r32(94), wr.or(dv(&|d| hx(d, 94)))));
+    rows.push(("wallet_count", be4(126).to_string(), wc.or(dv(&|d| n4(d, 126)))));
+    rows.push(("identity_count", be4(130).to_string(), ic.or(dv(&|d| n4(d, 130)))));
+    rows.push(("total_tdh", be8(134).to_string(), tt.or(dv(&|d| n8(d, 134)))));
+    rows.push(("token_root", r32(142), dv(&|d| hx(d, 142))));
+    rows.push(("token_count", be4(174).to_string(), dv(&|d| n4(d, 174))));
+    rows.push(("changes_root", r32(178), dv(&|d| hx(d, 178))));
+    rows.push(("changes_count", be4(210).to_string(), dv(&|d| n4(d, 210))));
+    rows.push(("pairs_root", r32(214), dv(&|d| hx(d, 214))));
+    rows.push(("pairs_count", be4(246).to_string(), dv(&|d| n4(d, 246))));
+    rows.push(("actors_root", r32(250), dv(&|d| hx(d, 250))));
+    rows.push(("actors_count", be4(282).to_string(), dv(&|d| n4(d, 282))));
+    for (f, body, ours) in rows {
+        let verdict = match &ours {
+            Some(o) if *o == body => "equal",
+            Some(_) => "DIFFERENT",
+            None => "not computable here (token list is not served; no derived item)",
+        };
+        out.push(format!("[tdh-dump] block {h} day {day} {f}: body {body} ours {} {verdict}", ours.as_deref().unwrap_or("n/a")));
+    }
+    // the roster key weights the 0d05 / 0d06 tallies sum (state `0c12`-derived, per roster day): sizes only
+    for (d, x) in dw.range(day as u64 - 1..=day as u64 + 1) {
+        out.push(format!("[tdh-dump] block {h}: roster day {d}: {} keys, sum of weights {}, sum of active weights {}", x.w.len(), x.w.values().sum::<u64>(), x.act.values().sum::<u64>()));
+    }
+    out
+}
+
 /// The derived item of `day` (`tdh-daily-item-derived-<day>.json`, field `item_hex`), if the data folder has one.
 fn derived_item(data: &Path, day: u32) -> Option<Vec<u8>> {
     let name = format!("tdh-daily-item-derived-{day}.json");
@@ -1023,6 +1093,12 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             break;
         }
         for (day, item) in daily_items(&body) {
+            if std::env::var("EXEC_TDH_DUMP").is_ok() {
+                let dv = derived.entry(day).or_insert_with(|| derived_item(&o.data, day)).clone();
+                for l in tdh_dump_lines(h, day, item, &tdh, &leaves, dv.as_deref(), &dw) {
+                    eprintln!("{l}");
+                }
+            }
             if let Some(d) = derived.entry(day).or_insert_with(|| derived_item(&o.data, day)) {
                 rep.derived_item_checks.push(DerivedItemCheck { height: h, day, equal: d.as_slice() == item });
             }
@@ -2338,5 +2414,46 @@ mod rule9_entry_tests {
         let before = crate::state::schedule_root(&[e7.clone(), e8.clone()], 56_159);
         assert_eq!(crate::state::schedule_root(&[e7.clone(), e8.clone(), e.clone()], 56_159), before);
         assert_ne!(crate::state::schedule_root(&[e7, e8, e], 56_160), before);
+    }
+
+    /// A data folder without `tdh-wallet-leaves-own-20788.json` must not price day 20788 with the Ethereum-derived substitute: the bundled own list stands in (docs/EXECUTOR.md 15x), for the account
+    /// table and for the rating scan's leaves; `EXEC_TDH_DUMP` then finds every field the wallet list gives equal to a body item carrying the chain's numbers (wallet_root 0x294b344a.., 11,195 wallets).
+    #[test]
+    fn the_bundled_own_day_20788_list_stands_in_and_the_tdh_dump_compares_the_item_field_by_field() {
+        let empty = std::env::temp_dir().join(format!("tdh-dump-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut t = TdhTables::default();
+        let notes = t.apply_own_leaves(&[empty.clone()]).unwrap();
+        assert!(t.is_own(20788) && t.is_own(20787) && notes.iter().any(|n| n.contains("20788") && n.contains("bundled")), "{notes:?}");
+        let leaves = crate::day_roll::WalletLeaves::load(&[empty.clone()]).unwrap();
+        assert!(leaves.is_own(20788) && leaves.has_day(20788) && !leaves.is_unverified(20788));
+        let day = leaves.day(20788).unwrap();
+        assert_eq!(day.len(), 11_195);
+        assert_eq!(t.day_table(20788).unwrap().by_addr.len(), 11_195);
+        // a body item with the chain's real day-20788 numbers (wallet root, wallet and identity count, total from the on-chain item; the sum over one identity_final per cid is the table's)
+        let mut item = vec![0u8; 286];
+        item[1] = 1;
+        item[2..6].copy_from_slice(&20788u32.to_be_bytes());
+        item[6..14].copy_from_slice(&(20788u64 * 86_400).to_be_bytes());
+        let own: serde_json::Value = serde_json::from_str(&crate::light::replay_seed::bundled_own_list(20788).unwrap()).unwrap();
+        item[94..126].copy_from_slice(&hex::decode(own["wallet_root"].as_str().unwrap().trim_start_matches("0x")).unwrap());
+        item[126..130].copy_from_slice(&11_195u32.to_be_bytes());
+        item[130..134].copy_from_slice(&10_247u32.to_be_bytes());
+        item[134..142].copy_from_slice(&2_208_752_327u64.to_be_bytes());
+        let lines = tdh_dump_lines(46_363, 20788, &item, &t, &leaves, None, &BTreeMap::new());
+        let find = |f: &str| lines.iter().find(|l| l.contains(&format!(" {f}: body"))).unwrap().clone();
+        assert!(lines[0].contains("validator's OWN wallet list") && lines[0].contains("own list"), "{}", lines[0]);
+        for f in ["day", "cycle_ts", "wallet_count", "identity_count", "total_tdh"] {
+            assert!(find(f).ends_with("equal"), "{}", find(f));
+        }
+        // the root recomputed from the leaves (address order) equals the chain's 0x294b344a.. of the item
+        assert!(find("wallet_root").contains("0x294b344a") && find("wallet_root").ends_with("equal"), "{}", find("wallet_root"));
+        assert!(find("token_root").contains("not computable"));
+        // a derived table without the own list says so
+        let mut d = TdhTables::default();
+        d.insert(crate::predict_sys::TdhWeights { day: 20788, total_tdh: 1, by_addr: BTreeMap::from([([1u8; 20], 1u64)]) }, false).unwrap();
+        let l2 = tdh_dump_lines(46_363, 20788, &item, &d, &crate::day_roll::WalletLeaves::default(), None, &BTreeMap::new());
+        assert!(l2[0].contains("Ethereum-DERIVED"), "{}", l2[0]);
+        std::fs::remove_dir_all(&empty).ok();
     }
 }
