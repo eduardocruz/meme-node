@@ -48,6 +48,9 @@ pub struct Compat {
     /// Accepted blocks with at least one transaction of an unknown type.
     pub unknown_tx_blocks: u64,
     pub unknown_txs: u64,
+    /// Of `unknown_txs`: transactions whose (code, version) is in the rule-19 operation registry (`tx_types::registry`) and open at the block's rule. The op is known by name; its handler and per-op work are not modelled, so
+    /// the transaction is skipped and counted here ("work unknown"), never a failure.
+    pub work_unknown_txs: u64,
     /// `0x0a01 v1` -> how many transactions of that type were seen.
     pub unknown_tx_types: BTreeMap<String, u64>,
     /// Blocks (or answers) not processed at all because their format is unknown. Verification stands still at the first of them.

@@ -481,7 +481,12 @@ impl LightVerifier {
             self.compat.unknown_tx_blocks += 1;
             self.compat.unknown_txs += an.unknown_txs.len() as u64;
             for r in &an.unknown_txs {
-                *self.compat.unknown_tx_types.entry(compat::tx_type_key(r)).or_default() += 1;
+                let key = compat::tx_type_key(r);
+                // check the code and the version first: a pair of the rule-19 registry that is open at this rule is a known op whose per-op work is not modelled
+                if crate::tx_types::parse_type_key(&key).is_some_and(|(c, v)| crate::tx_types::registry_op_at_rule(c, v, h.rule).is_some()) {
+                    self.compat.work_unknown_txs += 1;
+                }
+                *self.compat.unknown_tx_types.entry(key).or_default() += 1;
             }
             // the tx history accumulator needs every tx id: it has a hole from here on and the state root cannot be recomputed
             self.compat.acc_gap_since.get_or_insert(h.height);
