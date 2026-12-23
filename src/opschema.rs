@@ -273,6 +273,21 @@ fn word_int(x: i128) -> B32 {
     w[16..].copy_from_slice(&(x as u128).to_be_bytes());
     w
 }
+/// The zero value of a type (what an absent optional stands for in EIP-712).
+fn zero_val(types: &BTreeMap<String, Fields>, t: &Ty) -> Val {
+    match t {
+        Ty::Uint(_) => Val::Uint(0),
+        Ty::Int(_) => Val::Int(0),
+        Ty::Bool => Val::Bool(false),
+        Ty::Address => Val::Addr([0; 20]),
+        Ty::BytesN(n) => Val::BytesN(vec![0; *n]),
+        Ty::Bytes(_) => Val::Bytes(vec![]),
+        Ty::Str(_) => Val::Str(String::new()),
+        Ty::Arr(..) => Val::Arr(vec![]),
+        Ty::Opt(_) => Val::Opt(None),
+        Ty::Struct(n) => Val::Struct(types[n].iter().map(|(f, ft)| (f.clone(), zero_val(types, ft))).collect()),
+    }
+}
 fn enc_val(types: &BTreeMap<String, Fields>, t: &Ty, v: &Val) -> Result<B32> {
     Ok(match (t, v) {
         (Ty::Uint(_), Val::Uint(x)) => u(*x),
@@ -296,7 +311,10 @@ fn enc_val(types: &BTreeMap<String, Fields>, t: &Ty, v: &Val) -> Result<B32> {
             let parts: Vec<&[u8]> = ws.iter().map(|w| &w[..]).collect();
             k(&parts)
         }
-        (Ty::Opt(_), Val::Opt(None)) => [0u8; 32],
+        // An absent optional hashes as the ZERO VALUE of its inner type, EIP-712 sees no `Option` (official chain-tx `Registry::enc_data`: `Opt(inner)` is
+        // transparent and an absent value decodes to `zero(inner)`). For bytes32 and the integers that is 32 zero bytes; for a struct (DecisionConfig of
+        // WAVE_POLICY_REPLACE) it is the hashStruct of the all-zero struct and for `bytes` the hash of the empty string.
+        (Ty::Opt(i), Val::Opt(None)) => enc_val(types, i, &zero_val(types, i))?,
         (Ty::Opt(i), Val::Opt(Some(x))) => enc_val(types, i, x)?,
         (Ty::Struct(n), Val::Struct(_)) => hash_struct(types, n, v)?,
         _ => bail!("value does not match type {t:?}"),
