@@ -759,7 +759,7 @@ impl LightNode {
         self.log.push(format!("light: HALTED: {why}"));
         self.v.compat.unreadable_blocks += 1;
         self.v.compat.note(Some(m.header.height), &why);
-        self.v.compat.stopped_at = Some(m.header.height);
+        self.v.compat.stop_at(Some(m.header.height));
         self.halted = Some(why.clone());
         BlockReport { height: m.header.height, root: m.root, unsupported: Some(why), ..Default::default() }
     }
@@ -771,7 +771,7 @@ impl LightNode {
         if chain {
             c.unreadable_blocks += 1;
             c.note(height, reason);
-            c.stopped_at = c.stopped_at.or(height);
+            c.stop_at(height);
             self.log.push(format!("light: NEEDS UPDATE: {reason}; verification is stopped at the block before it"));
         } else {
             c.unsupported_gossip += 1;
@@ -779,7 +779,7 @@ impl LightNode {
                 c.reasons.push(reason.to_string());
             }
             if c.unsupported_gossip == compat::GOSSIP_THRESHOLD {
-                c.note(height, &format!("{reason} (seen in {} gossip messages)", compat::GOSSIP_THRESHOLD));
+                c.note_with(height, &format!("{reason} (seen in {} gossip messages)", compat::GOSSIP_THRESHOLD), true);
                 self.log.push(format!("light: NEEDS UPDATE: gossip carries blocks this build cannot read: {reason}"));
             }
         }
@@ -968,6 +968,7 @@ impl LightNode {
             exec: self.v.exec.as_ref().map(|e| e.status()),
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
+            update_required: self.v.compat.update_required,
             verification_summary: self.verification_summary(),
             exec_catchup: self.exec_catchup(),
             unsupported: self.v.compat.headline(),

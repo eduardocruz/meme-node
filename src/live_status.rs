@@ -55,6 +55,54 @@ pub struct Inputs {
     pub verified: Option<u64>,
     pub tip_slot: Option<u64>,
     pub peer_head_slot: Option<u64>,
+    /// Blocks per minute the verified tip advanced over the last few minutes (`RateTracker`); None until there is enough history.
+    pub blocks_per_minute: Option<f64>,
+}
+
+/// Head progress over a sliding window of recent samples, for "catching up at about N blocks per minute".
+#[derive(Default, Debug)]
+pub struct RateTracker {
+    samples: std::collections::VecDeque<(u64, u64)>,
+}
+impl RateTracker {
+    /// Samples older than this are dropped.
+    pub const WINDOW_SECS: u64 = 300;
+    /// The history must span at least this long before a rate is given.
+    pub const MIN_SPAN_SECS: u64 = 60;
+    /// Record the verified height at unix time `now`. A height that went backwards (a reorg, a restart from a checkpoint) restarts the history.
+    pub fn record(&mut self, now: u64, verified: Option<u64>) {
+        let Some(v) = verified else { return };
+        if self.samples.back().is_some_and(|&(t, h)| v < h || now < t) {
+            self.samples.clear();
+        }
+        self.samples.push_back((now, v));
+        while self.samples.front().is_some_and(|&(t, _)| now.saturating_sub(t) > Self::WINDOW_SECS) {
+            self.samples.pop_front();
+        }
+    }
+    /// Blocks per minute over the window, None when the history is too short or the tip did not move.
+    pub fn per_minute(&self) -> Option<f64> {
+        let (&(t0, h0), &(t1, h1)) = (self.samples.front()?, self.samples.back()?);
+        if t1.saturating_sub(t0) < Self::MIN_SPAN_SECS || h1 <= h0 {
+            return None;
+        }
+        Some((h1 - h0) as f64 * 60.0 / (t1 - t0) as f64)
+    }
+}
+
+/// "about 17 days", "about 3.5 days", "about 30 hours", "about 50 minutes": days from 2 days up (one decimal under 10 days), hours from 90 minutes up.
+pub fn duration_text(minutes: u64) -> String {
+    let one = |n: u64, unit: &str| format!("about {n} {unit}{}", if n == 1 { "" } else { "s" });
+    if minutes < 90 {
+        one(minutes, "minute")
+    } else if minutes < 2 * 24 * 60 {
+        one((minutes + 30) / 60, "hour")
+    } else if minutes < 10 * 24 * 60 {
+        let d = (minutes as f64 / 1440.0 * 10.0).round() / 10.0;
+        format!("about {d:.1} days")
+    } else {
+        one((minutes + 720) / 1440, "day")
+    }
 }
 
 fn plural(n: u64, one: &str, many: &str) -> String {
@@ -74,6 +122,7 @@ pub fn build(inp: &Inputs, now: u64) -> Value {
     };
     // 30 s per slot; without slots, a block is about one slot
     let lag_minutes = lag_slots.or(lag_blocks).map(|s| (s * 30 + 30) / 60);
+    let rate = inp.blocks_per_minute.filter(|r| r.is_finite() && *r > 0.0);
     let state = match inp.follower {
         None | Some(Follower::Off) | Some(Follower::Failed) => LiveState::Stopped,
         Some(Follower::Starting) => LiveState::Connecting,
@@ -95,7 +144,13 @@ pub fn build(inp: &Inputs, now: u64) -> Value {
             Some(0) | None => "Following the network: up to date".to_string(),
             Some(n) => format!("Following the network: {} behind", plural(n, "block", "blocks")),
         },
-        LiveState::Behind => format!("Catching up: {} behind (about {})", plural(lag_blocks.unwrap_or(0), "block", "blocks"), plural(lag_minutes.unwrap_or(0), "minute", "minutes")),
+        LiveState::Behind => {
+            let mut t = format!("Catching up: {} behind ({})", plural(lag_blocks.unwrap_or(0), "block", "blocks"), duration_text(lag_minutes.unwrap_or(0)));
+            if let Some(r) = rate {
+                t.push_str(&format!(", catching up at about {} per minute", plural(r.round().max(1.0) as u64, "block", "blocks")));
+            }
+            t
+        }
     };
     json!({
         "schema": 1,
@@ -104,6 +159,8 @@ pub fn build(inp: &Inputs, now: u64) -> Value {
         "blocks_verified": inp.verified,
         "lag_blocks": lag_blocks,
         "lag_minutes": lag_minutes,
+        "lag_text": lag_minutes.map(duration_text),
+        "blocks_per_minute": rate.map(|r| (r * 10.0).round() / 10.0),
         "peers_connected": inp.peers,
         "plain": plain,
         "updated_at": crate::civil::iso(now),
@@ -154,10 +211,14 @@ pub fn current_inputs() -> Inputs {
 pub fn spawn_writer(home: PathBuf) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut last = 0u64;
+        let mut rate = RateTracker::default();
         loop {
             let now = crate::watcher_status::now_secs();
             if DIRTY.swap(false, Ordering::SeqCst) || now.saturating_sub(last) >= EVERY_SECS {
-                let _ = write(&home, &build(&current_inputs(), now));
+                let mut inp = current_inputs();
+                rate.record(now, inp.verified);
+                inp.blocks_per_minute = rate.per_minute();
+                let _ = write(&home, &build(&inp, now));
                 last = now;
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -171,7 +232,7 @@ mod tests {
     use crate::watcher_status::Follower;
 
     fn inp(f: Follower, peers: u32, seen: Option<u64>, ver: Option<u64>, tip: Option<u64>, head: Option<u64>) -> Inputs {
-        Inputs { follower: Some(f), peers, latest_seen: seen, verified: ver, tip_slot: tip, peer_head_slot: head }
+        Inputs { follower: Some(f), peers, latest_seen: seen, verified: ver, tip_slot: tip, peer_head_slot: head, blocks_per_minute: None }
     }
 
     #[test]
@@ -188,6 +249,41 @@ mod tests {
         let b = build(&inp(Follower::Running, 1, Some(200), Some(100), Some(1000), Some(1100)), 1_800_000_000);
         assert_eq!((b["state"].as_str(), b["lag_blocks"].as_u64(), b["lag_minutes"].as_u64()), (Some("behind"), Some(100), Some(50)));
         assert_eq!(b["plain"], "Catching up: 100 blocks behind (about 50 minutes)");
+        assert_eq!(b["lag_text"], "about 50 minutes");
+        // days, not minutes, for a long way behind: 49229 blocks of 30 s is about 17 days
+        let far = build(&inp(Follower::Running, 1, Some(59_576 + 49_229), Some(59_576), Some(63_727), Some(63_727 + 49_229)), 1_800_000_000);
+        assert_eq!((far["lag_minutes"].as_u64(), far["lag_text"].as_str()), (Some(24_615), Some("about 17 days")));
+        assert_eq!(far["plain"], "Catching up: 49229 blocks behind (about 17 days)");
+        assert!(far["blocks_per_minute"].is_null());
+    }
+
+    #[test]
+    fn time_behind_is_in_days_and_hours_not_minutes() {
+        for (m, t) in [(0, "about 0 minutes"), (1, "about 1 minute"), (89, "about 89 minutes"), (90, "about 2 hours"), (1500, "about 25 hours"), (2879, "about 48 hours"), (2880, "about 2.0 days"), (5040, "about 3.5 days"), (14_399, "about 10.0 days"), (14_400, "about 10 days"), (24_696, "about 17 days")] {
+            assert_eq!(duration_text(m), t, "{m}");
+        }
+    }
+
+    #[test]
+    fn catch_up_rate_comes_from_the_last_minutes_of_head_progress() {
+        let mut r = RateTracker::default();
+        r.record(1000, Some(500));
+        assert_eq!(r.per_minute(), None, "one sample is not a rate");
+        r.record(1030, Some(520));
+        assert_eq!(r.per_minute(), None, "less than a minute of history");
+        r.record(1120, Some(560));
+        assert_eq!(r.per_minute().map(|x| x.round() as u64), Some(30));
+        // old samples fall out of the window
+        r.record(1700, Some(560));
+        assert_eq!(r.per_minute(), None, "the tip did not move: no rate");
+        // going backwards restarts the history
+        r.record(1760, Some(100));
+        assert_eq!(r.per_minute(), None);
+        let mut i = inp(Follower::Running, 1, Some(300), Some(100), Some(1000), Some(1400));
+        i.blocks_per_minute = Some(29.6);
+        let b = build(&i, 1_800_000_000);
+        assert_eq!(b["plain"], "Catching up: 200 blocks behind (about 3 hours), catching up at about 30 blocks per minute");
+        assert_eq!(b["blocks_per_minute"].as_f64(), Some(29.6));
     }
 
     #[test]
@@ -231,7 +327,7 @@ mod tests {
                     assert!(!t.contains(bad), "{bad} in {t}");
                 }
                 let keys: Vec<String> = serde_json::from_str::<Value>(&t).unwrap().as_object().unwrap().keys().cloned().collect();
-                assert_eq!(keys, ["blocks_verified", "latest_block_seen", "lag_blocks", "lag_minutes", "peers_connected", "plain", "schema", "state", "updated_at", "updated_at_unix"].iter().map(|s| s.to_string()).fold(vec![], |mut a, k| { a.push(k); a.sort(); a }));
+                assert_eq!(keys, ["blocks_per_minute", "blocks_verified", "latest_block_seen", "lag_blocks", "lag_minutes", "lag_text", "peers_connected", "plain", "schema", "state", "updated_at", "updated_at_unix"].iter().map(|s| s.to_string()).fold(vec![], |mut a, k| { a.push(k); a.sort(); a }));
             }
         }
     }
