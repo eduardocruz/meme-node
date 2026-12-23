@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 pub enum Outbound {
     ChainStatus,
     ChainBlocks,
-    /// Optional, off by default (needed only to execute TDH items, not to follow headers).
+    /// Read-only, one 41-byte request per chunk (needed to execute TDH items; the answer proves itself against the root of the on-chain item).
     ChainTdhLists,
     /// Optional, off by default: peer discovery by `/peers` records.
     Peers,
@@ -68,7 +68,7 @@ pub fn check_with(a: Action, clearnet: bool) -> Verdict {
     match a {
         Action::Request(Outbound::ChainStatus) => yes("read-only head poll"),
         Action::Request(Outbound::ChainBlocks) => yes("read-only block fetch"),
-        Action::Request(Outbound::ChainTdhLists) => no("off by default; enable explicitly in a later phase"),
+        Action::Request(Outbound::ChainTdhLists) => yes("read-only fetch of a TDH day list chunk (the owner approved it for the ledger check); every chunk is verified against the on-chain root"),
         Action::Request(Outbound::Peers) => no("off by default; bootstrap list only in phase 1"),
         Action::Subscribe(_) => yes("passive gossip receive"),
         Action::Publish(_) => no("the follower never publishes"),
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn phase1_allow_list_is_exactly_status_blocks_and_tor() {
+    fn the_allow_list_is_status_blocks_tdh_lists_and_tor() {
         let all = [
             Action::Request(Outbound::ChainStatus),
             Action::Request(Outbound::ChainBlocks),
@@ -184,7 +184,8 @@ mod tests {
             Action::DialOnion,
         ];
         let allowed: Vec<_> = all.iter().filter(|a| check(**a).allowed).collect();
-        assert_eq!(allowed.len(), 3);
+        assert_eq!(allowed.len(), 4);
+        assert!(!check(Action::Request(Outbound::Peers)).allowed);
     }
 
     #[test]

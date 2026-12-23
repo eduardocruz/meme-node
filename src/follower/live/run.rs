@@ -140,6 +140,7 @@ enum Ev {
     Identified { peer: PeerId, agent: String, proto: String, protocols: Vec<String>, listen: Vec<Multiaddr> },
     Status { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
     Blocks { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
+    TdhLists { id: OutboundRequestId, resp: Result<Vec<u8>, String> },
     Other,
 }
 
@@ -157,6 +158,8 @@ struct Session {
     /// Seconds to add to the next backoff (the computer slept during the last dial).
     extra_backoff: u64,
     light: Option<LightNode>,
+    /// The connected peer lists `chain-tdh-lists` in its identify protocols (the verified TDH day lists are fetched only then).
+    peer_tdh_lists: bool,
     status_json: Arc<Mutex<String>>,
     last_status: std::time::Instant,
 }
@@ -243,7 +246,7 @@ pub async fn run(cfg: Config) -> Result<Summary> {
     }
     log.line(&format!("store: {} verified, {} unsigned, top {:?}", store.count(Kind::Verified), store.count(Kind::Unsigned), store.top().map(|t| t.0)));
     let swarm = net::build_swarm(load_identity(&dir, cfg.keep_identity)?, cfg.socks, cfg.gossip, cfg.tags, cfg.clearnet)?;
-    let mut s = Session { learned: Vec::new(), last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, extra_backoff: 0, light, status_json, last_status: std::time::Instant::now() };
+    let mut s = Session { learned: Vec::new(), last_tip_probe: None, swarm, log, store, keys, cfg, sum: Summary::default(), stop: false, extra_backoff: 0, light, peer_tdh_lists: false, status_json, last_status: std::time::Instant::now() };
     s.light_flush(true);
     if s.cfg.gossip {
         for t in ChainTopic::ALL {
@@ -403,6 +406,12 @@ impl Session {
                 }
                 FollowBehaviourEvent::Blocks(request_response::Event::OutboundFailure { request_id, error, .. }) => {
                     Ev::Blocks { id: request_id, resp: Err(error.to_string()) }
+                }
+                FollowBehaviourEvent::TdhLists(request_response::Event::Message { message: Message::Response { request_id, response }, .. }) => {
+                    Ev::TdhLists { id: request_id, resp: Ok(response) }
+                }
+                FollowBehaviourEvent::TdhLists(request_response::Event::OutboundFailure { request_id, error, .. }) => {
+                    Ev::TdhLists { id: request_id, resp: Err(error.to_string()) }
                 }
                 FollowBehaviourEvent::Gossip(g) => {
                     self.on_gossip(g);
@@ -578,6 +587,10 @@ impl Session {
             }
             return Ok(());
         }
+        self.peer_tdh_lists = !missing.contains(&"chain-tdh-lists");
+        if !self.peer_tdh_lists {
+            self.log.line("the peer does not list chain-tdh-lists: the TDH day lists are not fetched from it");
+        }
         if missing.iter().any(|m| matches!(*m, "chain-status" | "chain-blocks")) {
             let why = format!("peer does not offer chain-status or chain-blocks in the versions this build speaks (missing {missing:?}, peer lists {} protocols)", protocols.len());
             crate::watcher_status::set_protocol_unsupported(&why);
@@ -672,6 +685,28 @@ impl Session {
             },
             Ok(Err(e)) => l.refetch_error(&e),
             Err(e) => l.refetch_error(&format!("{e:#}")),
+        }
+    }
+
+    /// One passive `chain-tdh-lists` request for the day lists the ledger check needs (`light::tdh_fetch`: at most one every few seconds, one chunk each, the wallet list only).
+    /// The answer is checked against the root of the on-chain item before anything is stored. A failure is the fetch's to count (it ends a day's attempt after three, never the connection).
+    async fn tdh_step(&mut self, peer: PeerId, behind: bool) {
+        if !self.peer_tdh_lists {
+            return;
+        }
+        let Some(req) = self.light.as_mut().and_then(|l| l.tdh_next(behind)) else { return };
+        let resp = match net::send_tdh_lists(&mut self.swarm, &peer, &req) {
+            Ok(id) => match self.wait(Some(peer), REQUEST_WAIT, "chain-tdh-lists", |e| if let Ev::TdhLists { id: i, resp } = e { (*i == id).then(|| resp.clone()) } else { None }).await {
+                Ok(r) => r,
+                Err(e) => Err(format!("{e:#}")),
+            },
+            Err(e) => Err(format!("{e:#}")),
+        };
+        if let Some(l) = self.light.as_mut() {
+            l.tdh_deliver(&req, resp);
+            for line in l.drain_log() {
+                self.log.line(&line);
+            }
         }
     }
 
@@ -884,8 +919,9 @@ impl Session {
                     }
                 }
                 self.refetch_step(peer, behind).await;
+                self.tdh_step(peer, behind).await;
                 if !behind {
-                    if self.light.as_ref().is_some_and(|l| l.refetch_active() || l.backfill_active()) {
+                    if self.light.as_ref().is_some_and(|l| l.refetch_active() || l.backfill_active() || l.tdh_active()) {
                         let pace = self.cfg.catchup_pace;
                         self.idle(peer, pace).await?;
                         if self.stop {

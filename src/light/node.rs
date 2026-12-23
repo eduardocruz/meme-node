@@ -118,6 +118,8 @@ pub struct LightNode {
     replay_hint: Option<String>,
     /// Set while the pinned start waits for the saved blocks to arrive (no replay is running then).
     replay_wait: Option<String>,
+    /// The verified TDH day lists fetched from a peer (`tdh_fetch`): the item index, the store and the paced fetch plan.
+    tdh: super::tdh_fetch::TdhFetch,
 }
 
 /// Directory (under `light/`) of the replay's own executor store: a second store, never the live one. Its failures list is `light/exec-replay-failures.json`.
@@ -154,6 +156,8 @@ struct Replay {
     retracted: Vec<[u64; 2]>,
     /// Where it started from: `pinned 37414` (the bundled state, `replay_seed`) or `kept snapshot <height>`.
     seed: String,
+    /// The days of the verified fetched lists (`tdh_fetch`) that were in the store when this replay loaded its tables.
+    tdh_days: Vec<u32>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -175,6 +179,9 @@ struct ReplayDone {
     /// The Waves v1 file was on this computer when the replay finished (a pinned result without it is not final once the file is there: block 46,328 could not run).
     #[serde(default)]
     waves: bool,
+    /// The days of the verified fetched TDH lists the replay had when it loaded its tables: a day that arrives after that runs the replay again (the lists replace derived tables).
+    #[serde(default)]
+    tdh_days: Vec<u32>,
 }
 
 fn merge_runs(v: &mut Vec<[u64; 2]>, add: &[[u64; 2]]) {
@@ -308,7 +315,8 @@ impl LightNode {
             .collect();
         recent.sort();
         let bodies = super::bodies::BodyStore::open(&dir);
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None };
+        let dir_for_tdh = dir.clone();
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None, tdh: super::tdh_fetch::TdhFetch::open(&dir_for_tdh) };
         n.refresh_fin();
         // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
         n.prune_recent(true);
@@ -340,6 +348,9 @@ impl LightNode {
     pub fn exec_tick(&mut self) -> bool {
         let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
         self.offer_rosters();
+        if self.v.exec.as_mut().is_some_and(|e| e.retry_if_tdh_arrived()) {
+            self.log.push("light: the executor was waiting for a TDH day table; it is there now, the block is run again".to_string());
+        }
         let retry = self.v.exec.as_mut().is_some_and(|e| e.take_retry());
         if !retry && !self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip)) {
             return false;
@@ -493,6 +504,67 @@ impl LightNode {
     pub fn set_peer_oldest_body_slot(&mut self, s: Option<u64>) {
         if let Some(b) = self.backfill.as_mut() {
             b.set_oldest_body_slot(s);
+        }
+    }
+
+    /// The next passive `chain-tdh-lists` request for the verified day lists the ledger check needs, if one is due (at most one every few seconds; the stored blocks are searched for
+    /// `TdhDailyApply` items first, from the local store, no request). Only while the node is at the tip.
+    pub fn tdh_next(&mut self, behind: bool) -> Option<crate::follower::tdh_lists::ListsRequest> {
+        if behind || self.v.tip.is_none() {
+            return None;
+        }
+        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
+        let lo = self.bodies.range().map(|r| r.0).unwrap_or(u64::MAX).min(self.recent.front().map(|r| r.0).unwrap_or(u64::MAX));
+        if lo != u64::MAX && self.tdh_scan_to(tip) {
+            let (recent, bodies) = (&self.recent, &mut self.bodies);
+            self.tdh.scan(lo, tip, |h| {
+                if let Some((_, p)) = recent.iter().find(|(x, _)| *x == h) {
+                    if let Ok(b) = fs::read(p) {
+                        return Some(b);
+                    }
+                }
+                bodies.get(h)
+            });
+        }
+        for l in self.tdh.drain_log() {
+            self.log.push(format!("light: {l}"));
+        }
+        let r = self.tdh.next_request(Instant::now());
+        for l in self.tdh.drain_log() {
+            self.log.push(format!("light: {l}"));
+        }
+        r
+    }
+
+    fn tdh_scan_to(&self, tip: u64) -> bool {
+        self.tdh.report(Instant::now()).scanned_to < tip
+    }
+
+    /// The answer (whole frame, or why there is none) to the request of `tdh_next`.
+    pub fn tdh_deliver(&mut self, req: &crate::follower::tdh_lists::ListsRequest, resp: std::result::Result<Vec<u8>, String>) {
+        let before = self.tdh.have().len();
+        self.tdh.deliver(req, resp, Instant::now());
+        for l in self.tdh.drain_log() {
+            self.log.push(format!("light: {l}"));
+        }
+        if self.tdh.have().len() != before {
+            self.replay_recheck_tables();
+            // a store waiting behind a missing table goes on at once (`exec_tick` does it too)
+            self.exec_tick();
+        }
+    }
+
+    pub fn tdh_active(&self) -> bool {
+        self.tdh.active()
+    }
+
+    /// A finished replay ran with the tables of its start; a verified day list that came after it replaces a derived table, so the replay runs again (a running replay reloads tables only when one is missing).
+    fn replay_recheck_tables(&mut self) {
+        let days = super::tdh_fetch::verified_days(&self.dir);
+        if self.replay_done.as_ref().is_some_and(|d| days.iter().any(|x| !d.tdh_days.contains(x))) {
+            self.log.push("light: a verified TDH day list arrived after the background replay finished; the replay runs again with it".to_string());
+            self.replay_done = None;
+            self.replay_open_at = None;
         }
     }
 
@@ -677,13 +749,15 @@ impl LightNode {
                 let was_pinned = d.seed.as_deref() == Some(super::replay_seed::pinned_label(self.pinned_height()).as_str());
                 // a pinned result that ran without the waves file (46,328 was a named gap) runs again when the file has come since
                 let waves_since = was_pinned && !d.waves && self.waves_present();
-                if (was_pinned && !waves_since) || (!was_pinned && !pinned_now) {
+                // a verified TDH day list (fetched from a peer) that came after the replay loaded its tables: the replay runs again with it
+                let tdh_since = super::tdh_fetch::verified_days(&self.dir).iter().any(|x| !d.tdh_days.contains(x));
+                if ((was_pinned && !waves_since) || (!was_pinned && !pinned_now)) && !tdh_since {
                     self.replay_done = Some(d);
                     self.replay_hint = None;
                     self.replay_wait = None;
                     return;
                 }
-                previous = Some(if was_pinned { "the pinned start, before the waves import data was here".to_string() } else { "a kept snapshot, before the identity import data was here".to_string() });
+                previous = Some(if tdh_since { "the same start, before the verified TDH day lists from a peer were here".to_string() } else if was_pinned { "the pinned start, before the waves import data was here".to_string() } else { "a kept snapshot, before the identity import data was here".to_string() });
             } else {
                 previous = Some(d.version.clone().unwrap_or_else(|| "an older version".into()));
             }
@@ -793,7 +867,7 @@ impl LightNode {
         let what = if want_pinned { format!("the bundled start state at height {} (seed {})", self.pinned_height(), seed) } else { format!("the kept snapshot at height {}", ex.height()) };
         self.log.push(format!("light: background ledger replay from {what} (the live check starts at {live_pre}, the tip is {tip}): the stored blocks are run in small steps, no peer needed{again}"));
         self.replay_note = None;
-        let r = Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None, retracted: vec![], previous, seed };
+        let r = Replay { from, ex, next_at: Instant::now(), roots: Default::default(), waiting: None, stopped: None, runs, since_ckpt: 0, warned_bad: None, retracted: vec![], previous, seed, tdh_days: super::tdh_fetch::verified_days(&self.dir) };
         self.replay_progress(&r);
         self.replay = Some(r);
     }
@@ -884,6 +958,10 @@ impl LightNode {
         let goal = self.replay_goal();
         r.waiting = None;
         if r.ex.skipping() {
+            // a TDH table the block needed may have arrived (the verified store of `tdh_fetch`, or a file in a folder): the block is run again, its failure entry stays (marked resolved when it runs)
+            if r.ex.retry_if_tdh_arrived() {
+                self.log.push("light: the background replay was waiting for a TDH day table; it is there now, the block is run again".to_string());
+            }
             // a roster the executor lacked may have arrived (the verifier's roster feed): then the block is simply run again
             self.replay_offer_rosters(r);
             if !r.ex.take_retry() {
@@ -975,7 +1053,7 @@ impl LightNode {
         // the blocks a failure left unchecked (the failed block up to its re-anchor; to the live check's start while it waits) are not green, whatever an older version showed
         let until = self.replay_goal();
         let mut gone: Vec<[u64; 2]> = vec![];
-        for f in r.ex.failures() {
+        for f in r.ex.failures().iter().filter(|f| f.resolved_at.is_none()) {
             let hi = f.anchor_height.map(|a| a.saturating_sub(1)).unwrap_or(until);
             if hi >= f.height {
                 gone.push([f.height, hi]);
@@ -999,7 +1077,7 @@ impl LightNode {
         let _ = r.ex.checkpoint();
         let (to, failures) = (r.ex.height(), r.ex.failures().len() as u64);
         let matched: u64 = r.runs.iter().map(|x| x[1] - x[0] + 1).sum();
-        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone(), seed: Some(r.seed.clone()), waves: self.waves_present() };
+        let done = ReplayDone { from: r.from, to, matched, failures, runs: r.runs.clone(), version: Some(super::exec_check::BUILD_VERSION.into()), retracted: r.retracted.clone(), seed: Some(r.seed.clone()), waves: self.waves_present(), tdh_days: r.tdh_days.clone() };
         self.log.push(format!("light: the background ledger replay is done: from block {} to {to}, {matched} block(s) recomputed and equal to the header, {failures} failure(s) recorded", r.from + 1));
         let _ = write_atomic(&self.dir.join(REPLAY_DONE_FILE), &serde_json::to_vec(&done).unwrap_or_default());
         drop(r);
@@ -1008,6 +1086,7 @@ impl LightNode {
         self.replay_done = Some(done);
         // this version's result replaces the older one
         self.replay_stale.clear();
+        self.replay_recheck_tables();
     }
 
     /// Ranges this version's replay found unchecked (see `ReplayDone::retracted`).
@@ -1710,6 +1789,7 @@ impl LightNode {
                 s
             }),
             exec_replay: self.replay_status(),
+            tdh_tables: self.tdh.report(Instant::now()),
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
             update_required: self.v.compat.update_required,

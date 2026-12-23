@@ -109,7 +109,7 @@ All integers are big-endian. Tags: `{ChainTag}` = `4b67ba7b8c3e6971` (mainnet) a
 |---|---|---|---|---|---|
 | 0 blocks | `/6529/validator/1/{ChainTag}/chain-blocks` | SyncCodec `u32 len` frame | BlocksRequest, frame cap 4096 | list of blocks, cap 0x100104 | use |
 | 1 status | `/6529/validator/1/{ChainTag}/chain-status` | SyncCodec | empty (`00000000`) | Status, 98 bytes | use |
-| 2 tdh-lists | `/6529/validator/1/{ChainTag}/chain-tdh-lists` | SyncCodec | 41 bytes | up to 22371 bytes | P2 only |
+| 2 tdh-lists | `/6529/validator/1/{ChainTag}/chain-tdh-lists` | SyncCodec | 41 bytes | up to 22371 bytes | P2, used since 0.3.33 (read-only) |
 | votes stream | `/6529/validator/1/{ChainTag}/chain-votes` | one-way `u16 len` frames | none | none | never |
 | keep | `/6529/validator/1/{ChainTag}/chain-keep` | `KeepCodec`, read to EOF | byte list {0,1,2} | byte list {1,2} | never |
 | home block | `/6529/validator/1/{ChainTag}/chain-home-block` | `u16 len` | serialized block | accept/reject [UNKNOWN] | never |
@@ -217,7 +217,15 @@ Request, 41 bytes in a `u32` frame (45 on the wire): `u32 day | u8 kind (1..=4) 
 Response (cap 22371 = 32 x 672 + 2 + 1 + 27 x 32): `u16 count | entries | u8 proof_len | proof_len x 32-byte siblings`, or the single byte `00` (NotServed).
 Entries: wallet `wallet[20] | cid[32] | u64 identity_final | u64 wallet_final | u8 n_wallets`; change `wallet[20]`; pair `a[20] | b[20]`; actor
 `wallet[20] | u32 n | u32 k1 | k1 x addr[20] | u32 k2 | k2 x addr[20]`, k1 and k2 <= 16. Server keeps the latest 2 TDH days; at most 4 requests of this kind in flight, 4 per peer.
-Codec: `src/follower/tdh_lists.rs` (synthetic vectors; proofs are not checked there, see TDH-LISTS "Client check").
+Codec: `src/follower/tdh_lists.rs`. Since 0.3.33 the follower USES this protocol (read-only, passive, one request at a time, at most one every 5 s, only when the peer lists it in identify): `check_chunk` is the requester's check of the official source (entries hashed under the list's leaf tag, the Merkle walk from index `chunk` with `last = (count - 1) >> log2(size)`, every sibling used, `ROOT(class, count, top)` equal to the root of the on-chain `TdhDailyApply` item; verified against the real day-20788 list). The client is `src/light/tdh_fetch.rs` (docs/EXECUTOR.md update 15w). Only the wallet list (kind 1) is fetched.
+
+#### What the Mac must check for the TDH day lists
+
+1. After installing 0.3.33 and letting the Watcher connect: `curl -s http://127.0.0.1:<port>/api/status | python3 -m json.tool | grep -A12 tdh_tables` (or the page footer). `tdh_tables.wanted` should list the days with a `TdhDailyApply` item in the stored blocks that have no verified list (20788, then 20792 and up); `fetching` the day in progress with `chunks_done` / `chunks_total` (day 20788: 44 chunks, about 4 minutes at one request every 5 s); `have` fills as days finish; `failed` shows `{day, reason}` (for example "the peer does not hold the lists of this day": the peer no longer keeps that day; it is tried again every 15 minutes, and another peer may hold it).
+2. Files: `~/.meme-watcher/follower/light/tdh/index.json` (item index and the height scanned up to; `scanned_to` should rise to the tip), and per verified day `~/.meme-watcher/follower/light/tdh/day-<N>/tdh-wallet-leaves-own-<N>.json` and `meta.json`. In `meta.json`: `verified: true`, `wallet_count` (day 20788 must be 11195 and `wallet_root` 0x294b344a...afaa52, the same as the bundled own list), `totals_agree_with_item` (true expected; false is worth reporting but does not decide: the root check does). `parts/` exists only while a day is unfinished.
+3. Days to look at: **20788** (the first ledger divergence, block 46,363: after the day appears in `have`, the replay runs again from 37,414; in the log: "a verified TDH day list arrived after the background replay finished; the replay runs again with it"), **20792** (block 57,813: a replay stopped at "The checker is missing the weights table of day 20792" goes on by itself: log line "the executor was waiting for a TDH day table; it is there now, the block is run again", and the failure entry in `exec-failures.json` keeps its place with `resolved_at` set), then one more day every UTC day.
+4. If a day stays in `failed` for every peer, nothing is wrong with the Watcher: the verified file simply cannot be had from the network now. The older tables keep working as before (nothing is deleted). Report the `reason` text.
+5. Not changed: nothing is published, no other request kind is sent, no key, signer, secrets or tor folder is read or written.
 
 ### 4.8 sync/* (legacy layer) and the history format [BIN]
 
