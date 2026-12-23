@@ -363,6 +363,17 @@ static SEEN: Mutex<Option<(PathBuf, Seen)>> = Mutex::new(None);
 const SCAN_BUDGET_MS: u128 = 1500;
 
 pub fn txtypes_in(dir: &Path) -> Value {
+    let (counts, blocks, txs, complete) = seen_in(dir);
+    crate::tx_types::types_json(&counts, blocks, txs, complete)
+}
+
+/// `/api/typespage` data: the same counts as `/api/txtypes`, merged with the whole op registry (see `tx_types::types_page_json`).
+pub fn typespage_in(dir: &Path) -> Value {
+    let (counts, blocks, _txs, complete) = seen_in(dir);
+    crate::tx_types::types_page_json(&counts, blocks, complete)
+}
+
+fn seen_in(dir: &Path) -> (BTreeMap<u16, u64>, u64, u64, bool) {
     let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_none_or(|(d, _)| d != dir) {
         *guard = Some((dir.to_path_buf(), Seen::default()));
@@ -399,7 +410,7 @@ pub fn txtypes_in(dir: &Path) -> Value {
             *seen.counts.entry(o).or_default() += n as u64;
         }
     }
-    crate::tx_types::types_json(&seen.counts, seen.blocks, seen.txs, complete)
+    (seen.counts.clone(), seen.blocks, seen.txs, complete)
 }
 
 /// `/api/txtypes`: every kind of transaction we know about, how well the Watcher understands it, and how many were seen.
@@ -407,6 +418,14 @@ pub fn txtypes_json() -> Value {
     match DIR.get() {
         Some(d) => txtypes_in(d),
         None => crate::tx_types::types_json(&BTreeMap::new(), 0, 0, true),
+    }
+}
+
+/// `/api/typespage`: every kind of transaction, grouped, for the separate `/types` page.
+pub fn typespage_json() -> Value {
+    match DIR.get() {
+        Some(d) => typespage_in(d),
+        None => crate::tx_types::types_page_json(&BTreeMap::new(), 0, true),
     }
 }
 

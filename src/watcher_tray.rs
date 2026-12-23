@@ -62,11 +62,13 @@ pub struct WatcherStatus {
     /// Executor level: `off`, `tracking`, `waiting`, `halted` or `mismatch`; shown when not `off`.
     pub state_root_check: Option<String>,
     pub state_root_reexecuted_height: Option<u64>,
+    /// The plain sentence of the last update check (`update.plain` of the status: "You're up to date (version X).", "Couldn't check: ..."); shown in the menu.
+    pub update_plain: Option<String>,
 }
 
 impl WatcherStatus {
     pub fn offline() -> Self {
-        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None, first_unsupported_height: None, first_unsupported_reason: None, partially_verified_blocks: None, state_root_check: None, state_root_reexecuted_height: None }
+        WatcherStatus { state: WatchState::Offline, version: None, verified_height: None, finalized_height: None, head_height: None, update_available: None, dashboard_url: None, error: None, first_unsupported_height: None, first_unsupported_reason: None, partially_verified_blocks: None, state_root_check: None, state_root_reexecuted_height: None, update_plain: None }
     }
 
     /// Lenient parse: unknown or missing fields are ignored, an unknown `state` becomes Error.
@@ -102,6 +104,7 @@ impl WatcherStatus {
             partially_verified_blocks: u(&["partially_verified_blocks"]),
             state_root_check: s(&["state_root_check"]),
             state_root_reexecuted_height: u(&["state_root_reexecuted_height"]),
+            update_plain: v.pointer("/update/plain").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string),
         })
     }
 }
@@ -194,6 +197,9 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     if let Some(u) = &s.update_available {
         m.push(Info(format!("A newer version is available: {u}")));
     }
+    if let Some(p) = &s.update_plain {
+        m.push(Info(format!("Last update check: {p}")));
+    }
     m.push(Separator);
     m.push(MenuItem::Action { action: Action::OpenDashboard, label: "Open dashboard".into() });
     m.push(MenuItem::Action { action: Action::CheckUpdates, label: "Check for updates".into() });
@@ -204,6 +210,35 @@ pub fn build_menu(s: &WatcherStatus, start_at_login: bool) -> Vec<MenuItem> {
     m.push(Separator);
     m.push(MenuItem::Action { action: Action::Quit, label: "Quit Meme Watcher".into() });
     m
+}
+
+/// What the menu-bar app tells the person after "Check for updates": the same plain sentence the page shows, never nothing.
+/// `status` is `update/status.json` read after `meme-watcher update --check` finished (the check writes it on success and on failure) and `since_secs` the
+/// time the click happened: a file older than that is not this check's result. `ran` is false when the command could not be started or exited with an error;
+/// `output` is what it printed (stdout and stderr).
+pub fn update_check_notice(status: Option<&Value>, since_secs: u64, ran: bool, output: &str) -> String {
+    let fresh = status.and_then(|v| {
+        let plain = v["plain"].as_str().map(str::trim).filter(|p| !p.is_empty())?;
+        // ISO times in one format sort as text; a result older than the click (minus a little clock slack) belongs to an earlier check
+        let not_older = v["checked"].as_str().is_some_and(|at| at >= crate::civil::iso(since_secs.saturating_sub(2)).as_str());
+        not_older.then(|| plain.to_string())
+    });
+    if let Some(p) = fresh {
+        return p;
+    }
+    let line = output.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    match (ran, line) {
+        (true, Some(l)) => l.to_string(),
+        (false, Some(l)) => format!("Couldn't check: {}. Nothing was changed.", l.trim_end_matches('.')),
+        (_, None) => "Couldn't check for a newer version just now: the check gave no answer. Nothing was changed.".into(),
+    }
+}
+
+/// An AppleScript `display notification` command for a text (quotes and backslashes escaped, one line, at most 240 characters).
+pub fn notification_script(text: &str) -> String {
+    let t: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(240).collect();
+    let t = t.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("display notification \"{t}\" with title \"Meme Watcher\"")
 }
 
 /// Hover text of the status item.
@@ -411,5 +446,35 @@ mod tests {
         assert_eq!((s.state, s.verified_height), (WatchState::Following, Some(5)));
         // nothing listening now: Offline, no panic
         assert_eq!(fetch_status(port).state, WatchState::Offline);
+    }
+
+    #[test]
+    fn the_update_check_always_ends_in_a_plain_sentence() {
+        let since = 1_800_000_000u64;
+        let at = |d: i64| crate::civil::iso((since as i64 + d) as u64);
+        // the check wrote its result after the click: that sentence is shown as it is
+        let up = serde_json::json!({"state": "up-to-date", "checked": at(3), "plain": "You're up to date (version 0.3.11)."});
+        assert_eq!(update_check_notice(Some(&up), since, true, "meme-watcher 0.3.11\nup to date"), "You're up to date (version 0.3.11).");
+        let bad = serde_json::json!({"state": "check-failed", "checked": at(1), "plain": "Couldn't check: this computer could not reach the update server, check that you are online. Nothing was changed."});
+        assert!(update_check_notice(Some(&bad), since, false, "Error: request failed").starts_with("Couldn't check:"));
+        // an older file is not this check's result: the command's own last line is used, in plain words when it failed
+        let old = serde_json::json!({"state": "up-to-date", "checked": at(-3600), "plain": "You're up to date (version 0.3.10)."});
+        assert_eq!(update_check_notice(Some(&old), since, true, "x\nup to date\n"), "up to date");
+        assert_eq!(update_check_notice(Some(&old), since, false, "Error: boom\n"), "Couldn't check: Error: boom. Nothing was changed.");
+        // nothing at all still says something
+        for (st, ran, out) in [(None, false, ""), (None, true, "  \n"), (Some(&old), true, "")] {
+            let t = update_check_notice(st, since, ran, out);
+            assert!(t.starts_with("Couldn't check"), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_menu_shows_the_last_update_sentence_and_the_notification_script_is_quoted() {
+        let s = WatcherStatus::parse(r#"{"state":"following","version":"0.3.11","update":{"state":"up-to-date","plain":"You're up to date (version 0.3.11)."}}"#).unwrap();
+        assert_eq!(s.update_plain.as_deref(), Some("You're up to date (version 0.3.11)."));
+        assert!(build_menu(&s, false).iter().any(|i| matches!(i, MenuItem::Info(t) if t == "Last update check: You're up to date (version 0.3.11).")));
+        let none = WatcherStatus::parse(r#"{"state":"following","update":null}"#).unwrap();
+        assert!(!build_menu(&none, false).iter().any(|i| matches!(i, MenuItem::Info(t) if t.starts_with("Last update check"))));
+        assert_eq!(notification_script("a \"b\" \\ c\nd"), "display notification \"a \\\"b\\\" \\\\ c d\" with title \"Meme Watcher\"");
     }
 }

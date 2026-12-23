@@ -21,6 +21,8 @@ pub struct Config {
 }
 
 const PAGE: &str = include_str!("dashboard.html");
+/// The separate page of every kind of transaction (`GET /types`), fed by `GET /api/typespage`.
+const TYPES_PAGE: &str = include_str!("types.html");
 
 /// Version, build identity and the last recorded update status (never touches the network).
 fn version_json(c: &Config) -> Value {
@@ -123,6 +125,8 @@ pub fn serve(c: Config) -> Result<()> {
         let line = req.lines().next().unwrap_or("");
         let (status, ctype, body) = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["GET", "/" | "/index.html", ..] => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
+            ["GET", p, ..] if matches!(p.split(['?', '#']).next(), Some("/types" | "/types/")) => ("200 OK", "text/html; charset=utf-8", TYPES_PAGE.to_string()),
+            ["GET", p, ..] if p.starts_with("/api/typespage") => ("200 OK", "application/json", crate::watcher_status::typespage_json().to_string()),
             ["GET", p, ..] if p.starts_with("/api/status") => ("200 OK", "application/json", crate::watcher_status::status_json(c.home.as_deref(), c.port, c.product).to_string()),
             ["GET", p, ..] if p.starts_with("/api/live") => ("200 OK", "application/json", crate::live_status::read_for_display(c.home.as_deref(), crate::watcher_status::now_secs()).to_string()),
             ["GET", p, ..] if p.starts_with("/api/day") => {
@@ -185,9 +189,32 @@ mod tests {
     }
     #[test]
     fn the_page_asks_for_the_transaction_types_and_the_blocks_contents() {
-        for needle in ["/api/txtypes", "'/api/block/'", "txapp", "Transaction types", "btx"] {
+        for needle in ["'/api/block/'", "Transaction types in this block", "btx"] {
             assert!(PAGE.contains(needle), "page lacks {needle}");
         }
+    }
+    #[test]
+    fn the_main_page_has_no_types_list_only_one_link_to_the_types_page() {
+        for gone in ["txapp", "loadTx", "drawTx", "txOpen", "Show the list", "Every kind of transaction we know about"] {
+            assert!(!PAGE.contains(gone), "the main page still has {gone}");
+        }
+        assert_eq!(PAGE.matches("href=\"/types\"").count(), 1);
+        assert!(PAGE.contains("See every kind of transaction -&gt;"));
+    }
+    #[test]
+    fn the_types_page_is_grouped_collapsed_has_a_back_link_and_reads_the_data_route() {
+        for needle in ["href=\"/\"", "Back to Meme Watcher", "/api/typespage", "<details class=\"g\"", "x.description", "x.status_text", "x.icon", "x.name"] {
+            assert!(TYPES_PAGE.contains(needle), "types page lacks {needle}");
+        }
+        assert!(!TYPES_PAGE.contains("<details class=\"g\" open"), "groups start collapsed");
+    }
+    #[test]
+    fn the_footer_sentence_is_true_over_the_normal_internet_and_follows_the_transport() {
+        assert!(!PAGE.contains("nothing leaves this machine"));
+        for needle in ["function introText", "it publishes nothing", "so they can see your IP address", "(over Tor when it can)", "function viaText", "over the normal internet, so peers see your IP address"] {
+            assert!(PAGE.contains(needle), "page lacks {needle}");
+        }
+        assert!(!PAGE.contains("'privately, through Tor':'trying to reconnect'"), "the connected card must not claim Tor for a direct connection");
     }
     #[test]
     fn the_replay_panel_data_reads_summary_json_and_degrades_when_it_is_absent() {
