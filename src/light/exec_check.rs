@@ -147,6 +147,14 @@ pub fn pick_kept(list: &[Kept], at_most: u64) -> Option<Kept> {
     list.iter().filter(|k| k.height <= at_most).min_by_key(|k| k.height).cloned()
 }
 
+/// Which kept snapshot `open_from_kept_with` seeds from.
+#[derive(Clone, Copy)]
+enum KeptPick {
+    Oldest,
+    Newest,
+    Exact(u64),
+}
+
 pub struct ExecCheck {
     dir: PathBuf,
     /// None only while the store is being replaced by a re-anchor (or after one failed): every use then reports a closed store.
@@ -333,6 +341,16 @@ impl ExecCheck {
     /// Like `open_from_kept`; `newest`: take the highest snapshot at or below `at_most` instead of the lowest. Used after a branch switch, where the blocks below
     /// the snapshot were already checked and only a state at or below the common block is needed.
     pub fn open_from_kept_pick(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>, newest: bool) -> Result<ExecCheck> {
+        Self::open_from_kept_with(work, kept, at_most, tdh_dirs, if newest { KeptPick::Newest } else { KeptPick::Oldest })
+    }
+
+    /// Like `open_from_kept`, but the kept snapshot of exactly this height (the background replay picks the oldest one whose following blocks are on this computer, which
+    /// need not be the oldest one there is). Errors when there is none. A store that already exists in `work` is continued as it is, whatever its height.
+    pub fn open_from_kept_exact(work: &Path, kept: &Path, height: u64, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
+        Self::open_from_kept_with(work, kept, u64::MAX, tdh_dirs, KeptPick::Exact(height))
+    }
+
+    fn open_from_kept_with(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>, how: KeptPick) -> Result<ExecCheck> {
         // a store that stopped matching: it is replaced by the lowest kept snapshot above the failed block (re-anchor), or refused when there is none
         let mut failed_at: Option<u64> = None;
         if let Ok(b) = std::fs::read_to_string(work.join(DIVERGED_FILE)) {
@@ -350,8 +368,11 @@ impl ExecCheck {
         let list = list_kept(kept);
         let pick = match failed_at {
             Some(fh) => list.iter().filter(|k| k.height > fh && k.height <= at_most).min_by_key(|k| k.height).cloned(),
-            None if newest => list.iter().filter(|k| k.height <= at_most).max_by_key(|k| k.height).cloned(),
-            None => pick_kept(&list, at_most),
+            None => match how {
+                KeptPick::Newest => list.iter().filter(|k| k.height <= at_most).max_by_key(|k| k.height).cloned(),
+                KeptPick::Exact(h) => list.iter().find(|k| k.height == h).cloned(),
+                KeptPick::Oldest => pick_kept(&list, at_most),
+            },
         };
         let Some(pick) = pick else {
             bail!("no kept snapshot at or below height {at_most} in {} ({} kept)", kept.display(), list.len());
@@ -441,6 +462,45 @@ impl ExecCheck {
     /// Height of the last block the store has executed (the pre-state height until the first block).
     pub fn height(&self) -> u64 {
         self.height
+    }
+
+    /// Height of the state this store started from (the kept snapshot it was seeded or last re-anchored on).
+    pub fn pre_state_height(&self) -> u64 {
+        self.st.pre_state_height
+    }
+
+    /// The unbroken runs of matched heights since this store was opened.
+    pub fn matched_runs(&self) -> Vec<[u64; 2]> {
+        self.runs.iter().map(|r| [r.0, r.1]).collect()
+    }
+
+    /// Record failures found by the background replay (`LightNode::replay_tick`) in this store's failures list (`exec-failures.json`), so the page and `/api/failures` show
+    /// them. Never removes anything and never makes the store wait behind them: a failure whose height and kind are already listed is left alone (only its anchor is filled in
+    /// when the listed one has none and the replay re-anchored), a new one is appended. `open_until`: what an open failure (the replay is still stuck behind it) reports as its anchor.
+    /// True when the list changed (and was saved).
+    pub fn adopt_failures(&mut self, from: &[ExecFailure], open_until: Option<u64>) -> bool {
+        let mut changed = false;
+        for f in from {
+            let anchor = f.anchor_height.or(open_until);
+            match self.failures.iter().position(|x| x.height == f.height && x.kind == f.kind && x.reason == f.reason) {
+                Some(i) => {
+                    // an adopted one: follow the replay's anchor; one of this store's own (skipping index) is never touched
+                    if self.skipping != Some(i) && self.failures[i].anchor_height != anchor && self.failures[i].at == f.at {
+                        self.failures[i].anchor_height = anchor;
+                        changed = true;
+                    }
+                }
+                None if !self.failures.iter().any(|x| x.height == f.height && x.kind == f.kind) => {
+                    self.failures.push(ExecFailure { anchor_height: anchor, ..f.clone() });
+                    changed = true;
+                }
+                None => {}
+            }
+        }
+        if changed {
+            self.save_failures();
+        }
+        changed
     }
 
     pub fn last_root(&self) -> B32 {

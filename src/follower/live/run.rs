@@ -492,7 +492,9 @@ impl Session {
         let end = Instant::now() + dur;
         while Instant::now() < end {
             if !self.pump_chunk(crate::light::refetch::LOCAL_PER_CALL).await {
-                tokio::time::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))).await;
+                // the background ledger replay is paced (it waits as long as its last step took): look again soon
+                let step = if self.light.as_ref().is_some_and(|l| l.replay_active()) { Duration::from_millis(250) } else { Duration::from_secs(1) };
+                tokio::time::sleep(end.saturating_duration_since(Instant::now()).min(step)).await;
             }
         }
     }
