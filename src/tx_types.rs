@@ -251,6 +251,166 @@ pub fn types_json(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, txs_total: u64
     })
 }
 
+/// Plain-words descriptions of the kinds of transaction, from the spec thread's table (`data/tx-descriptions.json`).
+///
+/// HOOK: the file is `{"descriptions": {"0x0901": "Sends money from one wallet to another.", "0x0901 v1": "..."}}`; a key is an op code (all its versions)
+/// or `"0xCODE vVERSION"` (that pair only, wins over the code). An array of `{"code","version"(optional),"description"}` objects is accepted as well.
+/// While the file holds no entries the `/types` page shows names only. When the spec repository publishes its table (a file like
+/// `spec/data/tx-descriptions*.json` in eduardocruz/6529-validator-binary), copy it to `data/tx-descriptions.json`: nothing else needs to change.
+pub const DESCRIPTIONS_JSON: &str = include_str!("../data/tx-descriptions.json");
+
+fn descriptions_from(text: &str) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return m };
+    let norm = |k: &str| -> Option<String> {
+        let (c, ver) = match k.split_once(" v") {
+            Some((c, ver)) => (c, Some(ver.trim().parse::<u16>().ok()?)),
+            None => (k, None),
+        };
+        let code = u16::from_str_radix(c.trim().trim_start_matches("0x"), 16).ok()?;
+        Some(match ver {
+            Some(ver) => format!("0x{code:x} v{ver}"),
+            None => format!("0x{code:x}"),
+        })
+    };
+    match &v["descriptions"] {
+        Value::Object(o) => {
+            for (k, d) in o {
+                if let (Some(k), Some(d)) = (norm(k), d.as_str().map(str::trim).filter(|d| !d.is_empty())) {
+                    m.insert(k, d.to_string());
+                }
+            }
+        }
+        Value::Array(a) => {
+            for e in a {
+                let (Some(c), Some(d)) = (e["code"].as_str(), e["description"].as_str().map(str::trim).filter(|d| !d.is_empty())) else { continue };
+                let key = match e["version"].as_u64() {
+                    Some(ver) => format!("{c} v{ver}"),
+                    None => c.to_string(),
+                };
+                if let Some(k) = norm(&key) {
+                    m.insert(k, d.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    m
+}
+
+pub fn descriptions() -> &'static BTreeMap<String, String> {
+    static D: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
+    D.get_or_init(|| descriptions_from(DESCRIPTIONS_JSON))
+}
+
+fn description_for(table: &BTreeMap<String, String>, pairs: &[(u16, u16)]) -> Option<String> {
+    pairs.iter().find_map(|(c, v)| table.get(&format!("0x{c:x} v{v}")).or_else(|| table.get(&format!("0x{c:x}")))).cloned()
+}
+
+/// `BATCH_TRANSFER` -> `Batch transfer`.
+pub fn humanize(name: &str) -> String {
+    let s = name.replace('_', " ").to_lowercase();
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => s,
+    }
+}
+
+/// The note of a table entry, made consistent with the count. "Nobody has used it on the chain yet" and "none seen yet" are only said when nothing was seen
+/// (or nothing was counted); once `seen` is above 0 the words are replaced, so a page never says "seen 2 times" and "nobody has used it" together.
+pub fn note_for(note: &str, seen: Option<u64>) -> String {
+    if seen.unwrap_or(0) == 0 {
+        return note.to_string();
+    }
+    note.replace("Nobody has used it on the chain yet", "It has been seen on the chain, but no real example is reproduced yet")
+        .replace("nobody has used it on the chain yet", "it has been seen on the chain, but no real example is reproduced yet")
+        .replace("; none seen yet", "")
+        .replace("None seen yet.", "")
+        .trim()
+        .to_string()
+}
+
+/// `GET /api/typespage`: every kind of transaction grouped for the `/types` page. The rows of `TYPES` (what we know and how well) are merged with the
+/// 213 (code, version) pairs of the rule-19 registry and their field lists: a pair whose code has a row keeps that row (its `pairs` lists the registry
+/// pairs), every other code gets a row of its own in its registry group, named from the registry and with the status "Field list known, not verified"
+/// or "Not understood yet". Descriptions come from `data/tx-descriptions.json` (see `DESCRIPTIONS_JSON`); without one the row has only a name.
+pub fn types_page_json(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, scan_complete: bool) -> Value {
+    types_page_with(seen, blocks_scanned, scan_complete, descriptions())
+}
+
+pub fn types_page_with(seen: &BTreeMap<u16, u64>, blocks_scanned: u64, scan_complete: bool, desc: &BTreeMap<String, String>) -> Value {
+    let reg = registry();
+    let pairs_of = |ops: &[u16]| -> Vec<(u16, u16)> { reg.iter().filter(|r| ops.contains(&r.code)).map(|r| (r.code, r.version)).collect() };
+    let key = |p: &[(u16, u16)]| -> Vec<String> { p.iter().map(|(c, v)| format!("0x{c:x} v{v}")).collect() };
+    let mut rows: Vec<(String, Value, &'static str)> = vec![]; // (group, row, status key)
+    for x in TYPES {
+        let count = if x.counted_under.is_some() || x.ops.is_empty() { None } else { Some(x.ops.iter().map(|o| seen.get(o).copied().unwrap_or(0)).sum::<u64>()) };
+        let pairs = if x.counted_under.is_some() { vec![] } else { pairs_of(x.ops) };
+        let all_pairs = pairs_of(x.ops);
+        rows.push((
+            x.group.to_string(),
+            json!({
+                "group": x.group, "icon": x.icon, "name": x.name, "status": x.status.key(), "status_text": x.status.plain(),
+                "description": description_for(desc, &all_pairs.iter().copied().chain(x.ops.iter().map(|o| (*o, 0))).collect::<Vec<_>>()),
+                "note": note_for(x.note, count),
+                "codes": x.ops.iter().map(|o| format!("0x{o:x}")).collect::<Vec<_>>(), "pairs": key(&pairs),
+                "seen": count, "counted_under": x.counted_under,
+            }),
+            x.status.key(),
+        ));
+    }
+    let mut done: std::collections::BTreeSet<u16> = Default::default();
+    for r in reg {
+        if lookup(r.code).is_some() || !done.insert(r.code) {
+            continue;
+        }
+        let pairs = pairs_of(&[r.code]);
+        let known = !crate::rule19::ops::with_fields(r.code).is_empty();
+        let (st, text) = if known { ("fields_known", crate::rule19::ops::STATUS_TEXT) } else { ("not_yet", Status::NotYet.plain()) };
+        let n = seen.get(&r.code).copied().unwrap_or(0);
+        rows.push((
+            r.group.clone(),
+            json!({
+                "group": r.group, "icon": UNKNOWN_ICON, "name": humanize(&r.name), "status": st, "status_text": text,
+                "description": description_for(desc, &pairs),
+                "note": if known { "Only the list of fields is known. What it does to the ledger is not worked out." } else { "Only its name is known." },
+                "codes": [format!("0x{:x}", r.code)], "pairs": key(&pairs), "seen": n, "counted_under": Value::Null,
+                "registry_name": r.name,
+            }),
+            st,
+        ));
+    }
+    let mut order: Vec<String> = vec![];
+    for (g, _, _) in &rows {
+        if !order.contains(g) {
+            order.push(g.clone());
+        }
+    }
+    let mut pair_total = 0;
+    let groups: Vec<Value> = order
+        .iter()
+        .map(|g| {
+            let mine: Vec<&(String, Value, &str)> = rows.iter().filter(|r| &r.0 == g).collect();
+            let c = |k: &str| mine.iter().filter(|r| r.2 == k).count();
+            pair_total += mine.iter().map(|r| r.1["pairs"].as_array().map_or(0, |a| a.len())).sum::<usize>();
+            json!({
+                "name": g, "count": mine.len(),
+                "counts": {"checked": c("checked"), "understood": c("understood"), "not_yet": c("not_yet"), "fields_known": c("fields_known")},
+                "items": mine.iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let described = rows.iter().filter(|r| !r.1["description"].is_null()).count();
+    json!({
+        "groups": groups,
+        "totals": {"kinds": rows.len(), "pairs": pair_total, "codes": reg.iter().map(|r| r.code).collect::<std::collections::BTreeSet<_>>().len(), "described": described},
+        "descriptions_available": !desc.is_empty(),
+        "blocks_scanned": blocks_scanned, "scan_complete": scan_complete,
+        "legend": {"checked": Status::Checked.plain(), "understood": Status::Understood.plain(), "not_yet": Status::NotYet.plain(), "fields_known": crate::rule19::ops::STATUS_TEXT},
+    })
+}
+
 /// For an op code that has no entry in `TYPES` but a known field list (rules 15..19, `rule19::ops`): the status `fields_known` ("Field list known, not verified",
 /// distinct from "Not understood yet"), the field names of each version and the type hash. Nothing is said about what the op does.
 fn add_fields(v: &mut Value, code: u16) {
@@ -456,5 +616,87 @@ mod tests {
         assert_eq!(l["totals"]["all"], TYPES.len());
         assert!(l["fields_known"].as_array().unwrap().iter().any(|x| x["code"] == "0x1504" && x["status"] == "fields_known"));
         assert!(!l["fields_known"].as_array().unwrap().iter().any(|x| x["code"] == "0x901"));
+    }
+
+    fn page_items(v: &Value) -> Vec<Value> {
+        v["groups"].as_array().unwrap().iter().flat_map(|g| g["items"].as_array().unwrap().clone()).collect()
+    }
+
+    #[test]
+    fn the_types_page_covers_all_213_pairs_once_and_groups_every_row() {
+        let v = types_page_json(&BTreeMap::new(), 0, true);
+        let items = page_items(&v);
+        let mut pairs: Vec<String> = items.iter().flat_map(|x| x["pairs"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string())).collect();
+        pairs.sort();
+        let n = pairs.len();
+        pairs.dedup();
+        assert_eq!((n, pairs.len()), (213, 213), "every registry pair on exactly one row");
+        assert_eq!(v["totals"]["pairs"], 213);
+        assert_eq!(v["totals"]["codes"], 199);
+        assert!(v["totals"]["kinds"].as_u64().unwrap() > TYPES.len() as u64, "more than the 61 table rows");
+        // each group holds its rows, with a count, and each row has an icon, a name and a status
+        for g in v["groups"].as_array().unwrap() {
+            assert_eq!(g["count"].as_u64().unwrap() as usize, g["items"].as_array().unwrap().len());
+            assert!(!g["name"].as_str().unwrap().is_empty());
+        }
+        for x in &items {
+            assert!(!x["icon"].as_str().unwrap().is_empty() && !x["name"].as_str().unwrap().is_empty() && !x["status_text"].as_str().unwrap().is_empty(), "{x}");
+        }
+        assert!(v["groups"].as_array().unwrap().iter().any(|g| g["name"] == "Money"));
+        assert!(v["groups"].as_array().unwrap().iter().any(|g| g["name"] == "Identity"));
+        // a registry-only code is named from the registry and shows its field-list status
+        let pool = items.iter().find(|x| x["codes"][0] == "0x1504").unwrap();
+        assert_eq!(pool["name"], "Pool swap");
+        assert_eq!(pool["group"], "Liquidity pools");
+        // a table row keeps its own words and gets its registry pair(s)
+        let send = items.iter().find(|x| x["name"] == "Send").unwrap();
+        assert_eq!(send["status"], "checked");
+        assert!(send["pairs"].as_array().unwrap().iter().any(|p| p == "0x901 v1"));
+    }
+
+    #[test]
+    fn a_kind_seen_on_the_chain_is_never_also_said_to_be_unused() {
+        let mut seen = BTreeMap::new();
+        seen.insert(0x903u16, 2u64);
+        let items = page_items(&types_page_json(&seen, 100, true));
+        let claim = items.iter().find(|x| x["name"] == "Claim transfers").unwrap();
+        assert_eq!(claim["seen"], 2);
+        let note = claim["note"].as_str().unwrap();
+        assert!(!note.contains("nobody has used it") && !note.to_lowercase().contains("none seen"), "{note}");
+        assert!(note.contains("has been seen on the chain"), "{note}");
+        // seen 0 and unknown (no blocks counted) keep the old words
+        for s in [BTreeMap::new(), BTreeMap::from([(0x903u16, 0u64)])] {
+            let items = page_items(&types_page_json(&s, 100, true));
+            let claim = items.iter().find(|x| x["name"] == "Claim transfers").unwrap();
+            assert!(claim["note"].as_str().unwrap().contains("nobody has used it on the chain yet"));
+        }
+        assert_eq!(note_for("None seen yet.", Some(3)), "");
+        assert_eq!(note_for("Open on the chain since 4 December; none seen yet.", Some(1)), "Open on the chain since 4 December.");
+        assert_eq!(note_for("None seen yet.", Some(0)), "None seen yet.");
+        assert_eq!(note_for("None seen yet.", None), "None seen yet.");
+        // no table note says "nobody has used it" in a way note_for cannot undo
+        for x in TYPES {
+            let n = note_for(x.note, Some(5)).to_lowercase();
+            assert!(!n.contains("nobody has used") && !n.contains("none seen"), "{}: {n}", x.name);
+        }
+    }
+
+    #[test]
+    fn descriptions_come_from_the_data_file_and_names_only_show_when_there_are_none() {
+        // the bundled table is empty today: names only
+        assert!(types_page_json(&BTreeMap::new(), 0, true)["descriptions_available"] == descriptions().is_empty().then_some(false).unwrap_or(true));
+        // a filled table (map form: code or pair; array form) is merged: the pair wins over the code
+        let d = descriptions_from(r#"{"descriptions":{"0x0901":"Sends money.","0x1504 v1":"Swaps in a pool."},"x":1}"#);
+        let v = types_page_with(&BTreeMap::new(), 0, true, &d);
+        let items = page_items(&v);
+        assert_eq!(items.iter().find(|x| x["name"] == "Send").unwrap()["description"], "Sends money.");
+        assert_eq!(items.iter().find(|x| x["name"] == "Pool swap").unwrap()["description"], "Swaps in a pool.");
+        assert!(items.iter().find(|x| x["name"] == "Vote").unwrap()["description"].is_null());
+        assert_eq!(v["descriptions_available"], true);
+        let a = descriptions_from(r#"{"descriptions":[{"code":"0x0901","version":1,"description":"A"},{"code":"0x606","description":" "}]}"#);
+        assert_eq!(a.get("0x901 v1").map(String::as_str), Some("A"));
+        assert_eq!(a.len(), 1, "an empty description is ignored");
+        assert!(descriptions_from("not json").is_empty());
+        assert_eq!(humanize("BATCH_TRANSFER"), "Batch transfer");
     }
 }
