@@ -609,7 +609,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let room = crate::predict_settle::off_call_candidate(ov, applied, slot) && {
         let mut dry = crate::predict_sys::Ov { prior: ov.prior, m: ov.m.clone() };
         let (_, bs) = bind_scan(&mut dry, applied, SYSTEM_BUDGET, slot >= RULE6_SLOT);
-        let mstep = crate::day_roll::merge_step_run(&mut dry, slot, bs as u64).unwrap_or(0) as u32;
+        let mstep = crate::day_roll::merge_step_run(&mut dry, slot, bs as u64, cx.seq.unwrap_or(0)).unwrap_or(0) as u32;
         let r = crate::day_roll::run(
             &mut dry,
             &crate::day_roll::RollIn { slot, applied, used: bs + mstep, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
@@ -630,7 +630,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             let w = *w;
             let mut dry = crate::predict_sys::Ov { prior: ov.prior, m: ov.m.clone() };
             let (_, bs) = bind_scan(&mut dry, applied, SYSTEM_BUDGET.saturating_sub(w), slot >= RULE6_SLOT);
-            let mstep = crate::day_roll::merge_step_run(&mut dry, slot, (w + bs) as u64).unwrap_or(0) as u32;
+            let mstep = crate::day_roll::merge_step_run(&mut dry, slot, (w + bs) as u64, cx.seq.unwrap_or(0)).unwrap_or(0) as u32;
             let r = crate::day_roll::run(
                 &mut dry,
                 &crate::day_roll::RollIn { slot, applied, used: w + bs + mstep, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
@@ -663,7 +663,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
     // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
-    let mstep_cost = crate::day_roll::merge_step_run(ov, slot, walk_before_scan.saturating_add(bind_spent) as u64).map_err(|g| crate::tx_exec::Unsupported(g.to_string()))? as u32;
+    let mstep_cost = crate::day_roll::merge_step_run(ov, slot, walk_before_scan.saturating_add(bind_spent) as u64, cx.seq.unwrap_or(0)).map_err(|g| crate::tx_exec::Unsupported(g.to_string()))? as u32;
     let roll_used = {
         // the merge step (rule version 10 on) runs after the bindings and before the rating scan and reads MergeDueQueue first (day_roll::merge_step_cost)
         let mut u = walk_before_scan.saturating_add(bind_spent).saturating_add(mstep_cost) as i64;

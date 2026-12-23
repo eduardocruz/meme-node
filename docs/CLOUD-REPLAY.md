@@ -87,3 +87,13 @@ Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 
 * **47,659 to 54,962** from the snapshot of the valid 47,659 state (325 s, `EXEC_ROSTERS_FROM` = its `exec-resume.json`): `executed 7303, state_root matched 7303/7303`. 54,963 (the merge) matches too.
 * **54,963 on**: 54,964 root mismatch and 54,965 `day roll [merge-rest] ... credit_unbound not modelled`, left as they were (EXECUTOR.md 15y has the predicted families).
 * Valid states kept (private, never committed): `scratch/state-valid-47659`, `scratch/snaps/valid-47659.snap.gz`, `scratch/state-valid-54962`, `scratch/snaps/valid-54962.snap.gz`.
+
+## Results (0.3.37, 2026-12-23): the pinned-seed replay is valid to 55,539 (the end of the bodies before the data gap)
+
+* **37,414 to 55,539** continuous (524 s, peak RSS 241 MB): `executed 18125, state_root matched 18125/18125; write sets equal to the real commit 2452/18125`. 54,963 (the first 0x113 IDENTITY_MERGE), 54,964 (the off-roster walk's call, 9 slots after
+  its finish: it waits for room), 54,965 (the merge ends and pays 800,000,000,000,000 back to its payer) and every block to 55,539 match. The two fixes are docs/EXECUTOR.md 16a.
+* From the valid 54,962 snapshot: `executed 577, state_root matched 577/577` (22 s). The official harness from the same snapshot (`ROSTER_RESUME=state-valid-54962/exec-resume.json sh tools/official-harness/run-from.sh <snap> 55539`)
+  also matches 577/577 (docs/OFFICIAL-ANSWER-KEY.md, 0.3.37).
+* Valid states kept (private, never committed): `scratch/state-f` (55,539) and `scratch/snaps/valid-55539.snap.gz`, besides the 47,659 and 54,962 ones.
+* **Where it stops:** 55,540..57,775 has no bodies in `replay-data` (the Mac export of that gap is not in the spec repo's `data/chain-exports` branch yet; main and the branch are at the same commits as before). `execute` cannot run past 55,539
+  until it does; re-sync with `bash scripts/cloud_replay.sh data` and resume from `snaps/valid-55539.snap.gz` (`SNAPSHOT=... EXEC_ROSTERS_FROM=state-f/exec-resume.json bash scripts/cloud_replay.sh run 55539 <to> g`).

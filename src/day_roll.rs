@@ -531,12 +531,51 @@ fn pay_fee(ov: &mut Ov, merge_id: &B32, asset: &B32, amount: u128) -> Result<(),
     ov.put(vec![0x0a, 0x07], v7);
     Ok(())
 }
+/// Official `numbers::assign(ADDRESS, ZERO32, word, height)`: the address word gets the next kind-3 number unless it has one (`0005` IdToNumber), writing `0004` NumberToId, `0005` and the `0003` counter.
+fn assign_address_number(ov: &mut Ov, word: &B32, height: u64) -> Result<(), RollGap> {
+    let mut k5 = key(0x0005, &[&[3], &[0u8; 32]]);
+    k5.extend(word);
+    if ov.get(&k5).is_some() {
+        return Ok(());
+    }
+    let c3 = key(0x0003, &[&[3], &[0u8; 32]]);
+    let Some(old) = ov.get(&c3).filter(|v| v.len() == 12) else { return gap("number-counter", "no 0003 kind-3 counter (ADDRESS numbers) in the pre-state") };
+    let num = u64::from_be_bytes(old[4..12].try_into().unwrap());
+    ov.put(c3, crate::predict_sys::val(0x0003, &[&(num + 1).to_be_bytes()]));
+    ov.put(key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), crate::predict_sys::val(0x0004, &[word, &height.to_be_bytes()]));
+    ov.put(k5, crate::predict_sys::val(0x0005, &[&num.to_be_bytes(), &height.to_be_bytes()]));
+    Ok(())
+}
+/// Official `money::credit_unbound`: `Balance[ADDRESS a]` (kind 2) in `asset` grows by `amount` and a first credit assigns the address's ADDRESS number at `height`.
+fn credit_unbound(ov: &mut Ov, a: &[u8; 20], asset: &B32, amount: u128, height: u64) -> Result<(), RollGap> {
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(a);
+    let k = key(0x0901, &[&[2], &word, asset]);
+    let had = bal_of(ov, &k);
+    let Some(sum) = had.checked_add(amount) else { return gap("credit_unbound", "a balance overflows 2^128") };
+    set_bal(ov, k, sum);
+    assign_address_number(ov, &word, height)
+}
+/// Official `merges::reserve::end`: what the merge's reserve (`Balance[(5, mergeId, asset)]`) still holds goes to `Balance[ADDRESS payer]` (`held_money::pay_out`: the reserve's record goes, the payer's first
+/// credit assigns its ADDRESS number); nothing moves while the reserve has no record.
+fn reserve_end(ov: &mut Ov, merge_id: &B32, payer: &[u8; 20], asset: &B32, height: u64) -> Result<(), RollGap> {
+    let rk = key(0x0901, &[&[5], merge_id, asset]);
+    if ov.get(&rk).is_none() {
+        return Ok(());
+    }
+    let rest = bal_of(ov, &rk);
+    set_bal(ov, rk, 0);
+    if rest == 0 {
+        return Ok(());
+    }
+    credit_unbound(ov, payer, asset, rest, height)
+}
 /// One block's MERGE_WORK step (official `merges::queue::step`, rule version 10 on), after the binding step and before the rating scan: it reads `MergeDueQueue` first and, while `head` < `tail`, runs the next unit
 /// of the merge at `MergeDueAt[head]` (a place whose merge ended or is another's costs a clearing unit of 5,000). Its first unit always runs; after it a unit starts only while `STEP_ROOM` (30,000) of the budget
 /// (the block's system budget less `before`, what the steps before it used) remain and the step has used less than half the block's system budget. Each merge unit counts `STEP_PER_UNIT` (5,000) more. Modelled
 /// units: stage 7 (q's statement slots, 3,500 each; the handle unit, 15,700, for a source with no handle) and stage 8 (the close, 5,000: q MERGED, MergeWork deleted); the reserve pays one `unitFee` per unit to
 /// FEE_POOL while `unitsPaid` is above 0, and the ending unit pays its own and the clearing's. Every other stage is a named gap. Returns the RU used.
-pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGap> {
+pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64, height: u64) -> Result<u64, RollGap> {
     if !merges_run(slot) {
         return Ok(0);
     }
@@ -626,10 +665,7 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64) -> Result<u64, RollGa
             // point 4: the unit's own fee, then the clearing's, then the rest back to the payer and the reserve's end
             pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee * before_mw.units_paid.min(1) as u128)?;
             pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee)?;
-            let rest = bal_of(ov, &key(0x0901, &[&[5], &mw.merge_id, &mw.asset]));
-            if rest != 0 {
-                return gap("merge-rest", format!("a merge ends with {rest} left in its reserve to pay back to the payer (credit_unbound not modelled)"));
-            }
+            reserve_end(ov, &mw.merge_id, &mw.payer, &mw.asset, height)?;
         }
     }
     if dump && units > 0 {
@@ -1679,7 +1715,7 @@ mod tests {
         let ov_pr = Principal::dec(&ov.get(&key(0x0101, &[&q])).unwrap()).unwrap();
         assert_eq!(keyed_hook(&ov, &q, &ov_pr), (3_700, true, None), "met again by either side: the read only");
         // the next block's step
-        let used = merge_step_run(&mut ov, slot, 0).unwrap();
+        let used = merge_step_run(&mut ov, slot, 0, 0).unwrap();
         assert_eq!(used, 3_700 + 22 * (3_500 + 5_000) + (15_700 + 5_000) + (5_000 + 5_000) + 5_000);
         assert_eq!(Principal::dec(&ov.get(&key(0x0101, &[&q])).unwrap()).unwrap().status, 4);
         assert!(ov.get(&key(0x0113, &[&p])).is_none() && ov.get(&key(0x0901, &[&[5], &mid, &cur])).is_none() && ov.get(&key(0x011b, &[&0u64.to_be_bytes()])).is_none());
@@ -1688,7 +1724,68 @@ mod tests {
         assert_eq!(bal_of(&ov, &key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur])), 1_000 + 25 * fee);
         assert_eq!(u128::from_be_bytes(ov.get(&[0x0a, 0x07]).unwrap()[20..36].try_into().unwrap()), 25 * fee);
         // an empty queue costs the read alone
-        assert_eq!(merge_step_run(&mut ov, slot, 0).unwrap(), 3_700);
+        assert_eq!(merge_step_run(&mut ov, slot, 0, 0).unwrap(), 3_700);
+    }
+
+    /// docs/EXECUTOR.md 16a (54,965): the merge's reserve held more than its units cost (`reserve::end`, official `merges::reserve`): the ending unit pays its own `unitFee` and the clearing's, then what is left goes to
+    /// `Balance[ADDRESS reservePayer]` (kind 2, `credit_unbound`: a first credit also assigns the ADDRESS number: `0004` / `0005` and the `0003` counter), and the reserve's record is deleted. A payer that has a balance
+    /// and a number keeps its number and only grows.
+    #[test]
+    fn the_ending_merge_pays_the_rest_of_its_reserve_back_to_the_payer() {
+        use crate::exec::h1xx::MergeWork;
+        let (p, q, payer, fee) = (id(0xa1), id(0xb2), [0xea; 20], 25_000_000u128);
+        let (cur, mid) = (crate::tx_exec::native_asset(), id(0x5f));
+        let rest = 800_000_000_000_000u128;
+        let build = |payer_has: bool| {
+            let mut m = Mem::default();
+            let mut pq = Principal::new(1, 100, [1; 20], "");
+            pq.status = 3;
+            pq.merged_into = Some(p);
+            m.0.insert(key(0x0101, &[&q]), pq.enc());
+            let mut pp = Principal::new(1, 100, [2; 20], "");
+            pp.merged_from = vec![q];
+            m.0.insert(key(0x0101, &[&p]), pp.enc());
+            // the last unit only: stage 8 (the close), one unit paid
+            let mw = MergeWork { from: q, into: p, day: 0x5137, stage: 8, matter: 0, next: 1, due_place: 1, merge_id: mid, unit_fee: fee, units_paid: 1, payer, asset: cur };
+            m.0.insert(key(0x0113, &[&p]), mw.enc());
+            m.0.insert(key(0x011b, &[&0u64.to_be_bytes()]), crate::predict_sys::val(0x011b, &[&p]));
+            m.0.insert(key(0x011c, &[]), W::rec(0x011c).u64(0).u64(1).done());
+            m.0.insert(key(0x0901, &[&[5], &mid, &cur]), W::rec(0x0901).u128(2 * fee + rest).done());
+            m.0.insert(key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur]), W::rec(0x0901).u128(1_000).done());
+            let mut v7 = vec![0u8; 36];
+            v7[..4].copy_from_slice(&[0x0a, 0x07, 0, 1]);
+            m.0.insert(vec![0x0a, 0x07], v7);
+            m.0.insert(key(0x0003, &[&[3], &[0u8; 32]]), crate::predict_sys::val(0x0003, &[&77u64.to_be_bytes()]));
+            let mut word = [0u8; 32];
+            word[12..].copy_from_slice(&payer);
+            if payer_has {
+                m.0.insert(key(0x0901, &[&[2], &word, &cur]), W::rec(0x0901).u128(5).done());
+                let mut k5 = key(0x0005, &[&[3], &[0u8; 32]]);
+                k5.extend(word);
+                m.0.insert(k5, crate::predict_sys::val(0x0005, &[&9u64.to_be_bytes(), &1u64.to_be_bytes()]));
+            }
+            (m, word)
+        };
+        let slot = crate::fork_table::SLOT_R10 + 100;
+        let (m, word) = build(false);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        merge_step_run(&mut ov, slot, 0, 54_965).unwrap();
+        assert!(ov.get(&key(0x0901, &[&[5], &mid, &cur])).is_none(), "the reserve's record is gone");
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[2], &word, &cur])), rest, "the payer's kind-2 balance holds the rest");
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[0x0b], &crate::tx_exec::fee_pool(), &cur])), 1_000 + 2 * fee, "its own unit and the clearing's");
+        let mut k5 = key(0x0005, &[&[3], &[0u8; 32]]);
+        k5.extend(word);
+        let n = ov.get(&k5).unwrap();
+        assert_eq!((u64::from_be_bytes(n[4..12].try_into().unwrap()), u64::from_be_bytes(n[12..20].try_into().unwrap())), (77, 54_965));
+        let c = ov.get(&key(0x0003, &[&[3], &[0u8; 32]])).unwrap();
+        assert_eq!(u64::from_be_bytes(c[4..12].try_into().unwrap()), 78);
+        assert_eq!(&ov.get(&key(0x0004, &[&[3], &[0u8; 32], &77u64.to_be_bytes()])).unwrap()[4..36], &word);
+        // a payer with a balance and a number: it grows, the number stays, the counter is not touched
+        let (m, word) = build(true);
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        merge_step_run(&mut ov, slot, 0, 54_965).unwrap();
+        assert_eq!(bal_of(&ov, &key(0x0901, &[&[2], &word, &cur])), 5 + rest);
+        assert!(!ov.m.contains_key(&key(0x0003, &[&[3], &[0u8; 32]])), "no new number");
     }
 
     /// docs/EXECUTOR.md 15q: q gave three REP ratings (and p none): the queue step moves them one unit each (22,000 + the step's 5,000), a block with 70,000 RU of room runs two units (the first always,
@@ -1724,13 +1821,13 @@ mod tests {
         let mut ov = Ov { prior: &m, m: Default::default() };
         let count = |ov: &Ov, x: &B32| RaterBudget::dec(&ov.get(&key(0x0703, &[x, &[1]])).unwrap_or_default()).map(|b| b.count).unwrap_or(0);
         // block 1: 70,000 RU of room: the queue read 3,700, two units of 27,000
-        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000).unwrap();
+        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000, 0).unwrap();
         assert_eq!(used, 3_700 + 2 * 27_000);
         assert_eq!((count(&ov, &q), count(&ov, &p)), (1, 2));
         let mw1 = MergeWork::dec(&ov.get(&key(0x0113, &[&p])).unwrap()).unwrap();
         assert_eq!((mw1.stage, mw1.matter, mw1.units_paid), (4, 1, 98));
         // block 2: the third rating, the free moves, then p's walk (p holds three ratings now): units 4 and 5 are 3,000 + 5,000 each
-        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000).unwrap();
+        let used = merge_step_run(&mut ov, slot, SYSTEM_BUDGET as u64 - 70_000, 0).unwrap();
         assert_eq!(used, 3_700 + 27_000 + 2 * 8_000);
         assert_eq!((count(&ov, &q), count(&ov, &p)), (0, 3));
         let mw2 = MergeWork::dec(&ov.get(&key(0x0113, &[&p])).unwrap()).unwrap();
