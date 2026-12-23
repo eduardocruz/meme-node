@@ -347,19 +347,31 @@ pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
     ru
 }
 
+/// The rule version a tx runs under: the block's rule (from its slot start), never below the rule the tx declares (a tx signed before a switch keeps its older number, docs/EXECUTOR.md 15l).
+/// Capped at 11, the last modelled rule (a tx declaring more keeps its own number). `EXEC_TX_RULE=declared` restores the declared rule (0.3.21), for an A / B run.
+pub fn block_rule(declared: u32, slot_ms: u64) -> u32 {
+    if std::env::var("EXEC_TX_RULE").as_deref() == Ok("declared") {
+        return declared;
+    }
+    let slot = slot_ms.saturating_sub(crate::state::GENESIS_MS) / crate::state::SLOT_MS;
+    crate::fork_table::rule_at_slot(slot).min(11).max(declared)
+}
+
 fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>, ordinal: &mut u32) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
     use crate::exec::rec::{addr_word, key as ekey, Binding, Capability, Principal, SessionKey};
     use crate::exec::run::{apply, hdr_of};
     use crate::exec::{Body, Ctx as ECtx, Rules as ERules, Status};
     let native = native_asset();
     let e = &x.env;
+    // the rules in force are the BLOCK's (official `env.params`), not the rule the tx was signed under: block 54,978 (rule 10) holds a 0x606 signed with ruleVersion 9
+    let rv = block_rule(e.rule_version, slot_ms);
     let op = x.op_type;
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
     // rule 11 (from block 57,776) is modelled as rule 10 [INF]: its schedule entry is unknown (docs/EXECUTOR.md 14zj) and no rule-11 block holds a tx yet (57,776..57,973)
-    if !(6..=11).contains(&e.rule_version) {
-        return unsupported(format!("{opname} at rule version {} (only 6 to 11 are modelled)", e.rule_version));
+    if !(6..=11).contains(&rv) {
+        return unsupported(format!("{opname} at rule version {} (only 6 to 11 are modelled)", rv));
     }
-    if e.rule_version >= 8 {
+    if rv >= 8 {
         // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
         notes.push("rule 8 is modelled as rule 7 (no rule-8 entry in the spec)".into());
     }
@@ -568,7 +580,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             want.push(ekey(0x0132, &[&e.principal]));
             if !cur.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&cur));
-                want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(e.rule_version).handle_cooldown_ms)));
+                want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(rv).handle_cooldown_ms)));
             }
         }
         0x604 => {
@@ -678,7 +690,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         return unsupported(format!("nonce failure 0x301 (stored next {stored}, tx {}): the failure leaf is never seen on chain", e.nonce));
     }
     // V52 cover (before any write of the tx)
-    let v52 = fee_cover.resolve(e.rule_version) == FeeCover::V52;
+    let v52 = fee_cover.resolve(rv) == FeeCover::V52;
     let ctx_tx = crate::fee_cover::CoverTx {
         tag: crate::fee_cover::tag_of(op).ok_or_else(|| Unsupported(format!("op 0x{op:x} has no Op tag")))?,
         principal: e.principal,
@@ -692,7 +704,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         items: vec![],
     };
     let cov = if v52 {
-        let c = crate::fee_cover::cover(&ctx_tx, prices, &OvView(ov), e.rule_version >= 7, 0).map_err(Unsupported)?;
+        let c = crate::fee_cover::cover(&ctx_tx, prices, &OvView(ov), rv >= 7, 0).map_err(Unsupported)?;
         if !c.ok {
             let f = c.fault.as_ref().unwrap();
             return invalid(format!("fee cover fault {} code 0x{:x} detail 0x{:x} (payer class {}, funds {}, reserve {})", f.kind, f.code, f.detail, c.class, c.funds, c.fee.reserve));
@@ -755,7 +767,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
         notes.push("0201.lanesUsed + 1 on the first use of the lane (MODEL guess)".into());
     }
-    let mut ctx = ECtx::new(ERules::chain(e.rule_version));
+    let mut ctx = ECtx::new(ERules::chain(rv));
     ctx.height = height;
     ctx.now_ms = slot_ms;
     ctx.tx_id = d.tx_id;
@@ -781,7 +793,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // is paid and the leaf carries (code, detail) with computation = sigWork + opWork + envelope bytes. Taken only when the handler metered nothing but the base work and wrote
     // nothing; a failure after a `Meter::add` or a write is refused (whether the binary keeps that work and growth in the charge is not known).
     let policy_term = if bare { 0 } else { ov.get(&ekey(0x0109, &[&e.principal])).map_or(0, |v| 12 * v.len() as u64) };
-    let base_only = crate::exec::base_op_work(op, e.rule_version).map(|b| b + policy_term) == Some(out.work) && out.growth == 0;
+    let base_only = crate::exec::base_op_work(op, rv).map(|b| b + policy_term) == Some(out.work) && out.growth == 0;
     let mut leaf = (0u128, 0u128);
     match out.status {
         Status::Ok => {}
@@ -808,13 +820,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     // Rule-9 IDENTITY_JOIN (54,447): header RU 283,150 = 2 x 90,000 + 52,300 + 50 x 1,017; the model counts 853 bytes. The 164 bytes are 74 bytes' worth (3,700) of the `check_joiner` read and the joiner's 90-byte
     // 0904 marker (written above since 0.3.20). Switch off the read with EXEC_JOIN_EXTRA=0.
-    let join_extra = if op == 0x10f && e.rule_version >= 9 && std::env::var("EXEC_JOIN_EXTRA").map_or(true, |v| v != "0") { JOIN_RULE9_EXTRA_RU } else { 0 };
+    let join_extra = if op == 0x10f && rv >= 9 && std::env::var("EXEC_JOIN_EXTRA").map_or(true, |v| v != "0") { JOIN_RULE9_EXTRA_RU } else { 0 };
     // [INF] fitted constant: the first RATING_SET of rule 10 (block 55,059, a new 0701 row of a rater with no 0703 row) has header RU 208,950, the model 206,550: +48 bytes = 2,400 RU. Which row grows by
     // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
     // Switch off with EXEC_RATING_EXTRA=0.
-    let rating_extra = if op == 0x701 && e.rule_version >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let rating_extra = if op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
-    let rating_extra = rating_extra + if op == 0x101 && e.rule_version >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
@@ -822,7 +834,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let kbal = |ov: &Ov, kind: u8, a: &[u8; 20]| bal(ov, &key(0x0901, &[&[kind], &addr_word(a), &native])).unwrap_or(0);
     let (k1, k2, kf) = (kbal(ov, 1, &signer20), kbal(ov, 2, &signer20), kbal(ov, 0x0f, &signer20));
     let base_fee = tx.len() as u128 * prices.0 + ru as u128 * prices.1;
-    let mode = fee_cover.resolve(e.rule_version);
+    let mode = fee_cover.resolve(rv);
     if let Some(cov) = cov {
         // V52: net effect = payer -fee (reserve taken, refund returned), pool_add(base + tip), a delegated tx's capability budget kind 4 spent += fee
         let ch = crate::fee_cover::charge(&cov.fee, prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, ru, 0).map_err(|er| InvalidTx(format!("Fee::charge {er:?}")))?;
@@ -1594,5 +1606,22 @@ mod tests {
         assert_eq!(ov.m[&vec![0x0a, 0x05, 1]].clone().unwrap(), val(0x0a05, &[&(3_200_000_000_000 - step).to_be_bytes()]));
         let big = TxReport { used_bytes: 9_000, used_ru: 0, ..Default::default() };
         assert!(fee_market(&mut Ov { prior: &m, m: BTreeMap::new() }, &big, 10, Some(9)).unwrap_err().downcast_ref::<Unsupported>().is_some());
+    }
+}
+
+#[cfg(test)]
+mod block_rule_tests {
+    use super::block_rule;
+    /// Block 54,978 (slot 59,115, rule 10) holds a 0x606 signed with ruleVersion 9: it runs under the block's rule (ptdh on).
+    #[test]
+    fn a_tx_signed_under_the_old_rule_runs_under_the_blocks() {
+        let ms = |slot: u64| crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
+        assert_eq!(block_rule(9, ms(59_115)), 10);
+        assert_eq!(block_rule(10, ms(59_115)), 10);
+        assert_eq!(block_rule(9, ms(59_039)), 9);
+        assert_eq!(block_rule(7, 0), 7); // synthetic slot: the declared rule stands
+        assert_eq!(block_rule(11, ms(110_880)), 11); // rules past 11 are not modelled: capped
+        assert_eq!(block_rule(12, ms(110_880)), 12);
+        assert!(crate::exec::Rules::chain(block_rule(9, ms(59_115))).ptdh);
     }
 }
