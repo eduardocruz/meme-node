@@ -1070,13 +1070,23 @@ pub fn walk_begin(rec: &mut [u8], d: u64, last: u64, cd: u64) -> Result<u64, u8>
     Ok((MAX_SETTLE_CREDITS * (last - d + 1)).min(u32::MAX as u64))
 }
 
-/// `membership_day::at_day_start` [BIN 0x103226690, STATE-FAMILIES-A 0118]: at the first block of a UTC day (native membership, import done = rule 7 and later) the daily snapshot of `0117`
-/// is written to `0118[day]` = {height, head, changes, wallets}; records of days older than the retention window are removed [INF: 7 days]. The real block 49159 (day 20789) wrote
-/// `0118 00005135` = height 0xc006 = 49158 (= the PARENT's height, [INF]) + the 0117 words (changes = wallets = 22,684). Day 20788 (46328, import still running) wrote none.
+/// `membership_day::at_day_start` [BIN 0x103226690, STATE-FAMILIES-A 0118; official `chain-exec/src/membership_day.rs`, commit bd0c606]: at the first block of a UTC day, under native membership
+/// (rule 6 on), the daily snapshot of `0117` is written to `0118[day]` = {height, head, changes, wallets} when the IDENTITIES import (kind 1, `import::completed`, which reads `0115` only)
+/// has completed, or `0118[day - 1]` exists; records of days older than the retention window are removed [INF: 7 days]. The real block 49159 (day 20789) wrote
+/// `0118 00005135` = height 0xc006 = 49158 (= the PARENT's height) + the 0117 words (changes = wallets = 22,684).
+///
+/// Day 20788 (block 46,328, the rule-7 first block) writes one too: slot processing runs this step BEFORE `import::activate_at` (consensus/slot.rs: "after the day's membership record
+/// (none is written on the import's own day)"), so the waves cursor does not exist yet, and the identities import (done at 43,647) has completed. The real commit of 46,328 has 401 ops;
+/// this model's 399 plus `0118` and `1104` are those 401 (docs/EXECUTOR.md 15u). Day 20787 (the identities import's own day: 0115 absent or running, no 0118 of 20786) writes none.
 pub fn membership_day(ov: &mut Ov, height: u64, slot: u64, parent_slot: Option<u64>) {
     let Some(ps) = parent_slot else { return };
     let (d, pd) = (crate::consensus::model::day_of_slot(slot) as u32, crate::consensus::model::day_of_slot(ps) as u32);
-    if slot < crate::day_roll::RULE7_FIRST_SLOT || d <= pd || u64::from(d) <= crate::fork_table::day_of_slot(crate::fork_table::SLOT_R7) {
+    if slot < crate::fork_table::SLOT_R6 || d <= pd {
+        return;
+    }
+    // from the rule-7 first slot the identities import has completed on the real chain (doneHeight 43,647), also for a state that does not carry `0115`
+    let done = slot >= crate::fork_table::SLOT_R7 || crate::predict_waves::identities_completed(&|k| ov.get(k)) == Some(true);
+    if !done && ov.get(&key(0x0118, &[&d.wrapping_sub(1).to_be_bytes()])).is_none() {
         return;
     }
     let l = ov.get(&key(0x0117, &[])).and_then(|v| crate::exec::rec::Log::dec(&v)).unwrap_or_default();
@@ -1253,6 +1263,40 @@ mod day_roll_queue_tests {
             self.0.iter().filter(|(k, _)| k.starts_with(pre)).map(|(k, v)| (k.clone(), v.clone())).collect()
         }
     }
+    /// 46,328 (rule 7, day 20788): the membership record is written (the identities import completed, the waves cursor is written after it by slot processing); day 20787
+    /// (the identities import's own day, no `0115` yet) writes none; a day after a record exists continues even while a later import runs. Synthetic head and counts.
+    #[test]
+    fn membership_record_of_the_rule7_first_block_and_the_import_day() {
+        let head = [0x5au8; 32];
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0117, &[]), val(0x0117, &[&head, &7u64.to_be_bytes(), &5u32.to_be_bytes()]));
+        let m = M(m);
+        let slot = crate::fork_table::SLOT_R7;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        membership_day(&mut ov, crate::fork_table::HEIGHT_R7, slot, Some(slot - 1));
+        let v = ov.get(&key(0x0118, &[&20_788u32.to_be_bytes()])).expect("0118 of day 20788");
+        assert_eq!(u64at(&v, 4), 46_327, "the parent's height");
+        assert_eq!(&v[12..44], &head);
+        assert_eq!(ov.m.len(), 1);
+        // day 20787, the identities import's own day: no 0115 yet and no 0118 of 20786
+        let slot6 = crate::fork_table::SLOT_R6;
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        membership_day(&mut ov, crate::fork_table::HEIGHT_R6, slot6, Some(slot6 - 1));
+        assert!(ov.m.is_empty());
+        // the same day with the import running (next < count) and no earlier record: none; with the earlier record: written
+        let mut run = m.0.clone();
+        run.insert(key(0x0115, &[]), crate::predict_import::cursor_value(10, 4, 0, 0));
+        let r = M(run.clone());
+        let mut ov = Ov { prior: &r, m: Default::default() };
+        membership_day(&mut ov, crate::fork_table::HEIGHT_R6, slot6, Some(slot6 - 1));
+        assert!(ov.m.is_empty());
+        run.insert(key(0x0118, &[&20_786u32.to_be_bytes()]), val(0x0118, &[&1u64.to_be_bytes(), &head, &7u64.to_be_bytes(), &5u32.to_be_bytes()]));
+        let r = M(run);
+        let mut ov = Ov { prior: &r, m: Default::default() };
+        membership_day(&mut ov, crate::fork_table::HEIGHT_R6, slot6, Some(slot6 - 1));
+        assert!(ov.get(&key(0x0118, &[&20_787u32.to_be_bytes()])).is_some());
+    }
+
     /// The three ops the Mac found missing at the day-20789 roll block 49159 (real values).
     #[test]
     fn day_roll_of_49159_writes_0118_1101_and_removes_the_old_bucket() {
