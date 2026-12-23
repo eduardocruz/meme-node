@@ -110,6 +110,10 @@ give the right count for 43511..43556 and 43558..43559, and, with the walk of da
 
 Block-level result (the executor, run-5 data folder): header roots 37415..=43875 match; the import and its rule-6 schedule entry are exact at the root level for 43511..43647, and the walk of day 20786 (43544..43557) is modelled.
 
+## The file itself (update 15p)
+
+The oracle above was the only source of the unit content until the file turned out to be embedded in the official release binaries (0.29.0, 0.31.6; keccak256 = the schedule's `importFileHash`). `src/import_file.rs` parses it (official layout, `chain-tx/src/identities.rs`), builds the units in the official order (`chain-exec/src/import/identities.rs`: A identities, B reserved handles, C delegations, D1 categories, D2 ratings, D3 raters, D4 totals, E end) and hands them to `predict_import::step` as an `ImportOracle`; `meme-node identities-check` extracts and cross-checks it. The file is private and is never committed. See docs/EXECUTOR.md update 15p.
+
 ## What is not known
 
 * The executor models rule 5 (`fork_schedule::MODELLED_RULE`) plus what 43511..43875 showed of rule 6 (the import, the walk of day 20786, the empty 010d pass, the roster scan); rules of rule 6 that no block of that range exercises are not modelled, and there is no state snapshot after

@@ -723,9 +723,29 @@ impl ExecCheck {
             self.import = None;
         } else if h.height >= crate::predict_import::FIRST_CALL && self.import.is_none() {
             let dirs: Vec<PathBuf> = self.tdh_dirs.iter().flat_map(|d| [d.clone(), d.join("state-full")]).collect();
-            self.import = dirs.iter().find_map(|d| crate::predict_import::ImportOracle::load(d).ok().flatten());
+            // MEME_IDENTITIES_FILE set: the file wins over a state log (the cross-check run); a file that is not the schedule's is a named gap, never ignored
+            if std::env::var_os(crate::import_file::ENV).is_some() {
+                match crate::import_file::load(&[]) {
+                    Ok(o) => self.import = o,
+                    Err(e) => {
+                        return self.cannot(h, format!("unsupported: no data: the identity import file does not check out: {e:#}"), "The identity import file on this computer is not the one the network used".into(), false);
+                    }
+                }
+            }
             if self.import.is_none() {
-                return self.cannot(h, format!("unsupported: no data: the rule-6 identity import (blocks {}..={}) needs the state log of the chain export (state-log-commits-<a>-<b>.jsonl.gz with a <= {} and b >= {}) in the Watcher's data folder (light/, light/exec/ or the exec dir)", crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL, crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL), "The checker needs the chain export's state log to verify the identity import of blocks 43,511 to 43,647".into(), false);
+                self.import = dirs.iter().find_map(|d| crate::predict_import::ImportOracle::load(d).ok().flatten());
+            }
+            if self.import.is_none() {
+                // the Identities v1 file (MEME_IDENTITIES_FILE or <home>/genesis/identities), the real source of the import; a file that is not the schedule's is a named gap too
+                match crate::import_file::load(&self.tdh_dirs) {
+                    Ok(o) => self.import = o,
+                    Err(e) => {
+                        return self.cannot(h, format!("unsupported: no data: the identity import file does not check out: {e:#}"), "The identity import file on this computer is not the one the network used".into(), false);
+                    }
+                }
+            }
+            if self.import.is_none() {
+                return self.cannot(h, format!("unsupported: no data: the rule-6 identity import (blocks {}..={}) needs the identity import file (identity import file not available: ~/.meme-watcher/genesis/identities or MEME_IDENTITIES_FILE) or the state log of the chain export (state-log-commits-<a>-<b>.jsonl.gz with a <= {} and b >= {}) in the Watcher's data folder (light/, light/exec/ or the exec dir)", crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL, crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL), "The checker needs the chain export's state log to verify the identity import of blocks 43,511 to 43,647".into(), false);
             }
         }
         let predicted = {

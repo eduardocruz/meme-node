@@ -973,7 +973,18 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // the real commits are a diagnostic only (writes_equal, the first differing write); `no_borrowed` does not even load them
     let real = if o.no_borrowed { BTreeMap::new() } else { real_commits(&sf, first, o.to)? };
     // the rule-6 import (blocks 43511..=43647): its file is not archived, the unit content is read from the export's state log when it holds those commits
-    let import = if o.no_borrowed { None } else { crate::predict_import::ImportOracle::load(&sf)? };
+    let import = if o.no_borrowed {
+        None
+    } else if std::env::var_os(crate::import_file::ENV).is_some() {
+        // MEME_IDENTITIES_FILE names the Identities v1 file: it wins over the state log, so a run with both is a run from the file (the cross-check of docs/EXECUTOR.md 15p)
+        crate::import_file::load(&[])?
+    } else {
+        match crate::predict_import::ImportOracle::load(&sf)? {
+            Some(x) => Some(x),
+            // no state log: <data dir>/genesis/identities, checked against the schedule's importFileHash
+            None => crate::import_file::load(&[sf.clone(), o.data.clone()])?,
+        }
+    };
     let mut parent_slot: Option<u64> = DiskView(&disk).scan(&[0x0a, 0x06]).into_iter().filter(|(k, _)| k.len() == 10).map(|(k, _)| u64::from_be_bytes(k[2..10].try_into().unwrap())).max();
     // a snapshot start: the slot of the snapshot's own block (canonical-chain.txt: `height slot root`) is exact; the highest 0a06 key is only a guess (a snapshot of a
     // later rule holds no 0a06 rows, and `predict` then leaves every slot-dependent family out)
