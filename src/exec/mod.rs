@@ -15,6 +15,7 @@ pub mod groups;
 pub mod h1xx;
 pub mod ids;
 pub mod member;
+pub mod official_work;
 pub mod money;
 pub mod policy;
 pub mod polls;
@@ -237,11 +238,13 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x101 => if r6 { 61300 } else { 27300 },
         0x102 => if r6 { 37300 } else { 10300 },
         0x103 => if r6 { 43800 } else { 15700 },
-        0x105 | 0x106 | 0x10b => 10700,
-        0x108 => 20000,
-        0x109 => 5000,
-        0x10a => 20300,
-        0x10c => 15000,
+        // official table (`official_work`, tests/official_work.rs): the shared-account ops are priced at their worst reads from rule 9 (wallet rules), the proposal ops from rule 10
+        0x105 | 0x106 => if rule >= 9 { 32700 } else { 10700 },
+        0x10b => if rule >= 9 { 43800 } else { 10700 },
+        0x108 => if rule >= 10 { 108600 } else { 20000 },
+        0x109 => if rule >= 10 { 30700 } else { 5000 },
+        0x10a => if rule >= 9 { 50800 } else { 20300 },
+        0x10c => if rule >= 10 { 62900 } else { 15000 },
         0x10d => 10300,
         0x10e => 20000,
         0x10f if r6 => 52300,
@@ -257,9 +260,10 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x131 | 0x132 if rule >= 10 => 41_000,
         0x120 if r6 => 34700,
         0x121 if r6 => 39700,
+        0x124 if rule >= 10 => 36000, // identity extras: the Delegation read and DELEGATION_SET's compute (official `identity_extras_op_work`)
         0x201 => if r6 { 37300 } else { 10300 },
         0x301 => if r6 { 57000 } else { 18200 },
-        0x303 => if r6 { 46400 } else { 15700 },
+        0x303 => if rule >= 18 { 50100 } else if r6 { 46400 } else { 15700 }, // rule 18 prices one more read (official table)
         // V50.1 base opWork of the other rule-7 ops (executed by `exec::{groups, waves, polls, decisions}`)
         0x401 if rule >= 7 => 45700,
         0x402 if rule >= 7 => 53100,
@@ -279,7 +283,7 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x701 => if r6 { 71600 } else { 21500 },
         0x901 => 55300,
         0x902 => 12800,
-        0x903 => 10300,
+        0x903 => if rule >= 11 { 27300 } else { 10300 }, // rule 11 opens the pending-credit claim at its worst reads (official table)
         0x904 => if r6 { 26200 } else { 10300 },
         0x905 => if r6 { 22500 } else { 10300 },
         _ => return None,

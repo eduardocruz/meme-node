@@ -22,6 +22,8 @@ pub const OPS: &[(u16, &str, &str)] = &[
     (0x132, "PROFILE_STATEMENT_REMOVE", "ProfileStatementRemove"),
     (0x120, "DELEGATION_SET", "DelegationSet"),
     (0x121, "DELEGATION_REVOKE", "DelegationRevoke"),
+    // rule 10 identity extras (official chain-tx `identity_extras`, v0.31.18): the body is DELEGATION_REVOKE's seven fields, signed by the delegate itself
+    (0x124, "DELEGATION_RENOUNCE", "DelegationRenounce"),
     (0x201, "NONCE_SKIP", "NonceSkip"),
     (0x301, "CAPABILITY_GRANT", "CapabilityGrant"),
     (0x302, "CAPABILITY_ACCEPT", "CapabilityAccept"),

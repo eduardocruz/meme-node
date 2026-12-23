@@ -179,3 +179,9 @@ Open items, recorded here rather than guessed:
 * **0x1009 SERVING_GRANT v1**: the data has no type string and no body, so no type hash and no field list; it stays "not modelled yet".
 * **Channel ops 0x1010, 0x1012, 0x1013**: the docs and the code disagree (the docs list more fields: voucher keys, `claim` items with `close`, `voucherKeyIndex`). The data carries both strings; both hash correctly to their own value. We use `derivedEncodeType` (the code's string) and its field list, and keep the documented string and hash beside it. Which one the chain signs is not confirmed by any block.
 * Wire layout of the new ops (counts, optionals) is assumed from `opschema`; no rule 15..19 transaction exists in our chain data (it ends at rule 13).
+
+## 8. Update 2026-12-23 (0.3.38): per-rule work and rules 12..19
+
+`docs/TX-WORK.md` holds the official opWork of every (op, version) per rule 1..19 (dumped from the public validator 0.31.18, compared with `exec::base_op_work` by `tests/official_work.rs`), the per-rule list of ops opened or repriced with the executor's status for each,
+and the list of what is still uncoded between block 54,963 and today. Changes to this page's table: 0x124 DELEGATION_RENOUNCE is now **M** (handler, check, route; base work 36,000); the executor takes header rules 12..19 (no more `unsupported: header rule N`),
+so a block of those rules is executed up to its first op or step without a handler.
