@@ -12,6 +12,7 @@ pub mod refdata;
 pub mod rosters;
 pub mod state_check;
 pub mod status;
+pub mod tdh_fetch;
 pub mod verifier;
 
 pub use node::{Heights, LightNode, NodeCfg};

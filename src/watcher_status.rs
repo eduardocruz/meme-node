@@ -337,7 +337,7 @@ fn purple_of(fails: &[Value]) -> Vec<(u64, u64, String, u64)> {
     fails
         .iter()
         .filter_map(|f| {
-            if older_replay_failure(f) {
+            if older_replay_failure(f) || f["resolved_at"].as_u64().is_some() {
                 return None;
             }
             let h = f["height"].as_u64()?;
@@ -369,7 +369,7 @@ fn failures_view(all: Vec<Value>) -> Value {
         })
         .collect();
     let now = f.len() - older;
-    json!({"count": now, "older_version_count": older, "older_version_note": if older > 0 { Value::from(OLDER_VERSION_NOTE) } else { Value::Null }, "open": f.iter().filter(|x| x["anchor_height"].is_null() && x["from_older_version"] != true).count(), "failures": f, "skipped_ranges": purple_of(&f).iter().map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2})).collect::<Vec<_>>()})
+    json!({"count": now, "older_version_count": older, "older_version_note": if older > 0 { Value::from(OLDER_VERSION_NOTE) } else { Value::Null }, "open": f.iter().filter(|x| x["anchor_height"].is_null() && x["from_older_version"] != true && x["resolved_at"].as_u64().is_none()).count(), "failures": f, "skipped_ranges": purple_of(&f).iter().map(|r| json!({"from": r.0, "to": if r.1 == u64::MAX { Value::Null } else { json!(r.1) }, "reason": r.2})).collect::<Vec<_>>()})
 }
 
 /// Inclusive height ranges whose state root the executor re-executed and found equal to the header's (merged, sorted). Saved in `green-ranges.json`
@@ -867,6 +867,9 @@ pub fn status_json(home: Option<&Path>, port: u16, product: &str) -> Value {
     v["exec_catchup"] = light.as_ref().map(|l| l.report["exec_catchup"].clone()).unwrap_or(Value::Null);
     // the background ledger replay over the blocks stored on this computer (null when there is none): state, from / at / to, matched, failures, one plain line
     v["exec_replay"] = light.as_ref().map(|l| l.report["exec_replay"].clone()).unwrap_or(Value::Null);
+    // the verified TDH day lists the ledger check fetches from a peer: `have` (days), `fetching` (day or null), `failed` ([{day, reason}]); the plain line is for the page footer
+    v["tdh_tables"] = light.as_ref().map(|l| l.report["tdh_tables"].clone()).unwrap_or(Value::Null);
+    v["tdh_tables_line"] = v["tdh_tables"]["plain"].clone();
     v["peers_connected"] = PEERS.load(Ordering::SeqCst).into();
     // plain words: how the peer connection runs (null while no peer is connected); the note is only there for a direct connection
     let tl = transport_label();

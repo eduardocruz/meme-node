@@ -30,6 +30,7 @@ button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--li
 <div id="nu" class="sub fail" style="font-weight:600"></div>
 <div id="tr" class="sub"></div>
 <div id="bodies" class="sub"></div>
+<div id="tdh" class="sub"></div>
 <div class="sub"><span id="intro">Independent 6529 validator, read-only verify mode. Local page: it only reads and verifies, and publishes nothing.</span> <button onclick="load()">Refresh</button></div>
 <div id="app">Loading…</div>
 </main>
@@ -74,6 +75,7 @@ async function loadVersion(){
     e.title=L.updated_at?('Updated '+L.updated_at):''}catch(_){document.getElementById('live').textContent='No recent update'}
   try{const st=await (await fetch('/api/status')).json(),n=document.getElementById('nu');
     document.getElementById('tr').textContent=st.transport==='direct internet'?(st.transport_note||'Connected over the normal internet, so the other computers can see your IP address.'):'';
+    {const e=document.getElementById('tdh');e.textContent=st.tdh_tables_line||'';e.className='sub'+(st.tdh_tables&&st.tdh_tables.failed&&st.tdh_tables.failed.length&&!st.tdh_tables.fetching?' fail':'')}
     {const b=st.bodies,e=document.getElementById('bodies');e.textContent=b&&b.plain?b.plain+(b.backfill&&b.backfill.plain&&b.backfill.state!=='done'?' '+b.backfill.plain:'')+(b.warning?' '+b.warning:''):'';e.className='sub'+(b&&b.warning?' fail':'')}
     n.textContent=needsUpdate(st)?'This version needs an update to keep checking the chain.'+(st.update_available?' Version '+st.update_available+' is available.':''):(st.partial_verification_note||'')}catch(_){}
 }

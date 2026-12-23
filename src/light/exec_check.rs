@@ -233,6 +233,10 @@ pub struct ExecFailure {
     /// True when the background replay found it (`adopt_failures`): such an entry written by an OLDER version is shown as "from an older version (will be rechecked)".
     #[serde(default)]
     pub replay: bool,
+    /// Set (seconds since the epoch) when the data this failure was waiting for (a TDH day table) arrived and the block was executed again. The entry is never removed; the page
+    /// and the skipped ranges no longer count it as open.
+    #[serde(default)]
+    pub resolved_at: Option<u64>,
 }
 
 /// The version of this binary: stamped on every failure and on the background replay's progress and done files, so a new version recomputes what an older one decided.
@@ -264,9 +268,16 @@ fn now_secs() -> u64 {
 /// The day tables of the executor: the derived tables of the folders, then the validator's OWN wallet-leaf lists (`tdh-wallet-leaves-own-<day>.json`) over them, exactly as `execute::run`
 /// builds them (a day whose own list is present is defined by it: day 20787 has no derived table at all, so a 37,414 seed needs it from 43,543 on).
 pub(crate) fn load_tdh(dirs: &[PathBuf]) -> Result<TdhTables> {
-    let mut t = TdhTables::load(dirs)?;
-    t.apply_own_leaves(dirs)?;
+    // the verified day lists fetched from a peer (`light/tdh/day-<N>/`, `tdh_fetch`) come first: a list whose root was checked against the chain's wins over any bundled or derived file of its day
+    let dirs = super::tdh_fetch::expand_dirs(dirs);
+    let mut t = TdhTables::load(&dirs)?;
+    t.apply_own_leaves(&dirs)?;
     Ok(t)
+}
+
+/// The wallet leaves of the folders, the verified fetched days first (see `load_tdh`).
+pub(crate) fn load_leaves(dirs: &[PathBuf]) -> Result<WalletLeaves> {
+    WalletLeaves::load(&super::tdh_fetch::expand_dirs(dirs))
 }
 
 /// The rule schedule through `EXEC_RULE` (real entries of rules 6 to 10, rule 11 only when known): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
@@ -347,11 +358,11 @@ impl ExecCheck {
             bail!("executor store in {} is at seq {} but {RESUME_FILE} says height {} (interrupted write): delete the directory to reseed it", work.display(), disk.seq(), r.height);
         }
         let tdh = load_tdh(&tdh_dirs)?;
-        let leaves = WalletLeaves::load(&tdh_dirs).unwrap_or_default();
+        let leaves = load_leaves(&tdh_dirs).unwrap_or_default();
         let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![] };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
-        let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.height == r.height + 1);
+        let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
         Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
     }
 
@@ -513,6 +524,10 @@ impl ExecCheck {
                         self.failures[i].anchor_height = anchor;
                         changed = true;
                     }
+                    if self.skipping != Some(i) && self.failures[i].resolved_at != f.resolved_at && self.failures[i].at == f.at {
+                        self.failures[i].resolved_at = f.resolved_at;
+                        changed = true;
+                    }
                 }
                 None if !self.failures.iter().any(|x| x.height == f.height && x.kind == f.kind && x.version == f.version) => {
                     self.failures.push(ExecFailure { anchor_height: anchor, replay: true, ..f.clone() });
@@ -562,7 +577,7 @@ impl ExecCheck {
         if let Ok(t) = load_tdh(&self.tdh_dirs) {
             self.tdh = t;
         }
-        if let Ok(l) = WalletLeaves::load(&self.tdh_dirs) {
+        if let Ok(l) = load_leaves(&self.tdh_dirs) {
             self.leaves = l;
         }
         if self.tdh.has_day(day) {
@@ -724,7 +739,7 @@ impl ExecCheck {
             if let Ok(t) = load_tdh(&self.tdh_dirs) {
                 self.tdh = t;
             }
-            if let Ok(l) = WalletLeaves::load(&self.tdh_dirs) {
+            if let Ok(l) = load_leaves(&self.tdh_dirs) {
                 self.leaves = l;
             }
             if missing_tdh_day(&parsed, &self.tdh).is_some() {
@@ -732,6 +747,7 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
             }
         }
+        self.resolve_tdh_failure(h.height);
         // without the slot of the previous block every slot-dependent family (checkpoints, fee shares, FFG, votes) is left out and the root "mismatches"
         if self.parent_slot.is_none() {
             return self.cannot(h, "unsupported: no data: the slot of the snapshot's block is unknown (exec-resume.json has no parent_slot); seed it again with `meme-node seed-kept`".into(), "The checker's saved state has no slot for its last block; it needs to be seeded again".into(), false);
@@ -857,9 +873,13 @@ impl ExecCheck {
             let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {} {}\n", h.height, reason));
         }
         let idx = match self.failures.iter().position(|f| f.height == h.height && f.anchor_height.is_none()) {
-            Some(i) => i,
+            // the same block fails again (for instance the table that arrived did not fix it): the entry is open again
+            Some(i) => {
+                self.failures[i].resolved_at = None;
+                i
+            }
             None => {
-                self.failures.push(ExecFailure { height: h.height, kind: kind.into(), reason: reason.clone(), plain, predicted_root: predicted, header_root, first_family: None, families_written: families, anchor_height: None, at: now_secs(), version: Some(BUILD_VERSION.into()), replay: false });
+                self.failures.push(ExecFailure { height: h.height, kind: kind.into(), reason: reason.clone(), plain, predicted_root: predicted, header_root, first_family: None, families_written: families, anchor_height: None, at: now_secs(), version: Some(BUILD_VERSION.into()), replay: false, resolved_at: None });
                 self.failures.len() - 1
             }
         };
@@ -937,6 +957,56 @@ impl ExecCheck {
     /// True once after a failure was withdrawn because its missing roster arrived (the caller then runs the catch-up).
     pub fn take_retry(&mut self) -> bool {
         std::mem::take(&mut self.retry)
+    }
+
+    /// The day whose TDH table the failure the store waits behind is missing (`unsupported: no data: TDH weights of day N ...`), when it is such a failure and still open.
+    fn tdh_wait_day(&self) -> Option<u32> {
+        let f = &self.failures[self.skipping?];
+        if f.anchor_height.is_some() || f.kind != "unsupported" || f.resolved_at.is_some() {
+            return None;
+        }
+        f.reason.split("TDH weights of day ").nth(1)?.split_whitespace().next()?.parse().ok()
+    }
+
+    /// A failure for a missing TDH table ends when the table is there: the verified store (`light/tdh/day-<N>/`, `tdh_fetch`) or a file somebody dropped into one of the folders. The store did not
+    /// move behind such a failure (the block was never applied), so the block is simply run again from the executor's height; `take_retry` then tells the caller to run the catch-up. The failure entry
+    /// is NOT removed: it stays in `exec-failures.json` and is marked resolved (`resolved_at`) once the block has been executed with the table. True when a retry was armed.
+    pub fn retry_if_tdh_arrived(&mut self) -> bool {
+        let Some(day) = self.tdh_wait_day() else { return false };
+        if self.dir.join(DIVERGED_FILE).exists() {
+            return false;
+        }
+        // cheap look first: a file of the day in one of the folders (this runs every few seconds while the store waits)
+        let n = |p: &str| format!("{p}{day}.json");
+        let names = [n("tdh-account-weights-"), n("tdh-account-weights-all-"), n("tdh-wallet-leaves-own-")];
+        let here = self.tdh_dirs.iter().any(|d| names.iter().any(|f| d.join(f).is_file()) || d.join("tdh").join(format!("day-{day}")).join(&names[2]).is_file());
+        if !here {
+            return false;
+        }
+        if let Ok(t) = load_tdh(&self.tdh_dirs) {
+            self.tdh = t;
+        }
+        if let Ok(l) = load_leaves(&self.tdh_dirs) {
+            self.leaves = l;
+        }
+        if !self.tdh.has_day(day) {
+            return false;
+        }
+        self.skipping = None;
+        self.retry = true;
+        true
+    }
+
+    /// The block at `height` got past the TDH-table check: a failure that was waiting for a table at this height is resolved (kept, marked).
+    fn resolve_tdh_failure(&mut self, height: u64) {
+        let mut changed = false;
+        for f in self.failures.iter_mut().filter(|f| f.height == height && f.anchor_height.is_none() && f.resolved_at.is_none() && f.reason.contains("no data: TDH weights of day ")) {
+            f.resolved_at = Some(now_secs());
+            changed = true;
+        }
+        if changed {
+            self.save_failures();
+        }
     }
 
     /// The day of the roster a recorded failure is waiting for, when the executor is behind such a failure and does not hold it.
@@ -1169,5 +1239,46 @@ mod sched_tests {
             assert_eq!(crate::state::schedule_root(&s, 61_919), crate::state::schedule_root(&base, 61_919));
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A store stopped behind a missing TDH table goes on when the table is in the verified store (`light/tdh/day-<N>/`), keeps its failure entry (marked resolved only once the block
+    /// has run with the table), and a table of another day or a failure of another kind does not arm a retry.
+    #[test]
+    fn a_missing_tdh_table_failure_is_retried_when_the_verified_day_arrives_and_is_never_removed() {
+        let light = tmp("tdh-retry-light");
+        let root = super::super::replay_seed::install_seed(&tmp("tdh-retry-seed")).unwrap();
+        let mut ex = ExecCheck::open_from_kept_exact(&tmp("tdh-retry-work"), &root, super::super::replay_seed::HEIGHT, vec![light.clone()]).unwrap();
+        let mk = |reason: &str| ExecFailure { height: ex.height() + 1, kind: "unsupported".into(), reason: reason.into(), plain: "p".into(), predicted_root: None, header_root: None, first_family: None, families_written: vec![], anchor_height: None, at: 1, version: None, replay: false, resolved_at: None };
+        ex.failures.push(mk("unsupported: no data: TDH weights of day 20792 (tdh-account-weights[-all]-20792.json): the state of this block cannot be recomputed until that table is added"));
+        ex.skipping = Some(0);
+        assert_eq!(ex.tdh_wait_day(), Some(20_792));
+        assert!(!ex.retry_if_tdh_arrived(), "no table yet");
+        // a verified list of ANOTHER day does not help
+        let put = |day: u32| {
+            let dd = light.join("tdh").join(format!("day-{day}"));
+            std::fs::create_dir_all(&dd).unwrap();
+            let leaf = format!("{}{}{}{}01", hex::encode([7u8; 20]), hex::encode([9u8; 32]), hex::encode(500u64.to_be_bytes()), hex::encode(500u64.to_be_bytes()));
+            std::fs::write(dd.join(format!("tdh-wallet-leaves-own-{day}.json")), format!("{{\"format\":1,\"day\":{day},\"leaves\":[\"{leaf}\"]}}")).unwrap();
+        };
+        put(20_791);
+        assert!(!ex.retry_if_tdh_arrived());
+        put(20_792);
+        assert!(ex.retry_if_tdh_arrived());
+        assert!(ex.tdh.has_day(20_792) && ex.leaves.has_day(20_792));
+        assert!(!ex.skipping() && ex.take_retry());
+        // the entry is still there, still open until the block runs; running the block past the table check resolves it
+        assert_eq!((ex.failures.len(), ex.failures[0].resolved_at), (1, None));
+        ex.resolve_tdh_failure(ex.height() + 1);
+        assert_eq!(ex.failures.len(), 1);
+        assert!(ex.failures[0].resolved_at.is_some());
+        // a failure of another kind (a mismatch) never arms a retry
+        ex.failures.push(ExecFailure { kind: "state_root_mismatch".into(), reason: "state root: no data: TDH weights of day 20793".into(), height: ex.height() + 2, ..ex.failures[0].clone() });
+        ex.failures[1].resolved_at = None;
+        ex.skipping = Some(1);
+        put(20_793);
+        assert!(!ex.retry_if_tdh_arrived());
+        for d in [light] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
