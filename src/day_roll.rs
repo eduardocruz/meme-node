@@ -751,12 +751,14 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
             } else {
                 vote_voter_plan(ov, inp, applied, v.next - 1)?
             };
-            let price = plan.price;
+            // [OFFICIAL decisions/scan.rs `unit_price`] a scan at `scanNext == 0` with no reduction left is priced 0 ("0 when nothing is left to do"): the finish is free (49,228: the scan of day 20789
+            // ends there and the roster scan behind it takes 19 candidates, one more than with a priced finish). It still runs after a first unit, and a block whose `used` is already above the budget stops first.
+            let price = if v.next == 0 { 0 } else { plan.price };
             if taken && used + price > budget {
                 break;
             }
             if v.next == 0 {
-                // V72.8: a step that finds scanNext == 0 closes the scan (the 46453 commit is 71 voters + this closing step = 72 steps); priced like a step [INF]
+                // V72.8: a step that finds scanNext == 0 closes the scan (the 46453 commit is 71 voters + this closing step = 72 steps); the finish is free (above)
                 out.log.push(format!("vote scan of day {} ends", v.scan_day));
                 used += price;
                 v.finished_day = v.scan_day;
@@ -1544,6 +1546,28 @@ mod tests {
         assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 163, scan_day: 0, matter: 0, next: 0, finished_day: 20788 });
     }
 
+    /// Block 49,228 (docs/EXECUTOR.md 15h): the finish of the vote scan (`scanNext == 0`, no reduction) is priced 0 by the official `decisions::scan::unit_price`, so it closes the scan even when the last
+    /// voter step used the whole budget. Priced like a step it would wait for the next block, and the scan's remaining work of the block (the roster scan's room) would be 1 candidate short.
+    #[test]
+    fn the_finish_of_the_vote_scan_is_free_and_closes_on_a_full_budget() {
+        let price = meter::vote_scan_step_price(VOTE_SCAN_K);
+        let mut m = state(&[1], &[10], 20789, 20789);
+        m.0.insert(key(0x0612, &[]), VoteScan { voters: 164, scan_day: 20789, matter: 1, next: 1, finished_day: 20788 }.enc());
+        let mut ov = Ov { prior: &m, m: Default::default() };
+        let out = run(&mut ov, &RollIn { slot: 53_400, applied: 20789, used: (2_000_000 - price) as u32, tdh: None, leaves: None, no_jobs: true, height: 0 }).unwrap();
+        assert_eq!((out.vote_steps, out.spent as u64), (1, price), "one voter step; the closing step adds no work");
+        assert_eq!(VoteScan::dec(&ov.get(&key(0x0612, &[])).unwrap()).unwrap(), VoteScan { voters: 164, scan_day: 0, matter: 0, next: 0, finished_day: 20789 });
+    }
+
+    /// The roster scan behind a finishing vote scan (49,228: remaining 288 -> 269 = 19 candidates; the pace is floor(left / 20,000)): 380,000 or more left gives 19, a finish priced like a step
+    /// (17,800 here) takes it below.
+    #[test]
+    fn the_roster_scan_pace_at_49228_is_19_when_the_finish_is_free() {
+        assert_eq!(crate::scan::scan_n(288, 380_000, 1), 19);
+        assert_eq!(crate::scan::scan_n(288, 380_000 - 17_800, 1), 18);
+        assert_eq!(crate::scan::scan_n(269, 2_000_000, 1), 100);
+    }
+
     /// Block 49,212 (docs/EXECUTOR.md 15f): the chain's scan crossed rows 645..546 with no 0709 job; the model opened one at row 644/643 and its reduction ate the budget (643 instead of 546).
     /// The official cap (`ratings/cap.rs`) of a cluster whose every wallet is bound is its whole identityTDH, also above the wallets' sum.
     #[test]
@@ -1930,8 +1954,8 @@ mod tests {
         let mut ov = Ov { prior: &m, m: Default::default() };
         let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 0, tdh: None, leaves: None, no_jobs: false, height: 5 }).unwrap();
         assert_eq!(out.vote_steps, 1);
-        // 21,500 (w5) for the step, then the closing step
-        assert_eq!(out.spent as u64, 21_500 + meter::vote_scan_step_price(VOTE_SCAN_K));
+        // 21,500 (w5) for the step, then the closing step, which is free (official `unit_price`: 0 at scanNext 0; docs/EXECUTOR.md 15h)
+        assert_eq!(out.spent as u64, 21_500);
         assert_eq!(ov.get(&voter_at_key(0)).unwrap(), W::rec(0x060f).raw(&y).raw(&dy).done());
         assert!(ov.get(&voter_at_key(1)).is_none());
         assert_eq!(VoterBudget::dec(&ov.get(&budget_key(&dy, &y)).unwrap()).unwrap().f3, 0);
