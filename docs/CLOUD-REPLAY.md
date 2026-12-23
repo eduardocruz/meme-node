@@ -62,7 +62,7 @@ SNAPSHOT=$WORK/snaps/47659.snap.gz bash scripts/cloud_replay.sh run 47659 54963 
 ```
 
 Work on a copy of the state dir if it must stay byte-identical (the store replays its WAL on open). A snapshot at a later day also needs the day rosters
-(`EXEC_ROSTERS_FROM=<exec-resume.json>`, see docs/EXECUTOR.md update 14zl, or `meme-node seed-kept`).
+(`EXEC_ROSTERS_FROM=<exec-resume.json>`, see `EXEC_ROSTERS_FROM` in docs/EXECUTOR.md, or `meme-node seed-kept`).
 
 ## Results (main 0.3.34, 2026-12-23)
 
