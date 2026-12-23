@@ -126,8 +126,10 @@ pub struct Exec {
     pub ctx: Ctx,
     /// base opWork + Meter::add charges
     pub work: u64,
-    /// bytes already counted per key (Meter::wrote: charges only growth), value = record size
+    /// `Meter::wrote`: each written key's part of `newStateBytes` (`max(0, size now - size before the transaction)`, 0 once the key is deleted); `growth` is their sum
     counted: BTreeMap<Vec<u8>, u64>,
+    /// each touched key's record size when the handler first touched it (the state before the transaction with the envelope's writes), 0 when absent
+    before: BTreeMap<Vec<u8>, u64>,
     pub growth: u64,
     pub writes: Vec<Write>,
     pub notes: Vec<&'static str>,
@@ -137,7 +139,7 @@ pub fn record_size(k: &[u8], v: &[u8]) -> u64 { 64 + k.len() as u64 + v.len() as
 
 impl Exec {
     pub fn new(st: BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, base_work: u64) -> Exec {
-        Exec { st, ctx, work: base_work, counted: BTreeMap::new(), growth: 0, writes: vec![], notes: vec![] }
+        Exec { st, ctx, work: base_work, counted: BTreeMap::new(), before: BTreeMap::new(), growth: 0, writes: vec![], notes: vec![] }
     }
     pub fn ru(&self) -> u64 { self.work.saturating_add(self.ctx.sig_work).saturating_add(50 * self.growth) }
     pub fn note(&mut self, n: &'static str) { if !self.notes.contains(&n) { self.notes.push(n); } }
@@ -149,18 +151,35 @@ impl Exec {
     }
     pub fn get(&self, k: &[u8]) -> Option<&Vec<u8>> { self.st.get(k) }
     pub fn has(&self, k: &[u8]) -> bool { self.st.contains_key(k) }
+    /// 0.3.30: `exec::meter::Metered` counts each key's part as `max(0, size now - size before the transaction)` and a delete resets it to 0 (a key unbound and bound again, as IDENTITY_MERGE does with the
+    /// AddressBinding of q's wallet, grows nothing). Before 0.3.30 a delete only zeroed the counted size and the next write counted the whole record again (+160 bytes = 8,000 RU at block 54,963);
+    /// `EXEC_METER_OFFICIAL=0` restores that.
+    fn official_meter() -> bool { std::env::var("EXEC_METER_OFFICIAL").map_or(true, |v| v != "0") }
     pub fn put(&mut self, k: Vec<u8>, v: Vec<u8>) {
         let new = record_size(&k, &v);
-        let old = *self.counted.entry(k.clone()).or_insert_with(|| self.st.get(&k).map(|o| record_size(&k, o)).unwrap_or(0));
-        self.growth += new.saturating_sub(old);
-        self.counted.insert(k.clone(), new);
+        if Self::official_meter() {
+            let before = *self.before.entry(k.clone()).or_insert_with(|| self.st.get(&k).map(|o| record_size(&k, o)).unwrap_or(0));
+            let part = new.saturating_sub(before);
+            let old = self.counted.insert(k.clone(), part).unwrap_or(0);
+            self.growth = self.growth - old + part;
+        } else {
+            let old = *self.counted.entry(k.clone()).or_insert_with(|| self.st.get(&k).map(|o| record_size(&k, o)).unwrap_or(0));
+            self.growth += new.saturating_sub(old);
+            self.counted.insert(k.clone(), new);
+        }
         self.writes.push(Write { tag: u16::from_be_bytes([k[0], k[1]]), key: k.clone(), removed: false });
         self.st.insert(k, v);
     }
     pub fn del(&mut self, k: &[u8]) -> bool {
+        if let Some(o) = self.st.get(k) { let sz = record_size(k, o); self.before.entry(k.to_vec()).or_insert(sz); }
         let had = self.st.remove(k).is_some();
         if had {
-            self.counted.insert(k.to_vec(), 0);
+            if Self::official_meter() {
+                let old = self.counted.insert(k.to_vec(), 0).unwrap_or(0);
+                self.growth -= old;
+            } else {
+                self.counted.insert(k.to_vec(), 0);
+            }
             self.writes.push(Write { tag: u16::from_be_bytes([k[0], k[1]]), key: k.to_vec(), removed: true });
         }
         had
@@ -227,11 +246,12 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x10e => 20000,
         0x10f if r6 => 52300,
         0x110 if r6 => 56800,
-        // rule 10 IDENTITY_MERGE [INF]: not read from the binary; fitted to the one real block (54,963, header RU 527,400, see `h1xx::identity_merge`); 387,250 (0.3.23; 172,000 from 0.3.24, see below) since run43 (the envelope 0202 record of nonce 0 is 146 bytes, the first fit used 114)
-        // 0.3.24: the handler meters what the official source prices (`merges::start`, check 5's cap reads 3,700 a wallet, 13,800 a moved wallet, each unit run in the transaction: 5,500 + 5,000 + 3 x 3,000 + 5,000 + 42 x 3,500 =
-        // 171,500) and writes the reserve and MergeWork rows, so the FITTED rest is 172,000 (header RU 527,400 = sigWork 90,000 + 172,000 + 192,700 + 50 x (1,218 + 146 + 90)). The official start is 95,000 + 9,800 for the
-        // role-5 entry (`chain_tx::merges::start_op_work`, `per_entry_in`) = 104,800, so ~67,200 RU (~51,500 once the two PtdhHolder reads of checks 7 and 8 and a moved wallet's mask are counted) are NOT explained: [INF]
-        0x113 if rule >= 10 => if h1xx::merge_inclusion() { 172_000 } else { 387_250 },
+        // rule 10 IDENTITY_MERGE (0.3.30, official `chain_tx::merges::{start_op_work, per_entry_in}`, commit bd0c606): 95,000 when the handler starts (the envelope's worst reads, thirteen present reads, four absent,
+        // 15,300 of compute) and 9,800 for each entry after entry 0 (`per_entry`: its AddressBinding read 3,700 and Receivable absent 2,400, plus its wallet's AccountPolicy read 3,700 under wallet rules, rule 9),
+        // one role-5 entry on chain = 104,800. The handler meters the rest (`h1xx::identity_merge`: caps, PtdhHolder reads, a moved wallet, each unit). Before 0.3.30 this was a FITTED 172,000 (387,250 before
+        // 0.3.24) that also hid the role-5 signature's 90,000 sigWork and two PtdhHolder reads: no free parameter is left (docs/EXECUTOR.md update 15t).
+        // `EXEC_MERGE_INCLUDE=0` (the 0.3.23 net-effect model) keeps its own fit, 297,250 (387,250 less the 90,000 of sigWork that is now charged).
+        0x113 if rule >= 10 => if h1xx::merge_inclusion() { h1xx::MERGE_START_WORK + h1xx::MERGE_PER_ENTRY } else { 297_250 },
         // rule 10 PROFILE_STATEMENT_SET / REMOVE [BIN 0.31.1]: `work::base_op_work_at` calls `v6_op_work(a, b, kinds [0, 1], 2, 2, 0, 10,300)` = 10,300 + 2a + max(4a + 3b, 5a + 2b)
         // with a = 3,700 (read) and b = 2,400 = 41,000; the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635, each a new 173-byte 0106 row = 8,650) cost 139,650 = 90,000 + 41,000 + 8,650
         0x131 | 0x132 if rule >= 10 => 41_000,

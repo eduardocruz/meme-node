@@ -1863,3 +1863,58 @@ The kept block contents started at 43,511 (`light::bodies::DEFAULT_KEEP_FROM`). 
 4. `/api/day` for 20787 and 20788: Nov 30 (20787) all `g` (green), and Dec 1 (20788) all `g` once `genesis/waves` is there; without it 20788 stays `a`/`p` and `/api/failures` has one entry at 46,328 "waves import file not available". Any `state_root_mismatch` entry names the first block that differs (send it with `exec_replay`).
 5. `/api/failures`: no new entry below 46,328. A mismatch at 43,511..43,647 means the identity file or the import order (15p), at 46,328..46,338 the waves file (15r).
 6. If the Watcher was already running 0.3.28 with a finished replay: the 0.3.29 replay runs again by itself (a different version), and the earlier greens stay on show meanwhile.
+
+## Update 15t: IDENTITY_MERGE 0x113 at 54,963: the header RU 527,400 reproduced from the official terms, no fitted parameter; version 0.3.30
+
+The Mac replay from the kept snapshot 47,659 matched 47,660..54,962 and stopped at 54,963 on `tx results: RU used predicted 502,800 vs real 527,400` (26,600 too low), with the merge-dump `p gave 46, q gave 0; U = 119; units [leftover:1x (5500 RU) p-rating-read:46x (138000 RU) routes:1x (5000 RU)]`. The 172,000 of 15o/15q was a FIT made while the model had no ratings; it hid two things the public validator (commit bd0c606, read only, never built or run) charges. **Read from the source: `chain-tx/src/work.rs::signatures_work`, `merges.rs::{start_op_work, per_entry_in, per_cap_wallet, per_moved_wallet, ptdh_holder_read}`, `chain-exec/src/handlers/merges.rs::merge`, `merges/mod.rs::{start, run_units}`, `membership.rs::bind_merged`, `ptdh/mask.rs::bound`, `meter.rs`, `tx.rs::run_bounded`.**
+
+### 1. The RU of the 0x113 of block 54,963, term by term (RU = sigWork + opWork + 50 x newStateBytes, `Meter::ru_used`)
+
+| term | RU | source |
+| --- | ---: | --- |
+| sigWork role 0 (secp256k1) | 90,000 | `signatures_work` |
+| sigWork role 5, the source wallet's consent (`ROLE_MERGE_SOURCE`) | 90,000 | `signatures_work` lists it: "each of IDENTITY_MERGE's MERGE_SOURCE entries ... as a co-signer's". The 0.27.1 table (roles 0, 2, 4) was copied into the model and role 5 left out. **This is the 90,000 the fit had absorbed.** |
+| start opWork | 95,000 | `start_op_work`: 13 present reads, 4 absent, 15,300 compute |
+| the role-5 entry | 9,800 | `per_entry_in` under wallet rules (rule 9): AddressBinding 3,700 + Receivable absent 2,400 + AccountPolicy read 3,700 |
+| check 5, the caps (p 1 wallet + q 1 wallet) | 7,400 | `per_cap_wallet` 3,700 a wallet |
+| check 7, q's PtdhHolder (pTDH row: `maxGranteesPerTx` 0x0680 is in the rule-10 entry) | 3,700 | `ptdh_holder_read`, flat |
+| check 8, p's PtdhHolder | 3,700 | same |
+| the moved wallet's PtdhHolder (absent) | 2,400 | `bind_merged` -> `ptdh::mask::bound`, charged as read (`Reads::ru`) |
+| a moved wallet | 13,800 | `per_moved_wallet` |
+| units: leftover 5,500 + routes 5,000 + 46 reads of p's REP ratings x 3,000 | 148,500 | `unit_in` stages 2, 3, 5; the 48 units are all used before the aliases unit |
+| state: 50 x 1,262 bytes | 63,100 | the reserve 151, `0103` 122, `010a` 123, the two BOUND_ADDRESS numbers 2 x 151, MergeWork 296, q's `mergedInto` +32 = 1,026 in the handler; the envelope's new `0202` nonce 146 and the consent wallet's `0904` 90 = 236 |
+| **total** | **527,400** | = the header RU, exactly (`tests/merge_113.rs::the_real_merge_of_54963_costs_527400_term_by_term`) |
+
+Two model errors were behind the 26,600 (and the old fit): (1) role 5 not charged as sigWork, (2) the state-bytes meter. The official `Meter::wrote` counts for each key `max(0, size now - size before the transaction)` and a delete resets the part to 0, so the AddressBinding of q's wallet, unbound and bound again, grows nothing. The model's `Exec::put` counted a deleted key's rewrite as a whole new record: +160 bytes (8,000 RU), which the old fit also hid. `Exec` now follows the official rule (`EXEC_METER_OFFICIAL=0` restores the old counting).
+
+### 2. What changed
+
+* `base_op_work(0x113, 10)` = 95,000 + 9,800 (named `h1xx::MERGE_START_WORK`, `MERGE_PER_ENTRY`); no fitted number is left for the inclusion model (`EXEC_MERGE_INCLUDE=0` keeps its 0.3.23 fit, now 297,250 because the 90,000 of the consent signature is charged by `sig_work`).
+* `nontransfer_model::sig_work` charges role 5 (also valid for the next merge on chain).
+* `h1xx::identity_merge` meters the pTDH row's reads (checks 7 and 8: 3,700 each; each moved wallet's PtdhHolder: 2,400 absent, 3,700 present) and stops with a named Gap where the official handler would do more: q has `grantsOut` (P65 walk, 13 units each in U), p has `usedRep` / `usedNic` / `usedWaveRep` (0x2118), a moved wallet holds `inKeys` (p's receiving mask would be written). `tx_exec` preloads the PtdhHolder rows (family 0x0816: kind 1 principal, kind 2 address).
+* The row changes did not move: the growth is 1,026 bytes for the walk case (1,058 once the aliases unit runs) because the 160 were a counting error, not rows.
+
+### 3. What is still a hypothesis [INF]
+
+* **The sum is exact, so every term is consistent, but a few are not independent**: 9,800 of the role-5 entry vs 6,100 + one more 3,700 read, p holding one wallet (caps 7,400), the moved wallet's PtdhHolder absent (2,400) cannot be told apart from one number. The check is the next merge on chain; no other `0x113` is known. If the Mac shows a different RU, compare the printed `work` (the dump line) with `95,000 + 9,800 + 3,700 x (wallets of p and q) + 7,400 + 2,400 + 13,800 + units`.
+* **The consent wallet's `0904` marker is written** (a fixed part of 1,262): without its 90 bytes the sum is 4,500 short. `EXEC_MERGE_MARKER=0` writes no row and charges the same RU; the state root of 54,963 decides, the row can be read in a snapshot above 54,963.
+* `fees::check`'s 0130 tracking flag stays off (no row written); a 0130 write would add bytes and break the exact sum, which is a point for "off".
+* The wallet's PtdhHolder is read at the pTDH price in `bind_merged`, `ptdh::mask::bound`; both PtdhHolder reads of checks 7 and 8 are flat 3,700 here as in `ptdh_holder_read` (the source reads them present or absent at 3,700 whatever the record).
+
+### 4. After the RU stops (nothing else is known to block, read only)
+
+* 54,963 now ends with `MergeWork[p]` at stage 5, matter 2 (NIC), next 0, `unitsPaid` 71 (not stage 7 / next 43 as in 15o: the 48 units were leftover, routes and 46 reads of p's REP ratings). p's `mergedFrom` is still empty (the aliases unit has not run); the 64 statement slots, the handle unit and the close run in later blocks.
+* The later units are the MERGE_WORK step's (`day_roll::merge_step_run`, the same `merge_ratings::next_unit` as the tx, PR 213 / 215): p's NIC and wave-REP lists (a 3,000 read each when empty, per rating when not), the aliases unit, 64 slots, the handle unit, the close and the clearing. The step starts only after the rating scan's hook gives the merge a place (`merges::queue::meet`); until then nothing moves and the roots stay the same. Open points of 15o / 15q that remain: where the scan meets p or q (unknown block), the wave-raters key (matter 3 list, `070a`), q's MERGING status in the scan's skip, FeeShares and FEE_POOL receiving the units' `unitFee`s in the step's block. A Gap there names the row.
+* If 54,963 still mismatches the ROOT (not the RU), compare the rows of the dump with the snapshot: `0113[p]`, the reserve `0901` kind 5, `0101` of q and p, `0904` of `ce08b02b...`, and the PtdhHolder rows (none is written here).
+
+### 5. Tests
+
+`tests/merge_113.rs`: `the_real_merge_of_54963_costs_527400_term_by_term` (p with 46 REP ratings: work, growth, units, MergeWork stage 5 / NIC, RU 527,400 exactly); the no-ratings test now asserts the official sum (307,300 work, 1,058 bytes, 552,000 RU); `the_meter_counts_each_key_against_its_size_before_the_transaction`. The five vectors of `testdata/executor_prune_walk_verified.json` that re-put a deleted `060e[0]` now expect 186 new bytes (were 356: the 0.29.0 static reading counted the re-put as a new 170-byte record; the official `Meter::wrote` and the exact 527,400 of 54,963 say it is not new; the walk retry has never run on chain, so the vectors cannot arbitrate; `EXEC_METER_OFFICIAL=0` restores 356).
+
+### What the Mac must run
+
+```
+EXEC_CONTINUE=1 EXEC_FACTS=1 EXEC_OFF_TRACE=1 EXEC_MERGE_DUMP=1 meme-node execute --data <spec data> --snapshot <47659 kept snapshot> --state-dir <NEW dir> --from 47659 --to 57812 2>&1 \
+  | grep -E 'ROOT MISMATCH|FIRST DIVERGENCE|tx results|merge-dump|state_root matched'
+```
+* Expected: no `tx results` line at 54,963 (RU 527,400); `[merge-dump] 0x113 ... units run 48 ... stage 5 matter 2 next 0 unitsPaid 71`; `state_root matched` past 54,963 unless a later row differs. A new stop names the next gap (a `merge-ratings` / `IDENTITY_MERGE` gap or a root mismatch at the first block the rows differ).
