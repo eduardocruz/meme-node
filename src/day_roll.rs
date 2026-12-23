@@ -291,6 +291,8 @@ pub struct Leaf {
 pub struct WalletLeaves {
     days: BTreeMap<u32, BTreeMap<[u8; 20], Leaf>>,
     unverified: BTreeSet<u32>,
+    /// Days defined by the validator's own list (a file or the bundled one).
+    own: BTreeSet<u32>,
 }
 impl WalletLeaves {
     pub fn insert_day(&mut self, day: u32, leaves: BTreeMap<[u8; 20], Leaf>) {
@@ -298,6 +300,14 @@ impl WalletLeaves {
     }
     pub fn has_day(&self, day: u32) -> bool {
         self.days.contains_key(&day)
+    }
+    /// The leaves of a day, if loaded.
+    pub fn day(&self, day: u32) -> Option<&BTreeMap<[u8; 20], Leaf>> {
+        self.days.get(&day)
+    }
+    /// True when the day's leaves are the validator's own list.
+    pub fn is_own(&self, day: u32) -> bool {
+        self.own.contains(&day)
     }
     /// True when the day's file says its leaves do NOT hash to the chain's wallet_root (derived_not_checked_against_chain; a root that then differs may be this table's fault).
     pub fn is_unverified(&self, day: u32) -> bool {
@@ -367,11 +377,26 @@ impl WalletLeaves {
             }
             t.insert_day(day, m);
         }
+        // the bundled own lists (20787, 20788) stand in for a day whose own file is not in the folders (the CLI otherwise priced the day with the Ethereum-derived list)
+        if std::env::var("EXEC_NO_BUNDLED_OWN").is_err() {
+            for day in crate::light::replay_seed::bundled_own_days() {
+                if own.contains_key(&day) {
+                    continue;
+                }
+                if let Some(text) = crate::light::replay_seed::bundled_own_list(day) {
+                    let (_, m, _) = WalletLeaves::parse_meta(&text)?;
+                    t.unverified.remove(&day);
+                    t.insert_day(day, m);
+                    t.own.insert(day);
+                }
+            }
+        }
         for (day, p) in own {
             let (d, m, _) = WalletLeaves::parse_meta(&std::fs::read_to_string(&p)?).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
             anyhow::ensure!(d == day, "{}: file of day {d} under the name of day {day}", p.display());
             t.unverified.remove(&day);
             t.insert_day(day, m);
+            t.own.insert(day);
         }
         Ok(t)
     }
