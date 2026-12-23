@@ -597,17 +597,21 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
     zero_units(ov, tdh);
-    let (walk_work, off_work, walk_order) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT, slot) {
-        Some((w, o, ord)) => (Some(w), o, ord),
-        None => (None, 0, vec![]),
+    let (walk_work, off_work, walk_order, off_only) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT, slot) {
+        Some((w, o, ord, only)) => (Some(w), o, ord, only),
+        None => (None, 0, vec![], false),
     };
+    // A deferred off-roster call (rule 7, 49,218) is the best-effort walk of `system::run_with_imports`: it runs AFTER the rating, grant and vote scans on the room they left (official
+    // `off_roster::walk_with`), and there is no settle chunk (no P_BASE) in such a block. So its work is not already spent when the rating scan runs (docs/EXECUTOR.md 15g); it is, for the roster scan and
+    // `attest::clean`, which run after it.
+    let (walk_before_scan, walk_after_scan) = crate::predict_settle::work_split(walk_work, off_work, off_only);
     // bindings::step runs after the settlement walk and takes what the walk left of the block's system budget (V13.3 loop control, V29: without the off-roster step)
-    let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(walk_work.unwrap_or(0) - off_work), slot >= RULE6_SLOT);
+    let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(if off_only { 0 } else { walk_work.unwrap_or(0) - off_work }), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
     // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
     // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
     let roll_used = {
-        let mut u = walk_work.unwrap_or(0).saturating_add(bind_spent) as i64;
+        let mut u = walk_before_scan.saturating_add(bind_spent) as i64;
         if let Some((h, delta, no_off)) = *crate::block_facts::SWEEP.lock().unwrap() {
             if Some(h) == cx.seq {
                 if no_off {
@@ -638,7 +642,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let knob = |n: &str| -> i64 { if probe_here { std::env::var(n).ok().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) } else { 0 } };
     let adj = |v: u32, d: i64| -> u32 { (v as i64 + d).clamp(0, u32::MAX as i64) as u32 };
     let (bind_spent, roll_spent) = (adj(bind_spent, knob("EXEC_BIND_SPENT_DELTA")), adj(roll.spent, knob("EXEC_ROLL_SPENT_DELTA")));
-    let walk_for_scan = if probe_here && std::env::var("EXEC_WALK_DONE").as_deref() == Ok("1") { 0 } else { walk_work.unwrap_or(0) };
+    let walk_for_scan = if probe_here && std::env::var("EXEC_WALK_DONE").as_deref() == Ok("1") { 0 } else { walk_after_scan };
     let scanned = scan_pass(ov, cx, applied, &mut f16, b10.as_ref(), Some(walk_for_scan + bind_spent + roll_spent));
     if old16.is_some() {
         let mut v = val(0x0c16, &[]);
@@ -654,7 +658,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         eprintln!("[facts-budget] block {}: walk work {} (off-roster {}), bindings {}, roll {} (rating steps {}, vote steps {}, reduce steps {}), roster scan steps {}, roll saw {} already used", cx.seq.unwrap_or(0), walk_work.unwrap_or(0), off_work, bind_spent, roll_spent, roll.scan_steps, roll.vote_steps, roll.reduce_steps, scanned, roll_used);
     }
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
-    let before_clean = walk_work.unwrap_or(0).saturating_add(bind_spent).saturating_add(roll_spent).saturating_add(scanned * SCAN_COST);
+    let before_clean = walk_after_scan.saturating_add(bind_spent).saturating_add(roll_spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
     // V74.5 [BIN]: `items::run_queue` (the daily apply) is the step after `attest::clean`, on what is left; the scans above read the prior day. Whether it takes its first item on a
     // zero budget is open (`RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`): if not, the apply slips and its writes are dropped from this block.
