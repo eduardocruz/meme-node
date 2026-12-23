@@ -484,15 +484,67 @@ pub fn write_status(o: &Options, state: &str, latest: Option<&str>, message: Opt
 pub fn plain_text(state: &str, current: &str, latest: Option<&str>, message: Option<&str>) -> String {
     let why = message.filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default();
     match state {
-        "up-to-date" => format!("You have the newest version ({current})."),
-        "available" => format!("A newer version is available: {}.", latest.unwrap_or("?")),
+        "up-to-date" => format!("You're up to date (version {current})."),
+        "available" => format!("A newer version is available ({}). To get it, choose \"Install update\" in the menu bar app (or run `meme-watcher update`), then restart Meme Watcher.", latest.unwrap_or("?")),
         "updating" => "Updating...".into(),
         "installed" => format!("Updated to version {}. Restart Meme Watcher to use it.", latest.unwrap_or("?")),
         "rolled-back" => "Went back to the previous version. Restart Meme Watcher to use it.".into(),
         "update-failed" => format!("Update failed, kept the old version{why}."),
-        "check-failed" => format!("Could not check for a newer version just now{why}. Nothing was changed."),
+        "check-failed" => match message.filter(|m| !m.is_empty()) {
+            Some(m) => format!("Couldn't check: {}. Nothing was changed.", m.trim_end_matches('.')),
+            None => "Couldn't check for a newer version just now. Nothing was changed.".into(),
+        },
         _ => "Updates have not been checked yet.".into(),
     }
+}
+
+/// A failed update check, said in plain words for a person (no HTTP codes, signatures or hashes in the sentence). The
+/// raw error is kept apart for the logs and the tooltip. The returned text has no trailing full stop.
+pub fn plain_reason(err: &str) -> String {
+    let e = err.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| e.contains(n));
+    if has(&["release repo not found", "http 404"]) {
+        "the place where updates are published could not be found (it does not exist or is not public), so no update has been published for this version yet".into()
+    } else if has(&["bad signature", "signed by unknown key", "is revoked", "no release keys", "unsupported signature", "bad embedded key"]) {
+        "the update on offer is not signed by a key this version trusts, so it was refused".into()
+    } else if has(&["http 403", "http 429", "rate limit"]) {
+        "the update server is limiting requests right now, try again in a few minutes".into()
+    } else if has(&["http 500", "http 502", "http 503", "http 504"]) {
+        "the update server is having problems right now, try again later".into()
+    } else if has(&["request failed", "download failed", "download interrupted", "dns", "connect", "timed out", "timeout", "network", "bad proxy"]) {
+        "this computer could not reach the update server, check that you are online".into()
+    } else if has(&["manifest is for target", "no release"]) {
+        "no update has been published for this kind of computer yet".into()
+    } else if has(&["not json", "not an array", "manifest", "sha256", "schema", "redirect", "refusing url"]) {
+        "the answer from the update server was not in the expected form, so it was ignored".into()
+    } else if has(&["needs at least version"]) {
+        "the newest version needs an older step installed first, see the update notes".into()
+    } else if has(&["is not named", "current_exe", "canonicalize"]) {
+        "this copy of Meme Watcher cannot update itself (it is not the installed app)".into()
+    } else {
+        "something unexpected went wrong".into()
+    }
+}
+
+/// The result of one manual check as the JSON the page shows: `ok`, `state` (`up-to-date`, `available` or `check-failed`),
+/// `plain` (the sentence), `current`, `latest`, `checked` (UTC time), `checked_at` (unix seconds) and, on a failure, `detail` (the raw error).
+pub fn check_outcome(current: &str, r: &Result<Check>, at: u64) -> Value {
+    let (state, latest, message, detail, extra) = match r {
+        Ok(Check::UpToDate { latest }) => ("up-to-date", latest.clone(), None, None, if latest.is_none() { " No newer release has been published yet." } else { "" }),
+        Ok(Check::Available(c)) => ("available", Some(c.version.to_string()), None, None, ""),
+        Err(e) => ("check-failed", None, Some(plain_reason(&format!("{e:#}"))), Some(format!("{e:#}")), ""),
+    };
+    json!({
+        "ok": state != "check-failed", "state": state, "current": current, "latest": latest,
+        "plain": format!("{}{extra}", plain_text(state, current, latest.as_deref(), message.as_deref())),
+        "checked": crate::civil::iso(at), "checked_at": at, "detail": detail,
+    })
+}
+
+/// A manual "Check for update": run the check, record it in `status.json`, and return the page's JSON. Never panics, never silent.
+pub fn check_now(o: &Options) -> Value {
+    let r = check_and_record(o);
+    check_outcome(&o.current, &r, now())
 }
 
 /// Start the freshly installed core binary (`--version`, at most 10 s) and require it to report `version`.
@@ -537,7 +589,7 @@ pub fn check_and_record(o: &Options) -> Result<Check> {
             Ok(c)
         }
         Err(e) => {
-            write_status(o, "check-failed", None, Some(&format!("{e:#}")));
+            write_status(o, "check-failed", None, Some(&plain_reason(&format!("{e:#}"))));
             Err(e)
         }
     }
