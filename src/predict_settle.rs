@@ -72,6 +72,22 @@ enum St {
 
 /// Returns the work the walk spent when the block executes settlement work (None otherwise), and how much of it is the off-roster step (STATE-TRANSITION V29: not part of
 /// the budget `bindings::step` sees).
+/// `OffRosterWalk` (count, next, left) after a block, in the official order: every leaver pushes (`count + 1`), the walk's finish runs `top_up` (`next >= count` wraps to 0, `left` =
+/// min(count, left + ceil(count / offRosterSettleDays))), and the best-effort units take `next` forward and `left` down by one each (`off_start` = where the first unit started).
+pub(crate) fn walk_after(prior: (u32, u32, u32), leavers: u32, finished: bool, off_start: u32, off_done: u32) -> (u32, u32, u32) {
+    let (c0, n0, l0) = prior;
+    let count = c0 + leavers;
+    let mut next = if off_done > 0 { off_start } else { n0 };
+    let mut left = l0;
+    if finished && count > 0 {
+        if next >= count {
+            next = 0;
+        }
+        left = count.min(left.saturating_add(count.div_ceil(OFF_ROSTER_SETTLE_DAYS)));
+    }
+    (count, next + off_done, left.saturating_sub(off_done))
+}
+
 pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
@@ -526,24 +542,22 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
     // Before this (<= 0.3.11) the finishing block of rule >= 7 wrote no 091f at all (the unit was deferred and `left` was never touched): block 49,210 (docs/EXECUTOR.md 15d).
     {
         let k1f = key(0x091f, &[]);
-        if let Some(f) = prior.get(&k1f) {
-            let (c0, n0, l0) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
-            let count = c0 + gone.len() as u32;
-            let mut next = if off_done > 0 { off_start } else { n0 };
-            let mut left = l0;
-            if finished_here && count > 0 {
-                if next >= count {
-                    next = 0;
-                }
-                left = count.min(left.saturating_add(count.div_ceil(OFF_ROSTER_SETTLE_DAYS)));
+        // An absent record reads as all zero (CHAIN-SPEC 4.1: a record whose value fields are all zero is never stored; `typed::put` deletes it): an empty list with nothing left has no 091f row, and the
+        // first leaver or the first top_up creates it. 0.3.12 / 0.3.13 skipped the whole section when the row was absent (`if let Some(f)`), so a leaver of the walk's last account, or a finish with an empty row,
+        // wrote no 091f.
+        let f = prior.get(&k1f);
+        let (c0, n0, l0) = f.as_ref().map_or((0, 0, 0), |f| (u32at(f, 4), u32at(f, 8), u32at(f, 12)));
+        let (count, next, left) = walk_after((c0, n0, l0), gone.len() as u32, finished_here, off_start, off_done);
+        if std::env::var("EXEC_OFF_TRACE").is_ok() {
+            eprintln!("[off-roster] slot {slot}: 091f prior {} -> (count {count}, next {next}, left {left}); finished_here {finished_here} off_only {off_only} leavers {} off_done {off_done}", match &f { Some(_) => format!("({c0}, {n0}, {l0})"), None => "absent".into() }, gone.len());
+        }
+        if count == 0 && next == 0 && left == 0 {
+            if f.is_some() {
+                ov.del(k1f);
             }
-            next += off_done;
-            left = left.saturating_sub(off_done);
-            let mut nf = f.clone();
-            nf[4..8].copy_from_slice(&count.to_be_bytes());
-            nf[8..12].copy_from_slice(&next.to_be_bytes());
-            nf[12..16].copy_from_slice(&left.to_be_bytes());
-            if nf != f {
+        } else {
+            let nf = val(0x091f, &[&count.to_be_bytes(), &next.to_be_bytes(), &left.to_be_bytes()]);
+            if f.as_ref() != Some(&nf) {
                 ov.put(k1f, nf);
             }
         }
@@ -699,5 +713,36 @@ mod defer_tests {
         assert_eq!(run(1, 1, 0), (1, 0, 1), "next was at the end: wraps to 0; one account");
         assert_eq!(run(9, 3, 0), (9, 3, 2), "ceil(9 / 7) = 2 more accounts");
         assert_eq!(run(3, 1, 3), (3, 1, 3), "left never past the list's length");
+    }
+
+    /// An absent 091f row reads as all zero (CHAIN-SPEC 4.1); the first leaver or the first top_up of a non-empty list creates it, an empty list with nothing left writes nothing.
+    #[test]
+    fn the_off_roster_walk_row_follows_the_official_order() {
+        assert_eq!(walk_after((0, 0, 0), 0, true, 0, 0), (0, 0, 0), "empty list: top_up does nothing");
+        assert_eq!(walk_after((0, 0, 0), 1, true, 0, 0), (1, 0, 1), "the last account of the walk leaves: push, then top_up gives one");
+        assert_eq!(walk_after((0, 0, 0), 1, false, 0, 0), (1, 0, 0), "a leaver in a block that does not finish: push only");
+        assert_eq!(walk_after((6, 6, 0), 0, true, 0, 0), (6, 0, 1), "block 43,557 pass: wraps to 0 before the step");
+        assert_eq!(walk_after((6, 6, 0), 0, true, 0, 1), (6, 1, 0), "...and the unit that follows takes next + 1, left - 1");
+        assert_eq!(walk_after((3, 1, 3), 0, true, 0, 0), (3, 1, 3), "left never past the list's length: no change");
+    }
+
+    /// 49,210 without a 091f row in the pre-state: a finishing block with no leaver must not invent one.
+    #[test]
+    fn a_finishing_block_with_an_absent_walk_row_writes_none() {
+        let mut v910 = vec![0x09, 0x10, 0, 1];
+        v910.resize(363, 0);
+        v910[4..8].copy_from_slice(&20787u32.to_be_bytes());
+        v910[8..12].copy_from_slice(&20788u32.to_be_bytes());
+        v910[12..16].copy_from_slice(&317u32.to_be_bytes());
+        v910[16..20].copy_from_slice(&1u32.to_be_bytes());
+        let mut v902 = vec![0x09, 0x02, 0, 1];
+        v902.resize(70, 0);
+        let mut m = BTreeMap::new();
+        m.insert(key(0x0910, &[]), v910);
+        m.insert(key(0x0902, &[&hex::decode(ASSET).unwrap()]), v902);
+        let view = M(m);
+        let mut ov = Ov { prior: &view, m: Default::default() };
+        assert!(settle(&mut ov, 20789, true, crate::fork_table::SLOT_R8 + 51).is_some());
+        assert!(!ov.m.contains_key(&key(0x091f, &[])));
     }
 }
