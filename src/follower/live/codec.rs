@@ -16,6 +16,8 @@ pub struct FrameCodec {
 
 impl FrameCodec {
     pub const STATUS: FrameCodec = FrameCodec { request_max: crate::follower::status::STATUS_FRAME_MAX, response_max: crate::follower::status::STATUS_FRAME_MAX };
+    /// `chain-tdh-lists`: a 41-byte request, an answer of at most 22,371 bytes (`follower::tdh_lists`).
+    pub const TDH_LISTS: FrameCodec = FrameCodec { request_max: crate::follower::tdh_lists::REQUEST_LEN, response_max: crate::follower::tdh_lists::RESPONSE_MAX };
     pub const BLOCKS: FrameCodec = FrameCodec { request_max: crate::follower::blocks::REQUEST_FRAME_MAX, response_max: crate::follower::blocks::RESPONSE_FRAME_MAX };
 }
 

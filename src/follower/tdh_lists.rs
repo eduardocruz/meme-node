@@ -161,6 +161,179 @@ pub fn decode_response(frame: &[u8], kind: ListKind) -> Result<ListsResponse> {
     Ok(ListsResponse::Chunk { entries, proof })
 }
 
+
+// ---- verification (the requester's check, CHAIN-SPEC 3.5 / P61 3.5; official `chain-node/src/engine/daily/chunks.rs::check`) ----
+
+use crate::hash::{k, list_root, merkle_top, t, u, B32};
+
+impl ListKind {
+    /// Root class of the list (`6529.TdhWalletRoot.v1`, `6529.TdhChanges.v1`, `6529.TdhPairs.v1`, `6529.TdhActors.v1`) [official source].
+    pub fn root_class(self) -> &'static str {
+        match self {
+            Self::Wallets => "6529.TdhWalletRoot.v1",
+            Self::Changes => "6529.TdhChanges.v1",
+            Self::Pairs => "6529.TdhPairs.v1",
+            Self::Actors => "6529.TdhActors.v1",
+        }
+    }
+    /// log2 of the chunk size (8, or 5 for actors).
+    pub fn log2(self) -> u32 {
+        if self == Self::Actors { 5 } else { 8 }
+    }
+}
+
+fn addr_word(a: &[u8; 20]) -> B32 {
+    let mut w = [0u8; 32];
+    w[12..].copy_from_slice(a);
+    w
+}
+
+/// CE of a `list<address>`: `u32 BE length`, then the addresses.
+fn address_list_ce(a: &[[u8; 20]]) -> Vec<u8> {
+    let mut o = (a.len() as u32).to_be_bytes().to_vec();
+    a.iter().for_each(|x| o.extend_from_slice(x));
+    o
+}
+
+impl Entry {
+    /// The leaf hash under the list's leaf tag: `keccak256(TAG(leaf) || words)` with address words left-padded to 32 bytes and integers as 32-byte words.
+    pub fn leaf_hash(&self) -> B32 {
+        match self {
+            Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets } => {
+                k(&[&t("6529.TdhWalletLeaf.v1"), &addr_word(wallet), cid, &u(*identity_final), &u(*wallet_final), &u(*n_wallets)])
+            }
+            Entry::Change(a) => k(&[&t("6529.TdhChange.v1"), &addr_word(a)]),
+            Entry::Pair(lo, hi) => k(&[&t("6529.TdhPair.v1"), &addr_word(lo), &addr_word(hi)]),
+            Entry::Actor { wallet, n, addrs1, addrs2, .. } => {
+                k(&[&t("6529.TdhActor.v1"), &addr_word(wallet), &u(*n), &k(&[&address_list_ce(addrs1)]), &k(&[&address_list_ce(addrs2)])])
+            }
+        }
+    }
+    /// The entry in its wire fields.
+    pub fn encode_into(&self, o: &mut Vec<u8>) {
+        match self {
+            Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets } => {
+                o.extend_from_slice(wallet);
+                o.extend_from_slice(cid);
+                o.extend_from_slice(&identity_final.to_be_bytes());
+                o.extend_from_slice(&wallet_final.to_be_bytes());
+                o.push(*n_wallets);
+            }
+            Entry::Change(a) => o.extend_from_slice(a),
+            Entry::Pair(a, b) => {
+                o.extend_from_slice(a);
+                o.extend_from_slice(b);
+            }
+            Entry::Actor { wallet, n, addrs1, addrs2, .. } => {
+                o.extend_from_slice(wallet);
+                o.extend_from_slice(&n.to_be_bytes());
+                o.extend_from_slice(&address_list_ce(addrs1));
+                o.extend_from_slice(&address_list_ce(addrs2));
+            }
+        }
+    }
+}
+
+/// `ROOT(rootClass, count, top)` of a whole list.
+pub fn list_root_of(kind: ListKind, entries: &[Entry]) -> B32 {
+    list_root(kind.root_class(), &entries.iter().map(Entry::leaf_hash).collect::<Vec<_>>())
+}
+
+/// What a checked answer is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    /// The single byte `00`: the peer holds no such list (or the chunk is past its end). Charges nothing; ask later or another peer.
+    NotServed,
+    /// The chunk's entries, tied to the list's root by the proof.
+    Chunk(Vec<Entry>),
+}
+
+/// The first entry index and the number of entries of chunk `chunk` in a list of `count`, or None past the end.
+pub fn span(kind: ListKind, count: u32, chunk: u32) -> Option<(usize, usize)> {
+    let size = kind.chunk() as u64;
+    let first = chunk as u64 * size;
+    if first >= count as u64 {
+        return None;
+    }
+    Some((first as usize, size.min(count as u64 - first) as usize))
+}
+
+/// The requester's check of the answer frame `frame` to `req` for a list of `count` entries (the count in the day's TdhDailyApply item): the entry count must be the chunk's size (or what is
+/// left for the last chunk), the proof must have exactly the siblings the walk uses, and `ROOT(rootClass, count, top)` must equal `req.root`. Any failure is an error (a bad chunk).
+pub fn check_chunk(req: &ListsRequest, count: u32, frame: &[u8]) -> Result<Checked> {
+    let ListsResponse::Chunk { entries, proof } = decode_response(frame, req.kind)? else { return Ok(Checked::NotServed) };
+    let (_, want) = span(req.kind, count, req.chunk).ok_or_else(|| anyhow::anyhow!("a chunk past the end of the list was asked for"))?;
+    ensure!(entries.len() == want, "a chunk of {} entries, expected {want}", entries.len());
+    let mut h = merkle_top(&entries.iter().map(Entry::leaf_hash).collect::<Vec<_>>());
+    let (mut i, mut last, mut used) = (req.chunk as u64, (count as u64 - 1) >> req.kind.log2(), 0usize);
+    let node = t("6529.MerkleNode.v1");
+    while last > 0 {
+        if i % 2 == 1 {
+            h = k(&[&node, proof.get(used).ok_or_else(|| anyhow::anyhow!("a chunk with a sibling missing"))?, &h]);
+            used += 1;
+        } else if i < last {
+            h = k(&[&node, &h, proof.get(used).ok_or_else(|| anyhow::anyhow!("a chunk with a sibling missing"))?]);
+            used += 1;
+        }
+        i >>= 1;
+        last >>= 1;
+    }
+    ensure!(used == proof.len(), "a chunk with siblings left over");
+    ensure!(k(&[&t(req.kind.root_class()), &u(count), &h]) == req.root, "the chunk does not hash to the list's root");
+    Ok(Checked::Chunk(entries))
+}
+
+/// The serving side, as the official node keeps a list (`Served`): used by the synthetic peer of the tests only (the Watcher never serves).
+pub struct ServedList {
+    kind: ListKind,
+    entries: Vec<Entry>,
+    levels: Vec<Vec<B32>>,
+    pub root: B32,
+}
+
+impl ServedList {
+    pub fn new(kind: ListKind, entries: Vec<Entry>) -> Self {
+        let hashes: Vec<B32> = entries.iter().map(Entry::leaf_hash).collect();
+        let mut levels = vec![hashes.chunks(kind.chunk()).map(merkle_top).collect::<Vec<_>>()];
+        let node = t("6529.MerkleNode.v1");
+        while let Some(l) = levels.last().filter(|l| l.len() > 1) {
+            let up = l.chunks(2).map(|p| if p.len() == 2 { k(&[&node, &p[0], &p[1]]) } else { p[0] }).collect();
+            levels.push(up);
+        }
+        let root = list_root_of(kind, &entries);
+        Self { kind, entries, levels, root }
+    }
+    pub fn count(&self) -> u32 {
+        self.entries.len() as u32
+    }
+    /// The answer payload (not framed) to the chunk `chunk`: entries and siblings, or the single byte `00` past the end.
+    pub fn answer_payload(&self, chunk: u32) -> Vec<u8> {
+        let Some((first, n)) = span(self.kind, self.count(), chunk) else { return vec![0] };
+        let node_levels = &self.levels[..self.levels.len() - 1];
+        let (mut i, mut sib) = (chunk as usize, vec![]);
+        for l in node_levels {
+            if i % 2 == 1 {
+                sib.push(l[i - 1]);
+            } else if i + 1 < l.len() {
+                sib.push(l[i + 1]);
+            }
+            i /= 2;
+        }
+        let mut o = (n as u16).to_be_bytes().to_vec();
+        for e in &self.entries[first..first + n] {
+            e.encode_into(&mut o);
+        }
+        o.push(sib.len() as u8);
+        sib.iter().for_each(|s| o.extend_from_slice(s));
+        o
+    }
+    /// The answer to a request frame payload (41 bytes), framed; `00` when the root or day is not this list's.
+    pub fn answer_frame(&self, req: &ListsRequest) -> Vec<u8> {
+        let p = if req.root == self.root && req.kind == self.kind { self.answer_payload(req.chunk) } else { vec![0] };
+        encode_frame(&p, RESPONSE_MAX).expect("within the cap")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +423,158 @@ mod tests {
         assert_eq!(32 * 672 + 2 + 1 + 27 * 32, RESPONSE_MAX);
         assert_eq!(ListKind::Actors.chunk(), 32);
         assert_eq!(ListKind::Wallets.fixed_entry(), Some(69));
+    }
+
+    fn wallet(i: u32) -> Entry {
+        let mut w = [0u8; 20];
+        w[16..].copy_from_slice(&i.to_be_bytes());
+        Entry::Wallet { wallet: w, cid: [(i % 251) as u8; 32], identity_final: 1000 + i as u64, wallet_final: 500 + i as u64, n_wallets: 1 + (i % 3) as u8 }
+    }
+
+    fn entries_of(kind: ListKind, n: u32) -> Vec<Entry> {
+        (0..n)
+            .map(|i| {
+                let a = |x: u32| {
+                    let mut w = [0u8; 20];
+                    w[16..].copy_from_slice(&x.to_be_bytes());
+                    w
+                };
+                match kind {
+                    ListKind::Wallets => wallet(i),
+                    ListKind::Changes => Entry::Change(a(i)),
+                    ListKind::Pairs => Entry::Pair(a(i), a(i + 7)),
+                    ListKind::Actors => Entry::Actor { wallet: a(i), n: i + 2, k1: 2, addrs1: vec![a(1), a(2)], addrs2: (0..(i % 4)).map(a).collect() },
+                }
+            })
+            .collect()
+    }
+
+    fn fix_actor_k(es: Vec<Entry>) -> Vec<Entry> {
+        // the wire form of an actor carries k1 = the length of its first list; make the in-memory entry equal to what decode gives
+        es.into_iter()
+            .map(|e| match e {
+                Entry::Actor { wallet, n, addrs1, addrs2, .. } => Entry::Actor { wallet, n, k1: addrs1.len() as u32, addrs1, addrs2 },
+                x => x,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_chunk_of_every_kind_round_trips_and_verifies() {
+        for kind in [ListKind::Wallets, ListKind::Changes, ListKind::Pairs, ListKind::Actors] {
+            for n in [1u32, 2, 31, 32, 33, 255, 256, 257, 700] {
+                let es = fix_actor_k(entries_of(kind, n));
+                let list = ServedList::new(kind, es.clone());
+                assert_eq!(list.root, list_root_of(kind, &es));
+                let chunks = (n as usize).div_ceil(kind.chunk()) as u32;
+                let mut got = vec![];
+                for c in 0..chunks {
+                    let req = ListsRequest { day: 20788, kind, root: list.root, chunk: c };
+                    assert_eq!(ListsRequest::decode_payload(&req.encode_payload()).unwrap(), req);
+                    match check_chunk(&req, n, &list.answer_frame(&req)).unwrap_or_else(|e| panic!("{kind:?} n={n} chunk {c}: {e:#}")) {
+                        Checked::Chunk(e) => got.extend(e),
+                        Checked::NotServed => panic!("served list answered 00"),
+                    }
+                }
+                assert_eq!(got, es, "{kind:?} n={n}");
+                assert_eq!(list_root_of(kind, &got), list.root, "reassembled root");
+                // past the end is 00
+                let past = ListsRequest { day: 20788, kind, root: list.root, chunk: chunks };
+                assert_eq!(list.answer_payload(chunks), vec![0]);
+                assert!(check_chunk(&past, n, &list.answer_frame(&past)).is_ok_and(|c| c == Checked::NotServed));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_root_count_entry_or_sibling_is_rejected() {
+        let kind = ListKind::Wallets;
+        let list = ServedList::new(kind, entries_of(kind, 700));
+        let req = ListsRequest { day: 1, kind, root: list.root, chunk: 1 };
+        let frame = list.answer_frame(&req);
+        assert!(check_chunk(&req, 700, &frame).is_ok());
+        // another root
+        let mut bad = req.clone();
+        bad.root[0] ^= 1;
+        assert!(check_chunk(&bad, 700, &frame).is_err());
+        // a count that is not the item's
+        assert!(check_chunk(&req, 699, &frame).is_err());
+        assert!(check_chunk(&req, 1_000, &frame).is_err());
+        // a flipped byte in an entry (identity_final of the first wallet), then in a sibling
+        for at in [4 + 2 + 55, frame.len() - 5] {
+            let mut f = frame.clone();
+            f[at] ^= 0x01;
+            assert!(check_chunk(&req, 700, &f).is_err(), "byte {at}");
+        }
+        // a sibling dropped / added
+        let mut p = frame[4..].to_vec();
+        let plen_at = 2 + 256 * 69;
+        assert_eq!(p[plen_at], 2);
+        p[plen_at] = 1;
+        p.truncate(p.len() - 32);
+        assert!(check_chunk(&req, 700, &encode_frame(&p, RESPONSE_MAX).unwrap()).is_err());
+        // a chunk of the wrong size (entries dropped)
+        let other = ServedList::new(kind, entries_of(kind, 600));
+        let r2 = ListsRequest { day: 1, kind, root: other.root, chunk: 0 };
+        assert!(check_chunk(&r2, 600, &other.answer_frame(&r2)).is_ok());
+        assert!(check_chunk(&r2, 100, &other.answer_frame(&r2)).is_err());
+        // a request past the end for the count
+        let r3 = ListsRequest { chunk: 3, ..req.clone() };
+        assert!(check_chunk(&r3, 700, &frame).is_err());
+    }
+
+    #[test]
+    fn the_leaf_hashes_follow_the_official_layout() {
+        // wallet leaf = keccak256(TAG("6529.TdhWalletLeaf.v1") || address word || cid || u(identity) || u(wallet) || u(count)), 6 words
+        let e = wallet(5);
+        let Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets } = e.clone() else { unreachable!() };
+        let mut buf = t("6529.TdhWalletLeaf.v1").to_vec();
+        buf.extend([0u8; 12]);
+        buf.extend(wallet);
+        buf.extend(cid);
+        buf.extend(u(identity_final));
+        buf.extend(u(wallet_final));
+        buf.extend(u(n_wallets));
+        assert_eq!(e.leaf_hash(), k(&[&buf]));
+        // the empty list has the zero top
+        assert_eq!(list_root_of(ListKind::Changes, &[]), k(&[&t("6529.TdhChanges.v1"), &u(0u64), &[0u8; 32]]));
+    }
+
+    /// A REAL list: the validator's own day-20788 wallet list (bundled, `data/`), whose wallet_root equals the on-chain TdhDailyApply item's (11,195 wallets). Recomputing the root from the leaves with
+    /// this module's leaf hash and list root reproduces it, and chunking + proofs from the same leaves verify: the leaf layout, tags and the tree are the chain's.
+    #[test]
+    fn the_real_day_20788_wallet_list_hashes_to_the_chain_root() {
+        use std::io::Read;
+        let gz = include_bytes!("../../data/tdh-wallet-leaves-own-20788.json.gz");
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let entries: Vec<Entry> = v["leaves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                let b = hex::decode(l.as_str().unwrap().trim_start_matches("0x")).unwrap();
+                Entry::Wallet {
+                    wallet: b[..20].try_into().unwrap(),
+                    cid: b[20..52].try_into().unwrap(),
+                    identity_final: u64::from_be_bytes(b[52..60].try_into().unwrap()),
+                    wallet_final: u64::from_be_bytes(b[60..68].try_into().unwrap()),
+                    n_wallets: b[68],
+                }
+            })
+            .collect();
+        assert_eq!(entries.len(), 11_195);
+        let root = list_root_of(ListKind::Wallets, &entries);
+        assert_eq!(hex::encode(root), v["wallet_root"].as_str().unwrap().trim_start_matches("0x"));
+        // and the whole chunked path over the real leaves
+        let list = ServedList::new(ListKind::Wallets, entries.clone());
+        let mut got = vec![];
+        for c in 0..(11_195u32).div_ceil(256) {
+            let req = ListsRequest { day: 20788, kind: ListKind::Wallets, root, chunk: c };
+            let Checked::Chunk(e) = check_chunk(&req, 11_195, &list.answer_frame(&req)).unwrap() else { panic!() };
+            got.extend(e);
+        }
+        assert_eq!(got, entries);
     }
 }
