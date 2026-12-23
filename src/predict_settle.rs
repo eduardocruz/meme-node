@@ -20,6 +20,38 @@ static FINISH_SLOT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 fn finish_slot_is(slot: u64) -> bool {
     *FINISH_SLOT.lock().unwrap() == Some(slot)
 }
+/// Slot of the last deferred off-roster call this process predicted (docs/EXECUTOR.md 15i). Together with `FINISH_SLOT` it says whether the call of a finish was already made.
+static CALL_SLOT: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Is `slot` inside the window of the deferred call of the last observed finish (after it, at most `OFF_ROSTER_DELAY` slots), and has no call been made for that finish in an earlier block?
+/// (The same block predicted again, as the facts sweep does, is not "an earlier block".)
+fn in_call_window(slot: u64) -> bool {
+    let Some(f) = *FINISH_SLOT.lock().unwrap() else { return false };
+    let done_before = CALL_SLOT.lock().unwrap().is_some_and(|c| c > f && c != slot);
+    slot > f && slot - f <= OFF_ROSTER_DELAY && !done_before
+}
+
+/// `EXEC_OFF_CALL=slot8` (diagnostic, default off): the 0.3.18 rule, the call exactly `OFF_ROSTER_DELAY` slots after the finish and never earlier.
+fn room_rule_on() -> bool {
+    std::env::var("EXEC_OFF_CALL").as_deref() != Ok("slot8")
+}
+
+/// Could the deferred off-roster call run in this block if the system steps before it leave room? True for an idle walk, nothing older to settle, an account pending, a finish observed in this run
+/// and the block inside the call window but not at its last slot (that one runs the call whatever the room, the old rule). `state_predict::sys_items` then asks the roll whether room is left.
+pub fn off_call_candidate(ov: &Ov, applied: u32, slot: u64) -> bool {
+    if slot < crate::fork_table::SLOT_R7 || !room_rule_on() || !in_call_window(slot) || finish_slot_is(slot.wrapping_sub(OFF_ROSTER_DELAY)) {
+        return false;
+    }
+    let prior = ov.prior;
+    let Some(pre10) = prior.get(&key(0x0910, &[])) else { return false };
+    if u32at(&pre10, 16) != 0 {
+        return false;
+    }
+    if prior.scan(&[0x09, 0x11]).first().is_some_and(|(k, _)| u32at(k, 2) < applied) {
+        return false;
+    }
+    off_roster_pending(prior, u32at(&pre10, 4))
+}
 
 /// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
 fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
@@ -96,7 +128,13 @@ pub fn work_split(walk_work: Option<u32>, off_work: u32, off_only: bool) -> (u32
     if off_only { (0, off_work) } else { (w, w) }
 }
 
-pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
+pub fn settle(ov: &mut Ov, applied: u32, rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
+    settle_room(ov, applied, rule6, slot, false)
+}
+
+/// `room`: the rating, vote and binding steps of this block left system budget over (`state_predict::sys_items` asks the roll). The official best-effort walk runs on exactly that room
+/// (`off_roster::walk_with`: `used < min(share, room)`, its first unit too), so the deferred call is made in the first block after the finish that has room, and at the latest at the old +8 slot.
+pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: bool) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -112,8 +150,9 @@ pub fn settle(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64) -> Option<(u32
     } else {
         match prior.scan(&[0x09, 0x11]).first().map(|(k, _)| u32at(k, 2)) {
             Some(d) if d < applied => d,
-            _ if defer && finish_slot_is(slot.wrapping_sub(OFF_ROSTER_DELAY)) && off_roster_pending(prior, u32at(&pre10, 4)) => {
+            _ if defer && (finish_slot_is(slot.wrapping_sub(OFF_ROSTER_DELAY)) || (room && room_rule_on() && in_call_window(slot))) && off_roster_pending(prior, u32at(&pre10, 4)) => {
                 off_only = true;
+                *CALL_SLOT.lock().unwrap() = Some(slot);
                 u32at(&pre10, 4)
             }
             _ => return None,
@@ -684,6 +723,43 @@ mod defer_tests {
         assert_eq!((u32at(&f, 4), u32at(&f, 8), u32at(&f, 12)), (1, 1, 0), "next + 1, left - 1");
         assert!(run(slot_ok + 1).0.is_none() && run(slot_ok - 1).0.is_none(), "other idle blocks do nothing");
         assert!(run(crate::fork_table::SLOT_R6 + 3).0.is_none(), "before rule 7 the step belongs to the finishing block");
+        // 15i (52,086): the official best-effort walk runs on the room the other steps left, so the call is made in the first block after the finish that has room (inside the 8-slot window), not only at +8
+        {
+            let run_room = |slot: u64, room: bool| {
+                let view = M(m.clone());
+                let mut ov = Ov { prior: &view, m: Default::default() };
+                let r = settle_room(&mut ov, 20789, true, slot, room);
+                (r, ov.m)
+            };
+            let finish = slot_ok - 8;
+            *FINISH_SLOT.lock().unwrap() = Some(finish);
+            *CALL_SLOT.lock().unwrap() = None;
+            let early = finish + 5;
+            {
+                let view = M(m.clone());
+                let ov = Ov { prior: &view, m: Default::default() };
+                assert!(off_call_candidate(&ov, 20789, early), "a pending account inside the window is a candidate");
+                assert!(!off_call_candidate(&ov, 20789, finish + 8), "the +8 slot runs the call whatever the room: no candidate question");
+                assert!(!off_call_candidate(&ov, 20789, finish), "not in the finishing block itself");
+                assert!(!off_call_candidate(&ov, 20789, finish + 9), "not after the window");
+            }
+            assert!(run_room(early, false).0.is_none(), "no room: the call waits");
+            let (r, w) = run_room(early, true);
+            let (_, off, order, off_only) = r.expect("room left: the call runs before +8");
+            assert!(off_only && off > 0 && order.len() == 1);
+            assert!(w.contains_key(&key(0x0916, &[&acct, &[0u8; 32]])), "the 0916 put is written at the early slot");
+            assert_eq!(*CALL_SLOT.lock().unwrap(), Some(early));
+            // the call of this finish is made: no second candidate in a later block of the window, and the same block predicted again still is one
+            {
+                let view = M(m.clone());
+                let ov = Ov { prior: &view, m: Default::default() };
+                assert!(!off_call_candidate(&ov, 20789, early + 1), "already called for this finish");
+                assert!(off_call_candidate(&ov, 20789, early), "the same block again (facts sweep)");
+            }
+            assert!(run_room(finish + 9, true).0.is_none(), "outside the window the room does nothing");
+            *CALL_SLOT.lock().unwrap() = None;
+            *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
+        }
         // once the account's record is at the finished day nothing is pending
         let mut m2 = m.clone();
         m2.insert(key(0x0916, &[&acct, &[0u8; 32]]), val(0x0916, &[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &20788u32.to_be_bytes(), &[0u8; 80]]));
