@@ -456,6 +456,19 @@ pub fn delegation_set(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 
+/// 0x124 DELEGATION_RENOUNCE (rule 10; official `handlers::identity_extras::renounce`, v0.31.18, Apache-2.0): the delegate (the signing wallet, tied to the body by step 6) deletes a record that names it:
+/// 0x2120 when the record is absent, else the record and its two index records go. No holder check (the holder may be anyone); a renounced 998 record ends a manager's right.
+pub fn delegation_renounce(ex: &mut Exec, b: &Body) -> R {
+    let (scope, holder) = (b.u("scope") as u8, b.b32("holder"));
+    let (coll, del, uc, all, tok) = (b.addr("collection"), b.addr("delegate"), b.u("useCase") as u16, b.u("allTokens") as u8, b.b32("tokenId"));
+    let (k0, k1, k2) = deleg_keys(scope, &holder, &coll, &del, uc, all, &tok);
+    if !ex.has(&k0) { return fail(0x2120, 0); }
+    ex.del(&k0);
+    ex.del(&k1);
+    ex.del(&k2);
+    Ok(())
+}
+
 /// 0x121 `delegation::revoke` 0x103275ff0 (rule 6).
 pub fn delegation_revoke(ex: &mut Exec, b: &Body) -> R {
     if ex.ctx.actor_tag != 0 && ex.ctx.principal == Z32 { return Err(Res::Internal("a delegation signed by no wallet past step 9")); }

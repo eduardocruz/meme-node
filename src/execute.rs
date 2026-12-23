@@ -968,7 +968,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         let e7 = crate::fork_table::entry(7).unwrap();
         let e8 = rule8_schedule_entry();
         let e9 = rule9_schedule_entry();
-        let with = known_schedule(&sched, 11); // rule 11 only when its real entry is known (fork table const / MEME_RULE11_ENTRY_HEX); else the candidate search below
+        let with = known_schedule(&sched, crate::fork_table::MAX_RULE); // rule 11 only when its real entry is known (fork table const / MEME_RULE11_ENTRY_HEX); else the candidate search below
         let mut plain = sched.clone();
         plain.push(e7);
         plain.push(e8);

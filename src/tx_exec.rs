@@ -283,7 +283,7 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// recover is `unsupported`, never `invalid`.
 const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 /// Ops a bare wallet (principal 0) may carry besides the BalanceTransfer: IDENTITY_CREATE, DELEGATION_SET, DELEGATION_REVOKE (actor tag 0).
-const BARE_OPS: [u16; 3] = [0x101, 0x120, 0x121];
+const BARE_OPS: [u16; 4] = [0x101, 0x120, 0x121, 0x124];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -348,13 +348,23 @@ pub fn ru_delta_knob(height: u64, ru: u64) -> u64 {
 }
 
 /// The rule version a tx runs under: the block's rule (from its slot start), never below the rule the tx declares (a tx signed before a switch keeps its older number, docs/EXECUTOR.md 15l).
-/// Capped at 11, the last modelled rule (a tx declaring more keeps its own number). `EXEC_TX_RULE=declared` restores the declared rule (0.3.21), for an A / B run.
+/// Capped at `fork_table::MAX_RULE` (19), the last rule with a schedule entry in the public validator 0.31.18 (a tx declaring more keeps its own number). `EXEC_TX_RULE=declared` restores the declared rule (0.3.21), for an A / B run.
 pub fn block_rule(declared: u32, slot_ms: u64) -> u32 {
     if std::env::var("EXEC_TX_RULE").as_deref() == Ok("declared") {
         return declared;
     }
     let slot = slot_ms.saturating_sub(crate::state::GENESIS_MS) / crate::state::SLOT_MS;
-    crate::fork_table::rule_at_slot(slot).min(11).max(declared)
+    crate::fork_table::rule_at_slot(slot).min(crate::fork_table::MAX_RULE).max(declared)
+}
+
+/// What the official rule set says about an op the executor has no handler for (`exec::official_work`, dumped from `chain_tx::work::base_op_work_in` of the public validator 0.31.18):
+/// its base work at the block's rule, or that the rule set does not accept it at that opVersion (the chain would refuse the tx).
+fn official_note(rule: u32, op: u16, ver: u16) -> String {
+    match crate::exec::official_work::op_work(rule, op, ver) {
+        Some(Some(w)) => format!(" [official rule {rule} base work {w} RU, no handler here]"),
+        Some(None) => format!(" [official rule {rule}: base work depends on the tx, no handler here]"),
+        None => format!(" [the official rule {rule} set does not accept this op / version]"),
+    }
 }
 
 fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_ms: u64, prices: (u128, u128), fee_cover: FeeCover, guess: Guess, notes: &mut Vec<String>, ordinal: &mut u32) -> anyhow::Result<(B32, u64, u128, FeeHint, (u128, u128))> {
@@ -367,9 +377,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let rv = block_rule(e.rule_version, slot_ms);
     let op = x.op_type;
     let opname = crate::ops::lookup(op).map_or("?", |o| o.0);
-    // rule 11 (from block 57,776) is modelled as rule 10 [INF]: its schedule entry is unknown (docs/EXECUTOR.md 14zj) and no rule-11 block holds a tx yet (57,776..57,973)
-    if !(6..=11).contains(&rv) {
-        return unsupported(format!("{opname} at rule version {} (only 6 to 11 are modelled)", rv));
+    // rules 11..19 take every `>= 10` behaviour of the ops that have a handler (their per-op base work is checked against the official table, tests/official_work.rs);
+    // an op the later rules changed (`exec::official_work::CHANGED`) or added has no handler and stops at a named `unsupported` below
+    if !(6..=crate::fork_table::MAX_RULE).contains(&rv) {
+        return unsupported(format!("{opname} at rule version {} (only 6 to {} are modelled)", rv, crate::fork_table::MAX_RULE));
     }
     if rv >= 8 {
         // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
@@ -605,7 +616,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.push(crate::exec::h1xx::handle_key(&h));
             }
         }
-        0x120 | 0x121 => {
+        0x120 | 0x121 | 0x124 => {
             // the three delegation rows (0120 / 0121 / 0122) of the body; a delegation of a principal-bound wallet (scope 2) also reads the holder's binding
             let (scope, holder) = if op == 0x120 {
                 if bare { (2u8, addr_word(&e.key_id[12..].try_into().unwrap())) } else { (1u8, e.principal) }
@@ -721,7 +732,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.push(w.0);
             }
         }
-        _ => return unsupported(format!("op 0x{op:x} {opname} in a principal-bound tx")),
+        _ => return unsupported(format!("op 0x{op:x} {opname} in a principal-bound tx{}", official_note(rv, op, x.op_version))),
     }
     let mut mini: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = Default::default();
     for k in want {
@@ -981,7 +992,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
@@ -991,7 +1002,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             continue;
         }
         let Op::Transfer(t) = &x.op else {
-            return unsupported(format!("op 0x{:03x} {}", x.op_type, crate::ops::lookup(x.op_type).map_or("(no such op)", |o| o.0)));
+            return unsupported(format!("op 0x{:03x} {}{}", x.op_type, crate::ops::lookup(x.op_type).map_or("(no such op)", |o| o.0), official_note(block_rule(x.env.rule_version, slot_ms), x.op_type, x.op_version)));
         };
         let e = &x.env;
         if e.principal != [0u8; 32] {
@@ -1649,7 +1660,7 @@ mod tests {
         o.extend_from_slice(&tx[263..]);
         let m = pre_state(2, true);
         let e = run(&m, &o).0.unwrap_err();
-        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 11 are modelled)");
+        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 19 are modelled)");
         // not valid before notBefore: invalid block
         let mut ov = Ov { prior: &m, m: BTreeMap::new() };
         let e = execute_txs(&[tx.clone()], &mut ov, 39596, 43548, 1_795_877_474_552, Some(43547)).unwrap_err();
@@ -1687,8 +1698,10 @@ mod block_rule_tests {
         assert_eq!(block_rule(10, ms(59_115)), 10);
         assert_eq!(block_rule(9, ms(59_039)), 9);
         assert_eq!(block_rule(7, 0), 7); // synthetic slot: the declared rule stands
-        assert_eq!(block_rule(11, ms(110_880)), 11); // rules past 11 are not modelled: capped
-        assert_eq!(block_rule(12, ms(110_880)), 12);
+        let r19 = crate::fork_table::slot_of(19).unwrap();
+        assert_eq!(block_rule(11, ms(r19)), 19);
+        assert_eq!(block_rule(12, ms(r19 - 1)), 18, "a rule past the table is never taken from the slot");
+        assert_eq!(block_rule(11, ms(crate::fork_table::slot_of(11).unwrap())), 11);
         assert!(crate::exec::Rules::chain(block_rule(9, ms(59_115))).ptdh);
     }
 }
