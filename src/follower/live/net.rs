@@ -1,4 +1,5 @@
-//! The follower's libp2p stack: Noise + yamux over the Tor SOCKS5 transport, identify, ping, two outbound-only
+//! The follower's libp2p stack: Noise + yamux over the Tor SOCKS5 transport (and, only when the direct-internet fallback is on, plain tcp and
+//! tcp+tls+websocket for dialing a bootstrap peer's clearnet address; never a listener), identify, ping, two outbound-only
 //! request-response protocols (`chain-status`, `chain-blocks`) and, only with `--gossip`, a gossipsub instance
 //! that subscribes to the three chain topics and reports every message as Ignore. It keeps no mesh, emits no IHAVE and
 //! serves no IWANT: nothing is re-broadcast, relayed or answered.
@@ -10,11 +11,13 @@ use super::codec::FrameCodec;
 use super::socks::SocksTransport;
 use crate::follower::blocks::BlocksRequest;
 use crate::follower::ids::{ChainProtocol, ChainTopic, NetworkTags, FOLLOWER_AGENT};
-use crate::follower::policy::{check, Action, Outbound};
+use crate::follower::policy::{check, check_with, Action, Outbound};
 use crate::follower::status;
 use anyhow::{anyhow, bail, Result};
 use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::core::upgrade::Version;
+use libp2p::core::transport::OrTransport;
+use futures::future::Either;
 use libp2p::gossipsub::{self, IdentTopic, MessageId, ValidationMode};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::behaviour::toggle::Toggle;
@@ -62,18 +65,39 @@ type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
 pub type FollowSwarm = Swarm<FollowBehaviour>;
 
-/// Build the swarm. `socks` is the follower's own Tor SOCKS5 listener.
-pub fn build_swarm(keypair: identity::Keypair, socks: SocketAddr, gossip: bool, tags: NetworkTags) -> Result<FollowSwarm> {
+/// Build the swarm. `socks` is the follower's own Tor SOCKS5 listener. With `direct` the swarm can also dial a clearnet tcp or tcp+tls+websocket
+/// address (the fallback of `dialplan`); `dial` below decides what is ever dialed, and nothing listens either way.
+pub fn build_swarm(keypair: identity::Keypair, socks: SocketAddr, gossip: bool, tags: NetworkTags, direct: bool) -> Result<FollowSwarm> {
     let swarm = (|| -> Result<FollowSwarm, BoxErr> {
         Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_other_transport(|kp| -> Result<_, BoxErr> {
-            Ok(SocksTransport { proxy: socks }
+            let tor = SocksTransport { proxy: socks }
                 .upgrade(Version::V1)
                 .authenticate(noise::Config::new(kp)?)
                 .multiplex(yamux::Config::default())
                 .map(|(p, m), _| (p, StreamMuxerBox::new(m)))
-                .boxed())
+                .boxed();
+            if !direct {
+                return Ok(tor);
+            }
+            let tcp = || libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true));
+            let plain = tcp()
+                .upgrade(Version::V1)
+                .authenticate(noise::Config::new(kp)?)
+                .multiplex(yamux::Config::default())
+                .map(|(p, m), _| (p, StreamMuxerBox::new(m)))
+                .boxed();
+            let mut ws = libp2p::websocket::Config::new(tcp());
+            ws.set_tls_config(libp2p::websocket::tls::Config::client());
+            let wss = ws
+                .upgrade(Version::V1)
+                .authenticate(noise::Config::new(kp)?)
+                .multiplex(yamux::Config::default())
+                .map(|(p, m), _| (p, StreamMuxerBox::new(m)))
+                .boxed();
+            let both = OrTransport::new(plain, wss).map(|e, _| match e { Either::Left(x) | Either::Right(x) => x }).boxed();
+            Ok(OrTransport::new(tor, both).map(|e, _| match e { Either::Left(x) | Either::Right(x) => x }).boxed())
         })?
         .with_behaviour(|kp| -> Result<FollowBehaviour, BoxErr> {
             let rr = || request_response::Config::default().with_request_timeout(Duration::from_secs(60));
@@ -106,13 +130,25 @@ fn gate(a: Action) -> Result<()> {
     Ok(())
 }
 
-/// Dial one onion3 address (a `/p2p/<id>` suffix pins the PeerId).
-pub fn dial(swarm: &mut FollowSwarm, addr: Multiaddr) -> Result<()> {
-    if super::socks::onion_target(&addr).is_none() {
-        gate(Action::DialClearnet)?;
-        unreachable!("DialClearnet is never allowed");
+/// Dial one address: an onion3 address through Tor, or (only with `direct`, the switch) one of a bootstrap peer's own `/ip4/<ip>/tcp/<port>`
+/// or `.../tcp/<port>/tls/ws` addresses over the normal internet. A `/p2p/<id>` suffix pins the PeerId.
+pub fn dial(swarm: &mut FollowSwarm, addr: Multiaddr, direct: bool) -> Result<()> {
+    if super::socks::onion_target(&addr).is_some() {
+        gate(Action::DialOnion)?;
+    } else {
+        match super::dialplan::classify(&addr) {
+            Some(k) if k.is_direct() => {
+                let v = check_with(Action::DialClearnet, direct);
+                if !v.allowed {
+                    bail!("policy refuses {:?}: {}", Action::DialClearnet, v.why);
+                }
+            }
+            _ => {
+                gate(Action::DialClearnet)?;
+                bail!("not a dialable address");
+            }
+        }
     }
-    gate(Action::DialOnion)?;
     swarm.dial(addr)?;
     Ok(())
 }
