@@ -650,6 +650,11 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
             break;
         }
         if scan.next == 0 {
+            // official `ratings::scan::step_merges`: the step at `scanNext == 0` (matter change, end of the scan) is priced like a rater checked with no wallets (`prices.rater_checked()`) and, like any
+            // unit after the first of the call, waits for the room: it runs before the first unit of the block, or when that price still fits (docs/EXECUTOR.md 15g)
+            if taken && used + meter::SCAN_FIXED > budget {
+                break;
+            }
             match scan.matter {
                 1 => {
                     scan.matter = 2;
@@ -1434,6 +1439,44 @@ mod tests {
         let b2 = RaterBudget::dec(&ov.get(&key(0x0703, &[&id(2), &[1]])).unwrap()).unwrap();
         assert_eq!(b2.rater_index, 0);
         assert_eq!(RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap().raters1, 1);
+    }
+
+    /// Official `step_merges`: the step at `scanNext == 0` is priced like a rater checked without wallets (14,100) and waits for the room after the first unit of the block.
+    #[test]
+    fn the_matter_change_of_the_scan_waits_for_the_room_like_a_unit() {
+        let m = state(&[1, 1], &[10, 10], 20788, 20789);
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 100, 2, &[1, 1]);
+        let go = |left: u32| {
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            let out = run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000 - left, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap();
+            let sc = RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap();
+            (out.scan_steps, sc.matter, sc.next, sc.finished_day)
+        };
+        // two rater steps of 17,800, then the change of matter at 14,100: 14,099 left after the steps = the change waits for the next block
+        assert_eq!(go(2 * 17_800 + 14_099), (2, 1, 0, 20788));
+        // exactly 14,100 left: the test passes, and the changes themselves are free (nothing is added to `used`): matter 1 -> 2 -> 3 -> end in the one block
+        assert_eq!(go(2 * 17_800 + 14_100), (2, 0, 0, 20789));
+        // the first unit of a block is free: with a spent block the change still happens before the first unit
+        let m0 = { let mut m0 = state(&[1], &[10], 20788, 20789); m0.0.insert(key(0x0708, &[]), RatingScan { raters1: 1, raters2: 0, scan_day: 20789, matter: 1, next: 0, finished_day: 20788 }.enc()); m0 };
+        let mut ov = Ov { prior: &m0, m: Default::default() };
+        run(&mut ov, &RollIn { slot: 53_301, applied: 20789, used: 2_000_000, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap();
+        assert_eq!(RatingScan::dec(&ov.get(&key(0x0708, &[])).unwrap()).unwrap().finished_day, 20789, "nothing was taken yet: the changes run free and the scan ends");
+    }
+
+    /// 49,218 (docs/EXECUTOR.md 15g): the deferred off-roster call (83,900 of work) used to be charged before the rating scan: 5 rows of 17,800 fewer in this model, 4 on the chain (0708 next 57 vs 53).
+    #[test]
+    fn work_the_scan_does_not_see_does_not_cost_it_rows() {
+        let m = state(&[1; 130], &[10; 130], 20788, 20789);
+        let t = tables(20789);
+        let leaves = leaves_for(20789, 100, 130, &[1; 130]);
+        let steps = |used: u32| {
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            run(&mut ov, &RollIn { slot: 53_339, applied: 20789, used, tdh: Some(&t), leaves: Some(&leaves), no_jobs: false, height: 0 }).unwrap().scan_steps
+        };
+        let (seen, unseen) = crate::predict_settle::work_split(Some(18_500 + 63_200 + 2_200), 65_400, true);
+        assert_eq!((unseen, steps(seen)), (65_400, 112));
+        assert_eq!(steps(18_500 + 63_200 + 2_200), 107, "before: the whole call was charged to the scan");
     }
 
     #[test]
