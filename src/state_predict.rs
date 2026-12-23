@@ -597,7 +597,22 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
     zero_units(ov, tdh);
-    let (walk_work, off_work, walk_order, off_only) = match crate::predict_settle::settle(ov, applied, slot >= RULE6_SLOT, slot) {
+    // The deferred off-roster call (docs/EXECUTOR.md 15i) is the best-effort walk: it runs on the room the rating, vote and binding steps leave (official `system::run_with_imports`, `walk_with`). The
+    // block's own settle must know whether room is left, so the roll and the binding scan run once on a copy of the overlay first (only blocks that could hold the call: `off_call_candidate`).
+    let room = crate::predict_settle::off_call_candidate(ov, applied, slot) && {
+        let mut dry = crate::predict_sys::Ov { prior: ov.prior, m: ov.m.clone() };
+        let (_, bs) = bind_scan(&mut dry, applied, SYSTEM_BUDGET, slot >= RULE6_SLOT);
+        let r = crate::day_roll::run(
+            &mut dry,
+            &crate::day_roll::RollIn { slot, applied, used: bs, tdh: cx.tdh, leaves: cx.leaves, no_jobs: cx.guess.roll_no_jobs, height: cx.seq.unwrap_or(0) },
+        );
+        let used = r.as_ref().ok().map(|r| bs as u64 + r.spent as u64);
+        if std::env::var("EXEC_OFF_TRACE").is_ok() && !quiet() {
+            eprintln!("[off-roster] slot {slot}: candidate for the deferred call; bindings {bs}, roll {:?}, system budget {SYSTEM_BUDGET} -> room {}", r.as_ref().map(|r| r.spent).ok(), used.is_some_and(|u| u < SYSTEM_BUDGET as u64));
+        }
+        used.is_some_and(|u| u < SYSTEM_BUDGET as u64)
+    };
+    let (walk_work, off_work, walk_order, off_only) = match crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room) {
         Some((w, o, ord, only)) => (Some(w), o, ord, only),
         None => (None, 0, vec![], false),
     };
