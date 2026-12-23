@@ -1098,6 +1098,38 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 std::fs::write(f, text)?;
             }
         }
+        // diagnostic (default off, docs/EXECUTOR.md 15i): EXEC_DAYROLL_DUMP=<from>-<to> (or `1` = 52085-52090) prints, for each block of the range, the predicted post-block value of the day-roll singleton rows and of
+        // every checkpoint / off-roster row the block writes (key and value hex, `=` = unchanged row of the store, `put` / `del` = this block's write), numbers only. The Mac compares them with the next kept snapshot
+        // after the range through `meme-node ops-vs-snapshot` (same keys).
+        if let Ok(spec) = std::env::var("EXEC_DAYROLL_DUMP") {
+            let (lo, hi) = match spec.split_once('-').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))) {
+                Some(r) => r,
+                None => (52_085, 52_090),
+            };
+            if h >= lo && h <= hi {
+                let view = DiskView(&disk);
+                let singles: [(&str, &[u8]); 9] = [("0001", &[0x00, 0x01]), ("0708", &[0x07, 0x08]), ("0709", &[0x07, 0x09]), ("0612", &[0x06, 0x12]), ("0611", &[0x06, 0x11]), ("0c16", &[0x0c, 0x16]), ("0910", &[0x09, 0x10]), ("091f", &[0x09, 0x1f]), ("010d", &[0x01, 0x0d])];
+                for (name, k) in singles {
+                    match ops.iter().find(|(ok, _)| ok.as_slice() == k) {
+                        Some((_, Some(v))) => eprintln!("[dayroll-dump {h}] {name} put {}", hex::encode(v)),
+                        Some((_, None)) => eprintln!("[dayroll-dump {h}] {name} del"),
+                        None => match view.get(k) {
+                            Some(v) => eprintln!("[dayroll-dump {h}] {name} = {}", hex::encode(v)),
+                            None => eprintln!("[dayroll-dump {h}] {name} absent"),
+                        },
+                    }
+                }
+                for (k, v) in ops.iter() {
+                    let fam = u16::from_be_bytes([k[0], k[1]]);
+                    if matches!(fam, 0x0c18 | 0x0c19 | 0x0916 | 0x091d | 0x091e | 0x0917 | 0x0914 | 0x0915 | 0x0920 | 0x0911) {
+                        match v {
+                            Some(v) => eprintln!("[dayroll-dump {h}] {} put {}", hex::encode(k), hex::encode(v)),
+                            None => eprintln!("[dayroll-dump {h}] {} del", hex::encode(k)),
+                        }
+                    }
+                }
+            }
+        }
         if let Some(d) = tx_header_check(h, &hdr, txr.as_ref()) {
             rep.first_divergence = Some(d);
             break;
