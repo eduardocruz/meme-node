@@ -544,6 +544,39 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             for slot in 1..=64u8 {
                 want.push(crate::exec::statements::statement_key(&from, slot));
             }
+            // docs/EXECUTOR.md 15q: the rows stages 4 and 5 read and write when either side gave ratings: both sides' rating lists (0706 slot, 0701 rating, 0702 link, the target's 0704 totals under the category and
+            // ALL), p's rows for each target q rated (a moved rating adds to them), the rating scan 0708 and the wave count 070a, the last slots of the matters' rater lists (0707, with the rater's 0703: the swap of
+            // a rater leaving a list), and the wave records (0501) of matter 3, which name the controller
+            want.extend([ekey(0x0708, &[]), ekey(0x070a, &[&[3]])]);
+            for m in 1..=3u8 {
+                let raters = if m == 3 { ov.get(&ekey(0x070a, &[&[3]])).and_then(|v| crate::exec::rec::Rd::val(&v)?.u32()).unwrap_or(0) }
+                    else { ov.get(&ekey(0x0708, &[])).and_then(|v| crate::day_roll::RatingScan::dec(&v)).map(|s| if m == 1 { s.raters1 } else { s.raters2 }).unwrap_or(0) };
+                for x in [&from, &e.principal] {
+                    if let Some(rb) = ov.get(&ekey(0x0703, &[x, &[m]])).and_then(|v| crate::exec::rec::RaterBudget::dec(&v)) {
+                        want.push(ekey(0x0707, &[&[m], &rb.rater_index.to_be_bytes()]));
+                    }
+                    for (k, v) in ov.scan(&ekey(0x0706, &[x, &[m]])) {
+                        if v.len() != 69 { continue; }
+                        let (tk, target, cat) = (&v[4..5], &v[5..37], &v[37..69]);
+                        for who in [&from, &e.principal] {
+                            want.push(ekey(0x0701, &[who, &[m], tk, target, cat]));
+                            want.push(ekey(0x0702, &[tk, target, &[m], cat, who]));
+                        }
+                        for c in [cat, &[0xffu8; 32][..]] {
+                            want.push(ekey(0x0704, &[tk, target, &[m], c]));
+                        }
+                        if m == 3 { want.push(ekey(0x0501, &[target])); }
+                        want.push(k);
+                    }
+                }
+                // the last slots of the matter's rater list and their budgets (a rater leaving the list is replaced by the last)
+                for j in 0..4u32 {
+                    let Some(i) = raters.checked_sub(1 + j) else { break };
+                    let k = ekey(0x0707, &[&[m], &i.to_be_bytes()]);
+                    if let Some(v) = ov.get(&k) { if v.len() == 36 { want.push(ekey(0x0703, &[&v[4..36], &[m]])); } }
+                    want.push(k);
+                }
+            }
             for kv in ov.scan(&ekey(0x0103, &[&from])) {
                 let w: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
                 want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0c12, &[&addr_word(&w)])]);
