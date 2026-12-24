@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(o.status, Status::Ok, "{:?}", o.notes);
         let ns = ns.unwrap();
         let rec = ResultRecord::dec(&ns[&result_key(&DEC, DUE)]).unwrap();
-        assert_eq!((rec.status, rec.stage, rec.pause_id, rec.settled_height, rec.winners.len()), (1, 3, 2, ctx().now_ms, 0));
+        assert_eq!((rec.status, rec.stage, rec.pause_id, rec.settled_height, rec.winners.len()), (1, 3, 2, ctx().height, 0));
         assert_eq!(pause_dec(&ns[&pause_key(&DEC, 0)]), Some((0, 0, 2)), "the last row moved into slot 0");
         assert!(!ns.contains_key(&pause_key(&DEC, 1)));
         let dv = &ns[&key(0x0601, &[&DEC])];
