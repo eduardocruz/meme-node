@@ -221,24 +221,86 @@ pub struct FixResult {
 /// list of the applied day weighs 0 (`Place::NoLeaf`); of the accounts whose leaf is of a cluster of at most 16 wallets, one seat a cid goes to the greatest AuthSource (refBlockNumber, authVersion; absent
 /// 2^64-1, 0, from rule version 2), then the greatest authorizedMs, then the smaller account, with weight min(weight, identityTDH), the others weigh 0. A leaf of a larger cluster (`Alone`) and an identity
 /// account are not in the result (their weight stands). Teacher-forced differential, roster 20,793 at 60,403.
-pub fn seat_weights(rec: &dyn View, ents: &[(B32, u64, u64)], dl: &BTreeMap<[u8; 20], crate::day_roll::Leaf>) -> BTreeMap<B32, u64> {
+pub fn seat_weights(rec: &dyn View, ents: &[(B32, u64, u64)], dl: &BTreeMap<[u8; 20], crate::day_roll::Leaf>, t_ms: u64) -> BTreeMap<B32, u64> {
+    use crate::exec::rec::{Binding, Principal};
+    // rule version 12, the identity validator seat (official `consensus::roster::cid_seats_named`, `cid_verdict`, `seat_identity`; docs/EXECUTOR.md): each cid's admitted accounts are judged with the identity their wallet is bound to
+    let slot = t_ms.saturating_sub(crate::state::GENESIS_MS) / crate::state::SLOT_MS;
+    let named_rule = crate::fork_table::rule_at_slot(slot) >= 12;
+    let meta_day = rec.get(&vec![0x00, 0x01]).filter(|v| v.len() >= 8).map(|v| u32::from_be_bytes(v[4..8].try_into().unwrap())).unwrap_or(0);
+    let identity_of = |a: &B32| -> SeatId {
+        let Some(addr) = crate::exec::rec::word_addr(a) else { return SeatId::default() };
+        let mut bk = vec![0x01, 0x02];
+        bk.extend(addr);
+        let Some(b) = rec.get(&bk).and_then(|v| Binding::dec(&v)) else { return SeatId::default() };
+        let mut pk = vec![0x01, 0x09];
+        pk.extend(b.principal);
+        let fresh = b.bound_cycle >= meta_day;
+        if rec.get(&pk).is_none() { return SeatId { bound: Some(b.principal), policy: false, named: None, fresh, single: false }; }
+        let mut sk = vec![0x01, 0x34];
+        sk.extend(b.principal);
+        let named: Option<B32> = rec.get(&sk).filter(|v| v.len() >= 36).map(|v| v[4..36].try_into().unwrap());
+        let mut qk = vec![0x01, 0x01];
+        qk.extend(b.principal);
+        let single = named.is_none() && rec.get(&qk).and_then(|v| Principal::dec(&v)).is_some_and(|p| p.wallets == 1);
+        SeatId { bound: Some(b.principal), policy: true, named, fresh, single }
+    };
     let mut out: BTreeMap<B32, u64> = BTreeMap::new();
     let mut by_cid: BTreeMap<B32, Vec<((u64, u64, u64, std::cmp::Reverse<B32>), B32, u64)>> = BTreeMap::new();
     for (a, w, auth) in ents {
         if *w == 0 { continue; }
         let Some(addr) = crate::exec::rec::word_addr(a) else { continue };
         let Some(l) = dl.get(&addr) else { out.insert(*a, 0); continue };
-        if l.n_wallets > 16 { continue; }
+        if l.n_wallets > 16 { if named_rule { out.insert(*a, 0); } continue; }
         let mut ak = vec![0x0c, 0x24];
         ak.extend(a);
         let (r, ver) = rec.get(&ak).filter(|x| x.len() >= 21).map(|x| (u64::from_be_bytes(x[5..13].try_into().unwrap()), u64::from_be_bytes(x[13..21].try_into().unwrap()))).unwrap_or((u64::MAX, 0));
         by_cid.entry(l.cid).or_default().push(((r, ver, *auth, std::cmp::Reverse(*a)), *a, l.identity_final.min(*w)));
     }
-    for (_, xs) in by_cid {
+    for (cid, mut xs) in by_cid {
+        if named_rule {
+            let ids: Vec<(B32, SeatId)> = xs.iter().map(|x| (x.1, identity_of(&x.1))).collect();
+            let (named, order) = cid_verdict(&cid, &ids);
+            if let Some(seat) = named {
+                for (_, a, w) in &xs { out.insert(*a, if Some(*a) == seat { *w } else { 0 }); }
+                continue;
+            }
+            for (_, a, _) in xs.iter().filter(|x| !order.contains(&x.1)) { out.insert(*a, 0); }
+            xs.retain(|x| order.contains(&x.1));
+        }
         let win = xs.iter().max_by(|x, y| x.0.cmp(&y.0)).map(|x| x.1);
         for (_, a, w) in xs { out.insert(a, if Some(a) == win { w } else { 0 }); }
     }
     out
+}
+
+/// An admitted address account's identity as the rule-12 fix reads it (`consensus::roster::SeatIdentity`; the wallet fence is not read: no wallet record is modelled as fenced).
+#[derive(Clone, Copy, Debug, Default)]
+struct SeatId { bound: Option<B32>, policy: bool, named: Option<B32>, fresh: bool, single: bool }
+
+/// Official `cid_verdict` (rule 12): `(Some(seat) | None for a policy cid, the accounts left for rule 2's order)`. `named` is `Some(Some(a))` when a policy's cid seats account `a`, `Some(None)` when it seats none.
+fn cid_verdict(cid: &B32, xs: &[(B32, SeatId)]) -> (Option<Option<B32>>, Vec<B32>) {
+    let lone = |a: &B32| crate::exec::rec::word_addr(a).and_then(|w| crate::exec::ids::tdh_cid(&[w])) == Some(*cid);
+    let eff: Vec<SeatId> = xs.iter().map(|(a, i)| if i.fresh && !lone(a) { SeatId::default() } else { *i }).collect();
+    let bound: BTreeSet<B32> = eff.iter().filter_map(|i| i.bound).collect();
+    let policy = eff.iter().any(|i| i.policy);
+    let named = if policy && bound.len() == 1 {
+        eff.iter().find_map(|i| i.named).or_else(|| {
+            let p = *bound.iter().next()?;
+            let mut el = xs.iter().filter(|(_, raw)| raw.single && raw.bound == Some(p) && !raw.fresh);
+            let one = el.next()?;
+            el.next().is_none().then_some(one.0)
+        })
+    } else { None };
+    if policy {
+        let why_none = |a: &B32, raw: &SeatId| -> bool {
+            let blocked = (!lone(a) && raw.bound.is_none()) || (!lone(a) && raw.fresh) || bound.len() > 1 || named.is_none() || named != Some(*a);
+            !blocked
+        };
+        let seat = named.filter(|n| xs.iter().any(|(a, raw)| a == n && why_none(a, raw)));
+        return (Some(seat), vec![]);
+    }
+    let order = xs.iter().zip(&eff).filter(|((a, _), i)| i.bound.is_some() || lone(a)).map(|((a, _), _)| *a).collect();
+    (None, order)
 }
 
 pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>, leaves: Option<&BTreeMap<[u8; 20], crate::day_roll::Leaf>>) -> Result<FixResult> {
@@ -306,7 +368,7 @@ pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet
     let mut cand: BTreeMap<B32, (u64, u64)> = list.iter().map(|v| (acct(v), (u64::from_be_bytes(v[36..44].try_into().unwrap()), eff_last(v)))).collect();
     if let Some(dl) = leaves {
         let ents: Vec<(B32, u64, u64)> = list.iter().map(|v| (acct(v), u64::from_be_bytes(v[36..44].try_into().unwrap()), u64::from_be_bytes(v[46..54].try_into().unwrap()))).collect();
-        for (a, w) in seat_weights(rec, &ents, dl) { if let Some(c) = cand.get_mut(&a) { c.0 = w; } }
+        for (a, w) in seat_weights(rec, &ents, dl, t_ms) { if let Some(c) = cand.get_mut(&a) { c.0 = w; } }
     }
     let mut by: BTreeMap<B32, Vec<(B32, u16)>> = BTreeMap::new();
     for (kk, v) in rec.scan(&[0x0c, 0x13]) {
