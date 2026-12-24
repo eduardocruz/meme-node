@@ -74,6 +74,7 @@ pub mod verify;
 pub mod verify_all;
 pub mod tdh;
 pub mod tdh_commit;
+pub mod teacher;
 pub mod tdh_derive;
 pub mod votes;
 pub mod votes_check;
