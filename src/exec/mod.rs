@@ -29,6 +29,7 @@ pub mod series;
 pub mod ai;
 pub mod assets;
 pub mod nft;
+pub mod models;
 pub mod escrow;
 pub mod sponsor;
 pub mod statements;
