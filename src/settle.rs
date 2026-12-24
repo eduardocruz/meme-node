@@ -168,6 +168,26 @@ fn key_unit(hdr: Option<(u32, u32)>, day: u32) -> (u8, bool) {
     (cls, esi <= ecx)
 }
 
+/// Rule version 13 (`settle::marks::MarkRead`): does key bucket `kid` of account `a` read its mark on `day`? The unit reads `KeyAttest[(day, key)]` beside the KeyDay it deletes when the day is in its range
+/// (`key_unit`) and the KeyDay (`0912`) names the account; the read costs one read price (3,700).
+pub fn mark_read_applies(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day: u32) -> bool {
+    if kid == [0u8; 32] {
+        return false;
+    }
+    let be32 = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
+    let mut k16 = vec![0x09, 0x16];
+    k16.extend(a);
+    k16.extend(kid);
+    let hdr = rec.get(&k16).map(|r| (be32(&r, 8), be32(&r, 12)));
+    if !key_unit(hdr, day).1 {
+        return false;
+    }
+    let mut k12 = vec![0x09, 0x12];
+    k12.extend(day.to_be_bytes());
+    k12.extend(kid);
+    rec.get(&k12).is_some_and(|v| v.len() >= 36 && v[4..36] == *a)
+}
+
 /// `settle_bucket` pays the release (vest_range of the pre-state 0920 up to the day) + the kind-4 balance of the bucket owner; `pay_out` is charged only when non-zero.
 pub fn pay_nonzero(rec: &dyn crate::state_predict::View, a: &[u8], kid: &[u8], day: u32) -> bool {
     let be32 = |v: &[u8], o: usize| u32::from_be_bytes(v[o..o + 4].try_into().unwrap());
