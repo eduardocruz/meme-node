@@ -66,7 +66,7 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x903 => money::pending_claim(ex, b),
         0x904 => money::award_delivery_set(ex, b),
         0x905 => money::award_claim(ex, b),
-        _ => Err(Res::Unsupported("an operation without a handler here")),
+        _ => later::dispatch(ex, op, b),
     }
 }
 

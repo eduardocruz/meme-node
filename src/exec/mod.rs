@@ -23,7 +23,10 @@ pub mod polls;
 pub mod proposal;
 pub mod r7;
 pub mod result;
+pub mod decision_ops;
+pub mod later;
 pub mod series;
+pub mod sponsor;
 pub mod statements;
 #[cfg(test)]
 mod v73;
@@ -291,7 +294,7 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x903 => if rule >= 11 { 27300 } else { 10300 }, // rule 11 opens the pending-credit claim at its worst reads (official table)
         0x904 => if r6 { 26200 } else { 10300 },
         0x905 => if r6 { 22500 } else { 10300 },
-        _ => return None,
+        _ => return later::base_work(op, rule),
     })
 }
 

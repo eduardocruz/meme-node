@@ -240,3 +240,8 @@ Stops with a named Gap (state codec not written): PtdhHolder summary, policy nam
 Not routed, with reason: 0x903/0x905 need fee payer classes 0 and 3 (envelope); 0x904/0x905 model differs from official delivery records; 0x902 same; 0x10d/0x10e fee cap param unknown; 0x106/0x108/0x109/0x10a/0x10b/0x10c need co-signed signature lists (envelope). Findings: the envelope's lanesUsed+1 guess is wrong (official is a bitmask `1<<lane`); `money::pending_claim` meters 6,000 once, official meters per item (and has a different shape at rule 11); HANDLE_COOLDOWN_END consumer in day_roll must also delete HandleTakeBack.
 
 Still without handlers: 0x603/0x610/0x611 (need a Decision record codec), 0xa01/0xa02, 0x801..0x804, 0x114, escrow 0xb01..0xb05, 0x1401/0x1407/0x140c/0x1410/0x1411 and the rule 15..19 pairs.
+
+
+## 9. Update (ops-a): handlers added with differential cases
+
+0xa01, 0xa02, 0x603, 0x610, 0x611 now have step 6, base work (`exec::later`), handler and failure leaves, compared with the official handlers on made-up inputs (docs/OFFICIAL-CASES.md, `tests/official_cases.rs`). **Synthetic match only; not verified on a real block and not routed in `tx_exec`.** Still without handlers: 0x801..0x804, 0x114, escrow 0xb01..0xb05, 0x1401/0x1407/0x140c/0x1410/0x1411 and the rule 15..19 pairs.
