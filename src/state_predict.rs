@@ -627,6 +627,16 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             crate::block_end::fence_step(ov, crate::block_end::FENCE_CHUNK_ENTRIES, crate::block_end::FENCE_CHUNK_WRITES)?;
         }
     }
+    // rule 13's and rule 18's openings (slot processing: EthInput from the rule set alone, then EthDeliver from the head), before every system step
+    if let Some(p) = crate::block_end::eth::params(rule_here) {
+        // with no known parent slot (a run that starts in the middle of the chain) a record already there means the opening ran
+        if crate::block_end::eth::opens(crate::fork_table::SLOT_R13, cx.parent_slot, slot) && (cx.parent_slot.is_some() || ov.get(&crate::block_end::eth::input_key()).is_none()) {
+            crate::block_end::eth::open(ov, &p);
+        }
+        if p.lines && crate::block_end::eth::opens(crate::fork_table::SLOT_R18, cx.parent_slot, slot) && (cx.parent_slot.is_some() || crate::block_end::eth::read_deliver(ov)?.is_none()) {
+            crate::block_end::eth::open_deliver(ov)?;
+        }
+    }
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
     ptdh_activate(ov, slot, applied);
@@ -774,6 +784,30 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         clean_used = clean_used.saturating_add(head.work.min(u32::MAX as u64) as u32);
         let marks = crate::block_end::marks_clean(ov, left(clean_used), crate::block_end::SYSTEM_CHUNK_ITEMS as u32)?;
         clean_used = clean_used.saturating_add(marks.work.min(u32::MAX as u64) as u32);
+        // the block's ETH_HEAD_ATTEST items (SystemItem kind 4) come after every system step and the TDH_ATTEST items (`system_steps`)
+        let items: Vec<crate::block_end::eth::Item> = b
+            .sections
+            .iter()
+            .find(|s| s.0 == 2)
+            .into_iter()
+            .flat_map(|s| s.1.iter())
+            .filter(|it| it.len() >= 2 && u16::from_be_bytes([it[0], it[1]]) == crate::block_end::eth::KIND)
+            .map(|it| crate::block_end::eth::decode(it).ok_or_else(|| crate::tx_exec::Unsupported("an ETH_HEAD_ATTEST item that does not decode (codec gap)".into())))
+            .collect::<std::result::Result<_, _>>()?;
+        if !items.is_empty() {
+            let round = day as u64;
+            let act = cx.dw.get(&round).map(|d| &d.act);
+            let counted = |k: &B32| act.and_then(|a| a.get(k)).copied().unwrap_or(0);
+            let roster = cx.rosters.get(&round).map(|ids| {
+                let mut ids = ids.clone();
+                ids.sort();
+                ids
+            });
+            let rr = roster.as_ref().map(|ids| crate::block_end::eth::RoundRoster { ids, counted: &counted });
+            let ecx = crate::block_end::eth::Cx { rule: rule_here, time_ms: crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, roster: rr };
+            let leaves = crate::block_end::eth::apply_items(ov, &items, &ecx)?;
+            crate::block_end::ETH_LEAVES.lock().unwrap().extend(leaves);
+        }
     }
     // V74.5 [BIN]: `items::run_queue` (the daily apply) is the step after `attest::clean`, on what is left; the scans above read the prior day. Whether it takes its first item on a
     // zero budget is open (`RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`): if not, the apply slips and its writes are dropped from this block.

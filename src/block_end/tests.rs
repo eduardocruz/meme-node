@@ -614,7 +614,10 @@ fn the_guard_names_the_step_whose_family_is_present_and_is_quiet_before_the_rule
     let mut o = ov();
     o.put(key(0x0e05, &[&[0]]), vec![0; 8]);
     assert!(guard_uncoded(&o, 12).is_ok());
-    assert!(guard_uncoded(&o, 13).unwrap_err().0.contains("ethInputRoot"));
+    assert!(guard_uncoded(&o, 13).unwrap_err().0.contains("ethInputRoot"), "the rows are coded (block_end::eth); the commitment slot's list is not");
+    let mut o = ov();
+    o.put(key(0x0f03, &[]), vec![0; 8]);
+    assert!(guard_uncoded(&o, 18).unwrap_err().0.contains("outboxRoot"));
     // the AI queues with items pending (queue 2 and 16) and the live clock record
     let mut o = ov();
     queue::add(&mut o, queue::AI_RECLAIM, 0, &it(0x0F38, 5)).unwrap();
@@ -623,4 +626,175 @@ fn the_guard_names_the_step_whose_family_is_present_and_is_quiet_before_the_rule
     let mut o = ov();
     clock_with(&mut o, 100, &[(500, 100)]);
     assert!(guard_uncoded(&o, 19).unwrap_err().0.contains("joint_19"));
+}
+
+// ---- Ethereum input: the openings, ETH_HEAD_ATTEST items, a head's commit, rule 18's delivery (`eth::head` / `eth::lines`) ----
+mod eth_input {
+    use super::*;
+    use crate::block_end::eth::*;
+
+    const TS: u64 = 1_796_700_000;
+    const NOW: u64 = TS * 1_000 + 1_000_000;
+
+    fn ids() -> Vec<[u8; 32]> { (1u8..=4).map(|i| [i; 32]).collect() }
+    fn roster_rec(o: &mut Ov, round: u32, w: u64, x: u64, f: u64) {
+        let mut v = vec![0x0c, 0x17, 0, 1];
+        v.extend([0u8; 64]);
+        v.extend(4u32.to_be_bytes());
+        v.extend(4u32.to_be_bytes());
+        v.extend(w.to_be_bytes());
+        v.extend(x.to_be_bytes());
+        v.extend(f.to_be_bytes());
+        v.push(0);
+        o.put(key(0x0c17, &[&round.to_be_bytes()]), v);
+    }
+    fn item(number: u64, bits: u8) -> Item {
+        Item { head: Head { number, hash: [number as u8; 32], state_root: [2; 32], receipts_root: [3; 32], timestamp: TS }, events_root: no_events(), round: (NOW / DAY_MS) as u32, source_class: 1, signers: vec![bits] }
+    }
+    fn run(o: &mut Ov, rule: u32, items: &[Item], now: u64) -> Result<Vec<[u8; 32]>, Unsupported> {
+        let ids = ids();
+        let counted = |_: &[u8; 32]| 10u64;
+        apply_items(o, items, &Cx { rule, time_ms: now, roster: Some(RoundRoster { ids: &ids, counted: &counted }) })
+    }
+
+    #[test]
+    fn the_opening_writes_the_start_head_and_the_delivery_opening_copies_it() {
+        let mut o = ov();
+        let p = params(13).unwrap();
+        assert!(opens(70_560, Some(70_000), 70_560) && opens(70_560, None, 71_000) && !opens(70_560, Some(70_560), 70_561) && !opens(70_560, Some(70_000), 70_559));
+        open(&mut o, &p);
+        let i = read_input(&o).unwrap().unwrap();
+        assert_eq!((i.seq, i.head.number, i.head.timestamp, i.event_total, i.oldest_head), (0, 26_574_595, 1_796_601_431, 0, 0));
+        assert_eq!(i.head.hash[0], 0xd1);
+        assert!(open_deliver(&mut ov()).is_err(), "no EthInput");
+        open_deliver(&mut o).unwrap();
+        let d = read_deliver(&o).unwrap().unwrap();
+        assert_eq!((d.expect, d.delivered, d.done_number, d.done_timestamp, d.ending, d.root), (no_events(), 0, 26_574_595, 1_796_601_431, 0, no_events()));
+        assert_eq!(params(12), None);
+        assert_eq!((params(17).unwrap().window, params(18).unwrap().window, params(17).unwrap().lines, params(18).unwrap().lines), (8, 1, false, true));
+    }
+
+    #[test]
+    fn an_item_under_the_bar_counts_and_one_over_it_commits_the_head() {
+        let round = (NOW / DAY_MS) as u32;
+        let mut o = ov();
+        open(&mut o, &params(13).unwrap());
+        roster_rec(&mut o, round, 40, 0, 0);
+        // bits 0 and 1: 20 of 40 is not over 2/3 of max(X, 3/4 x 40) = 30 -> 2/3 x 30 = 20 (strictly more is needed)
+        let leaves = run(&mut o, 13, &[item(26_574_624, 0b0011)], NOW).unwrap();
+        assert!(leaves.is_empty());
+        let root = item(26_574_624, 0).attest_root();
+        let tally = o.get(&key(0x0e0d, &[&26_574_624u64.to_be_bytes(), &round.to_be_bytes(), &root])).unwrap();
+        assert_eq!(tally, W::rec(0x0e0d).u32(2).u64(20).u64(20).u64(0).done());
+        assert_eq!(o.get(&key(0x0e0e, &[&26_574_624u64.to_be_bytes(), &round.to_be_bytes()])).unwrap(), W::rec(0x0e0e).u32(1).bytes(&[0b0011]).done());
+        assert_eq!(o.get(&key(0x0e0f, &[&26_574_624u64.to_be_bytes(), &round.to_be_bytes(), &0u32.to_be_bytes()])).unwrap(), W::rec(0x0e0f).raw(&root).done());
+        assert_eq!(o.get(&key(0x0e10, &[])).unwrap(), W::rec(0x0e10).u32(1).u64(26_574_624).u32(round).done());
+        assert_eq!(read_input(&o).unwrap().unwrap().seq, 0);
+        // a third key: 30 > 20 passes the bar -> the head commits: EthHeader, EthInput.seq 1, oldest head, one leaf
+        let leaves = run(&mut o, 13, &[item(26_574_624, 0b0111)], NOW).unwrap();
+        let i = read_input(&o).unwrap().unwrap();
+        assert_eq!((i.seq, i.head.number, i.oldest_head), (1, 26_574_624, 26_574_624));
+        assert_eq!(leaves, vec![item_leaf(1, &i.head, &no_events(), 0)]);
+        let hdr = o.get(&key(0x0e01, &[&[0], &26_574_624u64.to_be_bytes()])).unwrap();
+        assert_eq!((hdr.len(), hdr[4 + 96 + 8], u64::from_be_bytes(hdr[hdr.len() - 8..].try_into().unwrap())), (4 + 96 + 8 + 1 + 8 + 8, 1, 0));
+        // the tally rose by one key only (the other two had signed): 3 keys, 30
+        assert_eq!(o.get(&key(0x0e0d, &[&26_574_624u64.to_be_bytes(), &round.to_be_bytes(), &root])).unwrap(), W::rec(0x0e0d).u32(3).u64(30).u64(30).u64(0).done());
+        // the same head again: it is the committed head now, so check 2's rule 3 refuses it (the chain would not have accepted the block)
+        assert!(run(&mut o, 13, &[item(26_574_624, 0b0111)], NOW).unwrap_err().0.contains("head rule 3"));
+        // the same keys on a head still open: nothing new
+        let mut o3 = ov();
+        open(&mut o3, &params(13).unwrap());
+        roster_rec(&mut o3, round, 40, 0, 0);
+        run(&mut o3, 13, &[item(26_574_656, 0b0001)], NOW).unwrap();
+        assert!(run(&mut o3, 13, &[item(26_574_656, 0b0001)], NOW).unwrap_err().0.contains("no key new"));
+        // the committed head is the rule head now: the next head must be above it, in the window, and later
+        let mut later = item(26_574_656, 0b1111);
+        later.head.timestamp = TS + 12;
+        run(&mut o, 13, &[later], NOW).unwrap();
+        let i2 = read_input(&o).unwrap().unwrap();
+        assert_eq!((i2.seq, i2.head.number, i2.oldest_head), (2, 26_574_656, 26_574_624), "the link from the head before; the oldest is kept (too young)");
+        let first = o.get(&key(0x0e01, &[&[0], &26_574_624u64.to_be_bytes()])).unwrap();
+        assert_eq!(u64::from_be_bytes(first[first.len() - 8..].try_into().unwrap()), 26_574_656);
+    }
+
+    #[test]
+    fn the_seven_head_rules_the_round_the_bitlist_and_the_class_refuse_by_name() {
+        let round = (NOW / DAY_MS) as u32;
+        let mk = || { let mut o = ov(); open(&mut o, &params(13).unwrap()); roster_rec(&mut o, round, 40, 0, 0); o };
+        let bad = |it: Item, what: &str| { let e = run(&mut mk(), 13, &[it], NOW).unwrap_err().0; assert!(e.contains(what), "{e}"); };
+        bad(Item { source_class: 3, ..item(26_574_624, 1) }, "source class");
+        bad(item(26_574_625, 1), "head rule 2");
+        bad(item(26_574_592, 1), "head rule 3");
+        bad(item(26_574_880, 1), "head rule 3");
+        bad(Item { head: Head { timestamp: TS + 5_000_000, ..item(26_574_624, 1).head }, ..item(26_574_624, 1) }, "head rule 5");
+        bad(Item { head: Head { timestamp: TS + 1_000, ..item(26_574_624, 1).head }, ..item(26_574_624, 1) }, "head rule 6");
+        bad(Item { events_root: [7; 32], ..item(26_574_624, 1) }, "head rule 7");
+        bad(Item { round: round + 1, ..item(26_574_624, 1) }, "round");
+        bad(item(26_574_624, 0), "no signer");
+        bad(item(26_574_624, 0b1_0000), "signers bitlist");
+        let mut o = ov();
+        open(&mut o, &params(13).unwrap());
+        assert!(run(&mut o, 13, &[item(26_574_624, 1)], NOW).unwrap_err().0.contains("no Roster(round)"));
+        // a third item of two allowed
+        assert!(run(&mut mk(), 13, &[item(26_574_624, 1), item(26_574_624, 2), item(26_574_624, 4)], NOW).unwrap_err().0.contains("more items"));
+        // rule 18 keeps rule 7 off: events not NO_EVENTS pass check 7 there
+        let mut o = mk();
+        open_deliver(&mut o).unwrap();
+        run(&mut o, 18, &[Item { events_root: [7; 32], ..item(26_574_624, 1) }], NOW).unwrap();
+        let root = Item { events_root: [7; 32], ..item(26_574_624, 1) }.attest_root();
+        assert!(o.get(&key(0x0e0d, &[&26_574_624u64.to_be_bytes(), &round.to_be_bytes(), &root])).is_some());
+    }
+
+    #[test]
+    fn a_dead_pair_is_cleaned_by_the_next_block_and_a_new_pair_needs_room() {
+        let round = (NOW / DAY_MS) as u32;
+        let mut o = ov();
+        open(&mut o, &params(13).unwrap());
+        roster_rec(&mut o, round, 40, 0, 0);
+        let pairs: Vec<(u64, u32)> = (0..64).map(|i| (26_575_000 + i, round)).collect();
+        eth_clean(&mut o, &pairs);
+        assert!(run(&mut o, 13, &[item(26_574_624, 1)], NOW).unwrap_err().0.contains("EthClean is full"));
+    }
+
+    #[test]
+    fn rule_18_delivers_at_once_for_no_events_and_names_what_it_does_not_model() {
+        let round = (NOW / DAY_MS) as u32;
+        let mut o = ov();
+        open(&mut o, &params(18).unwrap());
+        open_deliver(&mut o).unwrap();
+        roster_rec(&mut o, round, 40, 0, 0);
+        let leaves = run(&mut o, 18, &[item(26_574_624, 0b0111)], NOW).unwrap();
+        let i = read_input(&o).unwrap().unwrap();
+        assert_eq!(leaves, vec![item_leaf(1, &i.head, &no_events(), 0)]);
+        let d = read_deliver(&o).unwrap().unwrap();
+        assert_eq!((d.expect, d.delivered, d.done_number, d.done_timestamp, d.ending, d.root), (no_events(), 0, 26_574_624, TS, 0, no_events()));
+        // a head with events waits for ETH_EVENTS items (not modelled)
+        let mut o2 = ov();
+        open(&mut o2, &params(18).unwrap());
+        open_deliver(&mut o2).unwrap();
+        roster_rec(&mut o2, round, 40, 0, 0);
+        let e = run(&mut o2, 18, &[Item { events_root: [7; 32], ..item(26_574_624, 0b0111) }], NOW).unwrap_err().0;
+        assert!(e.contains("with events"), "{e}");
+        // while its events wait, the next head is refused by rule 8
+        let mut d = read_deliver(&o).unwrap().unwrap();
+        d.expect = [5; 32];
+        o.put(key(0x0e11, &[]), W::rec(0x0e11).raw(&d.expect).u32(0).u64(d.done_number).u64(d.done_timestamp).u32(0).raw(&d.root).done());
+        let mut later = item(26_574_656, 0b1111);
+        later.head.timestamp = TS + 12;
+        assert!(run(&mut o, 18, &[later], NOW).unwrap_err().0.contains("rule 8"));
+    }
+
+    #[test]
+    fn the_constants_are_the_official_schedule_values() {
+        let j: serde_json::Value = serde_json::from_str(include_str!("../../data/official-eth-params.json")).unwrap();
+        for r in j["rules"].as_array().unwrap() {
+            let rule = r["rule"].as_u64().unwrap() as u32;
+            let p = params(rule);
+            assert_eq!(p.is_some(), r["eth_input"].as_bool().unwrap(), "rule {rule}");
+            let Some(p) = p else { continue };
+            assert_eq!((p.start_number, p.start_timestamp, hex::encode(p.start_hash)), (r["start_number"].as_u64().unwrap(), r["start_ts"].as_u64().unwrap(), r["start_hash"].as_str().unwrap().to_string()), "rule {rule}");
+            assert_eq!((p.min_age_ms, p.known_until, p.header_keep_ms, p.frozen as u64, p.grid, p.window, p.items_max as u64), (r["min_age_ms"].as_u64().unwrap(), r["known_until"].as_u64().unwrap(), r["header_keep_ms"].as_u64().unwrap(), r["frozen"].as_u64().unwrap(), r["grid"].as_u64().unwrap(), r["window"].as_u64().unwrap(), r["items_max"].as_u64().unwrap()), "rule {rule}");
+            assert_eq!((p.fin_num, p.fin_den, p.floor_num, p.floor_den, p.lines), (r["fin_num"].as_u64().unwrap() as u128, r["fin_den"].as_u64().unwrap() as u128, r["floor_num"].as_u64().unwrap() as u128, r["floor_den"].as_u64().unwrap() as u128, r["eth_lines"].as_bool().unwrap()), "rule {rule}");
+        }
+    }
 }
