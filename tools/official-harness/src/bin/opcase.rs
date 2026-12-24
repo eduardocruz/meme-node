@@ -154,7 +154,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -792,5 +792,268 @@ fn cases_ai(rv: u32, rules: &Rules) -> Vec<Value> {
     v.push(run(&mk("serving-grant signed form: zero r", regd.copy_full(), w("sponsor"), post(&|o| o.signature[..32].fill(0))), rules).0);
     v.push(run(&mk("serving-grant signed form: postBefore at the block time", regd.copy_full(), w("sponsor"), post(&|o| o.post_before = T0 + 1_000)), rules).0);
     v.push(run(&mk("serving-grant signed form: postBefore past 7 days", regd.copy_full(), w("sponsor"), post(&|o| o.post_before = T0 + 1_000 + 7 * 86_400_000 + 1)), rules).0);
+    v
+}
+
+
+// ------------------------------------------------------------------------------------------------ 0x1405 / 0x1407 / 0x1411 / 0x1410 the 6529 NFT draft ops (rules 12..18)
+use chain_tx::nft_ops::{Bans, ClassAdd, CollectionCreate, CreatorAccept, PowerTerm, ResaleTerms, Rights, Share, WorkCreate};
+
+const Q: B32 = [0x7b; 32];
+const SHARED_ID: B32 = [0x7c; 32];
+
+/// `world` plus identity Q (a person), a SHARED account and a wallet `w4` that has signed (Receivable written) to take a split.
+fn nworld(rules: &Rules) -> State {
+    let mut s = world(rules);
+    typed::put(&mut s, &keys::principal(&Q), &Principal { kind: 1, status: 1, anchor: w("w3").address(), wallets: 1, ..Principal::default() }).unwrap();
+    typed::put(&mut s, &keys::address_binding(&w("w3").address()), &AddressBinding { principal_id: Q, via: 7, index: 0, ..Default::default() }).unwrap();
+    typed::put(&mut s, &keys::bound_at(&Q, 0), &BoundAt { address: w("w3").address() }).unwrap();
+    chain_exec::money::credit_unbound(&mut s, &w("w3").address(), &Params::new(rules.clone()).currency_asset, 100 * ONE, 1).ok();
+    typed::put(&mut s, &keys::principal(&SHARED_ID), &Principal { kind: 2, status: 1, anchor: w("w3").address(), wallets: 0, ..Principal::default() }).unwrap();
+    for x in [w("w1"), w("w2"), w("w4")] {
+        s.set(&keys::receivable(&x.address()), chain_state::records::encode_value(keys::family::RECEIVABLE, vec![]).unwrap()).unwrap();
+    }
+    s
+}
+fn first_id(s: &State, family: u16) -> B32 {
+    let pre = family.to_be_bytes();
+    for (k, _) in rows(s) {
+        if k.len() == 34 && k[..2] == pre { return k[2..].try_into().unwrap(); }
+    }
+    panic!("no row of family {family:#x}");
+}
+fn work_body(coll: B32) -> WorkCreate {
+    WorkCreate {
+        collection_id: coll, has_controller: 0, creators: vec![P], content_root: [0x31; 32], manifest_hash: [0x32; 32], content_cid: vec![], storage_grade: 1, mutability: 1, conservation_tier: if coll == ZERO32 { 3 } else { 0 }, floor: 0,
+        rights: Rights { basis: 1, licensor: [0; 32], from_ms: 0, to_ms: 0, instrument: [0; 32], grants: 0, widen_mask: 0 },
+        powers: vec![PowerTerm { power: 1, holder: 1, rule: 1 }, PowerTerm { power: 2, holder: 1, rule: 1 }],
+        delay_days: 7, primary_split: vec![Share { recipient_kind: 2, recipient: address_word(&w("w4").address()), bps: 10_000 }], resale_split: vec![Share { recipient_kind: 2, recipient: address_word(&w("w4").address()), bps: 10_000 }],
+        no_export: 0, re_edition_of: ZERO32,
+    }
+}
+fn class_body(work: B32) -> ClassAdd {
+    ClassAdd {
+        work_id: work, role: 7, variation: 1, supply_rule: 1, cap: 100, start_ms: 0, end_ms: 0, decision_id: [0; 32], units_per_award: 0, numbering: 1, binding: 1, sale_handler: 0, price: 0, gift_rule: 1, gift_fee: 0, sale_floor: 0,
+        resale: ResaleTerms { base: 1, rate_bps: 500, price_rate_bps: 0, min_per_sale: 0, max_per_sale: 0, term_end_ms: 0 }, per_mint_max: 0,
+    }
+}
+fn cases_nft(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let day = 86_400_000u64;
+    let mk = |name: &str, state: State, signer: Wallet, principal: B32, op: Op, at: u64| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal, op, at };
+    let t = T0 + 1_000;
+    let w1 = || w("w1");
+    let w2 = || w("w2");
+    let cc = |o: CollectionCreate| Op::CollectionCreate(o);
+    let base_cc = || CollectionCreate { conservation_tier: 3, delay_days: 5, bans: Bans(vec![]), metadata_cid: vec![] };
+    let mut cid = vec![0x01, 0x55, 0x12, 0x20];
+    cid.extend([7u8; 32]);
+    // collections
+    let (j, with_coll) = run(&mk("collection-create", nworld(rules), w1(), P, cc(base_cc()), t), rules);
+    v.push(j);
+    let coll = first_id(&with_coll, 0x1702);
+    v.push(run(&mk("collection-create with bans and a cid", nworld(rules), w2(), P, cc(CollectionCreate { bans: Bans(vec![2, 5, 13]), metadata_cid: cid.clone(), ..base_cc() }), t), rules).0);
+    let bad_cc: Vec<(&str, Box<dyn Fn(&mut CollectionCreate)>)> = vec![
+        ("tier 1", Box::new(|o| o.conservation_tier = 1)),
+        ("tier 2", Box::new(|o| o.conservation_tier = 2)),
+        ("delay 31", Box::new(|o| o.delay_days = 31)),
+        ("ban 0", Box::new(|o| o.bans = Bans(vec![0]))),
+        ("ban 14", Box::new(|o| o.bans = Bans(vec![14]))),
+        ("ban MINT", Box::new(|o| o.bans = Bans(vec![1]))),
+        ("ban ADD_WORK", Box::new(|o| o.bans = Bans(vec![2, 3]))),
+        ("not a cid", Box::new(|o| o.metadata_cid = vec![1, 2, 3])),
+    ];
+    for (n, f) in bad_cc {
+        let mut o = base_cc();
+        f(&mut o);
+        v.push(run(&mk(&format!("collection-create refused: {n}"), nworld(rules), w1(), P, cc(o), t), rules).0);
+    }
+    // works
+    let wc = |o: WorkCreate| Op::WorkCreate(Box::new(o));
+    let (j, with_work) = run(&mk("work-create standalone", nworld(rules), w1(), P, wc(work_body(ZERO32)), t), rules);
+    v.push(j);
+    let work = first_id(&with_work, 0x1703);
+    let (j, with_cwork) = run(&mk("work-create in a collection", with_coll.copy_full(), w1(), P, wc(work_body(coll)), t), rules);
+    v.push(j);
+    let cwork = first_id(&with_cwork, 0x1703);
+    let mut two = work_body(ZERO32);
+    two.creators = vec![P, Q];
+    let (j, with_two) = run(&mk("work-create two creators", nworld(rules), w1(), P, wc(two), t), rules);
+    v.push(j);
+    let two_id = first_id(&with_two, 0x1703);
+    let mut ctl = work_body(ZERO32);
+    ctl.has_controller = 1;
+    ctl.creators = vec![Q, SHARED_ID];
+    ctl.powers = vec![PowerTerm { power: 1, holder: 2, rule: 0 }, PowerTerm { power: 2, holder: 1, rule: 1 }];
+    ctl.re_edition_of = ZERO32;
+    v.push(run(&mk("work-create with a controller, creators Q and a shared account", nworld(rules), w1(), P, wc(ctl), t), rules).0);
+    let mut re = work_body(ZERO32);
+    re.re_edition_of = work;
+    // re-edition of an open work comes below (after the acceptance)
+    let mut cidw = work_body(ZERO32);
+    cidw.content_cid = cid.clone();
+    cidw.floor = 0;
+    v.push(run(&mk("work-create with a content cid", nworld(rules), w1(), P, wc(cidw), t), rules).0);
+    // handler refusals
+    let mut o = work_body(ZERO32);
+    o.collection_id = [0x55; 32];
+    o.conservation_tier = 0;
+    v.push(run(&mk("work-create refused: unknown collection", nworld(rules), w1(), P, wc(o), t), rules).0);
+    v.push(run(&mk("work-create refused: not the collection's controller", with_coll.copy_full(), w("w3"), Q, wc(work_body(coll)), t), rules).0);
+    let (_, banned) = run(&mk("collection with a ban of ADD_CLASS", nworld(rules), w1(), P, cc(CollectionCreate { bans: Bans(vec![2]), ..base_cc() }), t), rules);
+    let bcoll = first_id(&banned, 0x1702);
+    v.push(run(&mk("work-create refused: a listed power is banned", banned.copy_full(), w1(), P, wc(work_body(bcoll)), t), rules).0);
+    let mut o = work_body(ZERO32);
+    o.creators = vec![Q];
+    v.push(run(&mk("work-create refused: not the controller nor the first creator", nworld(rules), w1(), P, wc(o), t), rules).0);
+    let mut o = work_body(ZERO32);
+    o.creators = vec![P, [0x66; 32]];
+    v.push(run(&mk("work-create refused: creator does not exist", nworld(rules), w1(), P, wc(o), t), rules).0);
+    let mut o = work_body(ZERO32);
+    o.primary_split[0].recipient = address_word(&w("w5").address());
+    v.push(run(&mk("work-create refused: split address never signed", nworld(rules), w1(), P, wc(o), t), rules).0);
+    let mut o = work_body(ZERO32);
+    o.re_edition_of = [0x77; 32];
+    v.push(run(&mk("work-create refused: unknown re-edition", nworld(rules), w1(), P, wc(o), t), rules).0);
+    v.push(run(&mk("work-create refused: re-edition of a draft", with_work.copy_full(), w1(), P, wc(re), t), rules).0);
+    let bad_wc: Vec<(&str, Box<dyn Fn(&mut WorkCreate)>)> = vec![
+        ("has controller 2", Box::new(|o| o.has_controller = 2)),
+        ("no creators", Box::new(|o| o.creators = vec![])),
+        ("zero creator", Box::new(|o| o.creators = vec![P, ZERO32])),
+        ("duplicate creator", Box::new(|o| o.creators = vec![P, P])),
+        ("zero content root", Box::new(|o| o.content_root = ZERO32)),
+        ("zero manifest", Box::new(|o| o.manifest_hash = ZERO32)),
+        ("not a cid", Box::new(|o| o.content_cid = vec![1, 2, 3])),
+        ("storage grade 3", Box::new(|o| o.storage_grade = 3)),
+        ("mutability 2", Box::new(|o| o.mutability = 2)),
+        ("mutability 3 without EDIT", Box::new(|o| o.mutability = 3)),
+        ("tier 4", Box::new(|o| o.conservation_tier = 4)),
+        ("tier 1 standalone", Box::new(|o| o.conservation_tier = 1)),
+        ("tier 0 standalone", Box::new(|o| o.conservation_tier = 0)),
+        ("storage waiver", Box::new(|o| o.floor = 1 << 15)),
+        ("floor unknown bit", Box::new(|o| o.floor = 1 << 4)),
+        ("floor item both", Box::new(|o| o.floor = 0b11)),
+        ("rights basis 0", Box::new(|o| o.rights.basis = 0)),
+        ("rights basis 7", Box::new(|o| o.rights.basis = 7)),
+        ("rights window", Box::new(|o| { o.rights.from_ms = 10; o.rights.to_ms = 10; })),
+        ("rights widen without LICENSE", Box::new(|o| o.rights.widen_mask = 1)),
+        ("power 0", Box::new(|o| o.powers.insert(0, PowerTerm { power: 0, holder: 1, rule: 1 }))),
+        ("power ADD_WORK", Box::new(|o| o.powers.push(PowerTerm { power: 3, holder: 1, rule: 1 }))),
+        ("power not open", Box::new(|o| o.powers.push(PowerTerm { power: 6, holder: 1, rule: 1 }))),
+        ("power EDIT", Box::new(|o| o.powers.push(PowerTerm { power: 4, holder: 1, rule: 1 }))),
+        ("power holder 3", Box::new(|o| o.powers.push(PowerTerm { power: 5, holder: 3, rule: 0 }))),
+        ("creator power with rule NONE", Box::new(|o| o.powers.push(PowerTerm { power: 5, holder: 1, rule: 0 }))),
+        ("controller power without a controller", Box::new(|o| o.powers.push(PowerTerm { power: 5, holder: 2, rule: 0 }))),
+        ("no MINT power", Box::new(|o| o.powers = vec![PowerTerm { power: 2, holder: 1, rule: 1 }])),
+        ("delay 31", Box::new(|o| o.delay_days = 31)),
+        ("no primary split", Box::new(|o| o.primary_split = vec![])),
+        ("split kind 1", Box::new(|o| o.primary_split[0].recipient_kind = 1)),
+        ("split zero bps", Box::new(|o| o.primary_split[0].bps = 0)),
+        ("split sum", Box::new(|o| o.resale_split[0].bps = 9_999)),
+        ("split not an address word", Box::new(|o| o.resale_split[0].recipient = [0x44; 32])),
+        ("no export 2", Box::new(|o| o.no_export = 2)),
+    ];
+    for (n, f) in bad_wc {
+        let mut o = work_body(ZERO32);
+        f(&mut o);
+        v.push(run(&mk(&format!("work-create refused: {n}"), nworld(rules), w1(), P, wc(o), t), rules).0);
+    }
+    // classes
+    let ca = |o: ClassAdd| Op::ClassAdd(Box::new(o));
+    let (j, with_class) = run(&mk("class-add to a draft", with_work.copy_full(), w1(), P, ca(class_body(work)), t), rules);
+    v.push(j);
+    let mut orig = class_body(work);
+    orig.role = 1;
+    orig.cap = 1;
+    orig.numbering = 2;
+    let (j, with_orig) = run(&mk("class-add an ORIGINAL", with_work.copy_full(), w1(), P, ca(orig.clone()), t), rules);
+    v.push(j);
+    v.push(run(&mk("class-add refused: a second ORIGINAL", with_orig.copy_full(), w1(), P, ca(orig.clone()), t), rules).0);
+    let mut nr = class_body(work);
+    nr.resale = ResaleTerms { base: 0, rate_bps: 0, price_rate_bps: 0, min_per_sale: 0, max_per_sale: 0, term_end_ms: 0 };
+    nr.numbering = 2;
+    nr.per_mint_max = 0;
+    v.push(run(&mk("class-add numbered, no resale terms", with_work.copy_full(), w1(), P, ca(nr), t), rules).0);
+    v.push(run(&mk("class-add to a draft in a collection", with_cwork.copy_full(), w1(), P, ca(class_body(cwork)), t), rules).0);
+    v.push(run(&mk("class-add refused: unknown work", with_work.copy_full(), w1(), P, ca(class_body([0x88; 32])), t), rules).0);
+    v.push(run(&mk("class-add refused: not the maker of the draft", with_work.copy_full(), w("w3"), Q, ca(class_body(work)), t), rules).0);
+    v.push(run(&mk("class-add refused: the draft has expired", with_work.copy_full(), w1(), P, ca(class_body(work)), t + 31 * day), rules).0);
+    // sixteen classes, then a seventeenth
+    let mut full = with_work.copy_full();
+    for _ in 0..16 {
+        let (_, s2) = run(&mk("class-add (filling)", full.copy_full(), w1(), P, ca(class_body(work)), t), rules);
+        full = s2;
+    }
+    v.push(run(&mk("class-add refused: the class limit", full, w1(), P, ca(class_body(work)), t), rules).0);
+    let bad_ca: Vec<(&str, Box<dyn Fn(&mut ClassAdd)>)> = vec![
+        ("zero work", Box::new(|o| o.work_id = ZERO32)),
+        ("role 0", Box::new(|o| o.role = 0)),
+        ("role 9", Box::new(|o| o.role = 9)),
+        ("variation 3", Box::new(|o| o.variation = 3)),
+        ("supply WINDOW", Box::new(|o| o.supply_rule = 2)),
+        ("supply 5", Box::new(|o| o.supply_rule = 5)),
+        ("cap past 2^63", Box::new(|o| o.cap = 1 << 63)),
+        ("cap zero", Box::new(|o| o.cap = 0)),
+        ("window on FIXED", Box::new(|o| { o.start_ms = 5; o.end_ms = 9; })),
+        ("window end only", Box::new(|o| o.end_ms = 9)),
+        ("window too long", Box::new(|o| { o.start_ms = 1; o.end_ms = 1 + 400 * 86_400_000; })),
+        ("decision id on FIXED", Box::new(|o| o.decision_id = [1; 32])),
+        ("units per award", Box::new(|o| o.units_per_award = 1)),
+        ("numbering 3", Box::new(|o| o.numbering = 3)),
+        ("binding IDENTITY", Box::new(|o| o.binding = 2)),
+        ("sale handler", Box::new(|o| o.sale_handler = 1)),
+        ("price", Box::new(|o| o.price = 5)),
+        ("gift rule 2", Box::new(|o| o.gift_rule = 2)),
+        ("gift fee", Box::new(|o| o.gift_fee = 1)),
+        ("sale floor", Box::new(|o| o.sale_floor = 1)),
+        ("resale base 3", Box::new(|o| o.resale.base = 3)),
+        ("resale rate too high", Box::new(|o| o.resale.rate_bps = 10_001)),
+        ("resale none with a rate", Box::new(|o| { o.resale.base = 0; })),
+        ("resale PRICE with a price rate", Box::new(|o| o.resale.price_rate_bps = 1)),
+        ("resale GAIN without a rate", Box::new(|o| { o.resale.base = 2; o.resale.rate_bps = 0; })),
+        ("resale min above max", Box::new(|o| { o.resale.min_per_sale = 9; o.resale.max_per_sale = 3; })),
+        ("per mint max", Box::new(|o| o.per_mint_max = 3)),
+        ("ORIGINAL with cap 2", Box::new(|o| { o.role = 1; o.cap = 2; o.numbering = 2; })),
+        ("ORIGINAL pooled", Box::new(|o| { o.role = 1; o.cap = 1; })),
+        ("OPEN role on FIXED", Box::new(|o| o.role = 8)),
+        ("units per award numbered over 16", Box::new(|o| { o.numbering = 2; o.units_per_award = 17; })),
+    ];
+    for (n, f) in bad_ca {
+        let mut o = class_body(work);
+        f(&mut o);
+        v.push(run(&mk(&format!("class-add refused: {n}"), with_work.copy_full(), w1(), P, ca(o), t), rules).0);
+    }
+    // accepts
+    let acc = |w: B32, cls: u8, floor: u16, accept: u8| Op::CreatorAccept(CreatorAccept { work_id: w, manifest_hash: [0x32; 32], class_count: cls, floor, accept });
+    let fl = 1u16 << 4 | 1 << 8;
+    let (j, opened) = run(&mk("creator-accept opens a standalone work", with_class.copy_full(), w1(), P, acc(work, 1, fl, 1), t), rules);
+    v.push(j);
+    v.push(run(&mk("creator-accept opens a work in a collection", { let (_, s) = run(&mk("class-add", with_cwork.copy_full(), w1(), P, ca(class_body(cwork)), t), rules); s }, w1(), P, acc(cwork, 1, fl, 1), t), rules).0);
+    // two creators: the first accepts, then the second opens it
+    let (_, two_class) = run(&mk("class-add (two creators)", with_two.copy_full(), w1(), P, ca(class_body(two_id)), t), rules);
+    let (j, half) = run(&mk("creator-accept first of two creators", two_class.copy_full(), w1(), P, acc(two_id, 1, fl, 1), t), rules);
+    v.push(j);
+    v.push(run(&mk("creator-accept refused: again", half.copy_full(), w1(), P, acc(two_id, 1, fl, 1), t), rules).0);
+    v.push(run(&mk("creator-accept second creator opens", half.copy_full(), w("w3"), Q, acc(two_id, 1, fl, 1), t + 1_000), rules).0);
+    // refusals
+    v.push(run(&mk("creator-accept refused: unknown work", with_class.copy_full(), w1(), P, acc([0x99; 32], 1, fl, 1), t), rules).0);
+    v.push(run(&mk("creator-accept refused: the work is open", opened.copy_full(), w1(), P, acc(work, 1, fl, 1), t), rules).0);
+    v.push(run(&mk("creator-accept refused: not a creator", with_class.copy_full(), w("w3"), Q, acc(work, 1, fl, 1), t), rules).0);
+    v.push(run(&mk("creator-accept refused: the draft has expired", with_class.copy_full(), w1(), P, acc(work, 1, fl, 1), t + 31 * day), rules).0);
+    v.push(run(&mk("creator-accept refused: stale manifest", with_class.copy_full(), w1(), P, Op::CreatorAccept(CreatorAccept { work_id: work, manifest_hash: [0x33; 32], class_count: 1, floor: fl, accept: 1 }), t), rules).0);
+    v.push(run(&mk("creator-accept refused: stale class count", with_class.copy_full(), w1(), P, acc(work, 2, fl, 1), t), rules).0);
+    v.push(run(&mk("creator-accept refused: stale floor", with_class.copy_full(), w1(), P, acc(work, 1, fl | 1, 1), t), rules).0);
+    // refuse
+    v.push(run(&mk("creator-accept: the creator refuses a draft with a class", with_class.copy_full(), w1(), P, acc(work, 1, fl, 0), t), rules).0);
+    v.push(run(&mk("creator-accept: the creator refuses a draft with no class", with_work.copy_full(), w1(), P, acc(work, 1, fl, 0), t), rules).0);
+    v.push(run(&mk("creator-accept refusal refused: a stranger before the end", with_class.copy_full(), w("w3"), Q, acc(work, 1, fl, 0), t), rules).0);
+    v.push(run(&mk("creator-accept: a stranger refuses an expired draft", with_class.copy_full(), w("w3"), Q, acc(work, 1, fl, 0), t + 31 * day), rules).0);
+    v.push(run(&mk("creator-accept: the maker (not a creator) refuses", with_two.copy_full(), w1(), P, acc(two_id, 1, fl, 0), t), rules).0);
+    // a collection whose controller is not the work's maker: collection by P, work by Q is refused at create; a re-edition of an open work
+    let mut re2 = work_body(ZERO32);
+    re2.re_edition_of = work;
+    v.push(run(&mk("work-create a re-edition of an open work", opened.copy_full(), w1(), P, wc(re2.clone()), t + 5), rules).0);
+    re2.content_root = [0x40; 32];
+    v.push(run(&mk("work-create refused: re-edition of other content", opened.copy_full(), w1(), P, wc(re2), t + 5), rules).0);
     v
 }
