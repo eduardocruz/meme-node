@@ -107,3 +107,22 @@ Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 
 
 From the valid 54,962 snapshot (`SNAPSHOT=$WORK/snaps/valid-54962.snap.gz EXTRA_ENV=EXEC_ROSTERS_FROM=<state-valid-54962>/exec-resume.json bash scripts/cloud_replay.sh run 54962 55539 <label>`): `executed 577, state_root matched 577/577` (25 s), as in 0.3.37.
 `run 55539 57800` stops before executing anything: `canonical blocks 1..=55539 not all found in the body chunks` (55,540..57,775 are not in the replay data; the Watcher export 66,797..110,586 has no state to start from). Nothing past 55,539 can be shown as verified until the Mac exports the gap.
+
+## Results (2026-12-24): the replay is valid to 58,581; TDH days after the identity switch
+
+Data re-synced (`bash scripts/cloud_replay.sh data`): bodies and headers now cover 55,540..113,346 (the Watcher export 57,776..66,796 and 66,797..110,586, the gaps 60,141..63,379 and the tip 110,587..113,346). Resume from the valid 55,539 snapshot
+(`SNAPSHOT=snaps/valid-55539.snap.gz EXEC_ROSTERS_FROM=state-f/exec-resume.json bash scripts/cloud_replay.sh run 55539 57812 g`): `executed 2273, state_root matched 2273/2273` (55 s; rules 10 and 11, the day roll of 20792 is the next block).
+
+* **Day 20792 needs a TDH list the cloud did not have; the cloud derives it.** The day roll at 57,813 applies the TdhDailyApply item of day 20792 (`FIRST DIVERGENCE ... no TDH weights table for applied day 20792`). All its inputs are public:
+  `tools/eth_days_fetch.py fetch 20792 20792` (read-only archive RPC, `ETH_RPC` default `https://rpc.mevblocker.io`; about 12 minutes, most of it the 582 `getClaimForToken` calls and the proofs) writes `eth-*-20792-20792.*`; the TDH of the day is then
+  `tdh_derive_days.py ... --days 20792 20792 --write-data`.
+* **The Ethereum consolidation events are not the grouping after the identity switch.** From day C (20787, rule id tdh-v1.5) the official TDH takes its groups from the chain: `Source::Membership` (tdh-core `consolidation.rs`, P26 6.6; chain-node `membership.rs`: the
+  `AddressBinding` rows of the state the day's first block runs on, grouped by principal, no four-wallet limit). This is the cause of the "+1,957 / +4 wallets" residual of days 20787..20791 (one 4-wallet Ethereum cluster the chain does not hold). With the groups of OUR OWN state at 57,812
+  (`scripts/tdh_membership_from_snapshot.py SNAP OUT.json`, then `scripts/derive_tdh_membership.py SPEC_DIR OUT.json -- OUT_DIR --days 20792 20792 --write-data`) day 20792 reproduces the on-chain item exactly: `20792 PASS (ITEM at height 57813) wallets 11200 identities 10249 tokens 130330
+  total_tdh 2221144089`, `matches chain wallet_root: True` (the plain Ethereum derivation: +3 wallets, token_count -1, total +1,656). The files it writes (`tdh-wallet-leaves-20792.json`, `tdh-account-weights-all-20792.json`, ...) go into `REPLAY_DATA`; they are a function of
+  the identity state, so they stay out of every repository. The spec repo's `tools/tdh_derive_days.py` needs one fix for the new body file names (`bodies-gaps-60141-63379.txt.gz` breaks its `int(name.split("-")[1])` sort key).
+* **Two executor fixes** (a RU price and the settle walk's unit price; docs/EXECUTOR.md 16e): `HANDLE_CLAIM` under rule 10's identity extras counts two more reads in its opWork (block 58,570, real RU 183,950; official `chain-tx work.rs` `extras`), and a key bucket that the account still
+  names and that has no unit of the day settles (22,700 + 5,700 + the payout) instead of folding (the 41,000 fold is only for a retiring key; blocks 57,826 / 57,827 differed by one settle unit). The official answer key (`tools/official-harness`, now with the parent walk for heights past the
+  canonical list, the whole last record of a body file and `EXTRA_TDH_DAYS=20792` for a rebuilt day list) matches every block 57,813..=58,582, so the differences were found as one row family each.
+* **Result:** `executed 769, state_root matched 769/769` for 57,813..=58,581 from the valid 57,812 snapshot (30 s). Valid states: `scratch/snaps/valid-57812.snap.gz`, `scratch/snaps/valid-58581.snap.gz` (private, never committed).
+* **Next divergence: 58,582**, a transaction whose official write set is a pending-credit queue item (`1101`/`1102`/`1104`) with two balance rows (`0905`/`0906`): the executor prices it at 145,300 RU, the header says 208,050, and it writes none of those rows.
