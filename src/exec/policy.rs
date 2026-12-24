@@ -177,7 +177,10 @@ pub fn check_members(ex: &mut Exec, f: bool, members: &[(u8, B32)], old: Option<
         let n = (i as u32 + 1) & 0xffff;
         let retained = old.map(|o| o.members.iter().any(|m| &m.1 == id)).unwrap_or(false);
         // `Prices::new_member`: 400 at the 9 November prices (rules below 6), one read (3,700) at W1; the official `bound_member` read (3,700 at W1, only for a member the signer's wallets bind) is not modelled
-        if !retained { ex.meter_add(if ex.ctx.rules.version >= 6 { 3_700 } else { 400 })?; }
+        // official `check_members` (chain-exec/src/handlers/policy.rs): `new_member` for a member the account did not have, `bound_member` (3,700 from rule 6, none below) for every member of an identity (not shared)
+        let bound = if !f && ex.ctx.rules.version >= 6 { 3_700 } else { 0 };
+        let fresh = if retained { 0 } else if ex.ctx.rules.version >= 6 { 3_700 } else { 400 };
+        if fresh + bound > 0 { ex.meter_add(fresh + bound)?; }
         let a = word_addr(id).ok_or(Res::Internal("a member that is no address word"))?;
         if !f {
             match ex.binding(&a) { Some(b) if b.principal == ex.ctx.principal => {} _ => return fail(0x220e, 0x20000 | n) }
@@ -215,10 +218,11 @@ fn actor_wallets(ex: &Exec, what: &'static str) -> Result<u8, Res> {
 pub fn policy_set(ex: &mut Exec, b: &Body) -> R {
     let tag = actor_wallets(ex, "a POLICY_SET by other than an account's wallets")?;
     let pid = ex.ctx.principal;
-    let ap = ex.policy_record(&pid).ok_or(Res::Gap("POLICY_SET on a principal with no 0109 record (error exit not decoded)"))?;
     let new = policy_of(b);
+    let Some(ap) = ex.policy_record(&pid) else { return first_policy(ex, tag, &pid, &new) };
     check_members(ex, tag == 2, &new.members, Some(&ap.policy))?;
     check_direct_only(&new)?;
+    check_identity_members(ex, tag == 2, &new)?;
     ex.note("policy_set_work (shared work budget) not charged");
     let delay = ex.ctx.rules.policy_delay_ms;
     let now = ex.ctx.now_ms;
@@ -229,6 +233,39 @@ pub fn policy_set(ex: &mut Exec, b: &Body) -> R {
         AccountPolicy { policy: ap.policy.clone(), pending: Some(Pending { state: 1, policy: new, effective_ms: now.checked_add(delay).ok_or(Res::Internal("a policy change past 2^64 ms"))? }), seq: ap.seq }
     };
     ex.put(key(0x0109, &[&pid]), out.enc());
+    Ok(())
+}
+
+/// `wallet::check_identity_members` (rule 9's wallet rules, B5; chain-exec/src/wallet.rs): an identity's POLICY_SET names no wallet that holds a wallet policy of its own (0x2212, field 2, detail member index + 1); one read
+/// of the member's wallet record is charged for each member that is an address word. Nothing from rule 17 (`wallet_cosign_open`) and below rule 9.
+fn check_identity_members(ex: &mut Exec, shared: bool, new: &Policy) -> R {
+    let v = ex.ctx.rules.version;
+    if shared || !(9..=16).contains(&v) { return Ok(()); }
+    for (i, (_, id)) in new.members.iter().enumerate() {
+        let Some(a) = word_addr(id) else { continue };
+        ex.meter_add(3_700)?;
+        if ex.has(&key(0x0109, &[&addr_word(&a)])) { return fail(0x2212, 0x20000 | (i as u32 + 1)); }
+    }
+    Ok(())
+}
+
+/// `policy::policy_set_with` for a principal with no AccountPolicy record (an identity's first policy; chain-exec/src/handlers/policy.rs): the member checks, then `wallet::check_first_identity_policy` (rule 9..16: two reads
+/// for each bound wallet, 0x2212 detail 0 when one holds a wallet policy of its own), then under the identity control rule (rule 11+) the control decision `CHANGE_FIRST_POLICY` (`extras::control_gate`: a change signed by
+/// no senior majority waits as a pending change, a named Gap) and `settle_lapsed`; then the record `(new, no pending, seq 0)`. No subset charge on a first policy.
+fn first_policy(ex: &mut Exec, tag: u8, pid: &B32, new: &Policy) -> R {
+    if tag == 2 { return Err(Res::Gap("POLICY_SET by a shared account's member with no 0109 record")); }
+    check_members(ex, false, &new.members, None)?;
+    check_direct_only(new)?;
+    check_identity_members(ex, false, new)?;
+    let v = ex.ctx.rules.version;
+    if (9..=16).contains(&v) {
+        for w in super::member::bound_wallets(ex, pid) {
+            ex.meter_add(2 * 3_700)?;
+            if ex.has(&key(0x0109, &[&addr_word(&w)])) { return fail(0x2212, 0); }
+        }
+    }
+    if super::extras::control_rule(v) { super::extras::control_gate(ex, pid)?; }
+    ex.put(key(0x0109, &[pid]), AccountPolicy { policy: new.clone(), pending: None, seq: 0 }.enc());
     Ok(())
 }
 

@@ -477,6 +477,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let siglen = if session || e.key_type == 5 || e.key_type == 6 { 64 } else { 65 };
     // IDENTITY_JOIN carries exactly two entries: the principal's wallet (role 0) and the joining wallet's consent (role 4, secp256k1, 65 bytes; OPS-WIRE 3); every other op has one
     let join = op == 0x10f;
+    // an identity's first POLICY_SET under the control rule (rule 11+) takes identity co-signers (role 2): `control::decide` counts them (block 102,874)
+    let ctl_cosign = op == 0x105 && !policy_v2 && !bare && crate::exec::extras::control_rule(rv);
     let merge = op == 0x113;
     if merge {
         // IDENTITY_MERGE (rule 10, block 54,963): the signer's wallet (role 0) and the source's wallet consent (role 5, secp256k1, 65 bytes); role 5 IS charged as sigWork (90,000, official `signatures_work` lists ROLE_MERGE_SOURCE; 0.3.30)
@@ -492,7 +494,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
             return unsupported(format!("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes): entries (role, keyType, sig len) {:?}, header keyType {}", x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>(), e.key_type));
         }
-    } else if (COSIGN_OPS.contains(&op) || bare) && !mode2 && !session && x.signatures.len() > 1 {
+    } else if (COSIGN_OPS.contains(&op) || bare || ctl_cosign) && !mode2 && !session && x.signatures.len() > 1 {
         // co-signed shared-account ops: entry 0 the wallet (role 0), then role-2 co-signers, each a 65-byte secp256k1 signature over the txId (official `signer.rs`; the list is admitted by `envelope::check_signature_list`)
         if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || !((g.key_type == 1 && g.sig.len() == 65) || (matches!(g.key_type, 5 | 6) && g.sig.len() == 64))) {
             return unsupported(format!("{opname} with a signature list other than (role 0 wallet key, role 2 co-signers of 65 bytes)"));
@@ -511,7 +513,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     // co-signers (role 2): each recovers over the txId; the envelope proves each address like a later entry (`0904` when absent), the meter charges `Prices::cosigner` (2 reads = 7,400 at W1) for each
     let mut cosigners: Vec<[u8; 20]> = vec![];
-    if (COSIGN_OPS.contains(&op) || bare) && !policy_v2 && !join && !merge && x.signatures.len() > 1 && !mode2 && !session {
+    if (COSIGN_OPS.contains(&op) || bare || ctl_cosign) && !policy_v2 && !join && !merge && x.signatures.len() > 1 && !mode2 && !session {
         for g in &x.signatures[1..] {
             let a: [u8; 20] = match g.key_type {
                 // a P-256 / passkey co-signer (rule 9+): the key address the proof names (official `sig::verify_p256_tx` / `verify_webauthn_tx`)
@@ -633,9 +635,24 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.extend(queue1_keys(ov, slot_ms, b.u("expiresAt") as u64));
             }
         }
-        0x105 => {
+        0x105 if policy_v2 => {
             // POLICY_SET v2 of a bare wallet: the account's own 0109 row (12 zero bytes + the wallet)
             want.push(ekey(0x0109, &[&addr_word(&e.key_id[12..].try_into().unwrap())]));
+        }
+        0x105 => {
+            // POLICY_SET v1 of an identity: the members' binding and 0904 / wallet-policy rows, the control rule's reads (Meta, p's wallets and bindings, ControlPending, the signers' own policy rows)
+            for m in b.arr("members") {
+                let id = m.b32("id");
+                if id[..12] == [0u8; 12] {
+                    want.extend([ekey(0x0102, &[&id[12..]]), ekey(0x0904, &[&id[12..]]), ekey(0x0109, &[&id])]);
+                }
+            }
+            want.extend([ekey(0x0001, &[]), ekey(0x011e, &[&e.principal]), ekey(0x0109, &[&addr_word(&signer20)])]);
+            for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
+                let a: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
+                want.extend([ekey(0x0102, &[&a]), ekey(0x0109, &[&addr_word(&a)]), kv.0]);
+            }
+            for c in &cosigners { want.push(ekey(0x0109, &[&addr_word(c)])); }
         }
         0x10f => {
             // the joining wallet's binding and LeftAt row, the principal's wallets (0103 rows, 0101 above), the kind-5 counter, the membership log head and Meta (the bound cycle)
@@ -851,7 +868,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         0x701 => {
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
             let (target, cat) = (b.b32("target"), b.b32("category"));
-            want.extend([ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
+            want.extend([ekey(0x0113, &[&e.principal]), ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
             if tk == 2 {
                 // wave target (V56.1): the wave record and the read group's membership reads
                 want.push(ekey(0x0501, &[&target]));
@@ -885,6 +902,17 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
             for w in ov.scan(&ekey(0x0103, &[&e.principal])) {
                 want.push(w.0);
+            }
+        }
+        0x901 => {
+            // BALANCE_TRANSFER of a principal-bound tx (`money::move_funds_from` with a kind-1 holder): the principal's balance, the recipient's record and balance, a new address's number and Receivable / pending counts
+            let (rk, rec) = (b.u("recipientKind"), b.b32("recipient"));
+            want.push(ekey(0x0901, &[&[1], &e.principal, &native]));
+            if rk == 1 {
+                want.extend([ekey(0x0101, &[&rec]), ekey(0x0901, &[&[1], &rec, &native])]);
+            } else if rec[..12] == [0u8; 12] {
+                want.extend([ekey(0x0901, &[&[2], &rec, &native]), ekey(0x0904, &[&rec[12..]]), ekey(0x0102, &[&rec[12..]]), ekey(0x0003, &[&[3], &[0u8; 32]]), ekey(0x0005, &[&[3], &[0u8; 32], &rec]),
+                    ekey(0x0906, &[&[1], &e.principal]), ekey(0x0906, &[&[2], &rec])]);
             }
         }
         0x903 | 0x904 | 0x905 => {
@@ -1121,7 +1149,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     ctx.hooks.cap_unchecked = true;
     ctx.hooks.claim_reserve = claim_reserve;
     if !cosigners.is_empty() && !bare {
-        ctx.actor_tag = 2;
+        // a control change's identity co-signers (role 2) stay the identity's wallets (tag 1); a shared account's are its members (tag 2)
+        if !ctl_cosign { ctx.actor_tag = 2; }
         ctx.cosigners = cosigners.clone();
     }
     ctx.hooks.merge_ru_fee = Some(prices.1);
@@ -1130,6 +1159,20 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
     ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
+    if op == 0x608 {
+        // `TdhInputs::leaf_under` of the poll's snapshot day (official polls::ballot step 4): the node's held day lists (`day_roll::set_held_leaves`); a day the run does not hold keeps the named gap
+        let (pid, w) = (b.b32("pollId"), b.addr("wallet"));
+        if let Some(poll) = ov.get(&ekey(0x060b, &[&pid])).and_then(|v| crate::exec::polls::Poll::dec(&v)) {
+            if let Some(l) = crate::day_roll::held_leaf_as_read(poll.snapshot_day as u32, &w) {
+                ctx.hooks.tdh_held = true;
+                if let Some((cid, t)) = l {
+                    ctx.hooks.tdh_leaf.insert(w, (cid, t));
+                    let k = ekey(0x060c, &[&pid, &cid]);
+                    if let Some(v) = ov.get(&k) { mini.insert(k, v); }
+                }
+            }
+        }
+    }
     if bare && !session {
         let pk = ekey(0x0109, &[&addr_word(&signer20)]);
         if let Some(v) = ov.get(&pk) { mini.insert(pk, v); }
@@ -1339,7 +1382,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if (x.op_type == 0x901 && x.env.principal != [0u8; 32]) || matches!(x.op_type, 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;

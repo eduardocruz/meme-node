@@ -262,3 +262,9 @@ Re-expressed from official 0.31.18 `chain-exec/src/handlers/{pending,award}.rs`,
 ## G2 pass: NFT draft ops, MODEL ops, bare 0x609
 
 Made-up inputs (opcase, official crate): 0x1405, 0x1407, 0x1410, 0x1411 (rules 12..18) and 0x1001/0x1002 (rule 12+), 433 new cases, all equal in status, work, growth and rows. Real blocks (teacher-forced): the NFT ops at 8 blocks and 0x1001 at 63536 match write set and RU. Details and the remaining unsupported blocks are in docs/OFFICIAL-CASES.md, section "Ops pass G2".
+
+## H2 pass: first POLICY_SET, control co-signers, principal-bound 0x901, rating spend_grant, held-leaf 0x608
+
+Teacher-forced run 60141..113346 (full range): 53,063 ok / 92 diff / 51 unsupported (before: 53,018 / 139 / 49). Real blocks that went from `unsupported` to matching write set and RU (the official handlers re-expressed from `chain-exec` v0.31.18): 64977 (POLICY_SET without a 0109 record, incl. the `bound_member` read), 73601 (principal-bound 0x901), 83674 / 105980 / 106079 (RATING_SET: MergeWork/MERGING and reduction-job predicate, faithful `spend_grant`), 102874 (control co-signers of 0x105), 104726 / 105027 (0x608 ballot keyed by the poll's snapshot-day leaf cid, through `day_roll::held_leaf_as_read`). No regression among blocks that were ok.
+Side effect: 10 blocks that were `diff` (74909, 81699, 81825, 82296, 93312, 94475, 94479, 97278, 102871, 103041) now stop at the named gap "a control change signed by no senior wallet" instead of producing a wrong write set.
+Still `unsupported` (not coded): 0x1408 (66739), 0x140c (95033), PTDH 0x801 (90999, 93097, 95907, 111519), 0x113/0x114 stepped merge (110617, 110668, 111302, 111328), 0x609 settle with entries (71549, 113055), queue items 0x0f45 (95090, 103705-7) and 0x0f37 (106572-3), pTDH grant scan with a book (23 blocks). No opcase made-up-input cases were added in this pass. No day is marked verified.
