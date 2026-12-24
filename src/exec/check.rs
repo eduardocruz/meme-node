@@ -163,7 +163,7 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0x122 => { check_holder(b)?; check_record_fields(b, 3, (2..17).contains(&b.u("useCase"))) }
         0x123 => { check_holder(b)?; check_record_fields(b, 3, (1..997).contains(&b.u("useCase"))) }
         0x301 => check_grant(h, b, r),
-        _ => Err((0xffff, 0)),
+        _ => super::later::check(h, op, b, r),
     }
 }
 

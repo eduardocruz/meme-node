@@ -176,7 +176,8 @@ pub fn check_members(ex: &mut Exec, f: bool, members: &[(u8, B32)], old: Option<
     for (i, (_, id)) in members.iter().enumerate() {
         let n = (i as u32 + 1) & 0xffff;
         let retained = old.map(|o| o.members.iter().any(|m| &m.1 == id)).unwrap_or(false);
-        if !retained { ex.meter_add(400)?; }
+        // `Prices::new_member`: 400 at the 9 November prices (rules below 6), one read (3,700) at W1; the official `bound_member` read (3,700 at W1, only for a member the signer's wallets bind) is not modelled
+        if !retained { ex.meter_add(if ex.ctx.rules.version >= 6 { 3_700 } else { 400 })?; }
         let a = word_addr(id).ok_or(Res::Internal("a member that is no address word"))?;
         if !f {
             match ex.binding(&a) { Some(b) if b.principal == ex.ctx.principal => {} _ => return fail(0x220e, 0x20000 | n) }
