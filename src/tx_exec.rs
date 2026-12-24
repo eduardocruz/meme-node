@@ -335,7 +335,11 @@ fn want_take_back(ov: &Ov, want: &mut Vec<Vec<u8>>, p: &B32) {
 /// recover is `unsupported`, never `invalid`.
 const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 /// Ops a bare wallet (principal 0) may carry besides the BalanceTransfer: IDENTITY_CREATE, DELEGATION_SET, DELEGATION_REVOKE (actor tag 0).
-const BARE_OPS: [u16; 7] = [0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x123];
+const BARE_OPS: [u16; 10] = [0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x123, 0x903, 0x904, 0x905];
+/// Ops whose signature list may carry co-signers (role 2, secp256k1): the shared-account ops (official `signer.rs`, `cosigner_reads_for`). Admission of the list itself is `envelope::check_signature_list`.
+const COSIGN_OPS: [u16; 6] = [0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c];
+/// Ops no shipped rule set runs (official `Rules::accepts_op` is false for them at every rule version 1..19, `data/official-op-work.json`), or runs only from a later rule: the tx is refused at admission.
+const GATED_OPS: [u16; 10] = [0x902, 0x903, 0x10d, 0x10e, 0x106, 0x108, 0x109, 0x10a, 0x10b, 0x10c];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -439,6 +443,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         notes.push("rule 8 is modelled as rule 7 (no rule-8 entry in the spec)".into());
     }
     envelope_precheck(x, rv, opname)?;
+    if GATED_OPS.contains(&op) && crate::exec::official_work::op_work(rv, op, x.op_version).is_none() {
+        return invalid(format!("{opname} v{} is not run by rule version {rv} (official Rules::accepts_op is false; docs/TX-WORK.md)", x.op_version));
+    }
     // a bare wallet (principal 0, actor tag 0): IDENTITY_CREATE and the two delegation ops (docs/EXECUTOR.md, blocks 47814..49286); every other op needs a principal
     let bare = e.principal == [0u8; 32];
     let policy_v2 = op == 0x105 && x.op_version == 2;
@@ -455,6 +462,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         2 => true,
         t => return unsupported(format!("{opname} signed by a key of type {t} (docs/TX-ENVELOPE.md)")),
     };
+    if session && op == 0x903 {
+        return unsupported("PENDING_CLAIM signed by a session key (official `pending::claim`: a session key stops the block)");
+    }
     if session != e.auth_ref.is_some() {
         return unsupported(format!("{opname}: keyType {} with authRef {} (a wallet with an authRef, or a session key without one)", e.key_type, e.auth_ref.is_some()));
     }
@@ -482,6 +492,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != 65 || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
             return unsupported("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes)");
         }
+    } else if COSIGN_OPS.contains(&op) && !mode2 && !session && x.signatures.len() > 1 {
+        // co-signed shared-account ops: entry 0 the wallet (role 0), then role-2 co-signers, each a 65-byte secp256k1 signature over the txId (official `signer.rs`; the list is admitted by `envelope::check_signature_list`)
+        if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || g.key_type != 1 || g.sig.len() != 65) {
+            return unsupported(format!("{opname} with a signature list other than (role 0 wallet key, role 2 co-signers of 65 bytes)"));
+        }
     } else if mode2 {
         if x.signatures.len() != 2 || x.signatures[0].sig.len() != siglen || x.signatures[1].role != 1 || x.signatures[1].key_type != 1 || x.signatures[1].sig.len() != 65 {
             return unsupported("fee mode 2 with a signature list other than (entry 0 of one key, the sponsor's role-1 keyType-1 approval of 65 bytes)");
@@ -493,6 +508,15 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("{opname} that does not decode ({er})")))?;
     if slot_ms < e.not_before || slot_ms > e.expires_at {
         return invalid(format!("tx not valid at the slot time {slot_ms} (notBefore {}, expiresAt {})", e.not_before, e.expires_at));
+    }
+    // co-signers (role 2): each recovers over the txId; the envelope proves each address like a later entry (`0904` when absent), the meter charges `Prices::cosigner` (2 reads = 7,400 at W1) for each
+    let mut cosigners: Vec<[u8; 20]> = vec![];
+    if COSIGN_OPS.contains(&op) && x.signatures.len() > 1 && !mode2 && !session {
+        for g in &x.signatures[1..] {
+            let c = crate::tx::recover_signer(&g.sig, &d.tx_id).map_err(|er| InvalidTx(format!("co-signer signature: {er}")))?;
+            let a: [u8; 20] = hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("co-signer is not an address".into()))?;
+            cosigners.push(a);
+        }
     }
     if merge {
         // [INF] the role-5 consent is signed over the same txId digest (verified on the real tx of block 54,963); its signer must be the source principal's wallet
@@ -843,6 +867,40 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.push(w.0);
             }
         }
+        0x903 | 0x904 | 0x905 => {
+            // address-account ops (official `ADDRESS_ACCOUNT_OPS`): the account is the principal, or at principal zero the signing wallet's address word
+            let acct = if bare { addr_word(&signer20) } else { e.principal };
+            want.extend([ekey(0x0102, &[&signer20]), ekey(0x0904, &[&signer20]), ekey(0x0003, &[&[3], &[0u8; 32]]), ekey(0x0005, &[&[3], &[0u8; 32], &addr_word(&signer20)]), ekey(0x0901, &[&[2], &addr_word(&signer20), &native]),
+                ekey(0x0919, &[&acct]), ekey(0x0901, &[&[27], &acct, &native]), ekey(0x0914, &[&acct]), ekey(0x0901, &[&[1], &e.principal, &native])]);
+            if op == 0x903 {
+                for id in b.arr("pendingIds").iter().map(|x| x.as_b32()) {
+                    want.extend([ekey(0x0905, &[&id]), ekey(0x0901, &[&[0xf], &id, &native])]);
+                    if let Some(pr) = ov.get(&ekey(0x0905, &[&id])).and_then(|v| crate::exec::rec::PendingRec::dec(&v)) {
+                        want.extend([ekey(0x0906, &[&[1], &pr.sender]), ekey(0x0906, &[&[2], &addr_word(&pr.recipient)])]);
+                    }
+                }
+            }
+            if op == 0x905 && !bare {
+                want.extend(ov.scan(&ekey(0x0907, &[&e.principal])).into_iter().map(|kv| kv.0));
+            }
+        }
+        0x106 | 0x10a | 0x10b => {
+            // POLICY_SET-family reads (exec::policy): the account's policy, each new member's binding and Receivable, the new shared account's record and number counter, a kind-3 cancel's proposal and its two counts
+            want.extend([ekey(0x0109, &[&e.principal]), ekey(0x0003, &[&[1], &[0u8; 32]])]);
+            let members: Vec<B32> = if matches!(op, 0x106 | 0x10a) { crate::exec::policy::policy_of(&b).members.iter().map(|m| m.1).collect() } else { vec![] };
+            for w in members.iter().filter_map(|m| crate::exec::rec::word_addr(m)) { want.extend([ekey(0x0102, &[&w]), ekey(0x0904, &[&w])]); }
+            if op == 0x10a {
+                let nid = crate::exec::member::object_id(&d.tx_id, 0, 0x101);
+                want.extend([ekey(0x0101, &[&nid]), ekey(0x0109, &[&nid]), ekey(0x0005, &[&[1], &[0u8; 32], &nid])]);
+            }
+            if op == 0x10b && b.u("kind") == 3 {
+                let pid = b.b32("proposalId");
+                want.push(ekey(0x010b, &[&pid]));
+                if let Some(pp) = ov.get(&ekey(0x010b, &[&pid])).and_then(|v| crate::exec::rec::Proposal::dec(&v)) {
+                    want.extend([ekey(0x010f, &[&pp.account, &pp.policy_hash, &[0u8; 32]]), ekey(0x010f, &[&pp.account, &pp.policy_hash, &[0xffu8; 32]])]);
+                }
+            }
+        }
         _ => return unsupported(format!("op 0x{op:x} {opname} in a principal-bound tx{}", official_note(rv, op, x.op_version))),
     }
     let mut mini: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = Default::default();
@@ -873,7 +931,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         tip: e.tip_per_ru,
         size: tx.len() as u128,
         max_work: e.max_work,
-        items: vec![],
+        items: if op == 0x903 { b.arr("pendingIds").iter().map(|x| x.as_b32()).collect() } else { vec![] },
+        claim_amount: if op == 0x905 { b.u("amount") } else { 0 },
     };
     let cov = if v52 && e.fee_mode == 3 {
         let c = crate::fee_cover::cover(&ctx_tx, prices, &OvView(ov), rv >= 7, 0).map_err(Unsupported)?;
@@ -961,6 +1020,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             merge_marker_extra = 4_500;
         }
     }
+    // co-signers (role 2): the envelope proves each address like a later entry (`0904 || address` when absent; official `envelope_writes_in`, `signer::cosigners`)
+    for a in &cosigners {
+        let mk = key(0x0904, &[a]);
+        if ov.get(&mk).is_none() {
+            put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+            notes.push("co-signer's Receivable marker 0904 written (envelope proves every role-2 entry)".into());
+        }
+    }
     // Rule-9 wallet rules (block 54,114): `tx::envelope_writes` of the official chain-exec (tx.rs lines 1662 to 1666) proves, whatever the handler does, the key of the wallet's entry 0 AND of every
     // NEW_SIGNER entry (role 6): a Receivable marker (`0904 || key address`, empty value) written when absent. The NEW_SIGNER of a first POLICY_SET is the member that step 9 found `needed`, i.e. a
     // wallet member other than the signer whose Receivable is absent (`wallet::needed`, chain-tx `needs_new_signer`), so the marker is written exactly when it is absent. Its 90 bytes are +4,500 RU,
@@ -994,6 +1061,20 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
         notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (bitmask, MODEL guess)".into());
     }
+    // PENDING_CLAIM / AWARD_CLAIM (class 0 / 3): section 6.3's reservation comes out of the claimed total (the handler holds it back) or out of the claimable (official `fees::take_reserve`,
+    // `delivery::take`, before the handler: the handler sees the claimable without it)
+    let mut claim_reserve = 0u128;
+    if let Some(c) = &cov {
+        if c.fee.flag && matches!(c.class, 0 | 3) {
+            claim_reserve = c.fee.reserve;
+            if c.class == 3 && claim_reserve != 0 {
+                let acct = if bare { addr_word(&signer20) } else { e.principal };
+                let ak = key(0x0901, &[&[27], &acct, &native]);
+                let left = bal(ov, &ak).unwrap_or(0).checked_sub(claim_reserve).ok_or_else(|| InvalidTx("AWARD_CLAIM reservation above the claimable (0x0305)".into()))?;
+                if left == 0 { ov.del(ak.clone()); mini.remove(&ak); } else { let v = val(0x0901, &[&left.to_be_bytes()]); ov.put(ak.clone(), v.clone()); mini.insert(ak, v); }
+            }
+        }
+    }
     let mut ctx = ECtx::new(ERules::chain(rv));
     ctx.height = height;
     ctx.now_ms = slot_ms;
@@ -1009,6 +1090,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.grant_scopes = c.scopes.clone();
     }
     ctx.hooks.cap_unchecked = true;
+    ctx.hooks.claim_reserve = claim_reserve;
+    if !cosigners.is_empty() {
+        ctx.actor_tag = 2;
+        ctx.cosigners = cosigners.clone();
+    }
     ctx.hooks.merge_ru_fee = Some(prices.1);
     ctx.hooks.merge_currency = native;
     ctx.hooks.policy_v2_marker_credit = policy_v2_marker_credit;
@@ -1032,6 +1118,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             notes.push(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: leaf with the failure code, handler overlay dropped, nonce kept, fee paid (docs/EXECUTOR.md, blocks 47814..49286)"));
         }
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
+        // step 9 refuses these before the nonce: a claim whose item is not open, this address's and unexpired (0x2903), AWARD_CLAIM above the claimable (0x1007) or past maxCredits (0x2907)
+        Status::Fail(c, dt) if matches!((op, c), (0x903, 0x2903) | (0x905, 0x1007) | (0x905, 0x2907)) => return invalid(format!("{opname} is inadmissible: 0x{c:x} detail 0x{dt:x} (official step 9)")),
         // Any other handler failure (official `tx.rs`: a `Fail::Rule` is charged opWork-so-far + sigWork + 50 x envelope bytes, the handler's writes and bytes dropped): MODELLED, NOT VERIFIED -
         // only the two leaves above are on the chain (0x2120 at 49,286; the stale rating 0x1001 of 50,692 / 50,696 / 50,700). The state growth the handler met is not charged.
         Status::Fail(c, dt) => {
@@ -1066,7 +1154,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let sponsor_ru = crate::sponsor_fee::sponsor_work(e.fee_mode, rule_def_of(rv).mode2_no_rules, SPONSOR_READ_RU, SPONSOR_ABSENT_RU);
     // a failed handler's leaf counts the work it metered (`out.work`), not its state growth (official `tx.rs`); sponsorWork is part of opWork, so a failure pays it too
     let handler_ru = if generalised_leaf { out.work } else { out.ru };
-    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra);
+    // `Prices::cosigner` (2 reads = 7,400 at W1) per role-2 entry, counted in opWork as the meter starts (`cosigner_reads_for`)
+    let cosign_ru = 7_400 * cosigners.len() as u64;
+    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra + cosign_ru);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
@@ -1100,6 +1190,43 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     if let Some(cov) = cov {
         // V52: net effect = payer -fee (reserve taken, refund returned), pool_add(base + tip), a delegated tx's capability budget kind 4 spent += fee
         let ch = crate::fee_cover::charge(&cov.fee, prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, ru, 0).map_err(|er| InvalidTx(format!("Fee::charge {er:?}")))?;
+        if matches!(cov.class, 0 | 3) {
+            // a claim pays its fee out of what it claims (official `fees::pay`): the reservation already left the claimed total (class 0, held back by the handler) or the claimable (class 3);
+            // the base goes to FEE_POOL, the refund (reserve - fee) returns to the same holder. A failed claim handler is an invariant stop in the official `pay`.
+            if leaf != (0, 0) {
+                return unsupported("a claim whose handler failed: the official `pay` stops on a claim that did not take its reservation");
+            }
+            if cov.class == 0 && out.claim_held != cov.fee.reserve {
+                return unsupported(format!("PENDING_CLAIM held back {} of a reservation of {} (the official `pay` stops: a claim whose handler did not take its reservation)", out.claim_held, cov.fee.reserve));
+            }
+            if cov.fee.flag {
+                pool_add(ov, ch.fee)?;
+                if ch.refund != 0 {
+                    if cov.class == 0 {
+                        // `RefundTo::ClaimHolder`: rules 6.. read no binding (native membership), held transfers never do: `Balance[ADDRESS signer]`, no number
+                        let rk = key(0x0901, &[&[2], &addr_word(&signer20), &native]);
+                        let nb = bal(ov, &rk).unwrap_or(0).checked_add(ch.refund).ok_or_else(|| Unsupported("refund overflow".into()))?;
+                        ov.put(rk, val(0x0901, &[&nb.to_be_bytes()]));
+                    } else {
+                        // `delivery::refund`: back to the claimable; an AUTO account is listed in the settle when it is not (`awards::list_account`, not modelled)
+                        let acct = if bare { addr_word(&signer20) } else { e.principal };
+                        let auto = ov.get(&ekey(0x0919, &[&acct])).is_none();
+                        if auto && ov.get(&ekey(0x0914, &[&acct])).is_none() {
+                            return unsupported("AWARD_CLAIM refund to an AUTO account that is not in the settle's list (awards::list_account is not modelled)");
+                        }
+                        let ak = key(0x0901, &[&[27], &acct, &native]);
+                        let nb = bal(ov, &ak).unwrap_or(0).checked_add(ch.refund).ok_or_else(|| Unsupported("refund overflow".into()))?;
+                        ov.put(ak, val(0x0901, &[&nb.to_be_bytes()]));
+                    }
+                }
+            }
+            let payer20 = signer20;
+            if cov.gate && ch.fee != 0 {
+                return unsupported("a session key's claim: the capability FEE budget spend of a claim is not modelled");
+            }
+            notes.push(format!("fee class {}: the claim pays {} out of what it claims (official fees::pay; NOT verified against a real block)", cov.class, ch.fee));
+            return Ok((d.tx_id, ru, ch.fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: Some(cov.class), signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee: ch.fee }, leaf));
+        }
         let (pk, payer20) = match cov.class {
             4 => (key(0x0901, &[&[1], &e.principal, &native]), signer20),
             // a bare wallet: class 1 (IDENTITY_CREATE) and class 2 pay from the signer's kind-2 balance (V52.2)
@@ -1176,7 +1303,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
