@@ -147,3 +147,17 @@ From `valid-60140.snap.gz` (no teacher), `meme-node execute` now matches every h
 * **65,683**: a wallet's own IDENTITY_REMOVE under the control rule does not read ControlPending (only the removal of another wallet settles lapsed changes).
 * **66,152** (0c17): rule 12's identity validator seat (`roster::cid_verdict`): a cid's admitted accounts are judged with the identity their wallet is bound to (policy, named ValidatorSeat, single-wallet default, fresh binding, unbound wallets of a cluster); a leaf of a cluster above 16 wallets seats none.
 * **Next real stop: 61,482** (0x609 SETTLEMENT_REQUEST of a bare key, `060a` differs; G2's lane). Teacher-forced, still differing in this lane: 63,561 and 63,569 (the settle's off-roster leaver: the official keeps the own bucket's remainder of a leaving account and pushes it to the off-roster list, our settle pays it out; `0003 0004 0005 0901 0910 0912 0913 0914 0915 0916 0917 091d 091e 091f 0920`), the same family at the 186 day-roll blocks of 66,430..112,366, 66,391 (handle-fix import, 0101 / 0105 / 013c) and 68,662 (0x10f).
+
+## Results (2026-12-24, worker H1): real replay matches 60,141..=64,976; teacher-forced list 64,977 to the tip
+
+**This verifies no day.** Real replay (`valid-60140` -> `valid-63560` -> `valid-64976`, snapshots under `scratch/snaps`, never committed): `state_root matched 3420/3420` then `1416/1416`; regression `valid-55539` -> 60,140 still `4601/4601`. Next real stop: **64,977** (`POLICY_SET` on a principal with no 0109 record, the unsupported-ops lane). Causes fixed, each against the official source (`chain-exec/src/settle.rs`, `consensus/naming.rs`, `chain-econ/src/daily/off_roster.rs`, `import/handle_fix.rs`, `handlers/waves.rs`, `handlers/handles.rs`), re-expressed:
+
+* **63,561** (off-roster leaver): a key is named only if NAMED and on the roster of the block's day; an account left with only its own bucket (`OwnUnit::Leave`) keeps the remainder and is pushed to the off-roster list. `predict_settle::settle_room` takes the day roster.
+* **63,569**: a folded key's FeeAccrual (kind 4) and merged vest entries reach the own bucket (`moved4`, entries read from the overlay).
+* **66,391**: the rule-13 handle-fix import (`src/handle_fix_import.rs`, reads the private 52-byte file named by `MEME_HANDLE_FIXES_FILE` or beside `MEME_IDENTITIES_FILE`; never committed).
+* **69,331**: the off-roster call window stays open while the state's `left` and the pending test allow (several calls per finish).
+* **HANDLE_CLAIM work** (75,471, 75,474, 75,497, 90,351): base 43,800 + 11,100 + 7,400 at rule 10; the claim-limits meter is charged only after checks 1 and 2 and not for a take-back.
+* **WAVE_CREATE 91,034**: a zero admin group passes (`resolve_admin`); a non-zero one fails 0x1004 only if its GroupDef admits everyone.
+* Loader: `chunk_range` accepts the `gaps-` chunk names and `load_chain` skips heights already folded.
+
+Teacher-forced 60,141..=113,346 with this build: 43,660 ok, 9,487 diff, 59 unsupported. From **83,674** (`RATING_SET` while a 0709 reduction job exists, unsupported) everything after differs as a cascade, so 83,674 onward is not yet readable. Before it the remaining lane items are RU diffs of 0x606 (71,499, 71,525, 76,337, 80,448), 0x701 (73,263), 0x502 (81,503), the 0x609 and 0x10f unsupported gaps, `0910` at 69,301 and the off-roster rows at 75,370 and 80,786.

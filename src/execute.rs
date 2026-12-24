@@ -438,7 +438,7 @@ fn crate_root() -> PathBuf {
 }
 
 fn chunk_start(p: &Path) -> u64 {
-    p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("bodies-")).and_then(|n| n.split('-').next()).and_then(|n| n.parse().ok()).unwrap_or(0)
+    crate::data::chunk_range(p).map(|r| r.0).unwrap_or(0)
 }
 
 /// The block's state view for the predictors: reads go to the on-disk store.
@@ -469,6 +469,7 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
     let canon = crate::data::canonical_heights(data, to)?;
     let files: Vec<PathBuf> = crate::data::body_chunk_files(data)?;
     let (mut th, mut td, mut b32) = (ListAcc::default(), ListAcc::default(), [0u8; 32]);
+    let mut folded_to = 0u64;
     let mut keep: BTreeMap<u64, Canon> = BTreeMap::new();
     for f in files {
         if chunk_start(&f) > to {
@@ -491,8 +492,13 @@ fn load_chain(data: &Path, snapshot: u64, to: u64) -> Result<(ListAcc, ListAcc, 
         }
         for (h, c) in mine {
             if h <= snapshot {
+                // chunk files that overlap (a gap export and the Watcher export both hold some heights) must fold each block once, in order
+                if h <= folded_to {
+                    continue;
+                }
                 let body = parse_body(&c.body)?;
                 fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+                folded_to = h;
             } else {
                 keep.insert(h, c);
             }
@@ -1062,6 +1068,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     // the rule-7 waves import (blocks 46,328..=46,338, kind 2): its file is `MEME_WAVES_FILE` or `<data dir>/genesis/waves`, checked against the schedule's 0x0660 and, when the
     // Identities v1 file is there too, against rules 2 and 3; without it the block 46,328 is the named gap it always was (a root mismatch from there on)
     let waves = crate::waves_file::load(&[sf.clone(), o.data.clone()])?;
+    crate::handle_fix_import::load_from_env();
     if let Some(p) = &waves {
         eprintln!("[execute] waves import file loaded: {} units, {} sections with units, keccak256 {}", p.count(), p.sections().iter().filter(|n| **n > 0).count(), hex::encode(p.file_hash()));
     }
