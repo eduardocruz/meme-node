@@ -23,11 +23,13 @@ All 449 archived txs (39,200..57,973) have header `keyType 1`, `feeMode 3`, no `
 
 | envelope shape | executor today | on chain |
 |---|---|---|
-| `feeMode != 3` or a `sponsorRef` (sponsored fee) | `unsupported: tx envelope (... fee mode ...)` (`tx_exec.rs` 382 and 887), for every op, including a plain transfer | never |
-| header `keyType` other than 1 (wallet) and 2 (session key, ed25519) | `unsupported: signed by a key of type N` (P-256 passkeys are `5`) | never; P-256 only as a role-6 signature in 54,114 |
+| `feeMode` 1 / 2 with a `sponsorRef` (sponsored fee, rule 11+) | **M, 0.3.40**: admitted by `envelope` (official `check_header`), the sponsor pays (`sponsor_fee`, docs/TX-ENVELOPE.md); mode 1 with an allowance that does not cover failures stops (`unsupported`, second payer) | never |
+| header `keyType` 5 (raw P-256) | **M, 0.3.40**: `esig::verify_p256_tx`; the signature itself is verified on the REAL role-6 entry of 54,114 (header 5 not on chain) | never as entry 0; role 6 in 54,114 |
+| header `keyType` 3 (contract wallet) and 24 (delegate) | refused `0x0204` by `envelope` at every rule of the shipped schedule (the approvals gate is shut in all 19 entries) | never |
+| header `keyType` 4 (epoch), 6 (WebAuthn) | `unsupported` (named gaps) | never |
 | session key (`keyType 2`, `authRef`) | modelled, **M** (no real session-key tx has ever appeared) | never |
-| co-signed lists (role 2 or more than one signature) | `unsupported`, except the three shapes above | never |
-| failed handler (any result code except the base-work-only leaf) | `unsupported` (`tx_exec.rs` 758); the failure leaf is verified for 0x2120 at 49,286 and the stale-rating 0x1001 at 50,692 / 50,696 / 50,700 | 3 blocks |
+| co-signed lists (role 2 or more than one signature) | the list is checked by `envelope::check_signature_list` (rules 1..19, compared with the official code); `tx_exec` runs only the three shapes above and mode 2's sponsor entry, anything else `unsupported` | never |
+| failed handler (any result code) | leaf with `ru = sigWork + sponsorWork + opWork so far + 50 x envelope bytes`, handler overlay dropped. VERIFIED only for 0x2120 at 49,286 and the stale-rating 0x1001 at 50,692 / 50,696 / 50,700; every other failure is **M** (0.3.40, official `tx.rs`) | 3 blocks |
 | ops missing from `testdata/op-schema.json` (0x112, 0x122..0x124, 0x130, 0x140, 0x801..0x804, provider ops 0x1004, 0x1005, 0x1009, escrow ops 0xb01..0xb05) | the tx does not parse: `unsupported: tx that does not parse` | never |
 
 ## 2. The table

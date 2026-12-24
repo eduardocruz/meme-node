@@ -230,7 +230,8 @@ fn refusals_stay_unsupported_or_invalid() {
     let m = pre_state(&c, 0, false, false, c.signer);
     let mut ov = Ov { prior: &m, m: BTreeMap::new() };
     let e = execute_txs_with(&[tx], &mut ov, 45006, 43548, c.now_ms, Some(43547), FeeCover::ByRule).unwrap_err();
-    assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("session key"), "{e}");
+    // since 0.3.40 the official envelope admission runs first: keyType 2 with no authRef is refused there (an invalid tx), not stopped as a gap
+    assert!(e.downcast_ref::<Unsupported>().map_or_else(|| e.to_string().contains("envelope is refused"), |u| u.0.contains("session key")), "{e}");
     // a signer wallet that is not bound to the principal
     let mut m2 = pre_state(&c, 0, false, false, c.signer);
     m2.0.remove(&key(0x0102, &[&c.signer]));
