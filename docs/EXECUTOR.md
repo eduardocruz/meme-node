@@ -2215,7 +2215,7 @@ Still uncoded (named gaps): the validator authorization `0c12` (`end_authorizati
 
 Method as 16b / 16c (official v0.31.18, Apache-2.0, re-expressed, each function cites its file). **Nothing here is matched against a real block**: no state we hold has a pTDH record (`0811` .. `0816`), a merging q with a `0c12` authorization, or a rule 18 block. The cloud replay stays 18,125 / 18,125 (see "Check" below). Two kinds of evidence are kept apart:
 
-* **matches answer key (synthetic)**: our code equals the official function on made-up state (`tools/official-harness/src/bin/synthdump.rs` runs the official code, `data/official-synth-ptdh.json` holds base records, results and writes, `tests/official_synth.rs` runs ours on the same base; 41 scenarios, equal results and equal write sets). Not a real block.
+* **matches answer key (synthetic)**: our code equals the official function on made-up state (`tools/official-harness/src/bin/synthdump.rs` runs the official code, `data/official-synth-ptdh.json` holds base records, results and writes, `tests/official_synth.rs` runs ours on the same base; 28 scenarios, equal results and equal write sets). Not a real block.
 * **verified on real blocks**: none of the items below.
 
 Coded (`src/ptdh_row.rs`, `src/merge_ratings.rs`, `src/day_roll.rs`, `src/exec/h1xx.rs`):
