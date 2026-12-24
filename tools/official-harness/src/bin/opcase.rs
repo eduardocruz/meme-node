@@ -154,7 +154,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_models), (19, cases_models)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -1055,5 +1055,97 @@ fn cases_nft(rv: u32, rules: &Rules) -> Vec<Value> {
     v.push(run(&mk("work-create a re-edition of an open work", opened.copy_full(), w1(), P, wc(re2.clone()), t + 5), rules).0);
     re2.content_root = [0x40; 32];
     v.push(run(&mk("work-create refused: re-edition of other content", opened.copy_full(), w1(), P, wc(re2), t + 5), rules).0);
+    v
+}
+
+
+// ------------------------------------------------------------------------------------------------ 0x1001 / 0x1002 the model list (rule 12+)
+use chain_tx::ai_models::{ModelRegister, ModelWithdraw};
+
+fn model_body(root: u8) -> ModelRegister {
+    let mut manifest = vec![0x01, 0x55, 0x12, 0x20];
+    manifest.extend([6u8; 32]);
+    ModelRegister {
+        kind: 1, inputs: 1, outputs: 1, files_cid: [&[0x01u8, 0x70, 0x12, 0x20][..], &[5u8; 32]].concat(), cid_profile: 2, files_root: [root; 32], total_bytes: 1_000, license_id: 1, license_class: 1, conditions: 1, engines: 1,
+        manifest_cid: manifest, manifest_sha256: [6; 32], base_model_id: ZERO32, relation: 0, audit_ref: vec![],
+    }
+}
+fn cases_models(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let mk = |name: &str, state: State, signer: Wallet, op: Op| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal: ZERO32, op, at: T0 + 1_000 };
+    let w3 = || w("w3");
+    let reg = |o: ModelRegister| Op::ModelRegister(Box::new(o));
+    let (j, regd) = run(&mk("model-register", world(rules), w3(), reg(model_body(9))), rules);
+    v.push(j);
+    let id = first_id(&regd, 0x1201);
+    v.push(run(&mk("model-register by another wallet", regd.copy_full(), w("w1"), reg(model_body(9))), rules).0);
+    v.push(run(&mk("model-register again (already listed)", regd.copy_full(), w3(), reg(model_body(9))), rules).0);
+    v.push(run(&mk("model-register a second model", regd.copy_full(), w3(), reg(model_body(8))), rules).0);
+    let mut based = model_body(7);
+    based.base_model_id = id;
+    based.relation = 1;
+    v.push(run(&mk("model-register with a base", regd.copy_full(), w3(), reg(based.clone())), rules).0);
+    v.push(run(&mk("model-register refused: unknown base", world(rules), w3(), reg(based.clone())), rules).0);
+    // upstream entry: no files, engines bit 7, class CLOSED
+    let mut up = model_body(0);
+    up.files_cid = vec![];
+    up.cid_profile = 0;
+    up.files_root = ZERO32;
+    up.total_bytes = 0;
+    up.engines = 1 << 7;
+    up.license_class = 4;
+    up.license_id = 0;
+    v.push(run(&mk("model-register an upstream entry", world(rules), w3(), reg(up)), rules).0);
+    let mut img = model_body(3);
+    img.kind = 2;
+    img.inputs = 0;
+    img.outputs = 0;
+    img.engines = 0;
+    v.push(run(&mk("model-register an agent image", world(rules), w3(), reg(img)), rules).0);
+    let bad: Vec<(&str, Box<dyn Fn(&mut ModelRegister)>)> = vec![
+        ("kind 0", Box::new(|o| o.kind = 0)),
+        ("kind 3", Box::new(|o| o.kind = 3)),
+        ("inputs bit 4", Box::new(|o| o.inputs = 0x11)),
+        ("inputs zero for a model", Box::new(|o| o.inputs = 0)),
+        ("outputs bit 10", Box::new(|o| o.outputs = 0x401)),
+        ("outputs zero for a model", Box::new(|o| o.outputs = 0)),
+        ("files cid not a cid", Box::new(|o| o.files_cid = vec![1, 2, 3])),
+        ("no files and not upstream", Box::new(|o| { o.files_cid = vec![]; o.cid_profile = 0; o.files_root = ZERO32; o.total_bytes = 0; })),
+        ("cid profile 3", Box::new(|o| o.cid_profile = 3)),
+        ("cid profile zero with files", Box::new(|o| o.cid_profile = 0)),
+        ("files root zero", Box::new(|o| o.files_root = ZERO32)),
+        ("total bytes zero", Box::new(|o| o.total_bytes = 0)),
+        ("license 6", Box::new(|o| o.license_id = 6)),
+        ("license class 0", Box::new(|o| o.license_class = 0)),
+        ("license class 5", Box::new(|o| o.license_class = 5)),
+        ("class CLOSED without upstream", Box::new(|o| o.license_class = 4)),
+        ("conditions bit 15", Box::new(|o| o.conditions = 0x8000)),
+        ("conditions bit 1 for a permissive license", Box::new(|o| o.conditions = 2)),
+        ("engines bit 9", Box::new(|o| o.engines = 0x200)),
+        ("engines zero for a model", Box::new(|o| o.engines = 0)),
+        ("manifest not a cid", Box::new(|o| o.manifest_cid = vec![1, 2, 3])),
+        ("manifest not raw", Box::new(|o| o.manifest_cid[1] = 0x70)),
+        ("manifest sha mismatch", Box::new(|o| o.manifest_sha256 = [7; 32])),
+        ("relation 6", Box::new(|o| o.relation = 6)),
+        ("relation without a base", Box::new(|o| o.relation = 1)),
+        ("base without a relation", Box::new(|o| o.base_model_id = [1; 32])),
+    ];
+    for (n, f) in bad {
+        let mut o = model_body(9);
+        f(&mut o);
+        v.push(run(&mk(&format!("model-register refused: {n}"), world(rules), w3(), reg(o)), rules).0);
+    }
+    let wd = |m: B32| Op::ModelWithdraw(ModelWithdraw { model_id: m });
+    let (j, gone) = run(&mk("model-withdraw", regd.copy_full(), w3(), wd(id)), rules);
+    v.push(j);
+    v.push(run(&mk("model-withdraw refused: unknown", regd.copy_full(), w3(), wd([0x12; 32])), rules).0);
+    v.push(run(&mk("model-withdraw refused: not the registrant", regd.copy_full(), w("w1"), wd(id)), rules).0);
+    v.push(run(&mk("model-withdraw refused: withdrawn already", gone.copy_full(), w3(), wd(id)), rules).0);
+    v.push(run(&mk("model-withdraw refused: zero id", regd.copy_full(), w3(), wd(ZERO32)), rules).0);
+    v.push(run(&mk("model-register after a withdrawal (listed again, same number)", gone.copy_full(), w("w1"), reg(model_body(9))), rules).0);
+    let mut based2 = model_body(7);
+    based2.base_model_id = id;
+    based2.relation = 1;
+    v.push(run(&mk("model-register refused: base withdrawn", gone.copy_full(), w3(), reg(based2)), rules).0);
     v
 }
