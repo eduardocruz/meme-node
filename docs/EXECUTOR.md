@@ -2230,3 +2230,15 @@ Still uncoded (named gaps, no real block, nothing guessed):
 * **the block-end queues of rules 13 to 19** (outbox, bridge, delivery, payments, champions-hold, pools, halt-clock deadlines and reclaim, `ai_payments::legacy`), `EthInput` handling, the `ethInputRoot` / `outboxRoot` commitment slots and the wallet v2 `0109` pending-change layout of the fence step: unchanged from 16c (guarded with named stops; no real block holds one).
 
 Check: `cargo test --lib -- ptdh_row merge_ratings day_roll block_end`, `cargo test --test official_synth`; the cloud replay `bash scripts/cloud_replay.sh run 37414 55539` (result in the PR). One test of the lib (`day_roll::tests::work_the_scan_does_not_see_does_not_cost_it_rows`) overflows `0xc0 + k as u8` in its own helper in a debug build (more than 63 raters): not touched here.
+
+## Update 16e: pTDH grant bookkeeping (`book::end`), the P65 walk, the grant settle with a book, HANDLE_COOLDOWN_END (`src/ptdh_book.rs`, `src/ptdh_sys.rs`, `src/block_end.rs::expiry`)
+
+Matches the official code on made-up state (synthetic). Nothing here is verified on a real block: no state we hold has pTDH records or a rule 10 or later block.
+
+- `ptdh_book` re-expresses official `ptdh/book.rs`, `end.rs`, `mask.rs`: scope, Out/In, narrow and grantor lists, receiving mask, PtdhScope, the swap removals and the Reduce/Scan/LentCut cursor clamps. Broken invariants return `RollGap` stops, as the official code stops the block.
+- The merge's routes unit with `grantsOut > 0` sets stage 3 and matter P65_WALK; each walk unit ends one grant (319,000 RU, 13 unitFees, room 359,000).
+- `ptdh_sys::settle_step` is the grant settle with a non-empty book (free steps, units at the official prices, first unit always runs). The empty-book path is unchanged.
+- `block_end::expiry` runs the expiry queue under rule 10 or later after the marks clean-up and before the settle: HANDLE_COOLDOWN_END at 8,700 (3,700 more with identity extras), and it deletes HandleTakeBack. Other item kinds stop with a named Unsupported.
+- `exec::h1xx::pay_unit_fee` pays the unit fee of an ended merge that holds a queue place into FEE_POOL. Not differentially tested.
+- Regenerate the differential data: `synthbook testdata/state-full/schedule-v1-v19.bin > data/official-synth-book.json` (bin in `tools/official-harness`); test `tests/official_synth_book.rs`.
+- Still open: grant scan with a book (lapse, grantor check, Reduce walk), `votes_first`, the champion pass in a vote block, outbox, bridge, delivery, payments, champions-hold, pools, halt-clock, `ai_payments::legacy`, EthInput, ethInputRoot/outboxRoot, wallet v2 0109 pending layout, other expiry item kinds.

@@ -401,7 +401,7 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     let (ran, _, ended) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
     if ended {
         // official `merges::settle`, the merge ended (point 4): one `unitFee` to FEE_POOL when it held a place in the chain's queue, then the rest of the reserve (which holds what the units would have been paid) to the payer
-        if mw.due_place != 0 { return Err(Res::Gap("IDENTITY_MERGE: a merge with a place in the chain's queue ended by a transaction (the unit's fee to FEE_POOL is not modelled here)")); }
+        if mw.due_place != 0 { pay_unit_fee(ex, &merge_id, &cur, unit_fee)?; }
         let rest = ex.balance(5, &merge_id, &cur);
         if rest != 0 {
             set_bal(ex, 5, &merge_id, &cur, 0);
@@ -428,6 +428,29 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
         for w in ex.writes.iter().filter(|w| !w.removed) { if let Some(v) = ex.get(&w.key) { eprintln!("[merge-dump] row {} = {}", hex::encode(&w.key), hex::encode(v)); } }
     }
     ex.note("IDENTITY_MERGE inclusion writes and work follow the official handler (no fitted RU since 0.3.30); the real header RU 527,400 of block 54,963 is reproduced term by term (docs/EXECUTOR.md 15t)");
+    Ok(())
+}
+
+/// Official `merges::reserve::pay_fee` (`held_money::pay_fee`) for a merge that held a place in the chain's queue and is ended by a transaction (`merges::settle`, point 4): one `unitFee` moves from the reserve
+/// (`Balance[(5, mergeId, cur)]`) into FEE_POOL (kind 0x0b) and `FeeShares.unassigned` (`0a07` bytes 20..36, all-zero while absent). Nothing moves while the reserve has no record. Same as `day_roll::pay_fee` on the
+/// overlay; differential in `tests/official_synth_book.rs`.
+pub fn pay_unit_fee(ex: &mut Exec, merge_id: &B32, cur: &B32, amount: u128) -> R {
+    if amount == 0 || ex.get(&key(0x0901, &[&[5], merge_id, cur])).is_none() { return Ok(()); }
+    let held = ex.balance(5, merge_id, cur);
+    if held < amount { return Err(Res::Gap("a merge's reserve holds less than the fee it pays (the official handler stops the block)")); }
+    set_bal(ex, 5, merge_id, cur, held - amount);
+    let pool = crate::tx_exec::fee_pool();
+    let had = ex.balance(0x0b, &pool, cur);
+    set_bal(ex, 0x0b, &pool, cur, had + amount);
+    let k = vec![0x0a, 0x07];
+    let mut v7 = match ex.get(&k).cloned() {
+        Some(v) if v.len() == 36 => v,
+        Some(_) => return Err(Res::Gap("the FeeShares record 0a07 is not 36 bytes")),
+        None => crate::predict_sys::val(0x0a07, &[&[0u8; 8], &[0u8; 8], &[0u8; 16]]),
+    };
+    let un = u128::from_be_bytes(v7[20..36].try_into().unwrap()) + amount;
+    v7[20..36].copy_from_slice(&un.to_be_bytes());
+    ex.put(k, v7);
     Ok(())
 }
 
