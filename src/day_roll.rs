@@ -1023,6 +1023,15 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
                 }
                 out.log.push(format!("vote job step: voter {} decision {} item {} price {}", hex::encode(&job.voter[..4]), hex::encode(&job.decision[..4]), job.next.wrapping_sub(1), jp.price));
                 for (k, val) in jp.writes {
+                    // a job step that ends on an empty budget runs `votes::leave_list` (`budget_store`): it shrinks the voter list, and the scan cursor is clamped to the shorter list. The scan record `v` is held here
+                    // and put once at the end of the vote scan, so the leave is applied to `v` itself (a put of the stale 0612 would otherwise undo the voter count, 60,716)
+                    if k == k0612 {
+                        if let Some(n) = val.as_deref().and_then(VoteScan::dec) {
+                            v.voters = n.voters;
+                            v.next = v.next.min(n.voters);
+                        }
+                        continue;
+                    }
                     match val {
                         Some(x) => ov.put(k, x),
                         None => ov.del(k),

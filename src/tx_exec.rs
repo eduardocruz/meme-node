@@ -335,7 +335,7 @@ fn want_take_back(ov: &Ov, want: &mut Vec<Vec<u8>>, p: &B32) {
 /// recover is `unsupported`, never `invalid`.
 const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 /// Ops a bare wallet (principal 0) may carry besides the BalanceTransfer: IDENTITY_CREATE, DELEGATION_SET, DELEGATION_REVOKE (actor tag 0).
-const BARE_OPS: [u16; 22] = [0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x123, 0x903, 0x904, 0x905, 0xa01, 0xa02, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1004, 0x1005, 0x1009, 0x609, 0x60a];
+const BARE_OPS: [u16; 24] = [0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x123, 0x903, 0x904, 0x905, 0xa01, 0xa02, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1004, 0x1005, 0x1009, 0x609, 0x60a, 0x1001, 0x1002];
 /// Ops whose signature list may carry co-signers (role 2, secp256k1): the shared-account ops (official `signer.rs`, `cosigner_reads_for`). Admission of the list itself is `envelope::check_signature_list`.
 const COSIGN_OPS: [u16; 6] = [0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c];
 /// Ops no shipped rule set runs (official `Rules::accepts_op` is false for them at every rule version 1..19, `data/official-op-work.json`), or runs only from a later rule: the tx is refused at admission.
@@ -642,8 +642,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let w = b.addr("wallet");
             want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x0904, &[&w]), ekey(0x0109, &[&addr_word(&w)])]);
             for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
+                let a: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
+                want.push(ekey(0x0102, &[&a]));
                 want.push(kv.0);
             }
+            // rule 11, the identity control rule (`control::join`): p's policy and ControlPending, the signers' own policy rows and the joiner's PtdhHolder
+            want.extend([ekey(0x0109, &[&e.principal]), ekey(0x011e, &[&e.principal]), ekey(0x0816, &[&[0], &addr_word(&w)]), ekey(0x0109, &[&addr_word(&signer20)])]);
+            for c in &cosigners { want.push(ekey(0x0109, &[&addr_word(c)])); }
         }
         0x130 => {
             // HANDLE_RELEASE: the principal's handle row, HandleTakeBack and the handle it names, the cooldown-end queue item
@@ -916,7 +921,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 => {
+        0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1001 | 0x1002 => {
             // rule 11 fee sponsors and escrow and the rule 7 decision lifecycle (`exec::later`): the keys each handler reads
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             let q1 = |due: u64| queue1_keys(ov, slot_ms, due);
@@ -1071,16 +1076,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
     }
     if let (Some(sk), None) = (skey.as_mut(), stored_rec.as_ref()) {
-        if !guess.lanes_used {
-            return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
-        }
+        // official `chain-exec/src/nonce.rs::set_next` (v0.31.18, Apache-2.0): every Nonce write in (p, keyId, lane) of an existing SessionKey sets the lane bit in `lanesUsed` (a fixed-width field: no new bytes)
         if e.nonce_lane >= 16 {
             return unsupported(format!("nonce lane {} does not fit the 16-bit 0201.lanesUsed bitmask", e.nonce_lane));
         }
         sk.lanes_used |= 1u16 << e.nonce_lane;
         ov.put(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
         mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
-        notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (bitmask, MODEL guess)".into());
+        notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (official nonce::set_next)".into());
     }
     // PENDING_CLAIM / AWARD_CLAIM (class 0 / 3): section 6.3's reservation comes out of the claimed total (the handler holds it back) or out of the claimable (official `fees::take_reserve`,
     // `delivery::take`, before the handler: the handler sees the claimable without it)
@@ -1186,7 +1189,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let handler_ru = if generalised_leaf { out.work } else { out.ru };
     // `Prices::cosigner` (2 reads = 7,400 at W1) per role-2 entry, counted in opWork as the meter starts (`cosigner_reads_for`)
     let cosign_ru = 7_400 * cosigners.len() as u64;
-    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra + cosign_ru);
+    // rule 9 and later (official `tx.rs` step 9, `wallet_read`): a transaction signed by a wallet key (no authRef) of an account with the wallet's own AccountPolicy at its address word pays that record's read, 12 RU a byte,
+    // whether the account is the bare wallet or an identity the wallet is bound to (a bare wallet's read is in its handler's work; docs/EXECUTOR.md, 62,264: 244 bytes = 2,928 RU on a PROFILE_REPLACE of rule 11)
+    let wallet_term = if !bare && !session && rv >= 9 { ov.get(&ekey(0x0109, &[&addr_word(&signer20)])).map_or(0, |v| 12 * v.len() as u64) } else { 0 };
+    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra + cosign_ru + wallet_term);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
@@ -1333,7 +1339,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;

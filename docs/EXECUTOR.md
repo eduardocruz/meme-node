@@ -660,7 +660,7 @@ Run from the 46,635 snapshot (or any later one) with the export through at least
 * Score window: X = Decision `+0x108` (nextResultTime), Y = `+0xa0` (time_lock) (`settle_xy`); the live leaderboard clamps X to `min(X, now)` for kind 1, first_result != 0, status 2 (`leaderboard_xy`).
 * keep order: all descending on (score, Entry `+0x88` = Winner `w64a`, `+0x90` = `w64b`, `+0xc4` = `w32`, entryId bytes); imported entries (words 0) sort by larger entryId (`keep_winner`; it counts the rows with a larger
   key like the spec tool, which is the same as a sorted insert for a sorted list). The old `keep` (ties after) is superseded.
-* 060a: header `060a0001`; shapes `settle_counting` (status 0 / stage 1), `settle_skipped` (1 / 3 + pauseId, settledHeight = time), `settle_decided` (2 / 3, rows, hash); stage 2 is never written (API prints `unknown`); status 3 has no
+* 060a: header `060a0001`; shapes `settle_counting` (status 0 / stage 1), `settle_skipped` (1 / 3 + pauseId, settledHeight = block height), `settle_decided` (2 / 3, rows, hash); stage 2 is never written (API prints `unknown`); status 3 has no
   writer. The three vectors are byte-exact (63 / 63 / 201 bytes).
 * `pauses_opening`: rows (from, until, pauseId), walked from the last index; until != 0 && until < X removes, from > X skips, else open (window ending at X is open); smallest open id. Kept order follows the vector (original
   order); the on-chain swap-remove order is [INF]. Return layout +4 opened, +8 pauseId, +0xc livePauses before.
@@ -707,7 +707,7 @@ Run from the 46,635 snapshot (or any later one) with the export through at least
   (the gap count is read from the config at value offset 216, so a creditor's 32 bytes are told apart from four gap slots). `r7.config_wire` (3) pins the table.
 * **0x609 now executes the paths that do not score entries**: checks (decisionId zero 0x10d d 0x10000, maxEntries outside 1..1,024 0x109 d 0x30000, then the V66.3 gates), 060a keyed `decisionId | due u64 BE` (a record whose
   stage != 1 is an internal error), the `n x livePauses` charge, `pauses::opening` at X with swap-remove of expired 0614 rows (rows rewritten / deleted, livePauses decremented), and then either the **skipped** record (pause open) or,
-  for a decision with **no entries**, the end charge 64 n + 5,000 and the **decided** record (hash = config outcome_template_hash), each followed by `schedule_step` and the put of 0601. settledHeight is written as the block time
+  for a decision with **no entries**, the end charge 64 n + 5,000 and the **decided** record (hash = config outcome_template_hash), each followed by `schedule_step` and the put of 0601. settledHeight is written as the block height
   in ms (`SETTLED_TIME_IS_MS` [INF]); the skipped path charges no end charge [INF]; 0601's phase byte is not touched outside archived. The write order is (0614 changes), 060a, 0601.
 * **Still gapped for 0x609: a decision with entries.** The pass loop (score X / Y, keep, `next` advancing per V75.3 with the body's maxEntries as the per-call cap, decided at next == entryCount) is decoded in `exec::result`
   and its vectors run, but the Entry's 0604 row-range slot (+0xc8), where the final score lands in 0603, which entries `entry::leave` and the 0605 / 0610 effects, and the partial-pass 060a with `next` are not located.

@@ -258,3 +258,7 @@ Re-expressed from official 0.31.18 `chain-exec/src/handlers/{pending,award}.rs`,
 ## 9. Update (ops-a): handlers added with differential cases
 
 0xa01, 0xa02, 0x603, 0x610, 0x611 now have step 6, base work (`exec::later`), handler and failure leaves, compared with the official handlers on made-up inputs (docs/OFFICIAL-CASES.md, `tests/official_cases.rs`). **Synthetic match only; not verified on a real block and not routed in `tx_exec`.** Still without handlers: 0x801..0x804, 0x114, escrow 0xb01..0xb05, 0x1401/0x1407/0x140c/0x1410/0x1411 and the rule 15..19 pairs.
+
+## G2 pass: NFT draft ops, MODEL ops, bare 0x609
+
+Made-up inputs (opcase, official crate): 0x1405, 0x1407, 0x1410, 0x1411 (rules 12..18) and 0x1001/0x1002 (rule 12+), 433 new cases, all equal in status, work, growth and rows. Real blocks (teacher-forced): the NFT ops at 8 blocks and 0x1001 at 63536 match write set and RU. Details and the remaining unsupported blocks are in docs/OFFICIAL-CASES.md, section "Ops pass G2".
