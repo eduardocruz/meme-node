@@ -11,7 +11,7 @@ use chain_exec::tdh::HeldLists;
 use chain_exec::typed::{self, AddressBinding, BoundAt, IdentityImport, Principal, WavesImport};
 use chain_exec::{tx, Block, EntryOrdinal, Env, Fail, Params, TxOutcome};
 use chain_state::keys::{self, HolderKind};
-use chain_state::state::StateScan;
+use chain_state::state::{StateScan, StateWrite};
 use chain_state::State;
 use chain_tx::envelope::SignedTx;
 use chain_tx::hash::{address_word, B32, ZERO32};
@@ -79,7 +79,8 @@ fn signed_bytes(c: &Case, rules: &Rules) -> Vec<u8> {
         expires_at: c.at + 60_000,
         fee_mode: 3,
         max_fee: 10 * ONE,
-        max_work: 2_000_000,
+        // a prize's ESCROW_CREATE adds its ESCROW_END items' share of the system budget (2,646,700 at retries 7), more than the common 2,000,000
+        max_work: if matches!(&c.op, Op::EscrowCreate(o) if o.template == template::DECISION_PRIZE) { 5_000_000 } else { 2_000_000 },
         ..TxHeader::default()
     };
     let mut tx = SignedTx { network_id: rules.network_id, header: h, op_type: c.op.code(), op_version: 1, body: c.op.to_value(), signatures: vec![] };
@@ -153,7 +154,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -395,5 +396,202 @@ fn cases_decision(rv: u32, rules: &Rules) -> Vec<Value> {
     v.push(run(&mk("decision-archive stale", with(1, &|_| {}, P, wave::OPEN), w1(), archive(did, 3, 1)), rules).0);
     v.push(run(&mk("decision-archive unknown", with(1, &|_| {}, P, wave::OPEN), w1(), archive([0x42; 32], 1, 1)), rules).0);
     v.push(run(&mk("decision-archive refused: disposition", with(1, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 2)), rules).0);
+    v
+}
+
+// ------------------------------------------------------------------------------------------------ 0xB01..0xB05 escrow (rule 11+)
+use chain_tx::escrow::{controller, status as est, template, EscrowCancel, EscrowCreate, EscrowFund, EscrowPayout, EscrowRefund, EscrowRelease};
+
+const DAY: u64 = 86_400_000;
+const DEC: B32 = [0xd2; 32];
+const ENT1: B32 = [0xe1; 32];
+const ENT2: B32 = [0xe2; 32];
+
+fn controlled(controller_kind: u8, ctl: B32, target: u128, initial: u128) -> EscrowCreate {
+    EscrowCreate {
+        template: template::CONTROLLED, asset_id: [0; 32], target, initial_amount: initial, controller_kind, controller: ctl, deadline: T0 + 30 * DAY,
+        payouts: vec![EscrowPayout { rank: 0, payee: w("w2").address(), amount: target / 3 }, EscrowPayout { rank: 0, payee: w("w3").address(), amount: target - target / 3 }],
+        ..EscrowCreate::default()
+    }
+}
+fn prize(initial: u128) -> EscrowCreate {
+    EscrowCreate {
+        template: template::DECISION_PRIZE, asset_id: [0; 32], target: 10 * ONE, initial_amount: initial, controller_kind: controller::NONE, controller: ZERO32, decision_id: DEC, result_time: T0 + 10 * DAY,
+        deadline: T0 + 30 * DAY, payouts: vec![EscrowPayout { rank: 1, payee: [0; 20], amount: 6 * ONE }, EscrowPayout { rank: 2, payee: [0; 20], amount: 3 * ONE }, EscrowPayout { rank: 3, payee: [0; 20], amount: ONE }],
+        ..EscrowCreate::default()
+    }
+}
+
+fn cases_escrow(rv: u32, rules: &Rules) -> Vec<Value> {
+    use chain_exec::typed::{Decision, Entry, ResultRecord, Winner};
+    let mut v = vec![];
+    let cur = Params::new(rules.clone()).currency_asset;
+    let mk = |name: &str, state: State, signer: Wallet, principal: B32, op: Op, at: u64| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal, op, at };
+    let fix = |mut o: EscrowCreate| { o.asset_id = cur; o };
+    let cr = |o: EscrowCreate| Op::EscrowCreate(Box::new(o));
+    let sp = || w("sponsor");
+    let at0 = T0 + 1_000;
+    // a decision the prizes name: PUBLISHED RANK with a result time
+    let with_decision = |mut s: State, st: u8, next: u64| {
+        let d = Decision { wave_id: WV, config_version: 1, status: st, origin: chain_exec::decisions::NATIVE, config: config(), next_result_time: next, phase: chain_exec::decisions::phase::OPEN, ..Decision::default() };
+        typed::put(&mut s, &keys::decision(&DEC), &d).unwrap();
+        s
+    };
+    // create
+    let (j, after_part) = run(&mk("escrow-create partly funded", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE))), at0), rules);
+    v.push(j);
+    let (j, after_full) = run(&mk("escrow-create fully funded", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 30 * ONE))), at0), rules);
+    v.push(j);
+    v.push(run(&mk("escrow-create empty", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 0))), at0), rules).0);
+    v.push(run(&mk("escrow-create principal controller", world(rules), sp(), ZERO32, cr(fix(controlled(controller::PRINCIPAL, P, 30 * ONE, 10 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create absent principal controller", world(rules), sp(), ZERO32, cr(fix(controlled(controller::PRINCIPAL, [0x99; 32], 30 * ONE, 10 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create held principal controller", { let mut s = world(rules); let mut p = typed::get::<Principal, _>(&s, &keys::principal(&P)).unwrap(); p.status = 2; typed::put(&mut s, &keys::principal(&P), &p).unwrap(); s }, sp(), ZERO32, cr(fix(controlled(controller::PRINCIPAL, P, 30 * ONE, 10 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create by a wallet of an identity", world(rules), w("w1"), P, cr(fix(controlled(controller::ADDRESS, w("w2").key_id(), 30 * ONE, 10 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create refundTo another", world(rules), sp(), ZERO32, cr({ let mut o = fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE)); o.refund_to = w("w3").address(); o }), at0), rules).0);
+    v.push(run(&mk("escrow-create short balance", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 300 * ONE, 101 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create deadline passed at execution", world(rules), sp(), ZERO32, cr({ let mut o = fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE)); o.deadline = at0 - 500; o }), at0), rules).0);
+    // create, prize
+    v.push(run(&mk("escrow-create prize", with_decision(world(rules), 2, T0 + 5 * DAY), sp(), ZERO32, cr(fix(prize(4 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create prize fully funded", with_decision(world(rules), 2, T0 + 5 * DAY), sp(), ZERO32, cr(fix(prize(10 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create prize absent decision", world(rules), sp(), ZERO32, cr(fix(prize(4 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create prize draft decision", with_decision(world(rules), 1, T0 + 5 * DAY), sp(), ZERO32, cr(fix(prize(4 * ONE))), at0), rules).0);
+    v.push(run(&mk("escrow-create prize next result after the prize time", with_decision(world(rules), 2, T0 + 11 * DAY), sp(), ZERO32, cr(fix(prize(4 * ONE))), at0), rules).0);
+    // create step 6
+    let bad: Vec<(&str, Box<dyn Fn(&mut EscrowCreate)>)> = vec![
+        ("template", Box::new(|o| o.template = 3)),
+        ("asset", Box::new(|o| o.asset_id = [0x55; 32])),
+        ("zero target", Box::new(|o| { o.target = 0; o.initial_amount = 0; })),
+        ("initial above target", Box::new(|o| o.initial_amount = o.target + 1)),
+        ("controller kind", Box::new(|o| o.controller_kind = 0)),
+        ("zero controller", Box::new(|o| o.controller = ZERO32)),
+        ("address controller not a word", Box::new(|o| o.controller = [0x11; 32])),
+        ("decision on a controlled escrow", Box::new(|o| o.decision_id = [1; 32])),
+        ("result time on a controlled escrow", Box::new(|o| o.result_time = 5)),
+        ("deadline not after the start", Box::new(|o| o.deadline = T0 - 5_000)),
+        ("deadline past maxEscrowMs", Box::new(|o| o.deadline = T0 + 400 * DAY)),
+        ("refundTo the signer", Box::new(|o| o.refund_to = w("sponsor").address())),
+        ("no payouts", Box::new(|o| o.payouts.clear())),
+        ("zero amount payout", Box::new(|o| o.payouts[0].amount = 0)),
+        ("rank on a payee", Box::new(|o| o.payouts[0].rank = 1)),
+        ("zero payee", Box::new(|o| o.payouts[0].payee = [0; 20])),
+        ("payees not ascending", Box::new(|o| o.payouts.reverse())),
+        ("payouts do not sum to the target", Box::new(|o| o.payouts[0].amount += 1)),
+    ];
+    for (n, f) in bad {
+        let mut o = fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE));
+        f(&mut o);
+        v.push(run(&mk(&format!("escrow-create refused: {n}"), world(rules), sp(), ZERO32, cr(o), at0), rules).0);
+    }
+    let badp: Vec<(&str, Box<dyn Fn(&mut EscrowCreate)>)> = vec![
+        ("prize with a controller kind", Box::new(|o| o.controller_kind = 1)),
+        ("prize with a controller", Box::new(|o| o.controller = [1; 32])),
+        ("prize without a decision", Box::new(|o| o.decision_id = ZERO32)),
+        ("prize without a result time", Box::new(|o| o.result_time = 0)),
+        ("prize deadline inside the settle margin", Box::new(|o| o.deadline = o.result_time + 3 * DAY)),
+        ("prize payee set", Box::new(|o| o.payouts[0].payee = [1; 20])),
+        ("prize rank zero", Box::new(|o| o.payouts[0].rank = 0)),
+        ("prize ranks not ascending", Box::new(|o| o.payouts.reverse())),
+        ("prize rank 17", Box::new(|o| o.payouts[2].rank = 17)),
+    ];
+    for (n, f) in badp {
+        let mut o = fix(prize(4 * ONE));
+        f(&mut o);
+        v.push(run(&mk(&format!("escrow-create refused: {n}"), with_decision(world(rules), 2, T0 + 5 * DAY), sp(), ZERO32, cr(o), at0), rules).0);
+    }
+    let id_of = |s: &State| -> B32 {
+        let rows = s.range(&keys::family::ESCROW.to_be_bytes(), None, usize::MAX).unwrap();
+        <B32>::try_from(&rows.last().expect("an escrow").0[2..34]).unwrap()
+    };
+    let (idp, idf) = (id_of(&after_part), id_of(&after_full));
+    // fund
+    let fund = |id: B32, amount: u128| Op::EscrowFund(EscrowFund { escrow_id: id, amount });
+    v.push(run(&mk("escrow-fund", after_part.copy_full(), sp(), ZERO32, fund(idp, 5 * ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund to the target", after_part.copy_full(), sp(), ZERO32, fund(idp, 20 * ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund over the target", after_part.copy_full(), sp(), ZERO32, fund(idp, 21 * ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund by another wallet", after_part.copy_full(), w("w3"), ZERO32, fund(idp, ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund unknown", after_part.copy_full(), sp(), ZERO32, fund([0x42; 32], ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund an active escrow", after_full.copy_full(), sp(), ZERO32, fund(idf, ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund past the deadline", after_part.copy_full(), sp(), ZERO32, fund(idp, ONE), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-fund refused: zero id", after_part.copy_full(), sp(), ZERO32, fund(ZERO32, ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund refused: zero amount", after_part.copy_full(), sp(), ZERO32, fund(idp, 0), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund short balance", { let mut s = after_part.copy_full(); let k = keys::balance(HolderKind::Address, &address_word(&w("sponsor").address()), &cur); typed::put(&mut s, &k, &typed::Balance { amount: ONE }).unwrap(); s }, sp(), ZERO32, fund(idp, 5 * ONE), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-fund a retired asset", { let mut s = after_part.copy_full(); let mut e = typed::get::<typed::Escrow, _>(&s, &keys::escrow(&idp)).unwrap(); e.asset_id = [0x66; 32]; typed::put(&mut s, &keys::escrow(&idp), &e).unwrap(); s }, sp(), ZERO32, fund(idp, ONE), at0 + 5), rules).0);
+    // release
+    let release = |id: B32| Op::EscrowRelease(EscrowRelease { escrow_id: id });
+    let (j, after_release) = run(&mk("escrow-release by the controller", after_full.copy_full(), w("w1"), ZERO32, release(idf), at0 + 5), rules);
+    v.push(j);
+    v.push(run(&mk("escrow-release by a wallet of the principal controller", {
+        let (_, s) = run(&mk("x", world(rules), sp(), ZERO32, cr(fix(controlled(controller::PRINCIPAL, P, 30 * ONE, 30 * ONE))), at0), rules);
+        s
+    }, w("w1"), P, release(id_of(&run(&mk("x", world(rules), sp(), ZERO32, cr(fix(controlled(controller::PRINCIPAL, P, 30 * ONE, 30 * ONE))), at0), rules).1)), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release by another wallet", after_full.copy_full(), w("w3"), ZERO32, release(idf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release not funded", after_part.copy_full(), w("w1"), ZERO32, release(idp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release past the deadline", after_full.copy_full(), w("w1"), ZERO32, release(idf), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-release again", after_release.copy_full(), w("w1"), ZERO32, release(idf), at0 + 9), rules).0);
+    v.push(run(&mk("escrow-release unknown", after_full.copy_full(), w("w1"), ZERO32, release([0x42; 32]), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release refused: zero id", after_full.copy_full(), w("w1"), ZERO32, release(ZERO32), at0 + 5), rules).0);
+    // refund
+    let refund = |id: B32| Op::EscrowRefund(EscrowRefund { escrow_id: id });
+    v.push(run(&mk("escrow-refund after the deadline", after_part.copy_full(), w("w3"), ZERO32, refund(idp), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-refund active after the deadline", after_full.copy_full(), w("w3"), ZERO32, refund(idf), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-refund before the deadline", after_part.copy_full(), w("w3"), ZERO32, refund(idp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-refund to another address", {
+        let (_, s) = run(&mk("x", world(rules), sp(), ZERO32, cr({ let mut o = fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE)); o.refund_to = w("w3").address(); o }), at0), rules);
+        s
+    }, w("w2"), ZERO32, refund(id_of(&run(&mk("x", world(rules), sp(), ZERO32, cr({ let mut o = fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 10 * ONE)); o.refund_to = w("w3").address(); o }), at0), rules).1)), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-refund after a release", after_release.copy_full(), w("w3"), ZERO32, refund(idf), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-refund empty escrow", {
+        let (_, s) = run(&mk("x", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 0))), at0), rules);
+        s
+    }, w("w3"), ZERO32, refund(id_of(&run(&mk("x", world(rules), sp(), ZERO32, cr(fix(controlled(controller::ADDRESS, w("w1").key_id(), 30 * ONE, 0))), at0), rules).1)), T0 + 31 * DAY), rules).0);
+    // cancel
+    let cancel = |id: B32| Op::EscrowCancel(EscrowCancel { escrow_id: id });
+    v.push(run(&mk("escrow-cancel by the funder while funding", after_part.copy_full(), sp(), ZERO32, cancel(idp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-cancel by the controller while funding", after_part.copy_full(), w("w1"), ZERO32, cancel(idp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-cancel by the controller while active", after_full.copy_full(), w("w1"), ZERO32, cancel(idf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-cancel by the funder while active", after_full.copy_full(), sp(), ZERO32, cancel(idf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-cancel past the deadline", after_part.copy_full(), sp(), ZERO32, cancel(idp), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-cancel after a release", after_release.copy_full(), w("w1"), ZERO32, cancel(idf), at0 + 9), rules).0);
+    // prizes: the decision, its result at resultTime, two entries with authors, one of them an identity with an anchor wallet
+    let rt = T0 + 10 * DAY;
+    let (_, prize_part) = run(&mk("x", with_decision(world(rules), 2, T0 + 5 * DAY), sp(), ZERO32, cr(fix(prize(4 * ONE))), at0), rules);
+    let (_, prize_full) = run(&mk("x", with_decision(world(rules), 2, T0 + 5 * DAY), sp(), ZERO32, cr(fix(prize(10 * ONE))), at0), rules);
+    let (pidp, pidf) = (id_of(&prize_part), id_of(&prize_full));
+    let decided = |mut s: State, winners: Vec<Winner>| {
+        let r = ResultRecord { occurrence: 1, status: 2, winners, settled_height: 5, stage: 3, origin: 1, ..ResultRecord::default() };
+        typed::put(&mut s, &keys::result(&DEC, rt), &r).unwrap();
+        typed::put(&mut s, &keys::entry(&ENT1), &Entry { author: P, ..Entry::default() }).unwrap();
+        typed::put(&mut s, &keys::entry(&ENT2), &Entry { author: [0x98; 32], ..Entry::default() }).unwrap();
+        s
+    };
+    let win = |e: B32, rank: u8| Winner { entry_id: e, rank, ..Winner::default() };
+    v.push(run(&mk("escrow-release prize decided", decided(prize_full.copy_full(), vec![win(ENT1, 1), win(ENT2, 2)]), w("w3"), ZERO32, release(pidf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release prize tied rank", decided(prize_full.copy_full(), vec![win(ENT1, 1), win(ENT1, 1), win(ENT2, 1), win(ENT1, 2)]), w("w3"), ZERO32, release(pidf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release prize absent entry", {
+        let mut s = decided(prize_full.copy_full(), vec![win(ENT1, 1), win([0xe9; 32], 2)]);
+        s.delete(&keys::entry(&ENT2)).ok();
+        s
+    }, w("w3"), ZERO32, release(pidf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release prize not decided", with_decision(prize_full.copy_full(), 2, T0 + 5 * DAY), w("w3"), ZERO32, release(pidf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release prize result skipped", {
+        let mut s = prize_full.copy_full();
+        let r = ResultRecord { occurrence: 1, status: 1, settled_height: 5, stage: 3, origin: 1, ..ResultRecord::default() };
+        typed::put(&mut s, &keys::result(&DEC, rt), &r).unwrap();
+        s
+    }, w("w3"), ZERO32, release(pidf), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-release prize partly funded", decided(prize_part.copy_full(), vec![win(ENT1, 1)]), w("w3"), ZERO32, release(pidp), at0 + 5), rules).0);
+    // prize refunds: result skipped (due at once), still open (not due before the deadline), decision gone (never), after the deadline
+    v.push(run(&mk("escrow-refund prize result skipped", {
+        let mut s = prize_part.copy_full();
+        let r = ResultRecord { occurrence: 1, status: 1, settled_height: 5, stage: 3, origin: 1, ..ResultRecord::default() };
+        typed::put(&mut s, &keys::result(&DEC, rt), &r).unwrap();
+        s
+    }, w("w3"), ZERO32, refund(pidp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-refund prize still open", prize_part.copy_full(), w("w3"), ZERO32, refund(pidp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-refund prize open after the deadline", prize_part.copy_full(), w("w3"), ZERO32, refund(pidp), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-refund prize decision gone", { let mut s = prize_part.copy_full(); s.delete(&keys::decision(&DEC)).ok(); s }, w("w3"), ZERO32, refund(pidp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-refund prize active and decided", decided(prize_full.copy_full(), vec![win(ENT1, 1)]), w("w3"), ZERO32, refund(pidf), T0 + 31 * DAY), rules).0);
+    v.push(run(&mk("escrow-cancel prize while funding", prize_part.copy_full(), sp(), ZERO32, cancel(pidp), at0 + 5), rules).0);
+    v.push(run(&mk("escrow-cancel prize while active", prize_full.copy_full(), sp(), ZERO32, cancel(pidf), at0 + 5), rules).0);
     v
 }
