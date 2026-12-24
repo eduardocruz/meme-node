@@ -78,7 +78,7 @@ pub fn apply(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, b
 /// `apply` with the handler supplied (tests use it to run a handler with a changed constant).
 pub fn apply_with(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u16, body: &Val, run: &dyn Fn(&mut Exec, &Body) -> Result<(), Res>) -> (Outcome, Option<BTreeMap<Vec<u8>, Vec<u8>>>) {
     let b = Body(body);
-    let empty = |status, notes| Outcome { status, writes: vec![], work: 0, growth: 0, ru: 0, notes };
+    let empty = |status, notes| Outcome { status, writes: vec![], work: 0, growth: 0, ru: 0, notes, claim_held: 0 };
     let Some(mut base) = base_op_work(op, ctx.rules.version) else { return (empty(Status::Unsupported("an operation without a handler here"), vec![]), None) };
     if let Err((c, d)) = check_op(hdr, op, &b, &ctx.rules) { return (empty(Status::CheckReject(c, d), vec![]), None); }
     if ctx.principal != Z32 {
@@ -87,7 +87,7 @@ pub fn apply_with(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u
     let mut ex = Exec::new(store.clone(), ctx, base);
     let r = run(&mut ex, &b);
     let r = match r { Ok(()) if ex.ru() > ex.ctx.max_work => Err(Res::Fail(0x1009, 0)), x => x };
-    let mk = |status, ex: &Exec, keep| Outcome { status, writes: if keep { ex.writes.clone() } else { vec![] }, work: ex.work, growth: ex.growth, ru: ex.work + 50 * ex.growth, notes: ex.notes.clone() };
+    let mk = |status, ex: &Exec, keep| Outcome { status, writes: if keep { ex.writes.clone() } else { vec![] }, work: ex.work, growth: ex.growth, ru: ex.work + 50 * ex.growth, notes: ex.notes.clone(), claim_held: ex.claim_held };
     match r {
         Ok(()) => { let o = mk(Status::Ok, &ex, true); (o, Some(ex.st)) }
         Err(e) => {
