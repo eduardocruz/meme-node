@@ -193,6 +193,72 @@ pub mod queue {
     }
 }
 
+// ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- the expiry queue (native)
+/// `items::run_queue` of the EXPIRY queue under the native rule sets (rule 10 on: after the marks' clean-up, before the grant settle), for the one item kind modelled, **HANDLE_COOLDOWN_END** (0x0F32):
+/// `items::end_cooldown` deletes `Handle[handle]` when it is RESERVED with `reservedUntil` equal to the item's `dueTime` (and, before the identity extras, holder zero; from them whatever its holder), and with
+/// the extras the holder's `HandleTakeBack` when it names the handle (E7, E15). Its cost is `ItemCosts::cost`: 8,700 RU (`V6_HANDLE_COOLDOWN_END`, every rule from 6) and, with the extras, one present read
+/// more (3,700) for the take-back, whatever the record. An item of another kind that is due is a named stop (GRANT_END, NAMESPACE_CLEANUP and the rest are not modelled in this queue run).
+/// Differential: `tests/official_synth_book.rs` against `items::run_item_with` and `chain_state::queue::run` on made-up state; the prices equal the official table at every schedule entry.
+pub mod expiry {
+    use super::*;
+    pub const HANDLE_COOLDOWN_END: u16 = 0x0F32;
+    /// `HANDLE_COOLDOWN_END`'s item work from rule 6 (`prices::ItemPrices::handle_cooldown_end`: `V6_HANDLE_COOLDOWN_END`).
+    pub const COOLDOWN_WORK: u64 = 8_700;
+    /// The identity extras (`Rules::identity_extras`) are on from rule 10.
+    pub fn extras(rule: u32) -> bool { rule >= 10 }
+
+    fn handle_key(h: &str) -> Result<Vec<u8>, Unsupported> {
+        if h.len() > 15 { return gap("a cooldown item's handle over 15 bytes (an invariant of the official code)"); }
+        Ok(key(0x0105, &[&(h.len() as u32).to_be_bytes(), h.as_bytes()]))
+    }
+    /// `ItemCosts::cost` for the kinds modelled.
+    pub fn item_cost(it: &queue::Item, rule: u32) -> Result<u64, Unsupported> {
+        match it.kind {
+            HANDLE_COOLDOWN_END => Ok(COOLDOWN_WORK + if extras(rule) { READ } else { 0 }),
+            k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
+        }
+    }
+    /// `items::run_item_with` (`end_cooldown`) at block time `now`; an item that is not yet due does nothing.
+    pub fn run_item(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32) -> Result<(), Unsupported> {
+        if it.due_time > now { return Ok(()); }
+        if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
+        let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;
+        let hk = handle_key(handle)?;
+        // Handle (0105): principalId, status, since, reservedUntil; absent reads all zero
+        let (principal, status, until) = match ov.get(&hk) {
+            None => ([0u8; 32], 0u8, 0u64),
+            Some(v) => {
+                let mut r = Rd::val(&v).ok_or_else(|| Unsupported("Handle (0105) does not decode".into()))?;
+                match (r.b32(), r.u8(), r.u64(), r.u64()) {
+                    (Some(p), Some(st), Some(_since), Some(u)) => (p, st, u),
+                    _ => return gap("Handle (0105) does not decode"),
+                }
+            }
+        };
+        let holder_ok = extras(rule) || principal == [0u8; 32];
+        if status == 2 && holder_ok && until == it.due_time {
+            ov.del(hk);
+            if extras(rule) && principal != [0u8; 32] {
+                let tk = key(0x0133, &[&principal]);
+                if let Some(v) = ov.get(&tk) {
+                    let named = Rd::val(&v).and_then(|mut r| r.bytes()).ok_or_else(|| Unsupported("HandleTakeBack (0133) does not decode".into()))?;
+                    if named == handle.as_bytes() { ov.del(tk); }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// `items::run_queue` over the EXPIRY queue: at most `max_items` items within `work_budget`.
+    pub fn run(ov: &mut Ov, now_ms: u64, rule: u32, max_items: u64, work_budget: u64) -> Result<super::QueueRun, Unsupported> {
+        let mut work = 0u64;
+        let ran = queue::run(ov, queue::EXPIRY, now_ms, max_items, work_budget, &|it| item_cost(it, rule), &mut |ov, it| {
+            work = work.saturating_add(item_cost(&it, rule)?);
+            run_item(ov, &it, now_ms, rule)
+        })?;
+        Ok(super::QueueRun { ran, work })
+    }
+}
+
 /// What a queue step did: the items run and the work they drew (`items::QueueRun`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QueueRun {
