@@ -58,7 +58,7 @@ cargo test --release --test official_cases
 `unsupported`. `tests/official_cases.rs` also runs every synthetic case of a routed op on a store holding only the keys `later::wants` lists and requires the same answer and writes (a missed key reads as absent), so the prefetch
 lists are checked against all 466 cases, not only the handlers. This is still "matches the official handler on made-up inputs": no block of the replayable range holds any of these ops. Cloud replay 37,414..55,539 is unchanged (18,125/18,125).
 `assetCreateFee` is 0 at every rule 1..19 (`opcase <schedule> rules`), so ASSET_CREATE pays no fee; a non-zero fee would need the FEE_POOL write. A prize's ESCROW_CREATE meters 2,585,600 RU of ESCROW_END items, so its cases sign maxWork 5,000,000.
-ESCROW_END (queue item 0x0F40, `exec::escrow::end`, six cases) is written but the block-end queue runs no kind 0x0F40 (nor 0x0F34 SPONSOR_END) yet: not routed, not compared.
+ESCROW_END (queue item 0x0F40, `exec::escrow::end`) is written from the official source with no differential case, and the block-end queue runs no kind 0x0F40 (nor 0x0F34 SPONSOR_END) yet: not routed, not compared.
 
 ## Not done yet (no handler)
 
