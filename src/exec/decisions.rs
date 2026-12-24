@@ -123,7 +123,7 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
     }
     let (height, now) = (ex.ctx.height, ex.ctx.now_ms);
     if opened {
-        ex.put(rk, settle_skipped(occ, pid.unwrap_or(0), now).enc());
+        ex.put(rk, settle_skipped(occ, pid.unwrap_or(0), height).enc());
         v.schedule_step(&mut dv, height, now)?;
         ex.put(key(0x0601, &[&dec]), dv);
         return Ok(());
@@ -132,7 +132,7 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
         return Err(Res::Gap("0x609 settle_step with entries: the scoring loop (exec::result score / keep_winner, the 0610 order) is decoded, but the Entry's 0604 row-range slot (+0xc8), the final-score write of the settled entries (0603, entry::leave, 0605) and the partial-pass record are not located in the entry wire layout"));
     }
     ex.meter_add(settle_limits(TABLE2_N).2)?;
-    ex.put(rk, settle_decided(occ, vec![], v.outcome_hash(&dv), now).enc());
+    ex.put(rk, settle_decided(occ, vec![], v.outcome_hash(&dv), height).enc());
     v.schedule_step(&mut dv, height, now)?;
     ex.put(key(0x0601, &[&dec]), dv);
     Ok(())

@@ -916,7 +916,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 => {
+        0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 => {
             // rule 11 fee sponsors and escrow and the rule 7 decision lifecycle (`exec::later`): the keys each handler reads
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             let q1 = |due: u64| queue1_keys(ov, slot_ms, due);
@@ -1071,16 +1071,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
     }
     if let (Some(sk), None) = (skey.as_mut(), stored_rec.as_ref()) {
-        if !guess.lanes_used {
-            return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
-        }
+        // official `chain-exec/src/nonce.rs::set_next` (v0.31.18, Apache-2.0): every Nonce write in (p, keyId, lane) of an existing SessionKey sets the lane bit in `lanesUsed` (a fixed-width field: no new bytes)
         if e.nonce_lane >= 16 {
             return unsupported(format!("nonce lane {} does not fit the 16-bit 0201.lanesUsed bitmask", e.nonce_lane));
         }
         sk.lanes_used |= 1u16 << e.nonce_lane;
         ov.put(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
         mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
-        notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (bitmask, MODEL guess)".into());
+        notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (official nonce::set_next)".into());
     }
     // PENDING_CLAIM / AWARD_CLAIM (class 0 / 3): section 6.3's reservation comes out of the claimed total (the handler holds it back) or out of the claimable (official `fees::take_reserve`,
     // `delivery::take`, before the handler: the handler sees the claimable without it)
@@ -1333,7 +1331,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;
