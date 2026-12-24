@@ -43,6 +43,12 @@ pub const PRICE_RATING: u64 = 22_000;
 pub const PRICE_WAVE_READ: u64 = 500;
 pub const PRICE_RATING_READ: u64 = 3_000;
 pub const PRICE_ALIASES: u64 = 5_000;
+/// The P65 unit (`chain_tx::merges::p65_unit`: `work::ptdh::end(8, true)` + `release(8)` + 3,000, at the pTDH row's prices; equal at rules 10 to 19, `data/official-synth-book.json` "p65"), its weight in `unitFee`s
+/// (`p65_weight`: its price over the dearest unit's 25,000, rounded up) and the room it needs in the MERGE_WORK step (`p65_unit` + `STEP_PER_UNIT`).
+pub const PRICE_P65: u64 = 319_000;
+pub const P65_WEIGHT: u64 = 13;
+/// Stage 3's `matter` while the P65 walk runs (`bindings::merge::P65_WALK`).
+pub const P65_WALK: u8 = 1;
 const ALL: B32 = [0xff; 32];
 
 /// A key-value store the merge units read and write.
@@ -380,6 +386,37 @@ fn move_rating<R: Rows>(r: &mut R, q: &B32, p: &B32, m: u8, aliases: &[B32]) -> 
 
 enum One { Free, Unit(u64, &'static str), Beyond }
 
+/// q's `PtdhHolder.grantsOut` (0 with no record; `PtdhHolder[(PRINCIPAL, q)]`, `grantsOut` at byte 108).
+fn q_grants_out<R: Rows>(r: &R, q: &B32) -> G<u32> {
+    match r.rget(&key(0x0816, &[&[1], q])) {
+        None => Ok(0),
+        Some(h) if h.len() == crate::ptdh_row::Holder::LEN => Ok(u32::from_be_bytes(h[108..112].try_into().unwrap())),
+        Some(_) => gap("q's PtdhHolder (0816) does not decode"),
+    }
+}
+struct RowsView<'a, R: Rows>(&'a R);
+impl<R: Rows> crate::state_predict::View for RowsView<'_, R> {
+    fn get(&self, k: &[u8]) -> Option<Vec<u8>> { self.0.rget(k) }
+    fn scan(&self, _pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> { Vec::new() }
+}
+/// Runs a pTDH bookkeeping function (`ptdh_book`, which works on an overlay) over `r` and writes what it changed back; a broken invariant of the official code is a named stop and writes nothing.
+fn with_ov<R: Rows, T>(r: &mut R, f: impl FnOnce(&mut Ov) -> Result<T, crate::day_roll::RollGap>) -> G<T> {
+    let (res, writes) = {
+        let view = RowsView(&*r);
+        let mut ov = Ov { prior: &view, m: Default::default() };
+        let res = f(&mut ov);
+        (res, ov.m)
+    };
+    let t = res.map_err(|e| MergeGap(e.name))?;
+    for (k, v) in writes {
+        match v {
+            Some(v) => r.rput(k, v),
+            None => r.rdel(k),
+        }
+    }
+    Ok(t)
+}
+
 fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
     let (q, p) = (mw.from, mw.into);
     match mw.stage {
@@ -401,6 +438,26 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
             mw.stage = 3;
             mw.next = 1;
             Ok(One::Unit(ru, "leftover"))
+        }
+        3 if cx.ptdh && mw.matter == P65_WALK => {
+            // P61, 5.7's item 7: the P65 walk, down from q's `grantsOut`, clamped to the list as it stands now (`bindings/merge.rs`, `ptdh::end::end_grant_at`)
+            let c = mw.next.min(u64::from(q_grants_out(r, &q)?));
+            if c > 0 {
+                let i = u32::try_from(c - 1).map_err(|_| MergeGap("a grant index past 2^32"))?;
+                match with_ov(r, |ov| crate::ptdh_book::end_grant_at(ov, &q, i))? {
+                    crate::ptdh_book::Step::Beyond => return gap("a P65 walk past grantsOut"),
+                    crate::ptdh_book::Step::Skipped | crate::ptdh_book::Step::Ended(_) => {}
+                }
+            }
+            let next = c.saturating_sub(1);
+            if next == 0 {
+                mw.stage = 4;
+                mw.matter = 1;
+                mw.next = 0;
+            } else {
+                mw.next = next;
+            }
+            Ok(One::Unit(PRICE_P65, "p65-walk"))
         }
         3 => {
             // the grants q gave, one unit each from `next` (the GRANT counter `0003[7, q]` is the count + 1), official `bindings/merge.rs` `unit_in` stage 3:
@@ -453,12 +510,10 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
                 end_authorization(r, &q, (cx.now_ms / 86_400_000) as u32)?
             } else { Vec::new() };
             let mut ru = PRICE_ROUTES;
+            // with the pTDH row the routes unit reads q's PtdhHolder inside its price and, when `grantsOut` is above 0, the P65 walk follows (`bindings/merge.rs`, `after`)
+            let mut grants_out = 0u32;
             if cx.ptdh {
-                // the routes unit reads q's PtdhHolder inside its price; its `grantsOut` starts the P65 walk (the PtdhGrantAt list: not modelled)
-                if let Some(h) = r.rget(&key(0x0816, &[&[1], &q])) {
-                    if h.len() < 112 { return gap("q's PtdhHolder (0816) does not decode"); }
-                    if u32::from_be_bytes(h[108..112].try_into().unwrap()) > 0 { return gap("q gave lent TDH (grantsOut > 0: the P65 walk of the routes unit is not modelled)"); }
-                }
+                grants_out = q_grants_out(r, &q)?;
             }
             for k in [key(0x0907, &[&q, &Z32])].into_iter().chain(dropped.iter().map(|kid| key(0x0907, &[&q, kid]))).chain([key(0x0109, &[&q]), key(0x0130, &[&q])]) {
                 if r.rget(&k).is_some() { r.rdel(k); }
@@ -468,9 +523,15 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
                 ru += PRICE_SEAT_READ;
                 if r.rget(&sk).is_some() { r.rdel(sk); ru += PRICE_SEAT_DELETE; }
             }
-            mw.stage = 4;
-            mw.matter = 1;
-            mw.next = 0;
+            if grants_out > 0 {
+                mw.stage = 3;
+                mw.matter = P65_WALK;
+                mw.next = u64::from(grants_out);
+            } else {
+                mw.stage = 4;
+                mw.matter = 1;
+                mw.next = 0;
+            }
             Ok(One::Unit(ru, "routes"))
         }
         4 => {
@@ -881,13 +942,13 @@ pub(crate) mod tests {
     }
 
     /// Official stage 3: q's policy (`0109`) and fee allowance go with its routes, plain removes; from rule 12 the unit also reads q's seat (3,000) and deletes it (2,500) when q has one; a PtdhHolder with
-    /// `grantsOut` above 0 is the P65 walk (a named gap), one with none changes nothing.
+    /// `grantsOut` above 0 starts the P65 walk (the walk itself is compared with the official code in tests/official_synth_book.rs), one with none changes nothing.
     #[test]
     fn stage_3_deletes_the_policy_and_under_the_seat_the_seat() {
         let mut m = base();
         m.insert(key(0x0109, &[&Q]), vec![1, 9, 0, 1]);
         m.insert(key(0x0134, &[&Q]), vec![1, 0x34, 0, 1]);
-        let mut holder = vec![0u8; 112];
+        let mut holder = vec![0u8; 130];
         holder[..4].copy_from_slice(&[8, 0x16, 0, 1]);
         m.insert(key(0x0816, &[&[1], &Q]), holder.clone());
         let mut w = mw(3, 0);
@@ -905,6 +966,10 @@ pub(crate) mod tests {
         holder[108..112].copy_from_slice(&1u32.to_be_bytes());
         m.insert(key(0x0816, &[&[1], &Q]), holder);
         let mut w = mw(3, 0);
+        // the routes unit is priced as before and leaves the P65 walk: stage 3 at matter 1, `next` = grantsOut
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &plain), Ok(Some(PRICE_ROUTES)));
+        assert_eq!((w.stage, w.matter, w.next), (3, P65_WALK, 1));
+        // grantsOut 1 with no PtdhGrantAt record is a broken invariant of the official code: a named stop
         assert!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &plain).is_err());
     }
 

@@ -615,8 +615,18 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64, height: u64) -> Resul
             continue;
         };
         // 2. the merge's next unit
-        if ran && !(left >= STEP_ROOM && used < share) {
-            break;
+        // a P65 unit (stage 3, `matter` P65_WALK, under the pTDH row), unless it is the block's first, starts only while its price and `STEP_PER_UNIT` remain and the step's use with them stays within the half
+        let is_p65 = crate::fork_table::rule_at_slot(slot) >= 10 && before_mw.stage == 3 && before_mw.matter == crate::merge_ratings::P65_WALK;
+        if ran {
+            let fits = if is_p65 {
+                let with = crate::merge_ratings::PRICE_P65.saturating_add(STEP_PER_UNIT);
+                left >= with && used.saturating_add(with) <= share
+            } else {
+                left >= STEP_ROOM && used < share
+            };
+            if !fits {
+                break;
+            }
         }
         let mut mw = before_mw.clone();
         let qk_p = key(0x0101, &[&mw.from]);
@@ -646,7 +656,8 @@ pub fn merge_step_run(ov: &mut Ov, slot: u64, before: u64, height: u64) -> Resul
         units += 1;
         stage_after = if ended { ", the merge ended (q MERGED, MergeWork deleted)".to_string() } else { format!(", MergeWork[{}] after: stage {} matter {} next {} unitsPaid {}", hex::encode(&mw.into[..4]), mw.stage, mw.matter, mw.next, mw.units_paid.saturating_sub(1)) };
         if !ended {
-            let paid = mw.units_paid.min(1);
+            // the reserve pays `p65_weight` unitFees for a P65 unit, one for any other, while `unitsPaid` lasts
+            let paid = (if is_p65 { crate::merge_ratings::P65_WEIGHT } else { 1 }).min(mw.units_paid);
             pay_fee(ov, &mw.merge_id, &mw.asset, mw.unit_fee * paid as u128)?;
             mw.units_paid -= paid;
             ov.put(mk, mw.enc());

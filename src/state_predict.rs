@@ -611,7 +611,10 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
     ptdh_activate(ov, slot, applied);
-    queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
+    // under the native rule sets (rule 10 on) the expiry queue runs after the marks' clean-up (`block_end::expiry`), not here
+    if rule_here < 10 {
+        queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
+    }
     // the settlement walk runs before the roster scan: the scan's pace takes what the walk left of the block's system budget (V13.2)
     day_roll_cursor(ov, cx.parent_slot, slot);
     registry(ov, day);
@@ -771,8 +774,16 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             }
         }
     }
+    let mut queue_work = 0u64;
+    if rule_here >= 10 {
+        // `items::run_queue` of the expiry queue (native: after attest::clean, the clean-ups and the daily apply, on what they left); the day-gate drain and HANDLE_COOLDOWN_END's effect
+        let now_ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
+        let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
+        queue_work = crate::block_end::expiry::run(ov, now_ms, rule_here, crate::block_end::SYSTEM_CHUNK_ITEMS, left).map_err(anyhow::Error::from)?.work;
+    }
     if std::env::var("EXEC_PTDH_SCAN").as_deref() != Ok("0") {
-        ptdh_settle(ov).map_err(anyhow::Error::from)?;
+        let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64 + queue_work);
+        ptdh_settle_with(ov, left).map_err(anyhow::Error::from)?;
     }
     // the rule-6 identity import runs after the system steps and takes what they left of the block's budget (V31.2)
     if let (Some(oracle), Some(h)) = (cx.import, cx.seq) {

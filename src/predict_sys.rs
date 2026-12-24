@@ -1235,23 +1235,25 @@ pub fn ptdh_grant_scan(ov: &mut Ov, applied: u32, now_ms: u64) -> Result<(), cra
 /// `ptdh::settle::run` with an empty book (after the roster scan, the clean-up and the queue): while `settleCursor` is at or below `VoteScan.finishedDay` its day's SETTLE list has no entry, so the cursor moves up one
 /// day at a time (free steps); a nonzero `settleNext` is a unit, not modelled.
 pub fn ptdh_settle(ov: &mut Ov) -> Result<(), crate::tx_exec::Unsupported> {
+    ptdh_settle_with(ov, u64::MAX)
+}
+
+/// `ptdh::settle::run` with `left` RU of the system budget: the empty-book free steps as above; with grants on the book (a SETTLE list, a unit under way) the official settle (`ptdh_sys::settle_step`: activation,
+/// release and skip units, their prices, the first unit always running), matched with the official code on made-up state only (docs/EXECUTOR.md 16e).
+pub fn ptdh_settle_with(ov: &mut Ov, left: u64) -> Result<(), crate::tx_exec::Unsupported> {
     let k = key(0x081b, &[]);
-    let Some(mut sc) = ov.get(&k).and_then(|v| PtdhScan::dec(&v)) else { return Ok(()) };
+    let Some(sc) = ov.get(&k).and_then(|v| PtdhScan::dec(&v)) else { return Ok(()) };
     let fin = ov.get(&key(0x0612, &[])).filter(|v| v.len() >= 21).map(|v| u32at(&v, 17)).unwrap_or(0);
-    let old = sc.clone();
-    if sc.settle_next != 0 {
-        return ptdh_gap("a settle unit is under way");
-    }
-    if sc.settle_cursor <= fin {
-        if ptdh_book_rows(ov) {
-            return ptdh_gap("the settle cursor passes a day with grants on the book");
+    if sc.settle_next == 0 && (sc.settle_cursor > fin || !ptdh_book_rows(ov)) {
+        // the empty book: every day's SETTLE list has no entry, so the cursor moves up one day at a time (free steps)
+        if sc.settle_cursor <= fin {
+            let mut sc = sc;
+            sc.settle_cursor = fin + 1;
+            ov.put(k, sc.enc());
         }
-        sc.settle_cursor = fin + 1;
+        return Ok(());
     }
-    if sc != old {
-        ov.put(k, sc.enc());
-    }
-    Ok(())
+    crate::ptdh_sys::settle_step(ov, left, usize::MAX).map(|_| ()).map_err(|g| crate::tx_exec::Unsupported(format!("pTDH grant settle: {}: {}", g.name, g.need)))
 }
 
 const DAY_MS: u64 = 86_400_000;
