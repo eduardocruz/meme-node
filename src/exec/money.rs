@@ -251,11 +251,21 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     let (pid, matter, tk, target, cat) = (ex.ctx.principal, b.u("matter") as u8, b.u("targetKind") as u8, b.b32("target"), b.b32("category"));
     // the rating family (0701 / 0702 / 0703 / 0706 / 0704) of a wave target lives under axis 3, not the matter (real 48305 puts)
     let km = totals_axis(tk, matter);
+    if ex.ctx.rules.version >= 10 && (ex.has(&key(0x0113, &[&pid])) || ex.principal(&pid).map_or(false, |x| x.status == 3)) { return fail(0x2705, 0); }
     if tk == 2 {
         // `wave_rep::set` 0x103261e30 (V56.1): inline Meter 3 x 3,700 first (Rules::waves() is checked by Op::check)
         ex.meter_add(11_100)?;
     }
-    if ex.has(&key(0x0709, &[])) { return Err(Res::Gap("RATING_SET while a 0709 reduction job exists: the scan::reducing / merging predicate of rating::set is not decoded")); }
+    // official `rating::set` (chain-exec/src/handlers/rating.rs), first checks: under a rule set that runs the merges (rule 10+) RATING_SET fails 0x2705 (REDUCTION_UNDER_WAY, no field) while `MergeWork[p]` (the keyed
+    // form, 0x0113) exists or p is MERGING (`merges::names`, status 3); a wave's REP (`wave_rep::set`) is next; then `scan::reducing(p, matter)`: the one RatingReduce job (0x0709) names this rater and matter.
+    if let Some(v) = ex.get(&key(0x0709, &[])) {
+        if tk == 2 { return Err(Res::Gap("RATING_SET of a wave while a 0709 reduction job exists (wave_rep::set's own reduction check is not decoded)")); }
+        match crate::day_roll::ReduceJob::dec(v) {
+            Some(j) if j.rater == pid && j.matter == matter => return fail(0x2705, 0),
+            Some(_) => {}
+            None => return Err(Res::State("an undecodable 0709 reduction job")),
+        }
+    }
     if ex.ctx.actor_tag == 3 && !ex.ctx.grant_scopes.is_empty() { return Err(Res::Gap("rating::check_scope against grant scopes")); }
     if tk == 2 {
         // wave target: the wave record (0x1002), the rater is not the wave's controller [INF which word] (0x2701), `Reader::is_member(rater)` on the wave's read group (0x260a);
@@ -294,24 +304,6 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     // V56.2: a rating on a merged-type target (status 3/4) may only shrink
     if ex.principal(&target).map_or(false, |t| matches!(t.status, 3 | 4)) && nv.unsigned_abs() >= oabs { return fail(0x210c, 0); }
     let mut via: Option<B32> = None;
-    if ex.ctx.actor_tag == 3 {
-        let g = ex.ctx.auth_ref.ok_or(Res::Internal("a grant actor without authRef"))?;
-        let gk = key(0x0301, &[&g]);
-        let mut cap = ex.get(&gk).and_then(|v| Capability::dec(v)).ok_or(Res::State("0301 of the tx's authRef"))?;
-        if let Some(i) = cap.budgets.iter().position(|x| x.0 as u64 == matter as u64) {
-            // the grant has a rating budget (kind 1 / 2): `rating::spend_grant` 0x1031da560 charges it. Its amount and the viaGrant source are not decoded.
-            if !ex.ctx.hooks.guess_spend_grant { return Err(Res::Gap("rating::spend_grant 0x1031da560 (which budget, which amount, and the viaGrant source of a grantee's rating are not decoded)")); }
-            let delta = (nv.unsigned_abs() as u128).saturating_sub(oabs as u128);
-            let (_, _, limit, spent) = cap.budgets[i];
-            if spent.saturating_add(delta) > limit { return fail(0x100d, 0); }
-            cap.budgets[i].3 = spent + delta;
-            ex.put(gk, cap.enc());
-            via = Some(g);
-            ex.note("0x701: spend_grant is a MODEL guess (budget of kind = matter, spent += growth of |value|, viaGrant = grant)");
-        } else if cap.budgets.iter().any(|x| matches!(x.0, 1 | 2)) {
-            ex.note("0x701: the grant has a rating budget of the other matter only; spend_grant not applied (MODEL)");
-        }
-    }
     let spent = (bud.spent as u128 + nv.unsigned_abs() as u128).saturating_sub(oabs as u128);
     match ex.ctx.hooks.rating_cap {
         Some(cap) => if spent > cap.min(1u128 << 59) && nv.unsigned_abs() > oabs { return fail(0x2702, 0x60000); },
@@ -319,6 +311,21 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         None => return Err(Res::Gap("cap::cap (TDH day wallet leaves) needs the hook rating_cap")),
     }
     ex.note("0x701: 0x2704 limits not modelled");
+    // check 7 `rating::spend_grant` (official handlers/rating.rs): a session key's grant spends |value - old value| of its budget of kind = matter (0x100D OVER_GRANT_BUDGET with no such budget, or past its limit); a change of 0 spends
+    // nothing; the rating's viaGrant is the grant
+    if ex.ctx.actor_tag == 3 {
+        let g = ex.ctx.auth_ref.ok_or(Res::Internal("a grant actor without authRef"))?;
+        let gk = key(0x0301, &[&g]);
+        let mut cap = ex.get(&gk).and_then(|v| Capability::dec(v)).ok_or(Res::State("0301 of the tx's authRef"))?;
+        let change = (nv as i128 - old.as_ref().map_or(0, |o| o.value) as i128).unsigned_abs();
+        if change != 0 {
+            let i = cap.budgets.iter().position(|x| x.0 as u64 == matter as u64).ok_or(Res::Fail(0x100d, 0))?;
+            let (_, _, limit, spent) = cap.budgets[i];
+            match spent.checked_add(change) { Some(n) if n <= limit => cap.budgets[i].3 = n, _ => return fail(0x100d, 0) }
+            ex.put(gk, cap.enc());
+        }
+        via = Some(g);
+    }
     let h = ex.ctx.height;
     match old {
         None if nv == 0 => {}
