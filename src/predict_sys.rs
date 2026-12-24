@@ -398,7 +398,8 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
                 slots.push((sl, kid));
             }
         }
-        let want: Vec<(B32, &crate::auth::GrantKey)> = g.keys.iter().map(|k| (crate::auth::key_id(&k.pubkey), k)).collect();
+        // official `consensus::auth::write` step 3: "each key, ascending by keyId" (a BTreeMap over the item's keys, a repeated key id keeping its last entry): new keys take the next list slots in that order, not the item's
+        let want: Vec<(B32, &crate::auth::GrantKey)> = g.keys.iter().map(|k| (crate::auth::key_id(&k.pubkey), k)).collect::<std::collections::BTreeMap<_, _>>().into_iter().collect();
         // STATE-TRANSITION V25.1 as corrected by V28.3 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1):
         // the slots are visited in descending order; a key that is not in the grant, has state 2 and `day + 2 <= block day` is dropped with the swap-with-last of
         // `list_remove` (the last 0c14 record moves into the hole, the moved key's 0c13 slot byte is rewritten, the last 0c14 is deleted) and its 0c13 is deleted.
@@ -428,7 +429,8 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
                 let mut v = rec[..84].to_vec();
                 v.extend(k.bps.to_be_bytes());
                 v.push(1);
-                v.extend(&rec[87..91]);
+                // official `auth::write` step 3: a key this account holds keeps its changedDay only while NAMED (state 1); a DROPPED one (state 2) named again takes the block's day
+                if rec[86] == 1 { v.extend(&rec[87..91]); } else { v.extend(day.to_be_bytes()); }
                 v.push(slot);
                 ov.put(key(0x0c13, &[kid]), v);
                 listed.push((*kid, k.pubkey, k.bps));
