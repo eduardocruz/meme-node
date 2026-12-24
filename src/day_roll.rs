@@ -441,7 +441,7 @@ impl WalletLeaves {
 fn b32_of(v: &[u8]) -> Option<B32> {
     Rd::val(v)?.b32()
 }
-fn bound_wallets(ov: &Ov, principal: &B32) -> Vec<[u8; 20]> {
+pub(crate) fn bound_wallets(ov: &Ov, principal: &B32) -> Vec<[u8; 20]> {
     ov.scan(&key(0x0103, &[principal])).into_iter().filter(|(k, _)| k.len() == 2 + 32 + 20).map(|(k, _)| k[34..54].try_into().unwrap()).collect()
 }
 /// `0707[matter, i]` (the rater at list position i) and the rater count of a matter (`0708` counters for 1 and 2, `070a` for 3).
