@@ -6,7 +6,7 @@ use super::{Body, Exec, Res, R, Rules};
 use crate::hash::B32;
 
 /// The ops this module executes (the order of the census).
-pub const OPS: [u16; 14] = [0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1401, 0x1004, 0x1005, 0x1009];
+pub const OPS: [u16; 20] = [0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1401, 0x1004, 0x1005, 0x1009, 0x1405, 0x1407, 0x1410, 0x1411, 0x1001, 0x1002];
 
 /// `exec::base_op_work` for these ops.
 pub fn base_work(op: u16, rule: u32) -> Option<u64> {
@@ -18,6 +18,8 @@ pub fn base_work(op: u16, rule: u32) -> Option<u64> {
         0xb01..=0xb05 if rule >= 11 => super::official_work::op_work(rule, op, 1).flatten(),
         0x603 | 0x610 | 0x611 if rule >= 7 => super::official_work::op_work(rule, op, 1).flatten(),
         0x1004 | 0x1005 | 0x1009 if rule >= 10 => super::official_work::op_work(rule, op, 1).flatten(),
+        0x1001 | 0x1002 if rule >= 12 => super::official_work::op_work(rule, op, 1).flatten(),
+        0x1405 | 0x1407 | 0x1410 | 0x1411 if (12..=18).contains(&rule) => super::official_work::op_work(rule, op, 1).flatten(),
         _ => None,
     }
 }
@@ -37,6 +39,9 @@ pub fn check(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0xb01 => super::escrow::check_create(b, h, r),
         0xb02 => super::escrow::check_fund(b, r),
         0xb03..=0xb05 => super::escrow::check_id(b),
+        0x1405 | 0x1407 | 0x1410 | 0x1411 => super::nft::check(h, op, b, r),
+        0x1001 => super::models::check_register(b),
+        0x1002 => super::models::check_withdraw(b),
         _ => Err((0xffff, 0)),
     }
 }
@@ -58,6 +63,12 @@ pub fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0xb03 => super::escrow::release(ex, b),
         0xb04 => super::escrow::refund(ex, b),
         0xb05 => super::escrow::cancel(ex, b),
+        0x1405 => super::nft::collection_create(ex, b),
+        0x1407 => super::nft::work_create(ex, b),
+        0x1410 => super::nft::creator_accept(ex, b),
+        0x1411 => super::nft::class_add(ex, b),
+        0x1001 => super::models::register(ex, b),
+        0x1002 => super::models::withdraw(ex, b),
         _ => Err(Res::Unsupported("an operation without a handler here")),
     }
 }
@@ -154,6 +165,8 @@ pub fn wants(op: u16, get: super::r7::Get, scan: super::r7::Scan, who: &B32, b: 
             }
         }
         0x1004 | 0x1005 | 0x1009 => w.extend(super::ai::wants(op, get, b, &addr_word(signer))),
+        0x1405 | 0x1407 | 0x1410 | 0x1411 => w.extend(super::nft::wants(op, get, b, who, tx_id, signer)),
+        0x1001 | 0x1002 => w.extend(super::models::wants(op, get, b, tx_id)),
         _ => {}
     }
     w
