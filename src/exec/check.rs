@@ -155,8 +155,13 @@ pub fn check_op(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
             Ok(())
         }
         0x701 => check_rating(h, b, r),
-        0x120 | 0x121 => check_delegation(h, op, b),
+        0x120 | 0x121 => check_delegation(h, op, b, r),
         0x124 => check_renounce(h, b),
+        // rule 10 identity extras (official `identity_extras::{check_handle_release, check_identity_exit, check_manager_set, check_manager_revoke}`)
+        0x130 => if is_handle(&b.s("expectedCurrent")) { Ok(()) } else { e(TEXT, 1, 0) },
+        0x112 => if nz(&b.b32("from")) { Ok(()) } else { e(FIELD, 1, 0) },
+        0x122 => { check_holder(b)?; check_record_fields(b, 3, (2..17).contains(&b.u("useCase"))) }
+        0x123 => { check_holder(b)?; check_record_fields(b, 3, (1..997).contains(&b.u("useCase"))) }
         0x301 => check_grant(h, b, r),
         _ => Err((0xffff, 0)),
     }
@@ -202,23 +207,40 @@ fn check_rating(h: &Hdr, b: &Body, r: &Rules) -> Chk {
 /// the collection (field 3), the delegate = the signing wallet (field 4), then `check_record_fields` with `useCase::revocable` (1..=998, field 5), `allTokens` (field 6), `tokenId` (field 7).
 /// Unlike the revoker, the renouncer need not be the holder: no tie of `holder` to the principal or the key.
 fn check_renounce(h: &Hdr, b: &Body) -> Chk {
+    check_holder(b)?;
+    if !nz(&b.addr("collection")) { return e(FIELD, 3, 0); }
+    if h.key_id[..12] != [0u8; 12] || h.key_id[12..] != b.addr("delegate")[..] { return e(FIELD, 4, 0); }
+    check_record_fields(b, 3, (1..=998).contains(&b.u("useCase")))
+}
+
+/// The holder's two fields, the first two of each delegation body of rule 10's identity extras (official `identity_extras::check_holder`): `scope` 1 or 2 (0x10a, field 1); `holder` non-zero, and an address word with scope 2 (0x10d, field 2).
+fn check_holder(b: &Body) -> Chk {
     let scope = b.u("scope");
     if scope != 1 && scope != 2 { return e(ENUM, 1, 0); }
     let holder = b.b32("holder");
     if holder == Z32 || (scope == 2 && holder[..12] != [0u8; 12]) { return e(FIELD, 2, 0); }
-    if !nz(&b.addr("collection")) { return e(FIELD, 3, 0); }
-    if h.key_id[..12] != [0u8; 12] || h.key_id[12..] != b.addr("delegate")[..] { return e(FIELD, 4, 0); }
-    if !nz(&b.addr("delegate")) { return e(FIELD, 4, 0); }
-    if !(1..=998).contains(&b.u("useCase")) { return e(FIELD, 5, 0); }
-    if b.u("allTokens") > 1 { return e(ENUM, 6, 0); }
-    if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, 7, 0); }
+    Ok(())
+}
+/// `ops::check_record_fields(first = 3, ..)`: collection and delegate non-zero (0x10d, fields 3 and 4), the use case one the op takes (0x10a, field 5), `allTokens` 0 or 1 (0x10a, field 6), `tokenId` zero when `allTokens` is 1 (0x10d, field 7).
+fn check_record_fields(b: &Body, first: u32, use_case_ok: bool) -> Chk {
+    if !nz(&b.addr("collection")) { return e(FIELD, first, 0); }
+    if !nz(&b.addr("delegate")) { return e(FIELD, first + 1, 0); }
+    if !use_case_ok { return e(ENUM, first + 2, 0); }
+    if b.u("allTokens") > 1 { return e(ENUM, first + 3, 0); }
+    if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, first + 4, 0); }
     Ok(())
 }
 
-fn check_delegation(h: &Hdr, op: u16, b: &Body) -> Chk {
+/// From rule 10 the use cases are the official ones (chain-tx `ops.rs` `use_case::settable` 1..=17, 997, 998; `revocable` 1..=998); below it the spec model's (999 and 1000 are in it).
+fn deleg_use_case_ok(u: u128, set: bool, r: &Rules) -> bool {
+    if r.version < 10 { return use_case_ok(u); }
+    if set { (1..=17).contains(&u) || u == 997 || u == 998 } else { (1..=998).contains(&u) }
+}
+
+fn check_delegation(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
     if op == 0x120 {
         if !nz(&b.addr("collection")) { return e(FIELD, 1, 0); }
-        if !use_case_ok(b.u("useCase")) { return if !nz(&b.addr("delegate")) { e(FIELD, 2, 0) } else { e(ENUM, 3, 0) }; }
+        if !deleg_use_case_ok(b.u("useCase"), true, r) { return if !nz(&b.addr("delegate")) { e(FIELD, 2, 0) } else { e(ENUM, 3, 0) }; }
         if !nz(&b.addr("delegate")) { return e(FIELD, 2, 0); }
         if b.u("allTokens") > 1 { return e(ENUM, 4, 0); }
         if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, 5, 0); }
@@ -232,7 +254,7 @@ fn check_delegation(h: &Hdr, op: u16, b: &Body) -> Chk {
     if scope == 2 && (nz(&h.principal) || holder != h.key_id) { return e(FIELD, 2, 0); }
     if !nz(&b.addr("collection")) { return e(FIELD, 3, 0); }
     if !nz(&b.addr("delegate")) { return e(FIELD, 4, 0); }
-    if !use_case_ok(b.u("useCase")) { return e(FIELD, 5, 0); }
+    if !deleg_use_case_ok(b.u("useCase"), false, r) { return e(FIELD, 5, 0); }
     if b.u("allTokens") > 1 { return e(ENUM, 6, 0); }
     if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, 7, 0); }
     Ok(())

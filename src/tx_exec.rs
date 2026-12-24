@@ -277,13 +277,42 @@ impl crate::fee_cover::CoverView for OvView<'_, '_> {
 /// 0201 active and its grant = authRef, capability live and in its window, op in the capability's ops), nonce check, V52 `cover` (payer, reserve, faults), envelope
 /// (`0202` + 1), handler (`exec::run::apply`: `Op::check` then the handler on the keys it reads), RU = sigWork + opWork (+ 12 x len(0109)) + meters + 50 x new
 /// bytes, `Fee::charge`, `pay` (net debit of the payer, FEE_POOL, `0a07`, a session key's capability budget kind 4 `spent` += fee).
+/// Keys the unbinding of wallet `w` from identity `p` reads (`exec::extras::remove_effects`, `exec::member::{unlist, log_append, lowest_bound}`): the wallet's binding, LeftAt and the log head, the identity's wallet rows
+/// (0103) with each wallet's binding and BOUND_ADDRESS number, its BoundAt slots (010a), the pTDH summary (0816), the control list (011e), the validator seat (0134) and the rows `unbind` checks for a Gap.
+fn want_unbind(ov: &Ov, want: &mut Vec<Vec<u8>>, p: &B32, w: &[u8; 20]) {
+    use crate::exec::rec::{addr_word, key as ekey};
+    want.extend([ekey(0x0102, &[w]), ekey(0x0114, &[w]), ekey(0x0117, &[]), ekey(0x0918, &[p]), ekey(0x0c12, &[p]), ekey(0x0c12, &[&addr_word(w)]), ekey(0x0816, &[&[1], p]), ekey(0x011e, &[p]), ekey(0x0134, &[p]),
+        ekey(0x0101, &[p]), ekey(0x0109, &[p]), ekey(0x0103, &[p, w])]);
+    for kv in ov.scan(&ekey(0x0103, &[p])) {
+        let a: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
+        want.extend([ekey(0x0102, &[&a]), ekey(0x0005, &[&[5], p, &addr_word(&a)])]);
+        want.push(kv.0);
+    }
+    for i in 0..16u8 { want.push(ekey(0x010a, &[p, &[i]])); }
+    // a policy that names the wallet, or a pending change, is read as a policy (the members' bindings are the policy's)
+    if let Some(ap) = ov.get(&ekey(0x0109, &[p])).and_then(|v| crate::exec::rec::AccountPolicy::dec(&v)) {
+        for m in ap.policy.members.iter().chain(ap.pending.iter().flat_map(|pe| pe.policy.members.iter())) {
+            if let Some(a) = crate::exec::rec::word_addr(&m.1) { want.push(ekey(0x0102, &[&a])); }
+        }
+    }
+}
+/// Keys `handle::claim` / `identity_extras::give_up` read for principal `p` (rule 10, E7 / E15): `HandleTakeBack[p]` and the handle it names.
+fn want_take_back(ov: &Ov, want: &mut Vec<Vec<u8>>, p: &B32) {
+    use crate::exec::rec::key as ekey;
+    want.push(crate::exec::extras::take_back_key(p));
+    if let Some(v) = ov.get(&crate::exec::extras::take_back_key(p)) {
+        if let Some(h) = crate::exec::rec::Rd::val(&v).and_then(|mut r| r.bytes()).and_then(|b| String::from_utf8(b).ok()) { want.push(crate::exec::h1xx::handle_key(&h)); }
+    }
+    let _ = ekey;
+}
+
 /// Keys `queue_add` (queue 1) reads for an item due at `due`: the head `1101` and the bucket row `1104` of `max(head bucket, day(due))`
 /// (the head bucket being day(now) for an empty queue).
 /// Ops of 0.29.0 whose body wire is taken from the registry strings of V65.1 (field names and widths; the order is the order listed there): a signer that does not
 /// recover is `unsupported`, never `invalid`.
 const NEW_WIRE_OPS: [u16; 4] = [0x607, 0x608, 0x609, 0x60a];
 /// Ops a bare wallet (principal 0) may carry besides the BalanceTransfer: IDENTITY_CREATE, DELEGATION_SET, DELEGATION_REVOKE (actor tag 0).
-const BARE_OPS: [u16; 4] = [0x101, 0x120, 0x121, 0x124];
+const BARE_OPS: [u16; 7] = [0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x123];
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
     let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
@@ -537,6 +566,47 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 want.push(kv.0);
             }
         }
+        0x130 => {
+            // HANDLE_RELEASE: the principal's handle row, HandleTakeBack and the handle it names, the cooldown-end queue item
+            let cur = b.s("expectedCurrent");
+            want.push(crate::exec::h1xx::handle_key(&cur));
+            want_take_back(ov, &mut want, &e.principal);
+            want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(rv).handle_cooldown_ms)));
+        }
+        0x110 => want_unbind(ov, &mut want, &e.principal, &b.addr("wallet")),
+        0x112 => {
+            // IDENTITY_EXIT (principal zero): the leaving wallet's binding and everything its removal reads, in the identity it leaves
+            let from = b.b32("from");
+            want_unbind(ov, &mut want, &from, &signer20);
+            want.extend([ekey(0x0102, &[&signer20]), ekey(0x0101, &[&from])]);
+        }
+        0x122 | 0x123 => {
+            // the delegation record and its index rows, both 998 appointments (the body's collection, then every collection), the holder's principal, its AccountPolicy and, for a wallet holder, its binding and the identity's policy
+            let (scope, holder, coll, del) = (b.u("scope") as u8, b.b32("holder"), b.addr("collection"), b.addr("delegate"));
+            let (k0, k1, k2) = crate::exec::h1xx::deleg_keys(scope, &holder, &coll, &del, b.u("useCase") as u16, b.u("allTokens") as u8, &b.b32("tokenId"));
+            want.extend([k0, k1, k2, ekey(0x0101, &[&holder]), ekey(0x0109, &[&holder])]);
+            for c in [coll, [0x88u8; 20]] { want.push(crate::exec::h1xx::deleg_keys(scope, &holder, &c, &signer20, 998, 1, &[0u8; 32]).0); }
+            if holder[..12] == [0u8; 12] {
+                want.push(ekey(0x0102, &[&holder[12..]]));
+                if let Some(bd) = ov.get(&ekey(0x0102, &[&holder[12..]])).and_then(|v| Binding::dec(&v)) { want.push(ekey(0x0109, &[&bd.principal])); }
+            }
+            if scope == 2 && holder[..12] == [0u8; 12] { let _ = holder; }
+        }
+        0x201 => {
+            // NONCE_SKIP: the target namespace's nonce row, the session key (its lanesUsed bit), the wallet's binding
+            let (kid, lane) = (b.b32("keyId"), b.u("lane") as u32);
+            want.extend([ekey(0x0202, &[&e.principal, &kid, &lane.to_be_bytes()]), ekey(0x0201, &[&e.principal, &kid])]);
+            if kid[..12] == [0u8; 12] { want.push(ekey(0x0102, &[&kid[12..]])); }
+        }
+        0x303 => {
+            // CAPABILITY_REVOKE: the grant, its grantor, the key it enrolled, the queue item and (rule 18) the key's MLS device
+            let gid = b.b32("grantId");
+            want.extend([ekey(0x0301, &[&gid])]);
+            if let Some(c) = ov.get(&ekey(0x0301, &[&gid])).and_then(|v| Capability::dec(&v)) {
+                want.extend([ekey(0x0101, &[&c.grantor]), ekey(0x0201, &[&c.grantor, &c.grantee]), ekey(0x0205, &[&c.grantor, &c.grantee])]);
+            }
+            want.extend(queue1_keys(ov, slot_ms, slot_ms));
+        }
         // the principal's 0106 statement row of the body's slot (absent = version 0)
         0x131 | 0x132 => want.push(crate::exec::statements::statement_key(&e.principal, b.u("slot") as u8)),
         0x113 => {
@@ -636,6 +706,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
             want.push(crate::exec::h1xx::handle_key(&new));
             want.push(ekey(0x0132, &[&e.principal]));
+            if rv >= 10 { want_take_back(ov, &mut want, &e.principal); }
             if !cur.is_empty() {
                 want.push(crate::exec::h1xx::handle_key(&cur));
                 want.extend(queue1_keys(ov, slot_ms, slot_ms.saturating_add(ERules::chain(rv).handle_cooldown_ms)));
@@ -747,10 +818,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     if stored != e.nonce {
         return unsupported(format!("nonce failure 0x301 (stored next {stored}, tx {}): the failure leaf is never seen on chain", e.nonce));
     }
+    // NONCE_SKIP reads the namespace AFTER the envelope set it to nonce + 1 (official `nonce::consume` runs before the handler; `handlers::nonce_skip` "When the target is the signing namespace, the envelope has already set next")
+    if op == 0x201 { mini.insert(nk.clone(), val(0x0202, &[&(e.nonce + 1).to_be_bytes()])); }
     // V52 cover (before any write of the tx)
     let v52 = fee_cover.resolve(rv) == FeeCover::V52;
     let ctx_tx = crate::fee_cover::CoverTx {
-        tag: crate::fee_cover::tag_of(op).ok_or_else(|| Unsupported(format!("op 0x{op:x} has no Op tag")))?,
+        // the 0.29.0 `Op::code` table (51 tags) predates the rule-10..19 ops; they take the stand-in tag (`fee_cover::T_RULE10_OTHER`: only tags 0x00, 0x12, 0x14, 0x15 and 0x16 change the cover)
+        tag: crate::fee_cover::tag_of(op).unwrap_or(crate::fee_cover::T_RULE10_OTHER),
         principal: e.principal,
         key_id: e.key_id,
         auth_ref: e.auth_ref.unwrap_or([0u8; 32]),
@@ -992,7 +1066,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         if matches!(x.op_type, 0x114) {
             return unsupported(format!("gap in {}: rule-10 stepped identity merge: the handler's state writes, base work and numeric result codes are not decoded (the 0.31.1 handler was not read; the wallet text names PRINCIPAL_RECONCILING, MERGE_RUNNING, MERGE_OVER_CAP, MERGE_NOT_ALL_SIGNED, MERGE_TDH_LENT, REDUCTION_UNDER_WAY, MERGED); the Mac must read 0x114 from the binary", crate::ops::lookup(x.op_type).map_or("?", |o| o.0)));
         }
-        if matches!(x.op_type, 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if matches!(x.op_type, 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
