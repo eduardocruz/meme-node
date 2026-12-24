@@ -23,6 +23,7 @@ pub mod polls;
 pub mod proposal;
 pub mod r7;
 pub mod result;
+pub mod decision_ops;
 pub mod later;
 pub mod series;
 pub mod sponsor;
