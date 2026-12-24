@@ -26,6 +26,7 @@ pub mod result;
 pub mod decision_ops;
 pub mod later;
 pub mod series;
+pub mod ai;
 pub mod assets;
 pub mod escrow;
 pub mod sponsor;
