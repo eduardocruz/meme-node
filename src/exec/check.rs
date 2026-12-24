@@ -249,6 +249,18 @@ fn check_delegation(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
     let scope = b.u("scope");
     if scope != 1 && scope != 2 { return e(ENUM, 1, 0); }
     let holder = b.b32("holder");
+    if r.version >= 10 {
+        // official `chain-tx/src/ops.rs::check_delegation_revoke` (v0.31.18, Apache-2.0): principal zero signs only its own wallet's record (scope 2, holder = the key id, field 1);
+        // a principal p may name any wallet word under scope 2 (whether it is p's wallet is the handler's 0x2121); a use case outside 1..=998 is BAD_ENUM on field 5
+        if !nz(&h.principal) && (scope != 2 || holder != h.key_id) { return e(FIELD, 1, 0); }
+        if holder == Z32 || (nz(&h.principal) && scope == 1 && holder != h.principal) { return e(FIELD, 2, 0); }
+        if !nz(&b.addr("collection")) { return e(FIELD, 3, 0); }
+        if !nz(&b.addr("delegate")) { return e(FIELD, 4, 0); }
+        if !deleg_use_case_ok(b.u("useCase"), false, r) { return e(ENUM, 5, 0); }
+        if b.u("allTokens") > 1 { return e(ENUM, 6, 0); }
+        if b.u("allTokens") == 1 && nz(&b.b32("tokenId")) { return e(FIELD, 7, 0); }
+        return Ok(());
+    }
     if holder == Z32 { return e(FIELD, 2, 0); }
     if scope == 1 && (!nz(&h.principal) || holder != h.principal) { return e(FIELD, 2, 0); }
     if scope == 2 && (nz(&h.principal) || holder != h.key_id) { return e(FIELD, 2, 0); }
