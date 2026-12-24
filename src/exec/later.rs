@@ -6,7 +6,7 @@ use super::{Body, Exec, Res, R, Rules};
 use crate::hash::B32;
 
 /// The ops this module executes (the order of the census).
-pub const OPS: [u16; 10] = [0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05];
+pub const OPS: [u16; 11] = [0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1401];
 
 /// `exec::base_op_work` for these ops.
 pub fn base_work(op: u16, rule: u32) -> Option<u64> {
@@ -14,6 +14,7 @@ pub fn base_work(op: u16, rule: u32) -> Option<u64> {
         0xa01 if rule >= 11 => Some(57_400),
         0xa02 if rule >= 11 => Some(48_800),
         // rule 7 decision lifecycle (official `work::lifecycle`, data/official-op-work.json)
+        0x1401 if rule >= 12 => super::official_work::op_work(rule, op, 1).flatten(),
         0xb01..=0xb05 if rule >= 11 => super::official_work::op_work(rule, op, 1).flatten(),
         0x603 | 0x610 | 0x611 if rule >= 7 => super::official_work::op_work(rule, op, 1).flatten(),
         _ => None,
@@ -28,6 +29,7 @@ pub fn check(h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0x610 => super::decision_ops::check_create(b),
         0x603 => super::decision_ops::check_open(b),
         0x611 => super::decision_ops::check_archive(b),
+        0x1401 => super::assets::check_create(b, r),
         0xb01 => super::escrow::check_create(b, h, r),
         0xb02 => super::escrow::check_fund(b, r),
         0xb03..=0xb05 => super::escrow::check_id(b),
@@ -43,6 +45,7 @@ pub fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x610 => super::decision_ops::create(ex, b),
         0x603 => super::decision_ops::open(ex, b),
         0x611 => super::decision_ops::archive(ex, b),
+        0x1401 => super::assets::create(ex, b),
         0xb01 => super::escrow::create(ex, b),
         0xb02 => super::escrow::fund(ex, b),
         0xb03 => super::escrow::release(ex, b),
@@ -98,6 +101,12 @@ pub fn wants(op: u16, get: super::r7::Get, scan: super::r7::Scan, who: &B32, b: 
             if let Some(d) = get(&key(0x0601, &[&id])).and_then(|v| super::decision_ops::Decision::dec(&v)) {
                 super::r7::want_manager(get, scan, &mut w, &d.wave_id, who);
             }
+        }
+        0x1401 => {
+            // the new asset and its meta, its ASSET number, the signer's balance of it and ADDRESS number
+            let id = super::ids::object_id(tx_id, 0, 0x0902);
+            let aw = addr_word(signer);
+            w.extend([super::assets::asset_key(&id), super::assets::meta_key(&id), key(0x0003, &[&[2], &Z32]), key(0x0005, &[&[2], &Z32, &id]), key(0x0901, &[&[2], &aw, &id]), key(0x0003, &[&[3], &Z32]), key(0x0005, &[&[3], &Z32, &aw])]);
         }
         0xb01 => {
             // the PRINCIPAL controller, a prize's decision, the funder's ADDRESS balance, the new escrow and its held balance, the queue item

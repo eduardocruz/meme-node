@@ -149,12 +149,12 @@ fn main() {
         for (i, e) in sched.entries().iter().enumerate() {
             let r = sched.rules(i).unwrap();
             println!("{}", json!({"rule": e.rule_version, "max_decisions_per_wave": r.max_decisions_per_wave, "max_entries_per_author": r.max_entries_per_author, "min_gap_ms": r.min_gap_ms, "max_gap_ms": r.max_gap_ms,
-                "max_time_lock_ms": r.max_time_lock_ms, "max_live_pauses": r.max_live_pauses, "max_active_entries": r.max_active_entries, "max_vote_abs": r.max_vote_abs}));
+                "max_time_lock_ms": r.max_time_lock_ms, "max_live_pauses": r.max_live_pauses, "max_active_entries": r.max_active_entries, "max_vote_abs": r.max_vote_abs, "asset_create_fee": r.asset_create_fee.to_string()}));
         }
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -593,5 +593,42 @@ fn cases_escrow(rv: u32, rules: &Rules) -> Vec<Value> {
     v.push(run(&mk("escrow-refund prize active and decided", decided(prize_full.copy_full(), vec![win(ENT1, 1)]), w("w3"), ZERO32, refund(pidf), T0 + 31 * DAY), rules).0);
     v.push(run(&mk("escrow-cancel prize while funding", prize_part.copy_full(), sp(), ZERO32, cancel(pidp), at0 + 5), rules).0);
     v.push(run(&mk("escrow-cancel prize while active", prize_full.copy_full(), sp(), ZERO32, cancel(pidf), at0 + 5), rules).0);
+    v
+}
+
+// ------------------------------------------------------------------------------------------------ 0x1401 ASSET_CREATE (rule 12+)
+use chain_tx::asset_ops::{supply, AssetCreate};
+
+fn cases_asset(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let mk = |name: &str, state: State, signer: Wallet, principal: B32, op: Op| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal, op, at: T0 + 1_000 };
+    let base = || AssetCreate { symbol: "MEME".into(), decimals: 18, cap: 1_000 * ONE, supply_mode: supply::CAPPED, initial_supply: 100 * ONE, metadata_cid: vec![] };
+    let cr = |o: AssetCreate| Op::AssetCreate(o);
+    let w1 = || w("w1");
+    v.push(run(&mk("asset-create capped", world(rules), w1(), P, cr(base())), rules).0);
+    v.push(run(&mk("asset-create capped no initial supply", world(rules), w1(), P, cr(AssetCreate { initial_supply: 0, ..base() })), rules).0);
+    v.push(run(&mk("asset-create fixed", world(rules), w1(), P, cr(AssetCreate { supply_mode: supply::FIXED, initial_supply: 1_000 * ONE, ..base() })), rules).0);
+    v.push(run(&mk("asset-create second wallet", world(rules), w("w2"), P, cr(AssetCreate { symbol: "X9".into(), decimals: 0, ..base() })), rules).0);
+    let mut cid = vec![0x01, 0x55, 0x12, 0x20];
+    cid.extend([7u8; 32]);
+    v.push(run(&mk("asset-create with a cid", world(rules), w1(), P, cr(AssetCreate { metadata_cid: cid, ..base() })), rules).0);
+    let bad: Vec<(&str, Box<dyn Fn(&mut AssetCreate)>)> = vec![
+        ("empty symbol", Box::new(|o| o.symbol = String::new())),
+        ("lower case symbol", Box::new(|o| o.symbol = "Meme".into())),
+        ("symbol with 6529", Box::new(|o| o.symbol = "A6529".into())),
+        ("symbol LP", Box::new(|o| o.symbol = "LP".into())),
+        ("decimals 19", Box::new(|o| o.decimals = 19)),
+        ("zero cap", Box::new(|o| { o.cap = 0; o.initial_supply = 0; })),
+        ("cap past maxAmount", Box::new(|o| o.cap = 22 * 10u128.pow(27))),
+        ("supply mode", Box::new(|o| o.supply_mode = 3)),
+        ("fixed with less than the cap", Box::new(|o| o.supply_mode = supply::FIXED)),
+        ("capped above the cap", Box::new(|o| o.initial_supply = o.cap + 1)),
+        ("not a cid", Box::new(|o| o.metadata_cid = vec![1, 2, 3])),
+    ];
+    for (n, f) in bad {
+        let mut o = base();
+        f(&mut o);
+        v.push(run(&mk(&format!("asset-create refused: {n}"), world(rules), w1(), P, cr(o)), rules).0);
+    }
     v
 }
