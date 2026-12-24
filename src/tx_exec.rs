@@ -458,7 +458,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // keyType 5 (a raw P-256 key, rule 9+) signs like keyType 1 with a 64-byte signature and the 33-byte key as its proof (`esig::verify_p256_tx`); 3, 4, 6 and 24 stop here
     // (3 and 24 need the approvals gate, shut in every shipped schedule entry, so `envelope_precheck` already refused them with 0x0204; 4 and 6 are named gaps)
     let session = match e.key_type {
-        1 | 5 => false,
+        1 | 5 | 6 => false,
         2 => true,
         t => return unsupported(format!("{opname} signed by a key of type {t} (docs/TX-ENVELOPE.md)")),
     };
@@ -474,7 +474,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // fee modes 1 and 2 (rule 11+, `sponsor_fee`): a sponsor pays; entry 1 of mode 2 is the sponsor's approval (role 1, keyType 1)
     let mode2 = e.fee_mode == 2;
     let sref: B32 = e.sponsor_ref.unwrap_or([0u8; 32]);
-    let siglen = if session || e.key_type == 5 { 64 } else { 65 };
+    let siglen = if session || e.key_type == 5 || e.key_type == 6 { 64 } else { 65 };
     // IDENTITY_JOIN carries exactly two entries: the principal's wallet (role 0) and the joining wallet's consent (role 4, secp256k1, 65 bytes; OPS-WIRE 3); every other op has one
     let join = op == 0x10f;
     let merge = op == 0x113;
@@ -544,6 +544,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // keyType 5: the 33-byte key (the proof) verifies the 64-byte signature over the txId, and its key address is the signer (official `sig::verify_p256_tx`)
             let s64: [u8; 64] = x.signatures[0].sig[..].try_into().map_err(|_| InvalidTx("keyType 5 signature is not 64 bytes".into()))?;
             let a = crate::esig::verify_p256_tx(&d.tx_id, &s64, &x.signatures[0].proof).map_err(|er| InvalidTx(format!("keyType 5 signature refused: 0x{:04x}", er.code())))?;
+            hex0x(&a)
+        } else if e.key_type == 6 {
+            // keyType 6, a passkey: the WebAuthnProof rebuilds the client data and authenticator data, its key address is the signer (official `sig::verify_webauthn_tx`)
+            let s64: [u8; 64] = x.signatures[0].sig[..].try_into().map_err(|_| InvalidTx("keyType 6 signature is not 64 bytes".into()))?;
+            let a = crate::esig::verify_webauthn_tx(&d.tx_id, &s64, &x.signatures[0].proof).map_err(|er| InvalidTx(format!("keyType 6 signature refused: 0x{:04x}", er.code())))?;
             hex0x(&a)
         } else {
             tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?
@@ -1074,6 +1079,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 if left == 0 { ov.del(ak.clone()); mini.remove(&ak); } else { let v = val(0x0901, &[&left.to_be_bytes()]); ov.put(ak.clone(), v.clone()); mini.insert(ak, v); }
             }
         }
+    }
+    // PENDING_CLAIM (block 58,606): the envelope's `prove` has already written the claimant's `0904` marker, so the handler's own write of it (`prove_claimant`) grows nothing; the handler overlay must see it
+    if op == 0x903 && !session {
+        let mk = ekey(0x0904, &[&signer20]);
+        if let Some(v) = ov.get(&mk) { mini.insert(mk, v); }
     }
     let mut ctx = ECtx::new(ERules::chain(rv));
     ctx.height = height;
