@@ -59,17 +59,17 @@ The delegate (the signing wallet; step 6 ties the body's `delegate` to the key) 
 | 10 | 0x1005 v1 | PROVIDER_UPDATE | 22,500 | none |  |
 | 10 | 0x1009 v1 | SERVING_GRANT | 22,500 | none |  |
 | 11 | 0x0903 v1 | PENDING_CLAIM | 27,300 | handler only | 15 (understood) |
-| 11 | 0x0a01 v1 | FEE_SPONSOR_SET | 57,400 | none | 1 (not_yet) |
-| 11 | 0x0a02 v1 | FEE_SPONSOR_REVOKE | 48,800 | none |  |
-| 11 | 0x0b01 v1 | ESCROW_CREATE | 61,100 | none |  |
-| 11 | 0x0b02 v1 | ESCROW_FUND | 50,000 | none |  |
-| 11 | 0x0b03 v1 | ESCROW_RELEASE | 46,300 | none |  |
-| 11 | 0x0b04 v1 | ESCROW_REFUND | 46,300 | none |  |
-| 11 | 0x0b05 v1 | ESCROW_CANCEL | 46,300 | none |  |
+| 11 | 0x0a01 v1 | FEE_SPONSOR_SET | 57,400 | routed (synthetic) | 1 (not_yet) |
+| 11 | 0x0a02 v1 | FEE_SPONSOR_REVOKE | 48,800 | routed (synthetic) |  |
+| 11 | 0x0b01 v1 | ESCROW_CREATE | 61,100 | routed (synthetic) |  |
+| 11 | 0x0b02 v1 | ESCROW_FUND | 50,000 | routed (synthetic) |  |
+| 11 | 0x0b03 v1 | ESCROW_RELEASE | 46,300 | routed (synthetic) |  |
+| 11 | 0x0b04 v1 | ESCROW_REFUND | 46,300 | routed (synthetic) |  |
+| 11 | 0x0b05 v1 | ESCROW_CANCEL | 46,300 | routed (synthetic) |  |
 | 12 | 0x0141 v1 | VALIDATOR_SEAT_SET | 43,800 | none |  |
 | 12 | 0x1001 v1 | MODEL_REGISTER | 33,600 | none |  |
 | 12 | 0x1002 v1 | MODEL_WITHDRAW | 22,500 | none |  |
-| 12 | 0x1401 v1 | ASSET_CREATE | 73,000 | none | 1 (fields_known) |
+| 12 | 0x1401 v1 | ASSET_CREATE | 73,000 | routed (synthetic) | 1 (fields_known) |
 | 12 | 0x1402 v1 | ASSET_MINT | 65,100 | none |  |
 | 12 | 0x1403 v1 | ASSET_BURN | 32,800 | none |  |
 | 12 | 0x1405 v1 | COLLECTION_CREATE | 63,200 | none |  |
