@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Differential cases for the op handlers: for each made-up case (a small synthetic state, a signed transaction of one op, a rule version of the release schedule), runs the OFFICIAL admission
+//! (steps 1 to 8, `chain_exec::tx::admit_signed_at`) and handler (`chain_exec::tx::execute_signed`, step 10) and prints one JSON line with the signed bytes, the starting rows, the answer (rejected at step 6
+//! with its code and detail, or executed with the result code and detail), the meter's opWork and the handler's new state bytes, and the rows the handler changed. `tests/official_cases.rs` replays every line
+//! through `meme_node::exec::run::apply` and compares. No node, no network, no key of anyone: the signers are test wallets seeded from fixed strings.
+//! Links the official crates (Apache-2.0, https://github.com/6529-Collections/6529-validator, v0.31.18, commit bd0c606) as path dependencies.
+//!
+//! usage: opcase <schedule-v1-v19.bin>   (JSON lines on stdout; fold them into data/official-op-cases.json.gz)
+use chain_exec::money;
+use chain_exec::tdh::HeldLists;
+use chain_exec::typed::{self, AddressBinding, BoundAt, IdentityImport, Principal, WavesImport};
+use chain_exec::{tx, Block, EntryOrdinal, Env, Fail, Params, TxOutcome};
+use chain_state::keys::{self, HolderKind};
+use chain_state::state::StateScan;
+use chain_state::State;
+use chain_tx::envelope::SignedTx;
+use chain_tx::hash::{address_word, B32, ZERO32};
+use chain_tx::header::TxHeader;
+use chain_tx::ops::Op;
+use chain_tx::rules::Rules;
+use chain_tx::schedule::{decode_schedule_file, Schedule};
+use chain_tx::sig::Native;
+use chain_tx::testing::Wallet;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const T0: u64 = 1_800_000_000_000;
+const ONE: u128 = 1_000_000_000_000_000_000;
+const P: B32 = [0x7a; 32];
+
+pub fn w(seed: &str) -> Wallet {
+    Wallet::from_seed(format!("opcase {seed}").as_bytes())
+}
+
+/// The starting world every case builds on: both imports done; identity P with wallets `w1`, `w2` bound; `RICH` in the currency on the sponsor, w1, w2, w3.
+fn world(rules: &Rules) -> State {
+    let mut s = State::new();
+    let cur = Params::new(rules.clone()).currency_asset;
+    typed::put(&mut s, &keys::identity_import(), &IdentityImport { file_hash: [1; 32], count: 3, next: 3, start_ms: 0, done_height: 2 }).unwrap();
+    typed::put(&mut s, &keys::waves_import(), &WavesImport { file_hash: [2; 32], count: 4, next: 4, start_ms: 0, done_height: 3 }).unwrap();
+    let pr = Principal { kind: 1, status: 1, anchor: w("w1").address(), wallets: 2, ..Principal::default() };
+    typed::put(&mut s, &keys::principal(&P), &pr).unwrap();
+    for (i, x) in [w("w1"), w("w2")].iter().enumerate() {
+        typed::put(&mut s, &keys::address_binding(&x.address()), &AddressBinding { principal_id: P, via: 7, index: i as u8, ..Default::default() }).unwrap();
+        typed::put(&mut s, &keys::bound_at(&P, i as u8), &BoundAt { address: x.address() }).unwrap();
+    }
+    for x in [w("sponsor"), w("w1"), w("w2"), w("w3")] {
+        money::credit_unbound(&mut s, &x.address(), &cur, 100 * ONE, 1).unwrap();
+    }
+    s
+}
+
+pub struct Case {
+    pub name: String,
+    pub rule: u32,
+    pub state: State,
+    pub signer: Wallet,
+    pub principal: B32,
+    pub op: Op,
+    pub at: u64,
+}
+
+fn hx(b: &[u8]) -> String {
+    hex::encode(b)
+}
+
+fn rows(s: &State) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    s.entries().unwrap().into_iter().collect()
+}
+
+fn signed_bytes(c: &Case, rules: &Rules) -> Vec<u8> {
+    let h = TxHeader {
+        rule_version: c.rule,
+        principal: c.principal,
+        key_type: 1,
+        key_id: c.signer.key_id(),
+        nonce: chain_exec::nonce::expected(&c.state, &c.principal, &c.signer.key_id(), 0).unwrap(),
+        not_before: c.at - 1_000,
+        expires_at: c.at + 60_000,
+        fee_mode: 3,
+        max_fee: 10 * ONE,
+        max_work: 2_000_000,
+        ..TxHeader::default()
+    };
+    let mut tx = SignedTx { network_id: rules.network_id, header: h, op_type: c.op.code(), op_version: 1, body: c.op.to_value(), signatures: vec![] };
+    let id = tx.tx_id().unwrap();
+    tx.signatures = vec![c.signer.entry(&id)];
+    tx.encode().unwrap()
+}
+
+/// Runs one case; returns the JSON line and the state after (for a case that builds on it).
+pub fn run(c: &Case, rules: &Rules) -> (Value, State) {
+    let raw = signed_bytes(c, rules);
+    let block = Block { height: 9, time_ms: c.at };
+    let before = rows(&c.state);
+    let cur = Params::new(rules.clone()).currency_asset;
+    let mut case = json!({
+        "name": c.name, "rule": c.rule, "op": c.op.code(), "tx": hx(&raw), "height": block.height, "now_ms": block.time_ms, "currency": hx(&cur), "network": hx(&rules.network_id),
+        "state": before.iter().map(|(k, v)| json!([hx(k), hx(v)])).collect::<Vec<_>>(),
+    });
+    let mut after_state = c.state.copy_full();
+    match tx::admit_signed_at(&c.state, &raw, rules, &block, &Native) {
+        Err(Fail::Rule(r)) => {
+            case["answer"] = json!({"kind": "reject", "code": r.code, "detail": r.detail});
+        }
+        Err(Fail::Stop(e)) => panic!("{}: stopped at admission: {e:?}", c.name),
+        Ok((a, signers)) => {
+            let params = Params::new(rules.clone());
+            let tdh = HeldLists::new();
+            let env = Env { block, params: &params, tdh: &tdh, entry_ordinal: &EntryOrdinal::new() };
+            match tx::execute_signed(&c.state, &env, &a, &signers.cosigners).unwrap() {
+                TxOutcome::Inadmissible(r) => {
+                    case["answer"] = json!({"kind": "inadmissible", "code": r.code, "detail": r.detail});
+                }
+                TxOutcome::Executed(e) => {
+                    after_state.apply(&e.diff).unwrap();
+                    let after = rows(&after_state);
+                    let mut changed = vec![];
+                    for (k, v) in &after {
+                        if before.get(k) != Some(v) {
+                            changed.push(json!([hx(k), hx(v)]));
+                        }
+                    }
+                    for k in before.keys() {
+                        if !after.contains_key(k) {
+                            changed.push(json!([hx(k), Value::Null]));
+                        }
+                    }
+                    case["answer"] = json!({"kind": "executed", "code": e.code, "detail": e.detail, "op_work": e.op_work, "handler_bytes": e.handler_bytes, "envelope_bytes": e.envelope_bytes, "ru_used": e.ru_used, "changed": changed});
+                }
+            }
+        }
+    }
+    if std::env::var("OPCASE_DEBUG").is_ok() { eprintln!("{}: {}", c.name, case["answer"]); }
+    (case, after_state)
+}
+
+fn main() {
+    let p = std::env::args().nth(1).expect("usage: opcase <schedule-v1-v19.bin>");
+    let net: [u8; 32] = hex::decode("f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf").unwrap().try_into().unwrap();
+    let sched = Schedule::new(decode_schedule_file(&std::fs::read(p).unwrap()).expect("schedule file"), net);
+    let rules_of = |rv: u32| -> Rules {
+        let i = sched.entries().iter().position(|e| e.rule_version == rv).expect("rule version in the schedule");
+        sched.rules(i).expect("rules").clone()
+    };
+    if std::env::args().nth(2).as_deref() == Some("rules") {
+        // the rule values the per-op checks and handlers read, by schedule entry
+        for (i, e) in sched.entries().iter().enumerate() {
+            let r = sched.rules(i).unwrap();
+            println!("{}", json!({"rule": e.rule_version, "max_decisions_per_wave": r.max_decisions_per_wave, "max_entries_per_author": r.max_entries_per_author, "min_gap_ms": r.min_gap_ms, "max_gap_ms": r.max_gap_ms,
+                "max_time_lock_ms": r.max_time_lock_ms, "max_live_pauses": r.max_live_pauses, "max_active_entries": r.max_active_entries, "max_vote_abs": r.max_vote_abs}));
+        }
+        return;
+    }
+    let mut out: Vec<Value> = vec![];
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision)] {
+        let r = rules_of(rv);
+        out.extend(mk(rv, &r));
+    }
+    for c in out {
+        println!("{c}");
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ 0xA01 / 0xA02 fee sponsors (rule 11+)
+use chain_tx::sponsor::{flags, member, FeeSponsorRevoke, FeeSponsorSet};
+use chain_tx::wave_ops::Member;
+
+fn allowance(extra_principal: bool) -> FeeSponsorSet {
+    let mut ben = vec![Member { kind: member::ADDRESS, value: w("beneficiary").key_id() }];
+    if extra_principal {
+        ben.push(Member { kind: member::PRINCIPAL, value: P });
+    }
+    // members ascend by (kind, value) in the CE; PRINCIPAL (1) sorts first
+    ben.sort_by(|a, b| (a.kind, a.value).cmp(&(b.kind, b.value)));
+    FeeSponsorSet {
+        beneficiaries: ben,
+        ops: vec![chain_tx::ops::code::BALANCE_TRANSFER],
+        per_action_cap: ONE,
+        per_beneficiary_cap: 0,
+        total_cap: 10 * ONE,
+        per_beneficiary_day_cap: 0,
+        per_beneficiary_day_fail_cap: 2 * ONE,
+        flags: flags::COVERS_FAILURES,
+        expires_at: T0 + 30 * 86_400_000,
+    }
+}
+
+fn cases_sponsor(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let mk = |name: &str, state: State, signer: Wallet, op: Op| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal: ZERO32, op, at: T0 + 1_000 };
+    let set = |b: FeeSponsorSet| Op::FeeSponsorSet(Box::new(b));
+    // set: the plain one, with a principal beneficiary, an absent principal, a short balance, an expired end, a wallet bound to an identity signing
+    let (j, after_set) = run(&mk("fee-sponsor-set", world(rules), w("sponsor"), set(allowance(false))), rules);
+    v.push(j);
+    v.push(run(&mk("fee-sponsor-set principal beneficiary", world(rules), w("sponsor"), set(allowance(true))), rules).0);
+    let mut absent = allowance(true);
+    absent.beneficiaries.iter_mut().for_each(|m| if m.kind == member::PRINCIPAL { m.value = [0x99; 32] });
+    v.push(run(&mk("fee-sponsor-set absent principal", world(rules), w("sponsor"), set(absent)), rules).0);
+    let mut short = allowance(false);
+    short.total_cap = 101 * ONE;
+    v.push(run(&mk("fee-sponsor-set short balance", world(rules), w("sponsor"), set(short)), rules).0);
+    let mut expired = allowance(false);
+    expired.expires_at = T0 + 500;
+    v.push(run(&mk("fee-sponsor-set expired at execution", world(rules), w("sponsor"), set(expired)), rules).0);
+    v.push(run(&mk("fee-sponsor-set by a wallet of an identity", world(rules), w("w1"), set(allowance(false))), rules).0);
+    let mut exact = allowance(false);
+    exact.total_cap = 100 * ONE;
+    exact.per_action_cap = 100 * ONE;
+    v.push(run(&mk("fee-sponsor-set whole balance", world(rules), w("sponsor"), set(exact)), rules).0);
+    // step 6 refusals
+    let bad: Vec<(&str, Box<dyn Fn(&mut FeeSponsorSet)>)> = vec![
+        ("no beneficiary", Box::new(|b| b.beneficiaries.clear())),
+        ("zero beneficiary", Box::new(|b| b.beneficiaries[0].value = ZERO32)),
+        ("own address beneficiary", Box::new(|b| b.beneficiaries[0].value = w("sponsor").key_id())),
+        ("no ops", Box::new(|b| b.ops.clear())),
+        ("unlisted op", Box::new(|b| b.ops = vec![chain_tx::ops::code::FEE_SPONSOR_SET])),
+        ("zero action cap", Box::new(|b| b.per_action_cap = 0)),
+        ("zero total cap", Box::new(|b| b.total_cap = 0)),
+        ("fail cap without the flag", Box::new(|b| b.flags = 0)),
+        ("flag without the fail cap", Box::new(|b| b.per_beneficiary_day_fail_cap = 0)),
+        ("tips without a day cap", Box::new(|b| { b.flags = 5; })),
+        ("no end after the start", Box::new(|b| b.expires_at = T0)),
+        ("end past maxSponsorMs", Box::new(|b| b.expires_at = T0 + 400 * 86_400_000)),
+    ];
+    for (n, f) in bad {
+        let mut b = allowance(false);
+        f(&mut b);
+        v.push(run(&mk(&format!("fee-sponsor-set refused: {n}"), world(rules), w("sponsor"), set(b)), rules).0);
+    }
+    // revoke: right after the set (whole balance back), by another wallet, an unknown id, after a partial use, with nothing held
+    let id = {
+        let rows = after_set.range(&keys::family::SPONSOR_ALLOWANCE.to_be_bytes(), None, usize::MAX).unwrap();
+        let k = &rows.last().expect("an allowance").0;
+        <B32>::try_from(&k[2..34]).unwrap()
+    };
+    let revoke = |id: B32| Op::FeeSponsorRevoke(FeeSponsorRevoke { allowance_id: id });
+    v.push(run(&mk("fee-sponsor-revoke", after_set.copy_full(), w("sponsor"), revoke(id)), rules).0);
+    v.push(run(&mk("fee-sponsor-revoke by another wallet", after_set.copy_full(), w("w3"), revoke(id)), rules).0);
+    v.push(run(&mk("fee-sponsor-revoke unknown allowance", after_set.copy_full(), w("sponsor"), revoke([0x42; 32])), rules).0);
+    v.push(run(&mk("fee-sponsor-revoke zero id", after_set.copy_full(), w("sponsor"), revoke(ZERO32)), rules).0);
+    // partly used: the escrow holds 4 of 10, two SponsorUse slots exist
+    let mut used = after_set.copy_full();
+    let cur = Params::new(rules.clone()).currency_asset;
+    {
+        let k = keys::balance(HolderKind::Escrow, &id, &cur);
+        typed::put(&mut used, &k, &typed::Balance { amount: 4 * ONE }).unwrap();
+        let u = typed::SponsorUse { spent: 6 * ONE, day: 20_000, day_spent: ONE, day_failures: 1, day_fail_spent: ONE };
+        typed::put(&mut used, &keys::sponsor_use(&id, 0), &u).unwrap();
+    }
+    v.push(run(&mk("fee-sponsor-revoke partly used", used.copy_full(), w("sponsor"), revoke(id)), rules).0);
+    let mut spent = used.copy_full();
+    {
+        let k = keys::balance(HolderKind::Escrow, &id, &cur);
+        typed::put(&mut spent, &k, &typed::Balance { amount: 0 }).unwrap();
+    }
+    v.push(run(&mk("fee-sponsor-revoke nothing held", spent, w("sponsor"), revoke(id)), rules).0);
+    v
+}
+
+// ------------------------------------------------------------------------------------------------ 0x610 / 0x603 / 0x611 decision lifecycle (rule 7+)
+use chain_exec::decisions::{phase, status, NATIVE};
+use chain_exec::typed::{Decision, RoleGrant, Wave};
+use chain_tx::wave_ops::{wave, DecisionArchive, DecisionConfig, DecisionCreate, DecisionOpen, GroupRef};
+
+const WV: B32 = [0x33; 32];
+const OTHER: B32 = [0x55; 32];
+
+fn config() -> DecisionConfig {
+    DecisionConfig {
+        kind: 1, credit_source: 1, credit_scope: 1, credit_mode: 1, min_vote: -1_000, max_vote: 1_000, first_result: T0 + 7 * 86_400_000, gaps: vec![86_400_000], rolling: true,
+        winners_per_result: 1, max_entries_per_author: 3, ballots: 1, ..DecisionConfig::default()
+    }
+}
+
+fn dworld(rules: &Rules, controller: B32, wstatus: u8, decisions: u32) -> State {
+    let mut s = world(rules);
+    let w = Wave { version: 1, controller, wave_type: 1, status: wstatus, decisions, ..Wave::default() };
+    typed::put(&mut s, &keys::wave(&WV), &w).unwrap();
+    s
+}
+
+fn put_decision(s: &mut State, id: &B32, st: u8, edit: impl Fn(&mut Decision)) {
+    let mut d = Decision { wave_id: WV, config_version: 1, status: st, origin: NATIVE, config: config(), next_result_time: config().first_result, phase: phase::OPEN, ..Decision::default() };
+    edit(&mut d);
+    typed::put(s, &keys::decision(id), &d).unwrap();
+}
+
+fn cases_decision(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let mk = |name: &str, state: State, signer: Wallet, op: Op| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal: P, op, at: T0 + 1_000 };
+    let create = |f: &dyn Fn(&mut DecisionCreate)| {
+        let mut o = DecisionCreate { wave_id: WV, expected_version: 1, submit_group: GroupRef::default(), vote_group: GroupRef::default(), metadata_cid: vec![], decision: Box::new(config()) };
+        f(&mut o);
+        Op::DecisionCreate(Box::new(o))
+    };
+    let w1 = || w("w1");
+    // create
+    v.push(run(&mk("decision-create by the controller", dworld(rules, P, wave::OPEN, 0), w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create with a cid", dworld(rules, P, wave::OPEN, 2), w1(), create(&|o| o.metadata_cid = vec![0x12, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33])), rules).0);
+    v.push(run(&mk("decision-create approve kind", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| { o.decision.kind = 2; o.decision.first_result = 0; o.decision.gaps = vec![]; o.decision.rolling = false; o.decision.threshold = 3; o.decision.max_winners = 2; })), rules).0);
+    v.push(run(&mk("decision-create manager by role grant", {
+        let mut s = dworld(rules, OTHER, wave::OPEN, 0);
+        typed::put(&mut s, &keys::role_grant(&WV, 1, &P), &RoleGrant { version: 1, granted_by: OTHER, expires_at: 0 }).unwrap();
+        s
+    }, w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create manager by expiring role grant", {
+        let mut s = dworld(rules, OTHER, wave::OPEN, 0);
+        typed::put(&mut s, &keys::role_grant(&WV, 1, &P), &RoleGrant { version: 1, granted_by: OTHER, expires_at: T0 + 10_000 }).unwrap();
+        s
+    }, w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create expired role grant", {
+        let mut s = dworld(rules, OTHER, wave::OPEN, 0);
+        typed::put(&mut s, &keys::role_grant(&WV, 1, &P), &RoleGrant { version: 1, granted_by: OTHER, expires_at: T0 + 10 }).unwrap();
+        s
+    }, w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create not a manager", dworld(rules, OTHER, wave::OPEN, 0), w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create unknown wave", world(rules), w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create wave closed", dworld(rules, P, wave::OPEN + 1, 0), w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create stale version", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| o.expected_version = 2)), rules).0);
+    v.push(run(&mk("decision-create decision limit", dworld(rules, P, wave::OPEN, 64), w1(), create(&|_| {})), rules).0);
+    v.push(run(&mk("decision-create absent submit group", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| o.submit_group = GroupRef { group_id: [0x77; 32], version: 0 })), rules).0);
+    v.push(run(&mk("decision-create absent vote group version", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| o.vote_group = GroupRef { group_id: [0x77; 32], version: 2 })), rules).0);
+    v.push(run(&mk("decision-create REP credit without category", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| { o.decision.credit_source = 4; o.decision.credit_param = [0x88; 32]; })), rules).0);
+    v.push(run(&mk("decision-create absent creditor", dworld(rules, P, wave::OPEN, 0), w1(), create(&|o| { o.decision.credit_source = 4; o.decision.credit_param = [0x88; 32]; o.decision.creditor = [0x99; 32]; })), rules).0);
+    // create step 6
+    let bad: Vec<(&str, Box<dyn Fn(&mut DecisionCreate)>)> = vec![
+        ("zero wave", Box::new(|o| o.wave_id = ZERO32)),
+        ("zero version", Box::new(|o| o.expected_version = 0)),
+        ("kind", Box::new(|o| o.decision.kind = 3)),
+        ("credit source", Box::new(|o| o.decision.credit_source = 2)),
+        ("TDH with a param", Box::new(|o| o.decision.credit_param = [1; 32])),
+        ("TDH with a creditor", Box::new(|o| o.decision.creditor = [1; 32])),
+        ("scope", Box::new(|o| o.decision.credit_scope = 3)),
+        ("mode", Box::new(|o| o.decision.credit_mode = 2)),
+        ("min vote positive", Box::new(|o| o.decision.min_vote = 1)),
+        ("max vote zero", Box::new(|o| o.decision.max_vote = 0)),
+        ("participation end before start", Box::new(|o| { o.decision.participation_start = 10; o.decision.participation_end = 5; })),
+        ("voting end before start", Box::new(|o| { o.decision.voting_start = 10; o.decision.voting_end = 5; })),
+        ("gaps without first result", Box::new(|o| o.decision.first_result = 0)),
+        ("gap too short", Box::new(|o| o.decision.gaps = vec![1_000])),
+        ("rolling without gaps", Box::new(|o| o.decision.gaps = vec![])),
+        ("schedule end before first", Box::new(|o| o.decision.schedule_end = o.decision.first_result)),
+        ("time lock too long", Box::new(|o| o.decision.time_lock = 3_000_000_000)),
+        ("winners zero", Box::new(|o| o.decision.winners_per_result = 0)),
+        ("winners 17", Box::new(|o| o.decision.winners_per_result = 17)),
+        ("entries per author zero", Box::new(|o| o.decision.max_entries_per_author = 0)),
+        ("ballots", Box::new(|o| o.decision.ballots = 2)),
+        ("threshold on rank", Box::new(|o| o.decision.threshold = 1)),
+        ("hold ms", Box::new(|o| o.decision.hold_ms = 1)),
+        ("max winners on rank", Box::new(|o| o.decision.max_winners = 1)),
+        ("approve without threshold", Box::new(|o| { o.decision.kind = 2; o.decision.first_result = 0; o.decision.gaps = vec![]; o.decision.rolling = false; })),
+        ("cid not a cid", Box::new(|o| o.metadata_cid = vec![1, 2, 3])),
+    ];
+    for (n, f) in bad {
+        v.push(run(&mk(&format!("decision-create refused: {n}"), dworld(rules, P, wave::OPEN, 0), w1(), create(&*f)), rules).0);
+    }
+    // open
+    let did: B32 = [0xd1; 32];
+    let open = |id: B32, ver: u32| Op::DecisionOpen(DecisionOpen { decision_id: id, expected_config_version: ver, work_credit_au: 0, work_fund_tokens: 0 });
+    let with = |st: u8, edit: &dyn Fn(&mut Decision), controller: B32, wstatus: u8| {
+        let mut s = dworld(rules, controller, wstatus, 1);
+        put_decision(&mut s, &did, st, edit);
+        s
+    };
+    v.push(run(&mk("decision-open", with(1, &|_| {}, P, wave::OPEN), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open unscheduled", with(1, &|d| { d.config.first_result = 0; d.config.gaps = vec![]; d.config.rolling = false; d.next_result_time = 0; }, P, wave::OPEN), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open unknown", with(1, &|_| {}, P, wave::OPEN), w1(), open([0x42; 32], 1)), rules).0);
+    v.push(run(&mk("decision-open wave closed", with(1, &|_| {}, P, wave::OPEN + 1), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open not a manager", with(1, &|_| {}, OTHER, wave::OPEN), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open stale", with(1, &|_| {}, P, wave::OPEN), w1(), open(did, 2)), rules).0);
+    v.push(run(&mk("decision-open published", with(2, &|_| {}, P, wave::OPEN), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open first result passed", with(1, &|d| d.config.first_result = T0 + 500, P, wave::OPEN), w1(), open(did, 1)), rules).0);
+    v.push(run(&mk("decision-open refused: credit AU", with(1, &|_| {}, P, wave::OPEN), w1(), Op::DecisionOpen(DecisionOpen { decision_id: did, expected_config_version: 1, work_credit_au: 1, work_fund_tokens: 0 })), rules).0);
+    // archive
+    let archive = |id: B32, ver: u32, disp: u8| Op::DecisionArchive(DecisionArchive { decision_id: id, expected_config_version: ver, disposition: disp });
+    v.push(run(&mk("decision-archive draft", with(1, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive published, not due", with(2, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive published and due", with(2, &|d| d.next_result_time = T0 + 100, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive ended", with(3, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive already archived", with(4, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive designated", with(1, &|d| d.designation = 1, P, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive wave closed still archives", with(1, &|_| {}, P, wave::OPEN + 1), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive published by a granted manager", {
+        let mut s = with(2, &|_| {}, OTHER, wave::OPEN);
+        typed::put(&mut s, &keys::role_grant(&WV, 1, &P), &RoleGrant { version: 1, granted_by: OTHER, expires_at: 0 }).unwrap();
+        s
+    }, w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive draft by a granted manager", {
+        let mut s = with(1, &|_| {}, OTHER, wave::OPEN);
+        typed::put(&mut s, &keys::role_grant(&WV, 1, &P), &RoleGrant { version: 1, granted_by: OTHER, expires_at: 0 }).unwrap();
+        s
+    }, w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive not a manager", with(1, &|_| {}, OTHER, wave::OPEN), w1(), archive(did, 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive stale", with(1, &|_| {}, P, wave::OPEN), w1(), archive(did, 3, 1)), rules).0);
+    v.push(run(&mk("decision-archive unknown", with(1, &|_| {}, P, wave::OPEN), w1(), archive([0x42; 32], 1, 1)), rules).0);
+    v.push(run(&mk("decision-archive refused: disposition", with(1, &|_| {}, P, wave::OPEN), w1(), archive(did, 1, 2)), rules).0);
+    v
+}
