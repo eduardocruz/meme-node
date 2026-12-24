@@ -596,6 +596,18 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // the official block runs SYSTEM work (the roster scan included) before the AUTH section's grants: a scan that STARTS in this block takes the candidate count
     // from before the block's grants (46,364: a grant joins the list at index 0x136 and the scan, starting on the 0x136 candidates, handles 0x135)
     let candidates_before_grants = f16[3];
+    // rules 12..19 (docs/EXECUTOR.md 16c): a block-end step whose family is present and that is not coded stops by name; rule 12's fence cursor runs first, outside the system budget. With none of
+    // these families in the state (every state we hold) nothing is read beyond the guard's scans and nothing is written.
+    let rule_here = crate::fork_table::rule_at_slot(slot);
+    if rule_here >= 12 {
+        crate::block_end::guard_uncoded(ov, rule_here)?;
+        if crate::fork_table::SLOT_R12 <= slot && cx.parent_slot.is_none_or(|p| p < crate::fork_table::SLOT_R12) {
+            crate::block_end::fence_start(ov)?;
+        }
+        if !crate::block_end::EpochClock::default().bars_fence_chunk(cx.parent_slot.unwrap_or(0), slot) {
+            crate::block_end::fence_step(ov, crate::block_end::FENCE_CHUNK_ENTRIES, crate::block_end::FENCE_CHUNK_WRITES)?;
+        }
+    }
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
     ptdh_activate(ov, slot, applied);
@@ -691,6 +703,22 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     if roll.spent > 0 && !quiet() {
         eprintln!("[day-roll] block {}: applied day {applied}, scan steps {}, reduce steps {}, vote steps {}, compute {} (walk + bindings {})", cx.seq.unwrap_or(0), roll.scan_steps, roll.reduce_steps, roll.vote_steps, roll.spent, walk_work.unwrap_or(0).saturating_add(bind_spent));
     }
+    // rule 17: the daily champion pass follows the rating scan (`champions::scan`); its unit's live score is the REP total of the champion and its capped TDH on the applied day. It reads nothing without ChampionScan.
+    if rule_here >= 17 && ov.get(&key(0x1426, &[])).is_some() {
+        let left = (SYSTEM_BUDGET as u64).saturating_sub(roll_used as u64 + roll.spent as u64);
+        let rating_finished = ov.get(&key(0x0708, &[])).and_then(|v| crate::day_roll::RatingScan::dec(&v)).map(|r| r.finished_day);
+        let leaves = cx.leaves;
+        let live = |o: &crate::predict_sys::Ov, c: &[u8; 32]| -> Result<(i128, u128), crate::tx_exec::Unsupported> {
+            let rep = o.get(&key(0x0704, &[&[1], c, &[1], &[0xff; 32]])).and_then(|v| crate::exec::rec::Total::dec(&v)).map_or(0, |t| t.sum);
+            let wallets = crate::day_roll::bound_wallets(o, c);
+            let tdh = leaves.and_then(|l| l.cap(applied, &wallets)).ok_or_else(|| crate::tx_exec::Unsupported(format!("champion pass: the wallet leaves of applied day {applied} are not loaded [wallet-leaves]")))?;
+            Ok((rep, tdh))
+        };
+        let used = crate::block_end::champion_scan(ov, left, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, applied, rating_finished, &live)?;
+        if used > 0 && roll.vote_steps > 0 {
+            return Err(crate::tx_exec::Unsupported("champion pass and vote scan in one block: the champion pass draws on the block's budget before the vote scan, whose pace the day roll fixes with its own order (docs/EXECUTOR.md 16c)".into()).into());
+        }
+    }
     // Diagnostic probe knobs (docs/EXECUTOR.md 14n; no effect unless EXEC_SCAN_PACE_H names this block): EXEC_ROLL_SPENT_DELTA / EXEC_BIND_SPENT_DELTA add a signed number to the day-roll /
     // bindings work the scan pace and the later budgets see, EXEC_WALK_DONE=1 takes the walk's work out of the scan's budget (the walk ended in this block).
     let probe_here = std::env::var("EXEC_SCAN_PACE_H").ok().and_then(|x| x.parse::<u64>().ok()) == cx.seq && cx.seq.is_some();
@@ -715,6 +743,16 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // attest::clean is the last system step; its budget is what the walk and the scan left (V20.3)
     let before_clean = walk_after_scan.saturating_add(bind_spent).saturating_add(roll_spent).saturating_add(scanned * SCAN_COST);
     let (clean_used, _) = tdh_clean(ov, day, applied, before_clean);
+    // rule 13: the head attestations' clean-up and the marks' clean-up follow `attest::clean` on what it left (each reads nothing without its own record)
+    let mut clean_used = clean_used;
+    if rule_here >= 13 {
+        let now_ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
+        let left = |used: u32| (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + used as u64);
+        let head = crate::block_end::eth_head_clean(ov, now_ms, left(clean_used), crate::block_end::HEAD_CLEAN_UNITS_MAX)?;
+        clean_used = clean_used.saturating_add(head.work.min(u32::MAX as u64) as u32);
+        let marks = crate::block_end::marks_clean(ov, left(clean_used), crate::block_end::SYSTEM_CHUNK_ITEMS as u32)?;
+        clean_used = clean_used.saturating_add(marks.work.min(u32::MAX as u64) as u32);
+    }
     // V74.5 [BIN]: `items::run_queue` (the daily apply) is the step after `attest::clean`, on what is left; the scans above read the prior day. Whether it takes its first item on a
     // zero budget is open (`RUN_QUEUE_TAKES_FIRST_ON_ZERO_BUDGET`): if not, the apply slips and its writes are dropped from this block.
     if slot >= crate::day_roll::RULE7_FIRST_SLOT && tdh.iter().any(|(k, v)| k.as_slice() == [0x00, 0x01] && v.is_some()) {
@@ -781,6 +819,11 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     }
     if let (Some(h), true) = (cx.seq, std::env::var("EXEC_WAVES_DUMP").is_ok_and(|v| v == "1")) {
         waves_dump_block(b, ov, tdh, h, slot);
+    }
+    // rule 14: the MARKET queue, last of system work, on what every other step left
+    if rule_here >= 14 {
+        let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
+        crate::block_end::market_queue(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, left)?;
     }
     if !walk {
         unit_header(ov);

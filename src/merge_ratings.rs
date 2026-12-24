@@ -20,7 +20,7 @@
 //!
 //! Gaps kept (named, never a guess): a leftover, grants, a policy or authorization of q, the P65 grants walk (`grantsOut`), the validator authorization `0c12` of the routes unit, the P65 grants walk (`grantsOut` above 0), keepHandle. Stages 7 and 8 (statement slots, the handle unit, the close with aliases) are `late_unit`.
 use crate::exec::h1xx::MergeWork;
-use crate::exec::rec::{empty_val, Principal, RaterBudget, Rating, Rd, Total, W, Z32};
+use crate::exec::rec::{empty_val, Capability, SessionKey, Principal, RaterBudget, Rating, Rd, Total, W, Z32};
 use crate::hash::B32;
 use crate::predict_sys::{key, Ov};
 use std::collections::BTreeMap;
@@ -31,6 +31,9 @@ pub struct MergeGap(pub &'static str);
 
 pub const PRICE_LEFTOVER: u64 = 5_500;
 pub const PRICE_ROUTES: u64 = 5_000;
+/// `bindings::merge::work::GRANT_READ` / `GRANT_REVOKE`.
+pub const PRICE_GRANT_READ: u64 = 3_000;
+pub const PRICE_GRANT_REVOKE: u64 = 15_700;
 pub const PRICE_LEFTOVER_NUMBER: u64 = 1_000;
 pub const PRICE_SEAT_READ: u64 = 3_000;
 pub const PRICE_SEAT_DELETE: u64 = 2_500;
@@ -102,11 +105,11 @@ fn gap<T>(why: &'static str) -> G<T> { Err(MergeGap(why)) }
 /// What the rule set and the block add to a unit: the validator seat (rule 12 on: the routes unit reads q's `0134` seat, 3,000 RU, and deletes it, 2,500 more), the pTDH row (rule 10 on: the routes unit reads q's PtdhHolder
 /// inside its price; q's `grantsOut` above 0 starts the P65 walk, a named gap here) and the block height (the leftover's ADDRESS number is written at it; 0 = unknown, a leftover is then a named gap).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ctx { pub seat: bool, pub ptdh: bool, pub height: u64 }
-impl Default for Ctx { fn default() -> Ctx { Ctx { seat: false, ptdh: true, height: 0 } } }
+pub struct Ctx { pub seat: bool, pub ptdh: bool, pub height: u64, /** the block's time in ms (0 = unknown: a grant's revocation is then a named gap) */ pub now_ms: u64 }
+impl Default for Ctx { fn default() -> Ctx { Ctx { seat: false, ptdh: true, height: 0, now_ms: 0 } } }
 impl Ctx {
     /// The context of a block at `slot` and `height` (rule 10 from `SLOT_R10`, the seat from `SLOT_R12`).
-    pub fn at(slot: u64, height: u64) -> Ctx { Ctx { seat: slot >= crate::fork_table::SLOT_R12, ptdh: slot >= crate::fork_table::SLOT_R10, height } }
+    pub fn at(slot: u64, height: u64) -> Ctx { Ctx { seat: slot >= crate::fork_table::SLOT_R12, ptdh: slot >= crate::fork_table::SLOT_R10, height, now_ms: crate::state::GENESIS_MS + slot * crate::state::SLOT_MS } }
 }
 
 fn bal_u128<R: Rows>(r: &R, k: &[u8]) -> u128 { r.rget(k).and_then(|v| v.get(4..20).map(|b| u128::from_be_bytes(b.try_into().unwrap()))).unwrap_or(0) }
@@ -347,10 +350,41 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
             Ok(One::Unit(ru, "leftover"))
         }
         3 => {
-            // the grants q gave, one unit each from `next` (the GRANT counter `0003[7, q]` is the count + 1): not modelled
+            // the grants q gave, one unit each from `next` (the GRANT counter `0003[7, q]` is the count + 1), official `bindings/merge.rs` `unit_in` stage 3:
+            // a grant whose Capability is absent or not ACTIVE costs GRANT_READ (3,000) and changes nothing; an ACTIVE one is revoked (`handlers/grant.rs::revoke_grant`:
+            // version + 1, status REVOKED, the grantor's `grants` - 1, its ACTIVE session key under this grant REVOKED at the block height with `sessionKeys` - 1, a
+            // NAMESPACE_CLEANUP item due now) for GRANT_READ + GRANT_REVOKE (18,700). Messaging devices (a key's device list ending with it) are not modelled.
             if let Some(c) = r.rget(&key(0x0003, &[&[7], &q])) {
                 let next = c.get(4..12).map(|b| u64::from_be_bytes(b.try_into().unwrap())).unwrap_or(u64::MAX);
-                if mw.next < next { return gap("q granted (stage 3 revokes each grant: not modelled)"); }
+                if mw.next < next {
+                    let gid: B32 = r.rget(&key(0x0004, &[&[7], &q, &mw.next.to_be_bytes()])).and_then(|v| v.get(4..36).map(|b| b.try_into().unwrap())).ok_or(MergeGap("a grant number has no NumberToId row"))?;
+                    let gk = key(0x0301, &[&gid]);
+                    let cap = r.rget(&gk).and_then(|v| Capability::dec(&v));
+                    let live = match &cap { Some(c) => c.status == 2, None => { if r.rget(&gk).is_some() { return gap("a Capability does not decode") } false } };
+                    if live && (cx.height == 0 || cx.now_ms == 0) { return gap("q has a live grant to revoke and the block height or time is not known here"); }
+                    mw.next += 1;
+                    if !live { return Ok(One::Unit(PRICE_GRANT_READ, "grant-read")); }
+                    let mut cap = cap.unwrap();
+                    cap.version = cap.version.checked_add(1).ok_or(MergeGap("a grant's version past 2^32"))?;
+                    cap.status = 4;
+                    let (grantor, grantee) = (cap.grantor, cap.grantee);
+                    r.rput(gk, cap.enc());
+                    let mut pg = principal(r, &grantor)?;
+                    pg.grants = pg.grants.checked_sub(1).ok_or(MergeGap("a grantor's grants below zero"))?;
+                    let sk = key(0x0201, &[&grantor, &grantee]);
+                    if let Some(mut sess) = r.rget(&sk).and_then(|v| SessionKey::dec(&v)) {
+                        if sess.status == 1 && sess.grant_id == gid {
+                            sess.status = 2;
+                            sess.revoked_height = cx.height;
+                            r.rput(sk, sess.enc());
+                            pg.session_keys = pg.session_keys.checked_sub(1).ok_or(MergeGap("a grantor's sessionKeys below zero"))?;
+                        }
+                    }
+                    r.rput(key(0x0101, &[&grantor]), pg.enc());
+                    let data = [&grantor[..], &grantee[..]].concat();
+                    queue_add_expiry(r, cx.now_ms, cx.now_ms, 0x0f33, &gid, &data);
+                    return Ok(One::Unit(PRICE_GRANT_READ + PRICE_GRANT_REVOKE, "grant-revoked"));
+                }
             }
             // the routes unit: q's default route, then each key its authorization names (a ValidatorAuth `0c12` is not modelled), then q's policy and fee allowance
             if r.rget(&key(0x0c12, &[&q])).is_some() {
@@ -713,6 +747,55 @@ pub(crate) mod tests {
         assert!(next_unit(&mut m, &mut w, &mut Stats::default()).is_err());
     }
 
+    /// Official stage 3 per grant (`bindings/merge.rs`): a live grant is revoked (version + 1, grantor counts down, its key revoked, NAMESPACE_CLEANUP queued) for 18,700 RU;
+    /// a revoked or absent one costs 3,000 and changes nothing. Not matched against a real block (no chain grant has been revoked by a merge in the state we hold).
+    #[test]
+    fn stage_3_revokes_each_grant() {
+        let mut m = base();
+        let grantee: B32 = [0x44; 32];
+        let (g1, g2): (B32, B32) = ([0x91; 32], [0x92; 32]);
+        let mut pq = principal(&m, &Q).unwrap();
+        pq.grants = 1;
+        pq.session_keys = 1;
+        m.insert(key(0x0101, &[&Q]), pq.enc());
+        let cap = |st| Capability { version: 3, grantor: Q, grantee_kind: 1, grantee, ops: vec![], flags: 0, scopes: vec![], budgets: vec![], not_before: 0, expires_at: 0, accept_mode: 0, status: st, predecessor: None, created_height: 5 };
+        m.insert(key(0x0301, &[&g1]), cap(2).enc());
+        m.insert(key(0x0301, &[&g2]), cap(4).enc());
+        m.insert(key(0x0201, &[&Q, &grantee]), SessionKey { key_type: 1, public_key: vec![1; 32], grant_id: g1, status: 1, added_height: 6, revoked_height: 0, lanes_used: 0 }.enc());
+        m.insert(key(0x0003, &[&[7], &Q]), W::rec(0x0003).u64(3).done());
+        m.insert(key(0x0004, &[&[7], &Q, &1u64.to_be_bytes()]), W::rec(0x0004).raw(&g1).u64(5).done());
+        m.insert(key(0x0004, &[&[7], &Q, &2u64.to_be_bytes()]), W::rec(0x0004).raw(&g2).u64(5).done());
+        let mut w = mw(3, 0);
+        w.next = 1;
+        let cx = Ctx { seat: false, ptdh: false, height: 777, now_ms: 3 * 86_400_000 + 5 };
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(18_700)));
+        let c1 = Capability::dec(&m[&key(0x0301, &[&g1])]).unwrap();
+        assert_eq!((c1.status, c1.version), (4, 4));
+        let pq = principal(&m, &Q).unwrap();
+        assert_eq!((pq.grants, pq.session_keys), (0, 0));
+        let sk = SessionKey::dec(&m[&key(0x0201, &[&Q, &grantee])]).unwrap();
+        assert_eq!((sk.status, sk.revoked_height), (2, 777));
+        let it = &m[&key(0x1102, &[&[1], &3u64.to_be_bytes(), &0u64.to_be_bytes()])];
+        assert_eq!(Rd::val(it).unwrap().u16(), Some(0x0f33));
+        assert_eq!(w.next, 2);
+        // the revoked one: read only, nothing changes
+        let before = m.clone();
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(3_000)));
+        assert_eq!(m, before);
+        assert_eq!(w.next, 3);
+        // without a height or time a live grant is a named gap
+        let mut m2 = base();
+        let mut pq = principal(&m2, &Q).unwrap();
+        pq.grants = 1;
+        m2.insert(key(0x0101, &[&Q]), pq.enc());
+        m2.insert(key(0x0301, &[&g1]), cap(2).enc());
+        m2.insert(key(0x0003, &[&[7], &Q]), W::rec(0x0003).u64(2).done());
+        m2.insert(key(0x0004, &[&[7], &Q, &1u64.to_be_bytes()]), W::rec(0x0004).raw(&g1).u64(5).done());
+        let mut w = mw(3, 0);
+        w.next = 1;
+        assert!(next_unit(&mut m2, &mut w, &mut Stats::default()).is_err());
+    }
+
     /// Official stage 2 (rule 10): q's leftover goes whole to q's anchor wallet's address account; its first credit assigns the ADDRESS number (`0003` kind 3 counter, `0004`, `0005`); 5,500 + 1,000 RU.
     #[test]
     fn stage_2_moves_a_leftover_to_the_anchor_wallet() {
@@ -721,7 +804,7 @@ pub(crate) mod tests {
         m.insert(key(0x0901, &[&[1], &Q, &ASSET]), W::rec(0x0901).u128(5).done());
         m.insert(key(0x0003, &[&[3], &[0u8; 32]]), W::rec(0x0003).u64(7).done());
         let mut w = mw(2, 0);
-        let cx = Ctx { seat: false, ptdh: true, height: 55_000 };
+        let cx = Ctx { seat: false, ptdh: true, height: 55_000, now_ms: 0 };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_LEFTOVER + PRICE_LEFTOVER_NUMBER)));
         assert_eq!(w.stage, 3);
         assert!(m.get(&key(0x0901, &[&[1], &Q, &ASSET])).is_none(), "q's record goes at 0");
@@ -746,7 +829,7 @@ pub(crate) mod tests {
         holder[..4].copy_from_slice(&[8, 0x16, 0, 1]);
         m.insert(key(0x0816, &[&[1], &Q]), holder.clone());
         let mut w = mw(3, 0);
-        let plain = Ctx { seat: false, ptdh: true, height: 1 };
+        let plain = Ctx { seat: false, ptdh: true, height: 1, now_ms: 0 };
         assert_eq!(next_unit_in(&mut m.clone(), &mut w.clone(), &mut Stats::default(), &plain), Ok(Some(PRICE_ROUTES)));
         let cx = Ctx { seat: true, ..plain };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_ROUTES + PRICE_SEAT_READ + PRICE_SEAT_DELETE)));
