@@ -22,6 +22,7 @@ pub mod day_roll;
 pub mod merge_ratings;
 pub mod ptdh_book;
 pub mod ptdh_row;
+pub mod ptdh_sys;
 pub mod duties;
 pub mod ed25519_check;
 pub mod eth_ingest;

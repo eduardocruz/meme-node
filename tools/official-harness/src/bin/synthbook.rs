@@ -164,9 +164,17 @@ fn run_op(ov: &mut Overlay<'_, State>, op: &Value) -> Value {
                 Err(_) => json!("error"),
             }
         }
+        "settle" => {
+            let w = chain_exec::ptdh::scan::Work::of(PRICES.get().expect("settle scenarios need the schedule file as argument 1"));
+            match chain_exec::ptdh::settle::step_capped(ov, &w, n("budget"), n("max") as usize) {
+                Ok(r) => json!(format!("{}:{}", r.used, r.units.iter().map(|u| u.name()).collect::<Vec<_>>().join(","))),
+                Err(_) => json!("error"),
+            }
+        }
         o => panic!("op {o}"),
     }
 }
+static PRICES: std::sync::OnceLock<&'static chain_tx::work::Prices> = std::sync::OnceLock::new();
 
 fn scenario(name: &str, build: Build, ops: Vec<Value>) -> Value {
     let mut s = State::new();
@@ -180,6 +188,15 @@ fn scenario(name: &str, build: Build, ops: Vec<Value>) -> Value {
 }
 
 fn main() {
+    let sched = std::env::args().nth(1).map(|path| {
+        use chain_tx::schedule::{decode_schedule_file, Schedule};
+        let net: [u8; 32] = hex::decode("f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf").unwrap().try_into().unwrap();
+        Schedule::new(decode_schedule_file(&std::fs::read(path).unwrap()).expect("schedule file"), net)
+    });
+    if let Some(s) = &sched {
+        let i = s.entries().iter().position(|e| e.rule_version == 10).expect("rule 10");
+        PRICES.set(s.rules(i).unwrap().prices()).ok();
+    }
     let mut out = Vec::new();
     let op = |o: &str, id: u64, m: u64| json!({ "op": o, "id": id, "m": m });
     let wave_scope = || scope_of(0, &[], &[], &[1], &[]);
@@ -368,20 +385,70 @@ fn main() {
             qrun(extras, 3 * day, 10, 1_000_000), qrun(extras, 4 * day, 2, 1_000_000), qrun(extras, 4 * day, 10, 1), qrun(extras, 6 * day, 10, 20_000), qrun(extras, 6 * day, 10, 1_000_000), qrun(extras, 10 * day, 10, 1_000_000),
         ]));
     }
+    // the grant settle (`ptdh::settle`) with a non-empty book, at several budgets
+    if sched.is_some() {
+        let b = |s: &mut dyn StateWrite| {
+            world0(s, 9, None);
+            let g = ident(1);
+            grant(s, gid(1), &g, (holder::PRINCIPAL, ident(2)), &dec_scope(), 100, 0);
+            grant(s, gid(2), &g, (holder::ADDRESS, address_word(&wallet(1))), &wave_scope(), 50, 0);
+            grant(s, gid(3), &g, (holder::PRINCIPAL, ident(3)), &scope_of(sc::UNLIMITED, &[], &[], &[], &[]), 20, 0);
+            grant(s, gid(4), &g, (holder::PRINCIPAL, ident(4)), &wave_scope(), 40, 0);
+            grant(s, gid(5), &g, (holder::PRINCIPAL, ident(5)), &wave_scope(), 30, 0);
+            grant(s, gid(6), &g, (holder::PRINCIPAL, ident(6)), &wave_scope(), 25, 0);
+            grant(s, gid(7), &g, (holder::PRINCIPAL, ident(7)), &scope_of(0, &[], &[], &[2], &[1, 2]), 60, 0);
+            bind(s, wallet(1), ident(8), 1);
+            // grant 4 ends PENDING (deleted: its entry stays and is skipped); grant 5 is ACTIVE and cut (held, a release); grant 6 ACTIVE and ended (ENDED with held: release + delete)
+            book::end(s, &gid(4), M).unwrap();
+            activate_all(s, &[5, 6]);
+            book::cut(s, &gid(5), 10, M, M).unwrap();
+            book::end(s, &gid(6), M).unwrap();
+            // the vote scan of day 10 finishes: a later change takes day 11, so grant 7's old entry on day 10 names day 11
+            activate_all(s, &[7]);
+            typed::put(s, &keys::vote_scan(), &VoteScan { finished_day: M, voters: 3, ..VoteScan::default() }).unwrap();
+            book::cut(s, &gid(7), 5, M, M).unwrap();
+        };
+        let st = |budget: u64, max: u64| json!({ "op": "settle", "budget": budget, "max": max });
+        out.push(scenario("settle whole day", &b, vec![st(10_000_000, 100)]));
+        out.push(scenario("settle first unit always runs", &b, vec![st(0, 100), st(0, 100), st(1, 100)]));
+        out.push(scenario("settle budget steps", &b, vec![st(300_000, 100), st(300_000, 100), st(300_000, 100), st(300_000, 100), st(10_000_000, 100)]));
+        out.push(scenario("settle unit cap", &b, vec![st(10_000_000, 1), st(10_000_000, 2), st(10_000_000, 0), st(10_000_000, 100)]));
+        // the cursor passes empty days; a vote scan that has not finished the day holds it
+        let b2 = |s: &mut dyn StateWrite| {
+            world0(s, 9, None);
+            let mut sc_ = typed::get::<PtdhScan, _>(&*s, &keys::ptdh_scan()).unwrap();
+            sc_.settle_cursor = 7;
+            typed::put(s, &keys::ptdh_scan(), &sc_).unwrap();
+        };
+        out.push(scenario("settle cursor over empty days", &b2, vec![st(100_000, 10), st(100_000, 10)]));
+        let b3 = |s: &mut dyn StateWrite| { b(s); typed::put(s, &keys::vote_scan(), &VoteScan { finished_day: 9, voters: 3, ..VoteScan::default() }).unwrap(); };
+        out.push(scenario("settle waits for the vote scan", &b3, vec![st(10_000_000, 100)]));
+    }
     // the P65 unit's price, weight and rooms per rule set (`chain_tx::merges`): the schedule file is the release's, public
     let mut p65 = Vec::new();
     let mut cooldown = Vec::new();
+    let mut prices = Vec::new();
     if let Some(path) = std::env::args().nth(1) {
         use chain_tx::schedule::{decode_schedule_file, Schedule};
         let net: [u8; 32] = hex::decode("f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf").unwrap().try_into().unwrap();
         let s = Schedule::new(decode_schedule_file(&std::fs::read(path).unwrap()).expect("schedule file"), net);
         for i in 0..s.entries().len() {
             let rules = s.rules(i).expect("rules");
+            if rules.ptdh() && s.entries()[i].rule_version == 10 {
+                use chain_tx::work::ptdh as w;
+                let pr = rules.prices();
+                for k in 0..=8u64 {
+                    for wal in [false, true] {
+                        prices.push(json!({ "k": k, "wallet": wal, "activation": w::activation(k, wal).price(pr), "end": w::end(k, wal).price(pr), "release": w::release(k).price(pr) }));
+                    }
+                }
+                prices.push(json!({ "block_start": w::block_start().price(pr), "skip": w::skip().price(pr) }));
+            }
             cooldown.push(json!({ "rule": s.entries()[i].rule_version, "item": chain_exec::prices::Prices::of(rules).items().handle_cooldown_end(), "extras": rules.identity_extras, "read": rules.prices().read() }));
             if rules.ptdh() {
                 p65.push(json!({ "rule": s.entries()[i].rule_version, "unit": chain_tx::merges::p65_unit(rules.prices()), "weight": chain_tx::merges::p65_weight(rules.prices()), "room": chain_tx::merges::p65_room(rules), "step_room": chain_tx::merges::p65_step_room(rules), "holder_read": chain_tx::merges::ptdh_holder_read(rules.prices()) }));
             }
         }
     }
-    println!("{}", serde_json::to_string_pretty(&json!({ "source": "official 6529-validator v0.31.18 (commit bd0c606), made-up state, no chain data", "scenarios": out, "p65": p65, "cooldown": cooldown })).unwrap());
+    println!("{}", serde_json::to_string_pretty(&json!({ "source": "official 6529-validator v0.31.18 (commit bd0c606), made-up state, no chain data", "scenarios": out, "p65": p65, "cooldown": cooldown, "ptdh_prices": prices })).unwrap());
 }

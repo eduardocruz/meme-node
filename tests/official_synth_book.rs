@@ -64,6 +64,14 @@ fn run(ov: &mut Ov, op: &Value) -> String {
                 Err(_) => "error".into(),
             }
         }
+        "settle" => match meme_node::ptdh_sys::settle_step(ov, n("budget"), n("max") as usize) {
+            Ok(r) => {
+                use meme_node::ptdh_sys::SettleUnit::*;
+                let names: Vec<&str> = r.units.iter().map(|u| match u { Activated => "activate", Released => "release", ReleasedDeleted => "release+delete", Skipped => "settleSkip" }).collect();
+                format!("{}:{}", r.used, names.join(","))
+            }
+            Err(_) => "error".into(),
+        },
         o => panic!("op {o}"),
     }
 }
@@ -85,10 +93,10 @@ fn our_grant_bookkeeping_equals_the_official_functions_on_made_up_state() {
         let ours = norm(ov.m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         let theirs = norm(pairs(&sc["writes"]));
         assert_eq!(ours, theirs, "{name}: writes");
-        assert!(name.contains("not yet due") || !theirs.is_empty(), "{name}: a scenario that writes nothing proves nothing");
+        assert!(name.contains("not yet due") || name.contains("waits") || !theirs.is_empty(), "{name}: a scenario that writes nothing proves nothing");
         n += 1;
     }
-    assert_eq!(n, 25, "scenarios");
+    assert_eq!(n, 31, "scenarios");
 }
 
 /// The merge's P65 walk (`merge_ratings`, stage 3 at `matter` 1): the units take index `min(next, grantsOut) - 1` down to 0, each priced at the official P65 unit; the state it leaves is the official one.
@@ -134,4 +142,24 @@ fn the_cooldown_item_costs_and_extras_equal_the_official_table() {
         assert_eq!(ours, theirs, "rule {rule}");
         assert_eq!(meme_node::block_end::expiry::extras(rule), r["extras"].as_bool().unwrap(), "rule {rule}");
     }
+}
+
+/// The unit prices of the pTDH system work (`ptdh_sys`) equal the official `work::ptdh` at rule 10's table, for 0 to 8 narrow keys, wallet grantee or not.
+#[test]
+fn the_ptdh_unit_prices_equal_the_official_table() {
+    use meme_node::ptdh_sys::{activation, block_start, end, release, skip};
+    let d: Value = serde_json::from_str(include_str!("../data/official-synth-book.json")).unwrap();
+    let mut n = 0;
+    for r in d["ptdh_prices"].as_array().unwrap() {
+        if let Some(k) = r["k"].as_u64() {
+            let w = r["wallet"].as_bool().unwrap();
+            assert_eq!(activation(k, w).price(), r["activation"].as_u64().unwrap(), "activation k {k} wallet {w}");
+            assert_eq!(end(k, w).price(), r["end"].as_u64().unwrap(), "end k {k} wallet {w}");
+            assert_eq!(release(k).price(), r["release"].as_u64().unwrap(), "release k {k}");
+            n += 1;
+        } else {
+            assert_eq!((block_start().price(), skip().price()), (r["block_start"].as_u64().unwrap(), r["skip"].as_u64().unwrap()));
+        }
+    }
+    assert_eq!(n, 18);
 }
