@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const SCHEMA_JSON: &str = include_str!("../testdata/op-schema.json");
+/// The official registry of v0.31.18 (`tools/official-harness/src/bin/schemadump.rs`): every op of rules 1..19, 137 rows. The 59 ops `SCHEMA_JSON` shares with it are identical (tests/official_cases.rs checks it); the ops it lacks are taken from here.
+pub const SCHEMA_OFFICIAL_JSON: &str = include_str!("../data/op-schema-official.json");
+/// Ops of `SCHEMA_JSON` that the official registry replaces: 0xA01 / 0xA02 were read from P40 \u00a710.2 / 10.3 (the draft form no rule accepted); the chain's is P61's.
+pub const SCHEMA_OFFICIAL_REPLACES: [u16; 2] = [0xa01, 0xa02];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
@@ -102,6 +106,26 @@ impl Schema {
         }
         Ok(Schema { types, ops, variants })
     }
+    /// Adds what `json` (the official registry) has and this schema lacks: the ops not yet known and those in `replace`, their variants and the structs they name.
+    pub fn overlay(&mut self, json: &str, replace: &[u16]) -> Result<()> {
+        let o = Schema::parse(json)?;
+        for (id, (p, f)) in o.ops {
+            if replace.contains(&id) || !self.ops.contains_key(&id) {
+                self.types.insert(format!("{p}Body"), f.clone());
+                self.ops.insert(id, (p, f));
+            }
+        }
+        for (k, (p, f)) in o.variants {
+            if !self.variants.contains_key(&k) {
+                self.types.insert(format!("{p}Body"), f.clone());
+                self.variants.insert(k, (p, f));
+            }
+        }
+        for (n, f) in o.types {
+            self.types.entry(n).or_insert(f);
+        }
+        Ok(())
+    }
     /// (primary type name, body fields) for an op id and version.
     pub fn op(&self, id: u16, version: u16) -> Result<(&str, &Fields)> {
         let r = if version <= 1 { self.ops.get(&id) } else { self.variants.get(&(id, version)) };
@@ -111,7 +135,11 @@ impl Schema {
 
 pub fn schema() -> &'static Schema {
     static S: OnceLock<Schema> = OnceLock::new();
-    S.get_or_init(|| Schema::parse(SCHEMA_JSON).expect("bundled op schema"))
+    S.get_or_init(|| {
+        let mut s = Schema::parse(SCHEMA_JSON).expect("bundled op schema");
+        s.overlay(SCHEMA_OFFICIAL_JSON, &SCHEMA_OFFICIAL_REPLACES).expect("official op schema");
+        s
+    })
 }
 
 // ---------- wire decode ----------
