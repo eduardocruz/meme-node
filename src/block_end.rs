@@ -1,0 +1,800 @@
+//! Block-end and system steps of rules 12..19, re-expressed from the official executor (6529-validator v0.31.18, Apache-2.0; no official file is copied) over the
+//! executor's overlay `Ov` (docs/EXECUTOR.md 16c).
+//!
+//! What is here, and the official file each part follows:
+//!
+//! * `queue` (`chain-state/src/queue.rs`): the keyed queue (`1101` head, `1104` bucket count, `1102` item) with the official `add`, `next_due`, `take` and `run`, for the queues
+//!   EXPIRY 1, AI_DECIDING 2 (hour buckets), MARKET 4 and AI_RECLAIM 16. This closes the two open questions of `rule19::queues` (how `seq` is assigned, how the head moves when a bucket empties).
+//! * `fence_step` (`consensus/entries.rs`, rule 12): the fence cursor `FenceScan` (0c27) over the candidate list, one chunk a block, outside the system budget; `bars_fence_chunk`
+//!   (`consensus/slot.rs`) says in which blocks it does not run.
+//! * `marks_clean` (`settle/marks.rs`, rule 13) and `eth_head_clean` (`eth/head.rs`, rule 13): the two clean-ups after `attest::clean`.
+//! * `market_queue` (`items::run_market_queue`, rule 14): queue 4 last of system work; the ORDER_END handler is the market's op handler, which another change owns, so an item that is due stops with a
+//!   named `Unsupported` (nothing is skipped silently).
+//! * `halt_clock` (`halt_clock.rs`, rule 19): the AI live clock record 0x1243 (`Clock::read`, `live`, `append`) and `decide`.
+//!
+//! Every step reads nothing, writes nothing and spends nothing while its own family is absent (as the official steps do), so a state with none of the later families gives the same blocks as before. No
+//! block with one of these families exists in any state we hold (our bodies end at rule 10 / 11), so nothing here is "verified against the chain": the tests are the official code's own cases, re-expressed,
+//! and the cloud replay shows that the absent case changes nothing.
+use crate::exec::rec::{Rd, W};
+use crate::predict_sys::{key, Ov};
+use crate::tx_exec::Unsupported;
+
+fn gap<T>(what: impl Into<String>) -> Result<T, Unsupported> {
+    Err(Unsupported(what.into()))
+}
+
+/// The rule set's read, absent-read and write prices at rule 13 on (`Rules::prices()`: `read()`, `absent()`, `commit()`; 3,700, 2,400 and 6,900 in the table every rule from 5 on uses).
+pub const READ: u64 = 3_700;
+pub const ABSENT: u64 = 2_400;
+pub const WRITE: u64 = 6_900;
+/// `systemChunkItems` (rule key 0x0802).
+pub const SYSTEM_CHUNK_ITEMS: u64 = 1_024;
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- the queue
+/// `chain-state/src/queue.rs`, over the overlay. A queue record that would hold all zeros is absent (4.1's zero-value rule), as `write` does in the official store.
+pub mod queue {
+    use super::*;
+
+    pub const EXPIRY: u8 = 1;
+    pub const AI_DECIDING: u8 = 2;
+    pub const MARKET: u8 = 4;
+    pub const AI_RECLAIM: u8 = 16;
+    pub const BUCKET_MS: u64 = 86_400_000;
+    pub const ORDER_END: u16 = 0x0F87;
+
+    /// `queue::bucket_ms`: AI_DECIDING has hour buckets, every other queue day buckets.
+    pub fn bucket_ms(q: u8) -> u64 {
+        if q == AI_DECIDING { 3_600_000 } else { BUCKET_MS }
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Head {
+        pub bucket: u64,
+        pub seq: u64,
+        pub pending: u64,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Item {
+        pub kind: u16,
+        pub due_time: u64,
+        pub object_ref: [u8; 32],
+        pub data: Vec<u8>,
+    }
+
+    fn hk(q: u8) -> Vec<u8> { key(0x1101, &[&[q]]) }
+    fn bk(q: u8, b: u64) -> Vec<u8> { key(0x1104, &[&[q], &b.to_be_bytes()]) }
+    fn ik(q: u8, b: u64, s: u64) -> Vec<u8> { key(0x1102, &[&[q], &b.to_be_bytes(), &s.to_be_bytes()]) }
+
+    pub fn head(ov: &Ov, q: u8) -> Result<Head, Unsupported> {
+        let Some(v) = ov.get(&hk(q)) else { return Ok(Head::default()) };
+        let mut r = Rd::val(&v).ok_or_else(|| Unsupported("queue head not decodable".into()))?;
+        match (r.u64(), r.u64(), r.u64()) {
+            (Some(bucket), Some(seq), Some(pending)) => Ok(Head { bucket, seq, pending }),
+            _ => gap("queue head not decodable"),
+        }
+    }
+
+    fn set_head(ov: &mut Ov, q: u8, h: Head) {
+        if h == Head::default() {
+            ov.del(hk(q));
+        } else {
+            ov.put(hk(q), W::rec(0x1101).u64(h.bucket).u64(h.seq).u64(h.pending).done());
+        }
+    }
+
+    pub fn bucket_count(ov: &Ov, q: u8, b: u64) -> Result<u64, Unsupported> {
+        match ov.get(&bk(q, b)) {
+            None => Ok(0),
+            Some(v) => Rd::val(&v).and_then(|mut r| r.u64()).ok_or_else(|| Unsupported("queue bucket not decodable".into())),
+        }
+    }
+
+    fn set_bucket_count(ov: &mut Ov, q: u8, b: u64, n: u64) {
+        if n == 0 {
+            ov.del(bk(q, b));
+        } else {
+            ov.put(bk(q, b), W::rec(0x1104).u64(n).done());
+        }
+    }
+
+    /// `queue::item`: a missing item below the bucket's count is a broken invariant (the official `AccessError::Invariant`).
+    pub fn item(ov: &Ov, q: u8, b: u64, s: u64) -> Result<Item, Unsupported> {
+        let v = ov.get(&ik(q, b, s)).ok_or_else(|| Unsupported("a queue item below its bucket's count is missing (official invariant)".into()))?;
+        let mut r = Rd::val(&v).ok_or_else(|| Unsupported("queue item not decodable".into()))?;
+        match (r.u16(), r.u64(), r.b32(), r.bytes()) {
+            (Some(kind), Some(due_time), Some(object_ref), Some(data)) => Ok(Item { kind, due_time, object_ref, data }),
+            _ => gap("queue item not decodable"),
+        }
+    }
+
+    /// `queue::add` at the block time `now`; returns (bucket, seq). With nothing pending the head first moves to the bucket of `now`, `headSeq` 0; the item's bucket is `max(due / bucketMs, headBucket)`,
+    /// its seq the bucket's count.
+    pub fn add(ov: &mut Ov, q: u8, now: u64, it: &Item) -> Result<(u64, u64), Unsupported> {
+        let mut h = head(ov, q)?;
+        if h.pending == 0 {
+            h = Head { bucket: now / bucket_ms(q), seq: 0, pending: 0 };
+        }
+        let bucket = (it.due_time / bucket_ms(q)).max(h.bucket);
+        let seq = bucket_count(ov, q, bucket)?;
+        set_bucket_count(ov, q, bucket, seq.checked_add(1).ok_or_else(|| Unsupported("a bucket's count past 2^64".into()))?);
+        ov.put(ik(q, bucket, seq), W::rec(0x1102).u16(it.kind).u64(it.due_time).raw(&it.object_ref).bytes(&it.data).done());
+        h.pending = h.pending.checked_add(1).ok_or_else(|| Unsupported("a queue's pending past 2^64".into()))?;
+        set_head(ov, q, h);
+        Ok((bucket, seq))
+    }
+
+    /// `queue::next_due`: the item at the head once the head bucket has ended, moving the head past finished or empty buckets (their count records go) on the way.
+    pub fn next_due(ov: &mut Ov, q: u8, now: u64) -> Result<Option<(u64, u64, Item)>, Unsupported> {
+        let mut h = head(ov, q)?;
+        let mut moved = false;
+        while h.pending > 0 && (h.bucket + 1).saturating_mul(bucket_ms(q)) <= now {
+            if h.seq < bucket_count(ov, q, h.bucket)? {
+                if moved {
+                    set_head(ov, q, h);
+                }
+                return Ok(Some((h.bucket, h.seq, item(ov, q, h.bucket, h.seq)?)));
+            }
+            set_bucket_count(ov, q, h.bucket, 0);
+            h = Head { bucket: h.bucket + 1, seq: 0, ..h };
+            moved = true;
+        }
+        if moved {
+            set_head(ov, q, h);
+        }
+        Ok(None)
+    }
+
+    /// `queue::take`: the head moves past the item and `pending` falls by one; at zero the head bucket's record goes and the head is absent.
+    pub fn take(ov: &mut Ov, q: u8, bucket: u64, seq: u64) -> Result<(), Unsupported> {
+        let mut h = head(ov, q)?;
+        if (h.bucket, h.seq) != (bucket, seq) || h.pending == 0 {
+            return gap("not the item at the queue's head (official invariant)");
+        }
+        if seq >= bucket_count(ov, q, bucket)? {
+            return gap("no item at the queue's head: its bucket ends before it (official invariant)");
+        }
+        ov.del(ik(q, bucket, seq));
+        h.seq += 1;
+        h.pending -= 1;
+        if h.pending == 0 {
+            set_bucket_count(ov, q, h.bucket, 0);
+            h = Head::default();
+        }
+        set_head(ov, q, h);
+        Ok(())
+    }
+
+    /// `queue::run`: at most `max_items` items and `work_budget` of work, each costing `cost(item)`; the first always runs; each item is handed to `run_item` and then taken off the queue.
+    /// Returns the (bucket, seq) of the items run.
+    pub fn run(
+        ov: &mut Ov,
+        q: u8,
+        now: u64,
+        max_items: u64,
+        work_budget: u64,
+        cost: &dyn Fn(&Item) -> Result<u64, Unsupported>,
+        run_item: &mut dyn FnMut(&mut Ov, Item) -> Result<(), Unsupported>,
+    ) -> Result<Vec<(u64, u64)>, Unsupported> {
+        let mut ran = Vec::new();
+        let mut work = 0u64;
+        while (ran.len() as u64) < max_items {
+            let Some((b, s, it)) = next_due(ov, q, now)? else { break };
+            let c = cost(&it)?;
+            if !ran.is_empty() && work.saturating_add(c) > work_budget {
+                break;
+            }
+            work = work.saturating_add(c);
+            run_item(ov, it)?;
+            take(ov, q, b, s)?;
+            ran.push((b, s));
+        }
+        Ok(ran)
+    }
+}
+
+/// What a queue step did: the items run and the work they drew (`items::QueueRun`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueueRun {
+    pub ran: Vec<(u64, u64)>,
+    pub work: u64,
+}
+
+/// From rule 14, the MARKET queue (`items::run_market_queue`): last of system work, from what every step before it left, at most `systemChunkItems` items; ORDER_END costs 20,300 RU
+/// (`rule19::items`, spec BLOCK-END-RULE19 section 3). An item that is due runs the market's ORDER_END handler, which is an op handler (not in this change): it stops with a named
+/// `Unsupported`, so a block that holds one is never produced wrongly. With no item due (the usual case, an empty queue) it reads and writes nothing; `next_due` also moves a head
+/// past finished buckets, exactly as the official step does.
+pub fn market_queue(ov: &mut Ov, now_ms: u64, left: u64) -> Result<QueueRun, Unsupported> {
+    let mut work = 0u64;
+    let ran = queue::run(
+        ov,
+        queue::MARKET,
+        now_ms,
+        SYSTEM_CHUNK_ITEMS,
+        left,
+        &|it| match it.kind {
+            queue::ORDER_END => Ok(20_300),
+            k => gap(format!("MARKET queue: item kind {k:#06x} is not an ORDER_END (official `run_item_at` has no branch for it either)")),
+        },
+        &mut |_, it| {
+            work += 20_300;
+            gap(format!("MARKET queue: ORDER_END of order {} is due: releasing what the order locks is the market's op handler (not coded here)", hex::encode(&it.object_ref[..4])))
+        },
+    )?;
+    Ok(QueueRun { ran, work })
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- rule 12: fences
+/// `FENCE_CHUNK_ENTRIES` (`consensus/entries.rs`) and `FENCE_CHUNK_WRITES` (`chain-tx/src/validator_seat.rs`).
+pub const FENCE_CHUNK_ENTRIES: u32 = 5_500;
+pub const FENCE_CHUNK_WRITES: u32 = 170;
+const FLAG_ADDRESS: u8 = 1;
+const FLAG_FENCED: u8 = 4;
+const MEMBER_WALLET: u8 = 1;
+
+/// A wallet's fence (`wallet::Fence`): whether its own key is out of its rules, and when that turns (`fenceFlipMs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fence {
+    pub fenced: bool,
+    pub flip_ms: u64,
+}
+
+/// `wallet::fence_of` over the wallet's `AccountPolicy[ADDRESS W]` (0109) record: none present is the default (not fenced, no flip). A record is read as its policy's member list: W is
+/// fenced unless its own address word is a WALLET member (`fences`). A waiting change (`pending`) whose policy would turn the fence is the part the one real v2 row (docs/EXECUTOR.md 15y) does not show: it is a named gap,
+/// never guessed.
+pub fn wallet_fence(ov: &Ov, w: &[u8; 20]) -> Result<Fence, Unsupported> {
+    let word = crate::exec::rec::addr_word(w);
+    let Some(v) = ov.get(&key(0x0109, &[&word])) else { return Ok(Fence::default()) };
+    if v.len() < 4 || v[2..4] != [0, 2] {
+        return gap("fence_of: the wallet's 0109 record is not at schemaVersion 2 (official `decode` stops the block)");
+    }
+    let mut r = Rd::val(&v).ok_or_else(|| Unsupported("fence_of: record not decodable".into()))?;
+    let pol = crate::exec::rec::Policy::get(&mut r).ok_or_else(|| Unsupported("fence_of: policy not decodable".into()))?;
+    let (Some(_daily), Some(_delay), Some(_solo), Some(pending)) = (r.u128(), r.u16(), r.u8(), r.u8()) else { return gap("fence_of: record tail not decodable") };
+    if pending != 0 {
+        return gap("fence_of: a wallet record with a pending policy change (its layout is not read from a real row; docs/EXECUTOR.md 16c)");
+    }
+    let fenced = !matches!(pol.members.iter().position(|m| m.1 == word).map(|i| pol.members[i].0), Some(MEMBER_WALLET));
+    Ok(Fence { fenced, flip_ms: 0 })
+}
+
+/// `CandidateAt` (0c15) entry at index `i`: header, account 32, weight 8, keys 1, flags 1, authorizedMs 8, lastVoteMs 8, excludedUntilDay 4, and at version 2 `fenceFlipMs` 8 (written only when not 0).
+struct Candidate {
+    raw: Vec<u8>,
+}
+impl Candidate {
+    fn of(v: Vec<u8>) -> Option<Candidate> {
+        let ok = (v.len() == 66 && v[2..4] == [0, 1]) || (v.len() == 74 && v[2..4] == [0, 2]);
+        ok.then_some(Candidate { raw: v })
+    }
+    fn account(&self) -> [u8; 32] { self.raw[4..36].try_into().unwrap() }
+    fn flags(&self) -> u8 { self.raw[45] }
+    fn fence(&self) -> Fence {
+        Fence { fenced: self.flags() & FLAG_FENCED != 0, flip_ms: if self.raw.len() == 74 { u64::from_be_bytes(self.raw[66..74].try_into().unwrap()) } else { 0 } }
+    }
+    fn set_fence(&mut self, f: Fence) {
+        self.raw[45] = (self.raw[45] & !FLAG_FENCED) | if f.fenced { FLAG_FENCED } else { 0 };
+        self.raw.truncate(66);
+        if f.flip_ms != 0 {
+            self.raw[2..4].copy_from_slice(&[0, 2]);
+            self.raw.extend_from_slice(&f.flip_ms.to_be_bytes());
+        } else {
+            self.raw[2..4].copy_from_slice(&[0, 1]);
+        }
+    }
+}
+
+/// `entries::fence_start` (rule 12's activation, in slot processing, `activate_fences`): the fence's cursor over the candidate list at its end (RosterScan's `candidates`): one write, none for an empty list.
+/// Returns the records written.
+pub fn fence_start(ov: &mut Ov) -> Result<u64, Unsupported> {
+    let n = ov.get(&key(0x0c16, &[])).filter(|v| v.len() >= 24).map(|v| crate::predict_sys::u32at(&v, 16)).ok_or_else(|| Unsupported("fence_start with no RosterScan".into()))?;
+    if n == 0 {
+        return Ok(0);
+    }
+    ov.put(key(0x0c27, &[]), W::rec(0x0c27).u32(n).done());
+    Ok(1)
+}
+
+/// `entries::fence_step`: one block's chunk of the fence pass. From the cursor (0c27 `FenceScan.next`), or the list's length (RosterScan 0c16 `candidates`) when that is smaller, down: each entry read and, for
+/// an address account, its wallet's record read; the entry is written when its fence is not what the record says. It stops after `entries` entries, or at the first entry that needs a write once `writes`
+/// writes are spent, which it leaves below the cursor; the cursor goes at 0. Returns (records read, records written), the cursor's and RosterScan's included. With no cursor: (0, 0).
+pub fn fence_step(ov: &mut Ov, entries: u32, writes: u32) -> Result<(u64, u64), Unsupported> {
+    let fk = key(0x0c27, &[]);
+    let Some(cv) = ov.get(&fk) else { return Ok((0, 0)) };
+    let cursor = Rd::val(&cv).and_then(|mut r| r.u32()).ok_or_else(|| Unsupported("FenceScan not decodable".into()))?;
+    let candidates = ov.get(&key(0x0c16, &[])).filter(|v| v.len() >= 24).map(|v| crate::predict_sys::u32at(&v, 16)).ok_or_else(|| Unsupported("FenceScan present with no RosterScan".into()))?;
+    let next = cursor.min(candidates);
+    let (mut read, mut written, mut stamped) = (2u64, 0u64, 0u32);
+    let mut at = next;
+    while at > 0 && next - at < entries {
+        let i = at - 1;
+        let k = key(0x0c15, &[&i.to_be_bytes()]);
+        let mut e = ov.get(&k).and_then(Candidate::of).ok_or_else(|| Unsupported("a candidate list with a gap (official invariant)".into()))?;
+        read += 1;
+        if e.flags() & FLAG_ADDRESS != 0 {
+            read += 1;
+            let acct = e.account();
+            let f = wallet_fence(ov, acct[12..].try_into().unwrap())?;
+            if e.fence() != f {
+                if stamped == writes {
+                    break;
+                }
+                e.set_fence(f);
+                ov.put(k, e.raw);
+                written += 1;
+                stamped += 1;
+            }
+        }
+        at = i;
+    }
+    if at == 0 {
+        ov.del(fk);
+    } else {
+        ov.put(fk, W::rec(0x0c27).u32(at).done());
+    }
+    Ok((read, written + 1))
+}
+
+/// Constants slot processing reads for `bars_fence_chunk` (the rule values in force; 8 slots an epoch, `rosterFixMs` 22:00 UTC, as `roster_derive::FIX_OFFSET_MS`).
+#[derive(Clone, Copy, Debug)]
+pub struct EpochClock {
+    pub genesis_ms: u64,
+    pub slot_ms: u64,
+    pub slots_per_epoch: u64,
+    pub roster_fix_ms: u64,
+}
+impl Default for EpochClock {
+    fn default() -> Self {
+        EpochClock { genesis_ms: crate::state::GENESIS_MS, slot_ms: crate::state::SLOT_MS, slots_per_epoch: 8, roster_fix_ms: crate::roster_derive::FIX_OFFSET_MS }
+    }
+}
+impl EpochClock {
+    fn start_ms(&self, slot: u64) -> u64 { self.genesis_ms + slot * self.slot_ms }
+    fn epoch(&self, slot: u64) -> u64 { slot / self.slots_per_epoch }
+    /// `slot::fix_day`: whether the epoch starting at slot `first` fixes a roster (the first epoch of a day that starts at or after `rosterFixMs` into the day).
+    fn fixes(&self, first: u64) -> bool {
+        const DAY_MS: u64 = 86_400_000;
+        let t = self.start_ms(first);
+        let fix = t - t % DAY_MS + self.roster_fix_ms;
+        let epoch_ms = self.slot_ms * self.slots_per_epoch;
+        t.saturating_sub(epoch_ms) < fix && fix <= t
+    }
+    /// `slot::runs_fix`: an epoch's first slot after `parent` up to `slot` fixes a roster.
+    pub fn runs_fix(&self, parent: u64, slot: u64) -> bool {
+        (parent..=slot).any(|x| x > parent && (x == 0 || self.epoch(x - 1) != self.epoch(x)) && self.fixes(x))
+    }
+    /// `slot::bars_fence_chunk`: the block's slot processing runs a roster fix, or its slot lies in the epoch before a fix's epoch.
+    pub fn bars_fence_chunk(&self, parent: u64, slot: u64) -> bool {
+        self.runs_fix(parent, slot) || self.runs_fix(slot, slot + self.slots_per_epoch.max(1))
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------------------------------------------------------- rule 13: clean-ups
+/// What a clean-up did in a block (`marks::Cleaned`, `head::Cleaned` condensed).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    pub work: u64,
+    pub units: u32,
+    pub records: u32,
+}
+
+/// `settle::marks::clean` (rule 13, `settleStartBounded`): while `MarkClean.day` (0928) is at most SettleCursor's `finishedDay` (0910), a unit deletes that day's mark at index `AttestDay[day].keys - 1 - i`,
+/// its KeyAttestAt (0923) and the KeyAttest (0924) it names, and adds 1 to `i`; the unit that deletes a day's last mark deletes its AttestDay (0922) too and moves MarkClean to (day + 1, 0); a day with no
+/// AttestDay takes a unit that reads it and moves on. The first unit always runs; later ones while fewer than `max_units` have run and the work so far and the next unit fit `room`. MarkClean is written once, at
+/// the end. With no MarkClean, or none of its days settled, it runs no unit and writes nothing. Prices: mark 2 x (read + write), the block's first read 2 x read, a unit's AttestDay read, the day's last delete.
+pub fn marks_clean(ov: &mut Ov, room: u64, max_units: u32) -> Result<Cleaned, Unsupported> {
+    let mut out = Cleaned::default();
+    let mk = key(0x0928, &[]);
+    let Some(mv) = ov.get(&mk) else { return Ok(out) };
+    let (mut day, mut i) = match Rd::val(&mv).map(|mut r| (r.u32(), r.u32())) {
+        Some((Some(d), Some(i))) => (d, i),
+        _ => return gap("MarkClean not decodable"),
+    };
+    let finished = match ov.get(&key(0x0910, &[])) {
+        Some(v) => Rd::val(&v).and_then(|mut r| r.u32()).ok_or_else(|| Unsupported("SettleCursor not decodable".into()))?,
+        None => return gap("MarkClean with no SettleCursor (official invariant)"),
+    };
+    if day > finished {
+        return Ok(out);
+    }
+    let mark = 2 * (READ + WRITE);
+    let unit = |keys: u32, i: u32, reads_day: bool| -> (u64, u32) {
+        if keys == 0 {
+            return (ABSENT, 0);
+        }
+        let last = i.checked_add(1) == Some(keys);
+        let mut ru = mark;
+        if reads_day {
+            ru += READ;
+        }
+        if last {
+            ru += WRITE;
+        }
+        (ru, if last { 3 } else { 2 })
+    };
+    out.work = 2 * READ;
+    out.records = 1;
+    let mut day_keys: Option<u32> = None;
+    while day <= finished {
+        let keys_n = match day_keys {
+            Some(n) => n,
+            None => {
+                let n = match ov.get(&key(0x0922, &[&day.to_be_bytes()])) {
+                    Some(v) => Rd::val(&v).and_then(|mut r| r.u32()).ok_or_else(|| Unsupported("AttestDay not decodable".into()))?,
+                    None => 0,
+                };
+                day_keys = Some(n);
+                n
+            }
+        };
+        let (ru, written) = unit(keys_n, i, i == 0 || out.units == 0);
+        if out.units > 0 && (out.work.checked_add(ru).is_none_or(|w| w > room) || out.units >= max_units) {
+            break;
+        }
+        if keys_n == 0 {
+            if i != 0 {
+                return gap("MarkClean part-way through a day with no AttestDay (official invariant)");
+            }
+            day += 1;
+            day_keys = None;
+        } else {
+            if i >= keys_n {
+                return gap("MarkClean past its day's marks (official invariant)");
+            }
+            let index = keys_n - 1 - i;
+            let at = key(0x0923, &[&day.to_be_bytes(), &index.to_be_bytes()]);
+            let kid = ov.get(&at).and_then(|v| v.get(4..36).map(|b| b.to_vec())).ok_or_else(|| Unsupported("a mark list with a gap (official invariant)".into()))?;
+            let ka = key(0x0924, &[&day.to_be_bytes(), &kid]);
+            if ov.get(&ka).is_none() {
+                return gap("a listed mark with no KeyAttest (official invariant)");
+            }
+            ov.del(at);
+            ov.del(ka);
+            if index == 0 {
+                ov.del(key(0x0922, &[&day.to_be_bytes()]));
+                day += 1;
+                i = 0;
+                day_keys = None;
+            } else {
+                i += 1;
+            }
+        }
+        out.work += ru;
+        out.units += 1;
+        out.records += written;
+    }
+    ov.put(mk, W::rec(0x0928).u32(day).u32(i).done());
+    Ok(out)
+}
+
+/// The head clean-up's most units in one block (`CLEAN_UNITS_MAX`).
+pub const HEAD_CLEAN_UNITS_MAX: u32 = 16;
+
+/// `eth::head::clean` (rule 13): EthClean (0e10) lists (number u64, round u32) pairs; a pair is dead when its number is at or below the committed head's (EthInput 0e05 `head.number`) or its round (a day) ended
+/// (`round < time / 86,400,000`). The first dead pair, in list order, is cleaned a root at a time from its index's end (EthRootAt 0e0f and the EthTally 0e0d it names), then its end (EthRound 0e0e, and the pair
+/// off the list); then the next dead pair. A unit runs when it is the step's first in the block, or while fewer than `max_units` have run and the work so far plus a unit and the stop write fits `budget`
+/// (the room is checked before a pair's EthRound is read). The first unit also pays the step's reads (2 x read). EthRound's `roots` is counted down in memory and written once, when the step stops with a pair
+/// part cleaned. With no EthClean it reads nothing; with no dead pair it reads EthClean and EthInput and writes nothing.
+pub fn eth_head_clean(ov: &mut Ov, time_ms: u64, budget: u64, max_units: u32) -> Result<Cleaned, Unsupported> {
+    const UNIT: u64 = 2 * (READ + WRITE);
+    let mut out = Cleaned::default();
+    let ck = key(0x0e10, &[]);
+    let Some(cv) = ov.get(&ck) else { return Ok(out) };
+    let head = ov.get(&key(0x0e05, &[&[0]])).filter(|v| v.len() >= 20).map(|v| crate::predict_sys::u64at(&v, 12)).ok_or_else(|| Unsupported("EthClean with no EthInput (official: `get` of an absent record)".into()))?;
+    let day = (time_ms / 86_400_000).min(u32::MAX as u64) as u32;
+    let mut pairs: Vec<(u64, u32)> = {
+        let mut r = Rd::val(&cv).ok_or_else(|| Unsupported("EthClean not decodable".into()))?;
+        let n = r.u32().ok_or_else(|| Unsupported("EthClean not decodable".into()))?;
+        (0..n).map(|_| Some((r.u64()?, r.u32()?))).collect::<Option<_>>().ok_or_else(|| Unsupported("EthClean not decodable".into()))?
+    };
+    let mut changed = false;
+    let room = |out: &Cleaned| out.units == 0 || (out.units < max_units && out.work.saturating_add(UNIT).saturating_add(WRITE) <= budget);
+    'pairs: while let Some(at) = pairs.iter().position(|p| p.0 <= head || p.1 < day) {
+        if !room(&out) {
+            break;
+        }
+        let (number, round) = pairs[at];
+        let rk = key(0x0e0e, &[&number.to_be_bytes(), &round.to_be_bytes()]);
+        let mut rv = ov.get(&rk).ok_or_else(|| Unsupported("EthClean names a pair with no EthRound (official: `get` of an absent record)".into()))?;
+        let mut roots = Rd::val(&rv).and_then(|mut r| r.u32()).ok_or_else(|| Unsupported("EthRound not decodable".into()))?;
+        let mut touched = false;
+        loop {
+            if !room(&out) {
+                if touched {
+                    rv[4..8].copy_from_slice(&roots.to_be_bytes());
+                    ov.put(rk, rv);
+                    out.work += WRITE;
+                }
+                break 'pairs;
+            }
+            let first = out.units == 0;
+            out.units += 1;
+            out.work += UNIT;
+            if first {
+                out.work += 2 * READ;
+            }
+            if roots == 0 {
+                ov.del(rk);
+                pairs.remove(at);
+                changed = true;
+                break;
+            }
+            let i = roots - 1;
+            let ak = key(0x0e0f, &[&number.to_be_bytes(), &round.to_be_bytes(), &i.to_be_bytes()]);
+            let root = ov.get(&ak).and_then(|v| v.get(4..36).map(|b| b.to_vec())).ok_or_else(|| Unsupported("EthRootAt missing (official: `get` of an absent record)".into()))?;
+            ov.del(key(0x0e0d, &[&number.to_be_bytes(), &round.to_be_bytes(), &root]));
+            ov.del(ak);
+            roots = i;
+            touched = true;
+        }
+    }
+    if changed {
+        if pairs.is_empty() {
+            ov.del(ck);
+        } else {
+            let mut w = W::rec(0x0e10).u32(pairs.len() as u32);
+            for (n, r) in &pairs {
+                w = w.u64(*n).u32(*r);
+            }
+            ov.put(ck, w.done());
+        }
+    }
+    Ok(out)
+}
+
+// -------------------------------------------------------------------------------------------------------------------------------------------------------------- rule 19: the AI live clock
+/// `halt_clock::Clock` (record 0x1243, "synthetic ordinary rehearsal only": it exists only where the rule set is `joint_19`): the halted time so far and the gaps (end, width), newest last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clock {
+    pub halted: u64,
+    pub gaps: Vec<(u64, u64)>,
+}
+const KEEP: u64 = 31 * 86_400_000;
+fn bad<T>() -> Result<T, Unsupported> {
+    gap("inconsistent AI live clock (official `BAD` invariant)")
+}
+impl Clock {
+    /// `Clock::read`: an absent record is the zero clock; the checks of the official reader (halted not past `now`, gaps ordered and inside it).
+    pub fn read(ov: &Ov, now: u64) -> Result<Clock, Unsupported> {
+        let Some(v) = ov.get(&key(0x1243, &[])) else { return Ok(Clock::default()) };
+        let mut r = Rd::val(&v).ok_or_else(|| Unsupported("HaltClock not decodable".into()))?;
+        let halted = r.u64().ok_or_else(|| Unsupported("HaltClock not decodable".into()))?;
+        let n = r.u32().ok_or_else(|| Unsupported("HaltClock not decodable".into()))?;
+        let mut clock = Clock { halted, gaps: vec![] };
+        if clock.halted > now || (clock.halted == 0) != (n == 0) {
+            return bad();
+        }
+        let (mut last, mut sum) = (0u64, 0u64);
+        for _ in 0..n {
+            let (Some(end), Some(width)) = (r.u64(), r.u64()) else { return gap("HaltClock not decodable") };
+            if width == 0 || end > now || end.checked_sub(width).is_none_or(|s| s <= last) {
+                return bad();
+            }
+            last = end;
+            sum = sum.checked_add(width).ok_or_else(|| Unsupported("HaltClock overflow".into()))?;
+            clock.gaps.push((end, width));
+        }
+        if sum > clock.halted {
+            return bad();
+        }
+        if let Some((end, len)) = clock.gaps.first() {
+            if clock.halted - sum > end - len {
+                return bad();
+            }
+        }
+        Ok(clock)
+    }
+    /// `Clock::live`: `at` minus the halted time before it (a gap partly after `at` counts only its part before `at`).
+    pub fn live(&self, at: u64) -> Result<u64, Unsupported> {
+        let mut h = self.halted;
+        for &(end, len) in &self.gaps {
+            h = match h.checked_sub(end.saturating_sub(at).min(len)) {
+                Some(x) => x,
+                None => return bad(),
+            };
+        }
+        match at.checked_sub(h) {
+            Some(x) => Ok(x),
+            None => bad(),
+        }
+    }
+    fn append(&mut self, at: u64, len: u64) -> Result<(), Unsupported> {
+        if len == 0 || self.gaps.last().is_some_and(|g| at.saturating_sub(len) <= g.0) {
+            return bad();
+        }
+        self.halted = match self.halted.checked_add(len) {
+            Some(x) => x,
+            None => return bad(),
+        };
+        self.gaps.push((at, len));
+        let Some(live) = at.checked_sub(self.halted) else { return bad() };
+        loop {
+            let Some(age) = live.checked_sub(self.live(self.gaps[0].0)?) else { return bad() };
+            if age < KEEP {
+                break;
+            }
+            self.gaps.remove(0);
+        }
+        if self.gaps.len() > 32 {
+            let first = self.gaps.remove(0);
+            self.gaps[0].1 = match self.gaps[0].1.checked_add(first.1) {
+                Some(x) => x,
+                None => return bad(),
+            };
+        }
+        Ok(())
+    }
+    fn save(&self, ov: &mut Ov) {
+        let mut w = W::rec(0x1243).u64(self.halted).u32(self.gaps.len() as u32);
+        for (e, l) in &self.gaps {
+            w = w.u64(*e).u64(*l);
+        }
+        ov.put(key(0x1243, &[]), w.done());
+    }
+}
+
+/// `halt_clock::decide` (after MERGE_WORK, before the scans), only where the rule set is `joint_19` (`joint`): when the block's start is `gap_min_ms` or more after the end of its parent's slot, the gap is
+/// appended to the clock. `parent_start_next_ms` is the start of slot `parent_slot + 1`, `time_ms` the block's slot start. A block whose parent's rule set was not joint_19 appends nothing.
+pub fn halt_decide(ov: &mut Ov, joint: bool, parent_joint: bool, parent_start_next_ms: u64, time_ms: u64, gap_min_ms: u64) -> Result<(), Unsupported> {
+    if !joint {
+        return Ok(());
+    }
+    if !parent_joint {
+        return Ok(());
+    }
+    let Some(g) = time_ms.checked_sub(parent_start_next_ms) else { return bad() };
+    if g >= gap_min_ms {
+        let mut clock = Clock::read(ov, parent_start_next_ms)?;
+        clock.append(time_ms, g)?;
+        clock.save(ov);
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------- rule 17: the champion pass
+/// `chain_tx::work::champions::PASS_UNIT`: a champion's unit in the daily pass, 13,100 RU (its ChampionAt entry, the Champion and the REP total present, cap(c) and 1,000 of compute).
+pub const PASS_UNIT: u64 = 13_100;
+/// `chain_tx::champions::UNFREEZE_WAIT_MS`.
+pub const UNFREEZE_WAIT_MS: u64 = 7 * 86_400_000;
+
+/// `Freeze::step` (`chain-tx/src/champions.rs`): the freeze after the rule runs at `t_ms` on a score that is `negative` or not. 1. below 0 and not frozen at `t_ms`: frozen since `t_ms` (at least 1), no clear
+/// time; 2. below 0 and frozen: the clear time goes back to 0; 3. 0 or above, frozen, no clear time: it clears at `t_ms` + 7 days; else unchanged. Frozen at `t`: `frozenSinceMs` not 0 and (`clearAtMs` 0 or `t` before it).
+pub fn freeze_step(frozen_since_ms: u64, clear_at_ms: u64, negative: bool, t_ms: u64) -> (u64, u64) {
+    let frozen = frozen_since_ms != 0 && (clear_at_ms == 0 || t_ms < clear_at_ms);
+    match (negative, frozen) {
+        (true, false) => (t_ms.max(1), 0),
+        (true, true) => (frozen_since_ms, 0),
+        (false, true) if clear_at_ms == 0 => (frozen_since_ms, t_ms.saturating_add(UNFREEZE_WAIT_MS)),
+        _ => (frozen_since_ms, clear_at_ms),
+    }
+}
+
+/// `chain_tx::champions::score_negative`: REP + TDH below 0 (a TDH past i128 can not make it negative).
+pub fn score_negative(rep: i128, tdh: u128) -> bool {
+    match i128::try_from(tdh) {
+        Ok(t) => rep.saturating_add(t) < 0,
+        Err(_) => false,
+    }
+}
+
+const CHAMPION_LEN: usize = 121;
+const FROZEN_AT: usize = 105;
+const CLEAR_AT: usize = 113;
+
+/// `champions::run_rule`: champion `c`'s freeze at `t_ms` on its live score (`live` = REP total and capped TDH on the current TDH day, `levels::inputs_now`); writes the Champion (0x1401: founder 32, charterHash 32,
+/// dailyOutCap 16, outDay 4, outToday 16, paused 1, frozenSinceMs 8, clearAtMs 8) only when the freeze moves. Nothing for an id with no Champion.
+pub fn champion_run_rule(ov: &mut Ov, c: &[u8; 32], t_ms: u64, live: &dyn Fn(&Ov, &[u8; 32]) -> Result<(i128, u128), Unsupported>) -> Result<bool, Unsupported> {
+    let k = key(0x1401, &[c]);
+    let Some(mut v) = ov.get(&k) else { return Ok(false) };
+    if v.len() != CHAMPION_LEN {
+        return gap("Champion record not decodable");
+    }
+    let (rep, tdh) = live(ov, c)?;
+    let (fs, ca) = (u64::from_be_bytes(v[FROZEN_AT..FROZEN_AT + 8].try_into().unwrap()), u64::from_be_bytes(v[CLEAR_AT..CLEAR_AT + 8].try_into().unwrap()));
+    let (nfs, nca) = freeze_step(fs, ca, score_negative(rep, tdh), t_ms);
+    if (nfs, nca) == (fs, ca) {
+        return Ok(false);
+    }
+    v[FROZEN_AT..FROZEN_AT + 8].copy_from_slice(&nfs.to_be_bytes());
+    v[CLEAR_AT..CLEAR_AT + 8].copy_from_slice(&nca.to_be_bytes());
+    ov.put(k, v);
+    Ok(true)
+}
+
+/// `champions::scan`, the daily champion pass (system work after the rating scan, rule 17) within `budget` at the block time `t_ms`. `applied` is `Meta.tdhCycleCurrent`, `rating_finished` the RatingScan's
+/// `finishedDay` (`None` when the record is absent: 5.6 starts its scan only while the record exists, so no scan to wait for). With no pass under way (`scanDay` 0), the pass of day D starts at no cost once D is past
+/// `finishedDay` and the rating scan has finished D: `scanDay` D, `next` the count. Each unit takes the champion at `ChampionAt[next - 1]` (0x1425) and runs the freeze rule; at `next` 0 the pass ends (`finishedDay` D,
+/// `scanDay` 0). The first unit always runs. ChampionScan (0x1426: count, scanDay, next, finishedDay, 4 x u32) is written once, when it changed. Nothing before the first champion makes ChampionScan: an absent record
+/// reads nothing and costs nothing. Returns its work.
+pub fn champion_scan(
+    ov: &mut Ov,
+    budget: u64,
+    t_ms: u64,
+    applied: u32,
+    rating_finished: Option<u32>,
+    live: &dyn Fn(&Ov, &[u8; 32]) -> Result<(i128, u128), Unsupported>,
+) -> Result<u64, Unsupported> {
+    let k = key(0x1426, &[]);
+    let Some(v) = ov.get(&k) else { return Ok(0) };
+    let mut r = Rd::val(&v).ok_or_else(|| Unsupported("ChampionScan not decodable".into()))?;
+    let (Some(count), Some(mut scan_day), Some(mut next), Some(mut finished)) = (r.u32(), r.u32(), r.u32(), r.u32()) else { return gap("ChampionScan not decodable") };
+    let before = (count, scan_day, next, finished);
+    if scan_day == 0 {
+        let rated = rating_finished.is_none_or(|f| f >= applied);
+        if applied > finished && rated {
+            scan_day = applied;
+            next = count;
+        }
+    }
+    let mut used = 0u64;
+    while scan_day != 0 && next > 0 && (used == 0 || used.saturating_add(PASS_UNIT) <= budget) {
+        let at = ov.get(&key(0x1425, &[&(next - 1).to_be_bytes()])).and_then(|v| v.get(4..36).map(|b| <[u8; 32]>::try_from(b).unwrap())).ok_or_else(|| Unsupported("a ChampionAt below count is missing (official invariant)".into()))?;
+        next -= 1;
+        champion_run_rule(ov, &at, t_ms, live)?;
+        if next == 0 {
+            finished = scan_day;
+            scan_day = 0;
+        }
+        used = used.saturating_add(PASS_UNIT);
+    }
+    if (count, scan_day, next, finished) != before {
+        ov.put(k, W::rec(0x1426).u32(count).u32(scan_day).u32(next).u32(finished).done());
+    }
+    Ok(used)
+}
+
+// -------------------------------------------------------------------------------------------------------------------------------------------------- commitment slots and what is not coded yet
+/// `eth::head::input_root` (rule 13, commitment slot 11): `H("6529.EthInput.v2", headLeaf, uint64 seq, ethItemAcc, uint64 eventTotal)`, `headLeaf = H("6529.EthHead.v1", number, hash, stateRoot, receiptsRoot,
+/// timestamp)` (numbers as 32-byte words); zero while EthInput is absent. `item_acc` is `ethItemAcc`'s root, the ROOT of the item leaf of every committed head: a list kept beside the state, which a state
+/// snapshot does not hold, so a caller without it must stop (`guard_uncoded`), not pass a guess. Formula from `chain-tx/src/eth_input.rs`; no real EthInput exists in any state we hold, so it is not compared with a header.
+pub fn eth_input_root(input: Option<&[u8]>, item_acc: &[u8; 32]) -> Result<[u8; 32], Unsupported> {
+    use crate::hash::{k as kk, t as tt, u as uu};
+    let Some(v) = input else { return Ok([0; 32]) };
+    if v.len() != 4 + 8 + 112 + 8 + 8 {
+        return gap("EthInput not decodable");
+    }
+    let seq = u64::from_be_bytes(v[4..12].try_into().unwrap());
+    let h = &v[12..124];
+    let number = u64::from_be_bytes(h[..8].try_into().unwrap());
+    let timestamp = u64::from_be_bytes(h[104..112].try_into().unwrap());
+    let head_leaf = kk(&[&tt("6529.EthHead.v1"), &uu(number), &h[8..40], &h[40..72], &h[72..104], &uu(timestamp)]);
+    let total = u64::from_be_bytes(v[124..132].try_into().unwrap());
+    Ok(kk(&[&tt("6529.EthInput.v2"), &head_leaf, &uu(seq), item_acc, &uu(total)]))
+}
+
+/// What a block of rule `rule` holds that this executor does not code yet, by the families that exist: a block-end step whose own family is present stops with the step's name, so nothing is skipped
+/// silently and no root is committed with a slot left at zero. Each row is (first rule, family, step). Families are those of `data/rule19-state-families.json`.
+pub const UNCODED: &[(u32, u16, &str)] = &[
+    (13, 0x0e05, "EthInput: ethInputRoot (commitment slot 11) needs ethItemAcc, a list kept beside the state; the head items (ETH_HEAD_ATTEST), the Ethereum input's share and its clean-up units that follow are not run"),
+    (18, 0x0f03, "OutboxState: outboxRoot (commitment slot 15) needs the outbox ListAcc kept beside the state, and the OUTBOX_END / CHECK queue items, `eth::lines` delivery and the bridge queue are not run"),
+    (18, 0x1605, "BridgeState: the bridge's queue (`bridge::`, hashlock ends, outbox hooks) is not run"),
+    (18, 0x0e11, "EthDeliver: the delivery queue (`delivery::`, DELIVERY_JOB_END, `eth::events`) is not run"),
+    (19, 0x0b10, "StandingPay: the standing seed (step 3) and the payments queue (standing close / purge) are not run"),
+    (19, 0x1217, "PaymentRetireHead: `ai_payments::legacy` (payment migration, step 21) is not run"),
+    (19, 0x1801, "Pool: pool clearing (stage 5b) and the pools queue are not run"),
+    (19, 0x1803, "Swap: pool clearing (stage 5b) is not run"),
+];
+
+/// `UNCODED` against the overlay, plus the AI queues: queue 2 (`halt_clock::deadlines`) and queue 16 (`halt_clock::reclaim`) with items pending, and `HaltClock` itself (0x1243), whose gaps `decide` appends only
+/// under `joint_19`, a rule flag the executor does not know. The first hit is returned as `Unsupported`.
+pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
+    for (first, fam, what) in UNCODED {
+        if rule >= *first && !ov.scan(&fam.to_be_bytes()).is_empty() {
+            return gap(format!("rule {first} block-end: {what} [family {fam:#06x} is present]"));
+        }
+    }
+    if rule >= 19 {
+        if ov.get(&key(0x1243, &[])).is_some() {
+            return gap("rule 19 block-end: HaltClock is present: `halt_clock::decide` runs only under `joint_19`, which is not modelled");
+        }
+        for q in [queue::AI_DECIDING, queue::AI_RECLAIM] {
+            if queue::head(ov, q)?.pending > 0 {
+                return gap(format!("rule 19 block-end: queue {q} (AI deciding / reclaim: `halt_clock::deadlines`, `reclaim`) has items pending; their handlers (`ai_payments`, `ai_channels`) are op handlers"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
