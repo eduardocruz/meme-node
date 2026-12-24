@@ -13,8 +13,9 @@
 #   RESUME      exec-resume.json of our own state at FROM (roster lists)         [/mnt/project-files/scratch/state-n/exec-resume.json]
 #   RESUME_DAYS days whose roster list is rebuilt from RESUME                    [20792]
 #   TDH_DAYS    days with a wallet-leaf list (own lists 20787..20791, then derived lists) [20787 20788 20789 20790 20791 20792 ...]
-#   GENESIS_DIR the two private import files (never committed)                   [/mnt/project-files/private/genesis]
+#   GENESIS_DIR the private import files (never committed): identities, waves and handleFixes-<keccak256> (the rule-13 corrections file, cut out of a release binary [0.31.6] by its hash) [/mnt/project-files/private/genesis]
 #   HARNESS, MEME_BIN, SPEC_MAIN
+export EXEC_TEACHER_SKIP_UNCODED=1
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${WORK:-/tmp/tf}"; DATA="${DATA:-/mnt/project-files/scratch/replay-data}"
@@ -34,7 +35,7 @@ official)
   R=""; for d in 20784 20786 20787 20788; do R="$R,$DATA/roster-current-$d.json"; done
   T=""; for d in $TDH_DAYS; do f="$DATA/tdh-wallet-leaves-own-$d.json"; [ -e "$f" ] || f="$DATA/tdh-wallet-leaves-$d.json"; T="$T,$f"; done
   exec "$HARNESS" --snapshot "$SNAP" --bodies "$DATA/bodies-all" --schedule "$M/state-full/schedule-v1-v19.bin" --canonical "$SPEC_MAIN/spec/data/canonical-chain.txt" \
-    --genesis "$M/genesis" --roster-json "${R#,}" --tdh-real "${T#,}" --tdh-dummy --identities "$GENESIS_DIR/identities" --waves "$GENESIS_DIR/waves" \
+    --genesis "$M/genesis" --roster-json "${R#,}" --tdh-real "${T#,}" --tdh-dummy --identities "$GENESIS_DIR/identities" --waves "$GENESIS_DIR/waves" --import-files "$(ls "$GENESIS_DIR"/handleFixes-* | tr '\n' ',' | sed 's/,$//')" \
     --roster-resume "$RESUME" --roster-resume-days "$RESUME_DAYS" --to "$TO" --continue --quiet --dump-all "$WORK/official.ops.gz" > "$WORK/official.log" 2> "$WORK/official.err";;
 ours)
   TO="${1:?TO}"

@@ -1125,6 +1125,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 rep.derived_item_checks.push(DerivedItemCheck { height: h, day, equal: d.as_slice() == item });
             }
         }
+        crate::block_end::SKIPPED_UNCODED.lock().unwrap().clear();
         let predicted = if tf_note.is_some() {
             Ok((Vec::new(), None))
         } else {
@@ -1132,6 +1133,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
             predict_tx(&c.body, &view, &cx)
         };
+        let tf_skipped: Vec<String> = { let mut v = std::mem::take(&mut *crate::block_end::SKIPPED_UNCODED.lock().unwrap()); v.sort(); v.dedup(); v };
         // EXEC_RU_AUTO=1 [diagnostic]: a single-transaction block whose model RU differs from the header's is predicted again with the header's RU (the delta is printed), so a replay passes
         // the blocks whose RU the model misses and shows the next independent failure; the blocks are listed at the end of the run
         let predicted = match predicted {
@@ -1285,7 +1287,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 "ops": crate::teacher::op_types(&body_p), "dayroll": !daily_items(&body_p).is_empty(),
                 "official_root_ok": off.status == 0, "n_ours": d.n_ours, "n_official": d.n_official,
                 "fams": d.json_fams(), "sig": d.signature(), "ex": d.examples,
-                "ru_ours": txr.as_ref().map(|r| r.used_ru), "ru_header": ru(2),
+                "ru_ours": txr.as_ref().map(|r| r.used_ru), "ru_header": ru(2), "skipped_steps": tf_skipped,
             }));
             if off.status != 2 {
                 // the official write set is the state the next block starts from

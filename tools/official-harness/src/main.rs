@@ -217,6 +217,8 @@ pub struct TdhStore {
     /// right only if its state_root matches the header's.
     pub dummy: bool,
     pub subs: std::cell::Cell<u64>,
+    /// A day with no list uses the newest held list of an earlier day (diagnostic runs that only need the identity membership, never an answer key).
+    pub fill: bool,
 }
 impl TdhStore {
     pub fn add_real(&mut self, p: &Path) {
@@ -264,8 +266,18 @@ impl TdhStore {
             }
         }
     }
+    fn pick(&self, day: u32) -> Result<&BTreeMap<[u8; 20], TdhLeaf>, ExecError> {
+        match self.days.get(&day) {
+            Some(m) => Ok(m),
+            None if self.fill => {
+                self.subs.set(self.subs.get() + 1);
+                self.days.range(..day).next_back().map(|x| x.1).ok_or(ExecError::Input("TDH day list not held by this run"))
+            }
+            None => Err(ExecError::Input("TDH day list not held by this run")),
+        }
+    }
     fn day(&self, d: &DayLists) -> Result<&BTreeMap<[u8; 20], TdhLeaf>, ExecError> {
-        self.days.get(&d.day).ok_or(ExecError::Input("TDH day list not held by this run"))
+        self.pick(d.day)
     }
 }
 impl TdhInputs for TdhStore {
@@ -299,7 +311,7 @@ impl TdhInputs for TdhStore {
         Ok(None)
     }
     fn leaf_under(&self, day: u32, _: &B32, a: &[u8; 20]) -> Result<Option<TdhLeaf>, ExecError> {
-        Ok(self.days.get(&day).ok_or(ExecError::Input("TDH day list not held by this run"))?.get(a).copied())
+        Ok(self.pick(day)?.get(a).copied())
     }
 }
 
@@ -371,6 +383,10 @@ struct Opts {
     quiet: bool,
     dump_all: Option<PathBuf>,
     keep_going: bool,
+    members_days: Vec<u32>,
+    members_dir: PathBuf,
+    tdh_fill: bool,
+    extra_imports: Vec<PathBuf>,
 }
 
 fn opts() -> Opts {
@@ -395,6 +411,10 @@ fn opts() -> Opts {
         quiet: false,
         dump_all: None,
         keep_going: false,
+        members_days: vec![],
+        members_dir: PathBuf::from("."),
+        tdh_fill: false,
+        extra_imports: vec![],
     };
     let list = |v: &str| v.split(',').filter(|x| !x.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
     let mut i = 0;
@@ -405,6 +425,7 @@ fn opts() -> Opts {
             "--tdh-dummy" => o.tdh_dummy = true,
             "--quiet" => o.quiet = true,
             "--continue" => o.keep_going = true,
+            "--tdh-fill" => o.tdh_fill = true,
             _ => {
                 let v = need(i);
                 i += 1;
@@ -425,6 +446,9 @@ fn opts() -> Opts {
                     "--dump-h" => o.dump_h = v.split(',').map(|x| x.parse().unwrap()).collect(),
                     "--dump-dir" => o.dump_dir = v.into(),
                     "--dump-all" => o.dump_all = Some(v.into()),
+                    "--members-days" => o.members_days = v.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect(),
+                    "--members-dir" => o.members_dir = v.into(),
+                    "--import-files" => o.extra_imports = list(&v),
                     other => panic!("unknown flag {other}"),
                 }
             }
@@ -533,6 +557,11 @@ fn main() {
         if let Some(f) = &o.waves {
             files.push(("waves", std::fs::read(f).unwrap()));
         }
+        // per-hash import files (`handleFixes-<keccak256>`, the third kind): named by their own file names
+        let names: Vec<String> = o.extra_imports.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        for (p, n) in o.extra_imports.iter().zip(&names) {
+            files.push((n.as_str(), std::fs::read(p).unwrap()));
+        }
         if !files.is_empty() {
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, &b[..])).collect();
             start.imports = chain_exec::import::verify_files(&sched, &refs).unwrap_or_else(|e| panic!("import files refused: {e:?}"));
@@ -604,6 +633,7 @@ fn main() {
         tdh.add_weights(f);
     }
     tdh.dummy = o.tdh_dummy;
+    tdh.fill = o.tdh_fill;
     eprintln!("TDH days held: {:?} (real leaf lists: {:?}); substitutes for change/pair/actor lists: {}", tdh.days.keys().collect::<Vec<_>>(), tdh.real, tdh.dummy);
     let secp = Native;
     let (mut matched, mut exec) = (0u64, 0u64);
@@ -614,7 +644,27 @@ fn main() {
     if let Some(w) = dump_all.as_mut() {
         std::io::Write::write_all(w, b"TFOPS2\n").unwrap();
     }
+    // identity membership (0102 AddressBinding rows: key 0102 | wallet, value starts with the principal id), kept current from every block's write set
+    let mut bind: BTreeMap<[u8; 20], [u8; 32]> = recs.iter().filter(|(k, _)| k.len() == 22 && k[..2] == [1, 2]).map(|(k, v)| (k[2..].try_into().unwrap(), v[..32].try_into().unwrap())).collect();
+    let mut members_todo: Vec<u32> = o.members_days.clone();
     for h in commit + 1..=o.to {
+        if !members_todo.is_empty() {
+            // the state a day's first block runs on = the state before the first block whose slot is at or past the day's start (slot = (day - 20771) * 2880 + 1440)
+            let nslot = all.get(&h).and_then(|v| v.first()).map(|b| b.slot).unwrap_or(0);
+            let (due, rest): (Vec<u32>, Vec<u32>) = members_todo.iter().partition(|d| ((**d as u64) - 20771) * 2880 + 1440 <= nslot);
+            members_todo = rest;
+            for d in due {
+                let mut by: BTreeMap<[u8; 32], Vec<String>> = BTreeMap::new();
+                for (w, p) in &bind {
+                    by.entry(*p).or_default().push(hex::encode(w));
+                }
+                let mut groups: Vec<Vec<String>> = by.into_values().map(|mut g| { g.sort(); g }).collect();
+                groups.sort();
+                let p = o.members_dir.join(format!("members-{d}.json"));
+                std::fs::write(&p, serde_json::to_string(&groups).unwrap()).unwrap();
+                eprintln!("members of day {d}: {} identities, {} bound wallets, state of block {} -> {}", groups.len(), bind.len(), h - 1, p.display());
+            }
+        }
         let cands = all.get(&h).map(|v| v.as_slice()).unwrap_or(&[]);
         let mut kids: Vec<&RawBlock> = cands.iter().filter(|b| Block::decode(&b.bytes).map(|x| x.header.parent_root == parent_root).unwrap_or(false)).collect();
         if kids.len() > 1 {
@@ -667,6 +717,15 @@ fn main() {
             matched += 1;
         }
         let diff = ap.prepared.diff().clone();
+        for (k, v) in &diff {
+            if k.len() == 22 && k[..2] == [1, 2] {
+                let w: [u8; 20] = k[2..].try_into().unwrap();
+                match v {
+                    Some(v) => { bind.insert(w, v[..32].try_into().unwrap()); }
+                    None => { bind.remove(&w); }
+                }
+            }
+        }
         if let Some(w) = dump_all.as_mut() {
             use std::io::Write;
             let mut buf = Vec::with_capacity(4096);

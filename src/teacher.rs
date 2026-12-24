@@ -183,3 +183,29 @@ pub fn op_types(body: &crate::body::Body) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_that_change_nothing_are_not_differences() {
+        let pre = |k: &[u8]| if k == [0x0c, 0x10] { Some(vec![1]) } else { None };
+        // ours puts the stored value (a no-op) and deletes an absent key; the official side writes neither
+        let ours = normalise(&[(vec![0x0c, 0x10], Some(vec![1])), (vec![0x0a, 0x06], None), (vec![0x09, 0x01], Some(vec![5]))], &pre);
+        let off = normalise(&[(vec![0x09, 0x01], Some(vec![5]))], &pre);
+        let d = compare(&ours, &off, 3);
+        assert!(d.equal(), "{:?}", d.signature());
+    }
+
+    #[test]
+    fn categories_and_signature() {
+        let pre = |_: &[u8]| None;
+        let ours = normalise(&[(vec![0x09, 0x01, 1], Some(vec![1, 2])), (vec![0x0c, 0x12], Some(vec![9]))], &pre);
+        let off = normalise(&[(vec![0x09, 0x01, 1], Some(vec![1, 3])), (vec![0x0e, 0x05], Some(vec![4]))], &pre);
+        let d = compare(&ours, &off, 3);
+        assert!(!d.equal());
+        assert_eq!(d.signature(), vec!["0901:3:value-differs", "0c12:2:only-ours", "0e05:2:only-official"]);
+        assert!(d.examples[0].starts_with("0901:3:value-differs @byte 1"));
+    }
+}
