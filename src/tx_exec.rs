@@ -458,7 +458,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // keyType 5 (a raw P-256 key, rule 9+) signs like keyType 1 with a 64-byte signature and the 33-byte key as its proof (`esig::verify_p256_tx`); 3, 4, 6 and 24 stop here
     // (3 and 24 need the approvals gate, shut in every shipped schedule entry, so `envelope_precheck` already refused them with 0x0204; 4 and 6 are named gaps)
     let session = match e.key_type {
-        1 | 5 => false,
+        1 | 5 | 6 => false,
         2 => true,
         t => return unsupported(format!("{opname} signed by a key of type {t} (docs/TX-ENVELOPE.md)")),
     };
@@ -474,7 +474,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // fee modes 1 and 2 (rule 11+, `sponsor_fee`): a sponsor pays; entry 1 of mode 2 is the sponsor's approval (role 1, keyType 1)
     let mode2 = e.fee_mode == 2;
     let sref: B32 = e.sponsor_ref.unwrap_or([0u8; 32]);
-    let siglen = if session || e.key_type == 5 { 64 } else { 65 };
+    let siglen = if session || e.key_type == 5 || e.key_type == 6 { 64 } else { 65 };
     // IDENTITY_JOIN carries exactly two entries: the principal's wallet (role 0) and the joining wallet's consent (role 4, secp256k1, 65 bytes; OPS-WIRE 3); every other op has one
     let join = op == 0x10f;
     let merge = op == 0x113;
@@ -489,12 +489,12 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
     } else if policy_v2 {
         // rule-9 wallet rules (block 54,114): the wallet key (role 0, 65 bytes) and an entry of role 6 with a 64-byte signature [INF: not verified here (its message and key are not decoded) and not charged as sigWork]
-        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != 65 || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
-            return unsupported("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes)");
+        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
+            return unsupported(format!("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes): entries (role, keyType, sig len) {:?}, header keyType {}", x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>(), e.key_type));
         }
-    } else if COSIGN_OPS.contains(&op) && !mode2 && !session && x.signatures.len() > 1 {
+    } else if (COSIGN_OPS.contains(&op) || bare) && !mode2 && !session && x.signatures.len() > 1 {
         // co-signed shared-account ops: entry 0 the wallet (role 0), then role-2 co-signers, each a 65-byte secp256k1 signature over the txId (official `signer.rs`; the list is admitted by `envelope::check_signature_list`)
-        if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || g.key_type != 1 || g.sig.len() != 65) {
+        if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || !((g.key_type == 1 && g.sig.len() == 65) || (matches!(g.key_type, 5 | 6) && g.sig.len() == 64))) {
             return unsupported(format!("{opname} with a signature list other than (role 0 wallet key, role 2 co-signers of 65 bytes)"));
         }
     } else if mode2 {
@@ -502,7 +502,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             return unsupported("fee mode 2 with a signature list other than (entry 0 of one key, the sponsor's role-1 keyType-1 approval of 65 bytes)");
         }
     } else if x.signatures.len() != 1 || x.signatures[0].sig.len() != siglen {
-        return unsupported(format!("tx with a signature list other than one {siglen}-byte signature"));
+        return unsupported(format!("{opname} v{} with a signature list other than one {siglen}-byte signature: entries (role, keyType, sig len) {:?}", x.op_version, x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>()));
     }
     let sig_work = crate::nontransfer_model::sig_work(&x.signatures).map_err(|er| InvalidTx(format!("{er}")))?;
     let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("{opname} that does not decode ({er})")))?;
@@ -511,10 +511,20 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     // co-signers (role 2): each recovers over the txId; the envelope proves each address like a later entry (`0904` when absent), the meter charges `Prices::cosigner` (2 reads = 7,400 at W1) for each
     let mut cosigners: Vec<[u8; 20]> = vec![];
-    if COSIGN_OPS.contains(&op) && x.signatures.len() > 1 && !mode2 && !session {
+    if (COSIGN_OPS.contains(&op) || bare) && !policy_v2 && !join && !merge && x.signatures.len() > 1 && !mode2 && !session {
         for g in &x.signatures[1..] {
-            let c = crate::tx::recover_signer(&g.sig, &d.tx_id).map_err(|er| InvalidTx(format!("co-signer signature: {er}")))?;
-            let a: [u8; 20] = hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("co-signer is not an address".into()))?;
+            let a: [u8; 20] = match g.key_type {
+                // a P-256 / passkey co-signer (rule 9+): the key address the proof names (official `sig::verify_p256_tx` / `verify_webauthn_tx`)
+                5 | 6 => {
+                    let s64: [u8; 64] = g.sig[..].try_into().map_err(|_| InvalidTx("co-signer signature is not 64 bytes".into()))?;
+                    let r = if g.key_type == 5 { crate::esig::verify_p256_tx(&d.tx_id, &s64, &g.proof) } else { crate::esig::verify_webauthn_tx(&d.tx_id, &s64, &g.proof) };
+                    r.map_err(|er| InvalidTx(format!("keyType {} co-signer refused: 0x{:04x}", g.key_type, er.code())))?
+                }
+                _ => {
+                    let c = crate::tx::recover_signer(&g.sig, &d.tx_id).map_err(|er| InvalidTx(format!("co-signer signature: {er}")))?;
+                    hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("co-signer is not an address".into()))?
+                }
+            };
             cosigners.push(a);
         }
     }
@@ -544,6 +554,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             // keyType 5: the 33-byte key (the proof) verifies the 64-byte signature over the txId, and its key address is the signer (official `sig::verify_p256_tx`)
             let s64: [u8; 64] = x.signatures[0].sig[..].try_into().map_err(|_| InvalidTx("keyType 5 signature is not 64 bytes".into()))?;
             let a = crate::esig::verify_p256_tx(&d.tx_id, &s64, &x.signatures[0].proof).map_err(|er| InvalidTx(format!("keyType 5 signature refused: 0x{:04x}", er.code())))?;
+            hex0x(&a)
+        } else if e.key_type == 6 {
+            // keyType 6, a passkey: the WebAuthnProof rebuilds the client data and authenticator data, its key address is the signer (official `sig::verify_webauthn_tx`)
+            let s64: [u8; 64] = x.signatures[0].sig[..].try_into().map_err(|_| InvalidTx("keyType 6 signature is not 64 bytes".into()))?;
+            let a = crate::esig::verify_webauthn_tx(&d.tx_id, &s64, &x.signatures[0].proof).map_err(|er| InvalidTx(format!("keyType 6 signature refused: 0x{:04x}", er.code())))?;
             hex0x(&a)
         } else {
             tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?
@@ -1081,6 +1096,11 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             }
         }
     }
+    // PENDING_CLAIM (block 58,606): the envelope's `prove` has already written the claimant's `0904` marker, so the handler's own write of it (`prove_claimant`) grows nothing; the handler overlay must see it
+    if op == 0x903 && !session {
+        let mk = ekey(0x0904, &[&signer20]);
+        if let Some(v) = ov.get(&mk) { mini.insert(mk, v); }
+    }
     let mut ctx = ECtx::new(ERules::chain(rv));
     ctx.height = height;
     ctx.now_ms = slot_ms;
@@ -1097,7 +1117,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     ctx.hooks.cap_unchecked = true;
     ctx.hooks.claim_reserve = claim_reserve;
-    if !cosigners.is_empty() {
+    if !cosigners.is_empty() && !bare {
         ctx.actor_tag = 2;
         ctx.cosigners = cosigners.clone();
     }
@@ -1107,6 +1127,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
     ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
+    if bare && !session {
+        let pk = ekey(0x0109, &[&addr_word(&signer20)]);
+        if let Some(v) = ov.get(&pk) { mini.insert(pk, v); }
+    }
     let (out, store) = apply(&mini, ctx, &hdr_of(e), op, &d.body);
     if op == 0x606 && out.status == Status::Ok && out.writes.iter().any(|w| w.tag == 0x0603) { *ordinal = ordinal.wrapping_add(1); }
     notes.extend(out.notes.iter().map(|n| n.to_string()));
@@ -1311,6 +1335,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         }
         if matches!(x.op_type, 0x1401 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
+            if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
             rep.fee_total += fee;
@@ -1386,24 +1411,57 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         }
         // A recipient address bound to a principal is credited like any address: `from_address` reads no 0102 (0.27.1 skeleton) and the real 47814 credits the bound
         // address's own kind-2 row (existing record, so no number and no new bytes); a bound address with no kind-2 row would get a new row and a number like any other.
-        let new_recipient = ov.get(&rk).is_none();
-        let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
-        put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
-        if new_recipient && !to_principal {
-            let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
-            k5.extend(t.recipient);
-            if ov.get(&k5).is_none() {
-                let Some(old) = ov.get(&c3).filter(|v| v.len() == 12) else { return unsupported("no 0003 kind-3 counter in the pre-state") };
-                let num = u64at(&old, 4);
-                put_grow(ov, c3, val(0x0003, &[&(num + 1).to_be_bytes()]), &mut grow);
-                put_grow(ov, key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), val(0x0004, &[&t.recipient, &height.to_be_bytes()]), &mut grow);
-                put_grow(ov, k5, val(0x0005, &[&num.to_be_bytes(), &height.to_be_bytes()]), &mut grow);
+        // Held transfers (rule 11, official `transfer::from_address` / `money::credit_from_address` / `money::hold`): a credit to an address that is not proven (no 0904 Receivable) and not below
+        // `minPendingAmount` is parked as a Pending item with the sender's address word as its sender, 0x2902 at a bound; the meter takes `held_counts` (7,400) before the counts and `held_write` (17,200) after.
+        let er = crate::exec::Rules::chain(rvt);
+        let held = rvt >= 11 && !to_principal && t.amount >= er.min_pending_amount && ov.get(&key(0x0904, &[&t.recipient[12..]])).is_none();
+        let mut held_ru = 0u64;
+        if held {
+            use crate::exec::rec::{PendingCount, PendingRec, W};
+            let (ks, kr) = (crate::exec::rec::key(0x0906, &[&[1], &sender]), crate::exec::rec::key(0x0906, &[&[2], &t.recipient]));
+            let cs = ov.get(&ks).and_then(|v| PendingCount::dec(&v)).unwrap_or_default();
+            let cr = ov.get(&kr).and_then(|v| PendingCount::dec(&v)).unwrap_or_default();
+            if cs.open >= er.max_pending_per_sender || cr.open >= er.max_pending_per_recipient {
+                return unsupported("held transfer refused at a pending bound (failure 0x2902): the failure leaf is never seen on chain");
+            }
+            held_ru = 24_600;
+            let pid = crate::exec::ids::pending_id(&sender, cs.next_seq);
+            let exp = slot_ms.saturating_add(er.pending_expiry_ms);
+            let r20: [u8; 20] = t.recipient[12..].try_into().unwrap();
+            put_grow(ov, crate::exec::rec::key(0x0905, &[&pid]), PendingRec { recipient: r20, sender, expires_ms: exp }.enc(), &mut grow);
+            put_grow(ov, key(0x0901, &[&[0x0f], &pid, &native]), val(0x0901, &[&t.amount.to_be_bytes()]), &mut grow);
+            put_grow(ov, ks, PendingCount { open: cs.open + 1, next_seq: cs.next_seq + 1 }.enc(), &mut grow);
+            put_grow(ov, kr, PendingCount { open: cr.open + 1, next_seq: cr.next_seq }.enc(), &mut grow);
+            // `queue::add` (queue 1, PENDING_EXPIRE 0x0f3c): the bucket of max(head bucket, day(expiry)), its item, the head
+            let hk = vec![0x11u8, 0x01, 1];
+            let head = ov.get(&hk).and_then(|v| { let mut r = crate::exec::rec::Rd::val(&v)?; Some((r.u64()?, r.u64()?, r.u64()?)) }).unwrap_or((0, 0, 0));
+            let (hb, hs) = if head.2 == 0 { (slot_ms / 86_400_000, 0) } else { (head.0, head.1) };
+            let bucket = hb.max(exp / 86_400_000);
+            let bk = crate::exec::rec::key(0x1104, &[&[1], &bucket.to_be_bytes()]);
+            let seq = ov.get(&bk).and_then(|v| crate::exec::rec::rd_u64(&v)).unwrap_or(0);
+            put_grow(ov, bk, crate::exec::rec::u64_val(0x1104, seq + 1), &mut grow);
+            put_grow(ov, crate::exec::rec::key(0x1102, &[&[1], &bucket.to_be_bytes(), &seq.to_be_bytes()]), W::rec(0x1102).u16(0x0f3c).u64(exp).raw(&pid).bytes(&[]).done(), &mut grow);
+            put_grow(ov, hk, W::rec(0x1101).u64(hb).u64(hs).u64(head.2 + 1).done(), &mut grow);
+        } else {
+            let new_recipient = ov.get(&rk).is_none();
+            let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
+            put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
+            if new_recipient && !to_principal {
+                let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
+                k5.extend(t.recipient);
+                if ov.get(&k5).is_none() {
+                    let Some(old) = ov.get(&c3).filter(|v| v.len() == 12) else { return unsupported("no 0003 kind-3 counter in the pre-state") };
+                    let num = u64at(&old, 4);
+                    put_grow(ov, c3, val(0x0003, &[&(num + 1).to_be_bytes()]), &mut grow);
+                    put_grow(ov, key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), val(0x0004, &[&t.recipient, &height.to_be_bytes()]), &mut grow);
+                    put_grow(ov, k5, val(0x0005, &[&num.to_be_bytes(), &height.to_be_bytes()]), &mut grow);
+                }
             }
         }
         let after_amount = sb - t.amount;
         put_grow(ov, sk.clone(), val(0x0901, &[&after_amount.to_be_bytes()]), &mut grow);
         // RU and fee
-        let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + RU_PER_NEW_BYTE * grow;
+        let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + held_ru + RU_PER_NEW_BYTE * grow;
         if ru > e.max_work {
             return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
         }
@@ -1622,11 +1680,11 @@ mod tests {
         assert_eq!(absent.used_ru, 294_100, "the header RU of block 54,114");
         assert!(ov.m.get(&key(0x0904, &[&member])).is_some_and(|v| v.is_some()), "NEW_SIGNER's Receivable marker is written");
         assert!(ov.m.get(&key(0x0109, &[&w])).is_some_and(|v| v.is_some()), "the policy row");
-        // the marker already there (a signer proven before): nothing written for it, the same RU
+        // the marker already there (a signer proven before): nothing written for it and its 90 bytes (4,500 RU) are not charged (the handler's own work is the official reads, not a fit that held the marker)
         base.insert(key(0x0904, &[&member]), val(0x0904, &[]));
         let m2 = M(base);
         let (r2, ov2) = run(&m2, &tx);
-        assert_eq!(r2.expect("the tx executes").used_ru, 294_100);
+        assert_eq!(r2.expect("the tx executes").used_ru, 294_100 - 4_500);
         assert!(!ov2.m.contains_key(&key(0x0904, &[&member])));
     }
 
