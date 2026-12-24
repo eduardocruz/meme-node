@@ -228,3 +228,15 @@ Between block 54,963 (rule 10) and today (rule 19, tip about 110,590) the execut
    `feeMode` must be 3 (rule 18). Any failing handler other than the two verified failure leaves.
 4. **Per-rule behaviour inside ops we do have**: the rule 11..19 definitions' flags (`fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`, ...) are read as rule 10's; per-op dynamic work (the `null` rows, the AI channel ops, per-item terms of the rule 15..19 ops) is not modelled.
 5. **Block-end / system steps of rules 11..19** (hold queue from rule 17; outbox, bridge, delivery from rule 18; payments, champions, pools from rule 19; the `ethInputRoot` and `outboxRoot` slots): another thread (`src/day_roll.rs`, `rule19/pipeline.rs`).
+
+## Handlers pass (branch claude/handlers-*): identity extras
+
+Re-expressed from official 0.31.18 `chain-tx/src/identity_extras.rs`, `membership.rs`, `control.rs`, `ptdh/mask.rs`, `validator_seat.rs` (cited in `src/exec/extras.rs`). All modelled, none verified: none of these ops is on chain in 37,414..55,539.
+
+Now executable and routed in `tx_exec`: 0x130 HANDLE_RELEASE, 0x112 IDENTITY_EXIT, 0x122/0x123 manager set/revoke, 0x110 (rule>=9 shape, policy read, pTDH/seat/control reads), 0x201, 0x303 (rule 18 deletes the MLS device). HANDLE_CLAIM gained take-back at rule>=10, DELEGATION_SET the rule-10 term rule (997 needs a bound delegate), nonce_skip the nonce floor and the lanesUsed bit. From rule 10 the delegation use cases are the official ones (set 1..17, 997, 998; revoke 1..998).
+
+Stops with a named Gap (state codec not written): PtdhHolder summary, policy naming the leaving wallet, ValidatorSeat, ControlPending, removal of another wallet under the control rule.
+
+Not routed, with reason: 0x903/0x905 need fee payer classes 0 and 3 (envelope); 0x904/0x905 model differs from official delivery records; 0x902 same; 0x10d/0x10e fee cap param unknown; 0x106/0x108/0x109/0x10a/0x10b/0x10c need co-signed signature lists (envelope). Findings: the envelope's lanesUsed+1 guess is wrong (official is a bitmask `1<<lane`); `money::pending_claim` meters 6,000 once, official meters per item (and has a different shape at rule 11); HANDLE_COOLDOWN_END consumer in day_roll must also delete HandleTakeBack.
+
+Still without handlers: 0x603/0x610/0x611 (need a Decision record codec), 0xa01/0xa02, 0x801..0x804, 0x114, escrow 0xb01..0xb05, 0x1401/0x1407/0x140c/0x1410/0x1411 and the rule 15..19 pairs.

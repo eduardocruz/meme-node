@@ -16,6 +16,11 @@ pub const OPS: &[(u16, &str, &str)] = &[
     (0x10f, "IDENTITY_JOIN", "IdentityJoin"),
     (0x110, "IDENTITY_REMOVE", "IdentityRemove"),
     // rule 10 (0.31.1 wallet-page source, spec RULE10-SCHEDULE-0.31.1.md): body from b32, keepHandle u8, maxUnits u16 / into b32, maxUnits u16
+    // rule 10 identity extras (official chain-tx `identity_extras`, v0.31.18): IDENTITY_EXIT (body: from), HANDLE_RELEASE (body: expectedCurrent), the two manager ops (DELEGATION_SET's six fields behind scope and holder)
+    (0x112, "IDENTITY_EXIT", "IdentityExit"),
+    (0x122, "DELEGATION_MANAGER_SET", "DelegationManagerSet"),
+    (0x123, "DELEGATION_MANAGER_REVOKE", "DelegationManagerRevoke"),
+    (0x130, "HANDLE_RELEASE", "HandleRelease"),
     (0x113, "IDENTITY_MERGE", "IdentityMerge"),
     (0x114, "IDENTITY_MERGE_STEP", "IdentityMergeStep"),
     (0x131, "PROFILE_STATEMENT_SET", "ProfileStatementSet"),
