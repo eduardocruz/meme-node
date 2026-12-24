@@ -254,3 +254,7 @@ Re-expressed from official 0.31.18 `chain-exec/src/handlers/{pending,award}.rs`,
 - Price fix: W1 `new_member` is 3,700 (was modelled as 400) at rule >= 6; `credit` is 11,100.
 - AccountPolicy read cost (12 RU per byte) was already in `exec::run` (`policy_term`).
 - Still open: v2/v3 proposal forms (rule 15+), 0x108/0x109/0x10c routing, rule-18 per-op "feeMode must be 3", keyType 4 and 6, member-approval groups, rule-19 network forms, eth refs, fee mode 1 second payer. The HANDLE_COOLDOWN_END queue consumer does not exist in this tree (block-end queue items are another thread's area), so the `HandleTakeBack` delete is left with it.
+
+## 9. Update (ops-a): handlers added with differential cases
+
+0xa01, 0xa02, 0x603, 0x610, 0x611 now have step 6, base work (`exec::later`), handler and failure leaves, compared with the official handlers on made-up inputs (docs/OFFICIAL-CASES.md, `tests/official_cases.rs`). **Synthetic match only; not verified on a real block and not routed in `tx_exec`.** Still without handlers: 0x801..0x804, 0x114, escrow 0xb01..0xb05, 0x1401/0x1407/0x140c/0x1410/0x1411 and the rule 15..19 pairs.
