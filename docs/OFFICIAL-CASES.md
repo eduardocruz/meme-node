@@ -13,7 +13,7 @@ and each cites the official file it follows.
 * **Verified on real blocks.** Only a replay of blocks that contain the op, with the state and headers matching the chain's, counts. **None of the ops below is verified on a real block**: the replayable
   range (37,414..55,539) holds none of them. They stay "handler, synthetic" in the tables.
 
-## Ops covered (0.3.42 + this change)
+## Ops covered (0.3.42 + escrow and ASSET_CREATE)
 
 | op | cases | official files followed | real block |
 |---|---|---|---|
@@ -21,6 +21,12 @@ and each cites the official file it follows.
 | 0xa02 FEE_SPONSOR_REVOKE | ok, other wallet, unknown id, zero id, partly used, nothing held | same | none replayable |
 | 0x610 DECISION_CREATE (rule 7+) | controller, role grant (open and expiring and expired), not a manager, unknown wave, wave closed, stale version, decision limit, absent groups, REP category and creditor, 26 step-6 refusals | `chain-tx/src/decision_ops.rs`, `chain-exec/src/handlers/lifecycle.rs`, `typed/waves.rs` | 91,231, outside |
 | 0x603 DECISION_OPEN | ok, unscheduled, unknown, wave closed, not a manager, stale, published, first result passed, credit refusal | same | 91,239, outside |
+| 0xb01 ESCROW_CREATE (rule 11+) | controlled (partly, fully, empty funded; principal controller, absent and held principal; refundTo; short balance; deadline passed at execution), prize (open, full, absent / draft / too-late decision), 24 step-6 refusals | `chain-tx/src/escrow.rs`, `chain-exec/src/handlers/escrow.rs`, `typed/escrow.rs`, `held_money.rs`, `work/escrow.rs` | none on chain |
+| 0xb02 ESCROW_FUND | ok, to the target, overbooked, not the funder, unknown, active, past the deadline, short balance, retired asset | same | none |
+| 0xb03 ESCROW_RELEASE | controller (address, principal), other wallet, not funded, past deadline, again, unknown; prize decided, tied rank, absent entry, not decided, result skipped, partly funded | same | none |
+| 0xb04 ESCROW_REFUND | after / before the deadline, refundTo another, after release, empty; prize result skipped, still open, open after the deadline, decision gone, active and decided | same | none |
+| 0xb05 ESCROW_CANCEL | funder while funding, controller while funding / active, funder while active, past deadline, after release; prize while funding / active | same | none |
+| 0x1401 ASSET_CREATE (rule 12+) | capped, capped without supply, fixed, second wallet, cid, 11 step-6 refusals | `chain-tx/src/asset_ops.rs`, `chain-exec/src/handlers/asset.rs`, `typed/{awards,assets}.rs` | one on chain, outside replayable state |
 | 0x611 DECISION_ARCHIVE | draft, published (not due, due), ended, archived, designated, wave closed, granted manager (draft and published), not a manager, stale, unknown, disposition | same | 77,724, outside |
 
 The admin-group branch of `isManager` reuses `submission::is_member` (the 0.27.1 model) and is not in the cases (no group state is built); a note is recorded when it runs.
@@ -46,7 +52,20 @@ cd /tmp/claude-0/hb && CARGO_TARGET_DIR=/tmp/claude-0/official-target cargo buil
 cargo test --release --test official_cases
 ```
 
+## Routed in tx_exec
+
+0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01..0xb05 and 0x1401 are routed: `tx_exec` hands `exec::later::wants` (prefetch keys) and the handler through `exec::run::apply` (`later::dispatch`), so a block holding one of them no longer ends in
+`unsupported`. `tests/official_cases.rs` also runs every synthetic case of a routed op on a store holding only the keys `later::wants` lists and requires the same answer and writes (a missed key reads as absent), so the prefetch
+lists are checked against all 466 cases, not only the handlers. This is still "matches the official handler on made-up inputs": no block of the replayable range holds any of these ops. Cloud replay 37,414..55,539 is unchanged (18,125/18,125).
+`assetCreateFee` is 0 at every rule 1..19 (`opcase <schedule> rules`), so ASSET_CREATE pays no fee; a non-zero fee would need the FEE_POOL write. A prize's ESCROW_CREATE meters 2,585,600 RU of ESCROW_END items, so its cases sign maxWork 5,000,000.
+ESCROW_END (queue item 0x0F40, `exec::escrow::end`, six cases) is written but the block-end queue runs no kind 0x0F40 (nor 0x0F34 SPONSOR_END) yet: not routed, not compared.
+
 ## Not done yet (no handler)
 
-Not routed in `tx_exec` either (prefetch keys for the new ops), so a block holding one of the ops above still ends in `unsupported` in the replay driver; the handlers run through `exec::run::apply` only.
-Ops without a handler: 0x801..0x804 (PTDH), 0x114, 0x1401, 0x1407, 0x140c, 0x1410, 0x1411, the rule 15..19 pairs, escrow 0xb01..0xb05.
+Ops without a handler: 0x801..0x804 (PTDH; the official handler is `handlers/ptdh.rs`, and `ptdh_row` is the block-end agent's), 0x114, 0x1407 WORK_CREATE, 0x1410, 0x1411 (`handlers/nft.rs`), 0x140c ORDER_CREATE (`handlers/market.rs`), the rule 15..19 pairs
+(except 0x1401 above), the v2/v3 proposal forms. 0x108 / 0x109 / 0x10c are the 0.27.1 model handlers (`exec::proposal`, with gaps) and have no `tx_exec` want-arm yet: they should be rewritten from `handlers/proposal.rs` and compared before they are routed.
+Envelope leftovers (rule-18 "feeMode must be 3", keyType 4 / 6, member-approval groups, ethRef, fee mode 1 with a second payer) are untouched.
+
+## Harness build note
+
+Two checkouts that build `tools/official-harness` through different manifest folders share one cargo fingerprint when they share `CARGO_TARGET_DIR`: a stale `opcase` is reused. Delete `release/.fingerprint/official-harness-*/` of the stale unit (or touch and check the binary's mtime) before trusting a rebuild.
