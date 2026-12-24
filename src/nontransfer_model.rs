@@ -29,15 +29,11 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
 /// Role 5 is IDENTITY_MERGE's MERGE_SOURCE entry: the public validator's `chain_tx::work::signatures_work` (commit bd0c606) lists it beside role 0, the co-signers (2), the joiner (4) and the sponsor, "each a
 /// secp256k1 signature's as a co-signer's" (P61, rule version 10). Before 0.3.30 it was left out [INF], and the 90,000 RU of the consent signature were hidden in the fitted base work of 0x113.
 pub fn sig_work(sigs: &[Signature]) -> Result<u64> {
-    let mut t = 0;
-    for s in sigs.iter().filter(|s| matches!(s.role, 0 | 2 | 4 | 5)) {
-        t += match s.key_type {
-            1 => SIG_SECP256K1,
-            2 => SIG_OTHER,
-            _ => bail!("signature key type {} without a sigWork", s.key_type),
-        };
+    // the official `work::signatures_work` (re-expressed in `envelope`): roles 0, 1 (sponsor), 2, 4, 5, 6 (NEW_SIGNER) and 8, each at its key type's price (docs/TX-ENVELOPE.md)
+    match crate::envelope::signatures_work(sigs) {
+        Some(w) => Ok(w),
+        None => bail!("signature key type without a sigWork"),
     }
-    Ok(t)
 }
 
 /// `Fee::charge` 0x10335be00 [BIN]: the fee and the computation word of a charged tx, or None when the block would be invalid / internal error
