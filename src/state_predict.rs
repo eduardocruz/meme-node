@@ -41,10 +41,27 @@ pub struct DayW {
 /// state 1 whose account has a 0c15 candidate record with weight > 0; key weight = account weight split by bps (largest remainder,
 /// ties to the smaller key id). `active` = not first (account not in the previous roster) and `now_ms - t_last < 86,400,000`, t_last > 0.
 pub fn derive_roster_next(rec: &dyn View, prev: &[B32], now_ms: u64) -> (Vec<B32>, DayW) {
+    derive_roster_next_l(rec, prev, now_ms, None)
+}
+
+/// `derive_roster_next` with the wallet leaves of the applied day (`Meta.tdhCycleCurrent`): an address account with no leaf there weighs 0 (official `Place::NoLeaf`) and is left out,
+/// as in `roster_derive::fix_predict`. `None` (no list loaded) keeps the candidate weight.
+pub fn derive_roster_next_l(rec: &dyn View, prev: &[B32], now_ms: u64, leaves: Option<&crate::day_roll::WalletLeaves>) -> (Vec<B32>, DayW) {
+    let day_leaves = leaves.and_then(|l| rec.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).and_then(|v| l.day(u32::from_be_bytes(v[4..8].try_into().unwrap()))));
+    if std::env::var("EXEC_ROSTER_DBG").is_ok() { eprintln!("[roster] 0001 {:?} leaves {:?} day_leaves {:?}", rec.get(&vec![0x00, 0x01]).map(hex::encode), leaves.map(|l| l.days()), day_leaves.map(|d| d.len())); }
     let mut cand: BTreeMap<Vec<u8>, (u64, u64)> = BTreeMap::new(); // address20 -> (weight, t_last from 0c12)
     for (k, v) in rec.scan(&[0x0c, 0x15]) {
         if k.len() == 6 && v.len() >= 44 {
-            cand.insert(v[16..36].to_vec(), (u64::from_be_bytes(v[36..44].try_into().unwrap()), 0));
+            let no_leaf = day_leaves.is_some_and(|l| !l.contains_key(<[u8; 20]>::try_from(&v[16..36]).as_ref().unwrap()));
+            cand.insert(v[16..36].to_vec(), (if no_leaf { 0 } else { u64::from_be_bytes(v[36..44].try_into().unwrap()) }, 0));
+        }
+    }
+    if let Some(dl) = day_leaves {
+        let ents: Vec<(B32, u64, u64)> = rec.scan(&[0x0c, 0x15]).into_iter().filter(|(k, v)| k.len() == 6 && v.len() >= 66).map(|(_, v)| (v[4..36].try_into().unwrap(), u64::from_be_bytes(v[36..44].try_into().unwrap()), u64::from_be_bytes(v[46..54].try_into().unwrap()))).collect();
+        let seated = crate::roster_derive::seat_weights(rec, &ents, dl);
+        for (_, v) in rec.scan(&[0x0c, 0x15]).into_iter().filter(|(k, v)| k.len() == 6 && v.len() >= 66) {
+            let a: B32 = v[4..36].try_into().unwrap();
+            if let (Some(w), Some(c)) = (seated.get(&a), cand.get_mut(&v[16..36].to_vec())) { c.0 = *w; }
         }
     }
     for (k, v) in rec.scan(&[0x0c, 0x12]) {
@@ -514,7 +531,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
                     }
                 }
                 let pa = crate::roster_derive::accounts_of_keys(prior, prev);
-                if let Ok(f) = crate::roster_derive::fix_predict(prior, day, t_ms, &pa, &touches) {
+                let applied_day = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32::from_be_bytes(v[4..8].try_into().unwrap()));
+                let day_leaves = applied_day.and_then(|d| cx.leaves.and_then(|l| l.day(d)));
+                if let Ok(f) = crate::roster_derive::fix_predict(prior, day, t_ms, &pa, &touches, day_leaves) {
                     out.extend(f.ops);
                 }
             }
@@ -528,7 +547,7 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         v.extend(bytes);
         out.push((k, Some(v)));
     }
-    let tdh = tdh_items(&b, prior, cx);
+    let tdh = tdh_items(&b, prior, cx, crate::fork_table::rule_at_slot(slot));
     let retired_for_fees = crate::predict_sys::retired_keys(&b, prior);
     let mut m: crate::predict_sys::Ops = BTreeMap::new();
     for (k, v) in out.into_iter().chain(tdh.iter().cloned()) {
@@ -834,7 +853,9 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     // rule 14: the MARKET queue, last of system work, on what every other step left
     if rule_here >= 14 {
         let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
-        crate::block_end::market_queue(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, left)?;
+        let market = crate::block_end::market_queue(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, left)?;
+        // rule 19: the legacy AI-payments migration, after the MARKET queue on what it left (`system::run`'s `payment_migration`)
+        crate::ai_migration::run(ov, rule_here, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, left.saturating_sub(market.work), crate::block_end::READ, crate::block_end::SYSTEM_CHUNK_ITEMS)?;
     }
     if !walk {
         unit_header(ov);
@@ -886,7 +907,7 @@ fn import_forced_units(o: &crate::predict_import::ImportOracle, h: u64) -> Optio
 /// Section-2 TDH items (TDH-ATTEST.md, TDH-DAILY-ITEM.md, STATE-TRANSITION V6): attest signer rule (0922 0923 0924 0d07 0d0a 0d0b),
 /// the 0d05/0d06 tally while the day is not passed, and the daily apply (0001, 0d03, 0d08, 0d09 and the day-2 deletes).
 /// The clean step after a day roll (deletes of 0d05/0d06/0d07/0d0a/0d0b/0d0c of the old day) is `predict_sys::tdh_clean` (V20.3).
-fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx, rule: u32) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
     let empty = (2u16, vec![]);
     let items = b.sections.iter().find(|s| s.0 == 2).unwrap_or(&empty);
     let mut ov: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
@@ -1060,8 +1081,9 @@ fn tdh_items(b: &crate::body::Body, prior: &dyn View, cx: &Ctx) -> Vec<(Vec<u8>,
         v06.extend(tot.to_be_bytes());
         put_tally(&mut ov, prior, k06, v06, tot);
     }
-    // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key])
-    if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8) {
+    // after the apply of day D: the attest roll of day D-1 is dropped (0922[D-1], 0923[D-1||i], 0924[D-1||key]). From rule 13 (`settle_start_bounded`) the walk's start deletes no mark: they stay until the marks'
+    // clean-up reaches their day (official `settle::start_with` bounded, `settle::marks::clean`; teacher-forced differential 66,426..66,442: 355 marks deleted by this step in every block, the official ones none).
+    if let Some(p01) = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).filter(|_| rule < 13) {
         let d = be32(&p01[4..8]);
         let mut k22 = vec![0x09, 0x22];
         k22.extend((d - 1).to_be_bytes());
@@ -1283,7 +1305,7 @@ pub fn run(dir: &Path, bodies: &[std::path::PathBuf], rosters: &BTreeMap<u64, Ve
         // the 22:00 fix creates roster(D+1): rebuild it (keys and weights) from the post-commit 0c13/0c15 state
         for d in new_rosters {
             if let (false, Some(prev), Some(sl)) = (rosters_l.contains_key(&d), rosters_l.get(&(d - 1)), cur_slot) {
-                let (ids, w) = derive_roster_next(&rec, prev, crate::state::GENESIS_MS + sl * crate::state::SLOT_MS);
+                let (ids, w) = derive_roster_next_l(&rec, prev, crate::state::GENESIS_MS + sl * crate::state::SLOT_MS, None);
                 rosters_l.insert(d, ids);
                 dw.insert(d, w);
             }

@@ -1263,6 +1263,19 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             let ours_n = crate::teacher::normalise(&ops, &pre);
             let off_n = crate::teacher::normalise(&off.ops, &pre);
             let d = crate::teacher::compare(&ours_n, &off_n, 6);
+            // diagnostic (local only, stderr): EXEC_TEACHER_DIFF_H=h1,h2,.. prints each differing row of those blocks: family, category, key / values hex (public chain data; never written to EXEC_TEACHER_OUT)
+            if let Ok(l) = std::env::var("EXEC_TEACHER_DIFF_H") {
+                if l.split(',').any(|x| x.trim().parse::<u64>().ok() == Some(h)) {
+                    let keys: std::collections::BTreeSet<&Vec<u8>> = ours_n.keys().chain(off_n.keys()).collect();
+                    let hx = |v: &Option<Option<Vec<u8>>>| match v { None => "-".to_string(), Some(None) => "del".to_string(), Some(Some(b)) => hex::encode(b) };
+                    for k in keys {
+                        let (a, b) = (off_n.get(k).cloned(), ours_n.get(k).cloned());
+                        if a != b {
+                            eprintln!("[tf-diff {h}] {} official {} ours {}", hex::encode(k), hx(&a), hx(&b));
+                        }
+                    }
+                }
+            }
             let body_p = parse_body(&c.body)?;
             let status = if off.status == 2 {
                 "official-stopped"
@@ -1325,7 +1338,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.is_some() {
                 let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
                 if let (false, Some(prev)) = (rosters.contains_key(&d), rosters.get(&(d - 1))) {
-                    let (ids, w) = derive_roster_next(&DiskView(&disk), prev, GENESIS_MS + hdr.slot * SLOT_MS);
+                    let (ids, w) = crate::state_predict::derive_roster_next_l(&DiskView(&disk), prev, GENESIS_MS + hdr.slot * SLOT_MS, Some(&leaves));
                     rosters.insert(d, ids);
                     dw.insert(d, w);
                 }
@@ -1348,6 +1361,21 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     let w_diff = od.map_or(0, |x| w.iter().filter(|(k, v)| x.w.get(*k).is_some_and(|y| y != *v)).count());
                     let a_diff = od.map_or(0, |x| act.iter().filter(|(k, v)| x.act.get(*k).is_some_and(|y| y != *v)).count());
                     l["roster_fix"] = serde_json::json!({"day": day, "keys_official": ids.len(), "keys_ours": ours_ids.len(), "only_official": only_off, "only_ours": only_ours, "weight_differs": w_diff, "active_differs": a_diff, "ours_equal": same});
+                }
+                if std::env::var("EXEC_TEACHER_DIFF_H").is_ok_and(|l| l.split(',').any(|x| x.trim().parse::<u64>().ok() == Some(h))) && !same {
+                    let view = DiskView(&disk);
+                    for k in ours_ids.iter().filter(|k| ids.binary_search(k).is_err()) {
+                        let k13 = [vec![0x0c, 0x13], k.to_vec()].concat();
+                        let v13 = view.get(&k13);
+                        let acct = v13.as_ref().and_then(|v| v.get(4..36)).map(|a| a.to_vec());
+                        let v12 = acct.as_ref().and_then(|a| view.get(&[vec![0x0c, 0x12], a.clone()].concat()));
+                        eprintln!("[tf-roster {h}] only-ours key {} 0c13 {} 0c12 {}", hex::encode(k), v13.map(hex::encode).unwrap_or_default(), v12.map(hex::encode).unwrap_or_default());
+                        if let Some(a) = &acct {
+                            let mut n = 0;
+                            for (kk, vv) in view.scan(&[0x0c, 0x13]) { if kk.len() == 34 && vv.len() > 86 && vv[4..36] == a[..] { n += 1; eprintln!("[tf-roster {h}]   acct key {} state {} share {}", hex::encode(&kk[2..]), vv[86], u16::from_be_bytes([vv[84], vv[85]])); } }
+                            let _ = n;
+                        }
+                    }
                 }
                 rosters.insert(*day as u64, ids);
                 dw.insert(*day as u64, DayW { w, act });
