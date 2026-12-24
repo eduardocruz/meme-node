@@ -1380,24 +1380,57 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         }
         // A recipient address bound to a principal is credited like any address: `from_address` reads no 0102 (0.27.1 skeleton) and the real 47814 credits the bound
         // address's own kind-2 row (existing record, so no number and no new bytes); a bound address with no kind-2 row would get a new row and a number like any other.
-        let new_recipient = ov.get(&rk).is_none();
-        let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
-        put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
-        if new_recipient && !to_principal {
-            let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
-            k5.extend(t.recipient);
-            if ov.get(&k5).is_none() {
-                let Some(old) = ov.get(&c3).filter(|v| v.len() == 12) else { return unsupported("no 0003 kind-3 counter in the pre-state") };
-                let num = u64at(&old, 4);
-                put_grow(ov, c3, val(0x0003, &[&(num + 1).to_be_bytes()]), &mut grow);
-                put_grow(ov, key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), val(0x0004, &[&t.recipient, &height.to_be_bytes()]), &mut grow);
-                put_grow(ov, k5, val(0x0005, &[&num.to_be_bytes(), &height.to_be_bytes()]), &mut grow);
+        // Held transfers (rule 11, official `transfer::from_address` / `money::credit_from_address` / `money::hold`): a credit to an address that is not proven (no 0904 Receivable) and not below
+        // `minPendingAmount` is parked as a Pending item with the sender's address word as its sender, 0x2902 at a bound; the meter takes `held_counts` (7,400) before the counts and `held_write` (17,200) after.
+        let er = crate::exec::Rules::chain(rvt);
+        let held = rvt >= 11 && !to_principal && t.amount >= er.min_pending_amount && ov.get(&key(0x0904, &[&t.recipient[12..]])).is_none();
+        let mut held_ru = 0u64;
+        if held {
+            use crate::exec::rec::{PendingCount, PendingRec, W};
+            let (ks, kr) = (crate::exec::rec::key(0x0906, &[&[1], &sender]), crate::exec::rec::key(0x0906, &[&[2], &t.recipient]));
+            let cs = ov.get(&ks).and_then(|v| PendingCount::dec(&v)).unwrap_or_default();
+            let cr = ov.get(&kr).and_then(|v| PendingCount::dec(&v)).unwrap_or_default();
+            if cs.open >= er.max_pending_per_sender || cr.open >= er.max_pending_per_recipient {
+                return unsupported("held transfer refused at a pending bound (failure 0x2902): the failure leaf is never seen on chain");
+            }
+            held_ru = 24_600;
+            let pid = crate::exec::ids::pending_id(&sender, cs.next_seq);
+            let exp = slot_ms.saturating_add(er.pending_expiry_ms);
+            let r20: [u8; 20] = t.recipient[12..].try_into().unwrap();
+            put_grow(ov, crate::exec::rec::key(0x0905, &[&pid]), PendingRec { recipient: r20, sender, expires_ms: exp }.enc(), &mut grow);
+            put_grow(ov, key(0x0901, &[&[0x0f], &pid, &native]), val(0x0901, &[&t.amount.to_be_bytes()]), &mut grow);
+            put_grow(ov, ks, PendingCount { open: cs.open + 1, next_seq: cs.next_seq + 1 }.enc(), &mut grow);
+            put_grow(ov, kr, PendingCount { open: cr.open + 1, next_seq: cr.next_seq }.enc(), &mut grow);
+            // `queue::add` (queue 1, PENDING_EXPIRE 0x0f3c): the bucket of max(head bucket, day(expiry)), its item, the head
+            let hk = vec![0x11u8, 0x01, 1];
+            let head = ov.get(&hk).and_then(|v| { let mut r = crate::exec::rec::Rd::val(&v)?; Some((r.u64()?, r.u64()?, r.u64()?)) }).unwrap_or((0, 0, 0));
+            let (hb, hs) = if head.2 == 0 { (slot_ms / 86_400_000, 0) } else { (head.0, head.1) };
+            let bucket = hb.max(exp / 86_400_000);
+            let bk = crate::exec::rec::key(0x1104, &[&[1], &bucket.to_be_bytes()]);
+            let seq = ov.get(&bk).and_then(|v| crate::exec::rec::rd_u64(&v)).unwrap_or(0);
+            put_grow(ov, bk, crate::exec::rec::u64_val(0x1104, seq + 1), &mut grow);
+            put_grow(ov, crate::exec::rec::key(0x1102, &[&[1], &bucket.to_be_bytes(), &seq.to_be_bytes()]), W::rec(0x1102).u16(0x0f3c).u64(exp).raw(&pid).bytes(&[]).done(), &mut grow);
+            put_grow(ov, hk, W::rec(0x1101).u64(hb).u64(hs).u64(head.2 + 1).done(), &mut grow);
+        } else {
+            let new_recipient = ov.get(&rk).is_none();
+            let rb = bal(ov, &rk).unwrap_or(0).checked_add(t.amount).ok_or_else(|| Unsupported("recipient balance overflow (failure 0x1008)".into()))?;
+            put_grow(ov, rk, val(0x0901, &[&rb.to_be_bytes()]), &mut grow);
+            if new_recipient && !to_principal {
+                let (c3, mut k5) = (key(0x0003, &[&[3], &[0u8; 32]]), key(0x0005, &[&[3], &[0u8; 32]]));
+                k5.extend(t.recipient);
+                if ov.get(&k5).is_none() {
+                    let Some(old) = ov.get(&c3).filter(|v| v.len() == 12) else { return unsupported("no 0003 kind-3 counter in the pre-state") };
+                    let num = u64at(&old, 4);
+                    put_grow(ov, c3, val(0x0003, &[&(num + 1).to_be_bytes()]), &mut grow);
+                    put_grow(ov, key(0x0004, &[&[3], &[0u8; 32], &num.to_be_bytes()]), val(0x0004, &[&t.recipient, &height.to_be_bytes()]), &mut grow);
+                    put_grow(ov, k5, val(0x0005, &[&num.to_be_bytes(), &height.to_be_bytes()]), &mut grow);
+                }
             }
         }
         let after_amount = sb - t.amount;
         put_grow(ov, sk.clone(), val(0x0901, &[&after_amount.to_be_bytes()]), &mut grow);
         // RU and fee
-        let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + RU_PER_NEW_BYTE * grow;
+        let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + held_ru + RU_PER_NEW_BYTE * grow;
         if ru > e.max_work {
             return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
         }
