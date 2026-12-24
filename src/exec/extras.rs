@@ -192,6 +192,73 @@ pub fn delegation_set_rules(ex: &mut Exec, scope: u8, holder: &B32, b: &Body) ->
     Ok(())
 }
 
+// ---- IDENTITY_JOIN under the identity control rule (`handlers::membership::join`, `control::{standing_of, decide, settle_lapsed, join_effects}`) ------------------------------------------------------------
+/// `Rules::control_since_ms` as a UTC day: the control rule's first entry (rule 11, day 20792, `b 1796428800000` in the schedule).
+pub const CONTROL_SINCE_DAY: u64 = 20_792;
+/// rule 11's `seniorDays` and `memberChangeDelayMs` in whole days (`chain_tx::control::probation_days`).
+pub const SENIOR_DAYS: u64 = 2;
+pub const PROBATION_DAYS: u64 = 7;
+/// `AddressBinding.via` values: 1 ANCHOR, 8 JOINED, 9 MAJORITY (a wallet a senior majority joined at once).
+pub const VIA_MAJORITY: u8 = 9;
+
+/// `Clock::standing` for the binding `via` / `bound_cycle` at TDH day `n`: true when senior.
+fn senior(via: u8, bound_cycle: u32, n: u64) -> bool {
+    if via == 1 { return true; }
+    if via == 8 { return n >= u64::from(bound_cycle).max(CONTROL_SINCE_DAY) + PROBATION_DAYS; }
+    u64::from(bound_cycle) + SENIOR_DAYS <= n
+}
+
+/// The join of rule 11 and later for an identity with no policy in force: p's Meta and each wallet's BoundAt entry and binding are read for the standing (charged as made), every signer (entry 0 and the
+/// identity's co-signers) must be senior, and more than half of p's senior wallets must have signed, else the join waits as a pending change (a named `Gap`: ControlChange / ControlPending / CONTROL_DUE
+/// are not modelled here). Applied at once: `settle_lapsed` (ControlPending[p] read, charged), the wallet bound with `via` 9 and `boundCycle` = Meta's day, and the pTDH row's read of the wallet's own PtdhHolder.
+pub fn control_join(ex: &mut Exec, p: &B32, w: &Addr) -> R {
+    if ex.ctx.actor_tag != 1 { return Err(Res::Gap("a control change signed by other than an identity's wallet")); }
+    let first = ex.ctx.actor;
+    // `path_of`: an entry 0 that holds a wallet policy of its own is the identity's one signer (the wallet path), not decoded here
+    if ex.has(&key(0x0109, &[&addr_word(&first)])) { return Err(Res::Gap("a control change signed by a wallet with its own policy (the wallet path of control::decide)")); }
+    ex.meter_add(READ)?;
+    let n = u64::from(ex.meta_cycle().ok_or(Res::State("0001 meta"))?);
+    let ws = super::member::bound_wallets(ex, p);
+    ex.meter_add(READ * 2 * ws.len() as u64)?;
+    let mut seniors = 0usize;
+    let mut standing: Vec<(Addr, bool)> = vec![];
+    for a in &ws {
+        let b = ex.binding(a).ok_or(Res::State("a BoundAt entry with no binding"))?;
+        let s = senior(b.via, b.bound_cycle, n);
+        if s { seniors += 1; }
+        standing.push((*a, s));
+    }
+    let is_senior = |a: &Addr| standing.iter().find(|(x, _)| x == a).map(|(_, s)| *s);
+    let cos = ex.ctx.cosigners.clone();
+    let mut signers = 1usize;
+    if is_senior(&first) != Some(true) { return Err(Res::Gap("a control change signed by a wallet that is not senior (0x2116 NOT_SENIOR not modelled)")); }
+    for c in &cos {
+        if is_senior(c) != Some(true) { return Err(Res::Gap("a control change co-signed by a wallet that is not senior (0x2116 NOT_SENIOR not modelled)")); }
+        signers += 1;
+    }
+    // under wallet rules (rule 9) each co-signer's own wallet record is read, 12 RU a byte or an absent read; one that is present needs `wallet_rule_met`, a `Gap`
+    for c in &cos {
+        let pol = ex.get(&key(0x0109, &[&addr_word(c)])).map(|x| x.len());
+        ex.meter_add(pol.map_or(ABSENT, |k| POLICY_READ_PER_BYTE * k as u64))?;
+        if pol.is_some() { return Err(Res::Gap("a co-signer of a control change holds a wallet policy (wallet_rule_met is not modelled)")); }
+    }
+    if 2 * signers <= seniors { return Err(Res::Gap("a control change signed by no senior majority waits as a pending change (propose / CONTROL_DUE are not modelled)")); }
+    // `control::settle_lapsed`
+    if ex.has(&key(0x011e, &[p])) { return Err(Res::Gap("control::settle_lapsed with a ControlPending record (lapsed changes are not decoded)")); }
+    ex.meter_add(ABSENT)?;
+    super::member::bind(ex, w, p, VIA_MAJORITY, Z32, n as u32)?;
+    ptdh_bound_read(ex, w)
+}
+
+/// `ptdh::mask::bound`: the wallet's own PtdhHolder is read (present 3,700, absent 2,400), charged by the binding operation; one whose `inKeys` is not 0 sets a bit of the identity's mask (a `Gap`).
+pub fn ptdh_bound_read(ex: &mut Exec, w: &Addr) -> R {
+    if !ptdh(ex.ctx.rules.version) { return Ok(()); }
+    match ex.get(&key(0x0816, &[&[0], &addr_word(w)])) {
+        None => ex.meter_add(ABSENT),
+        Some(_) => Err(Res::Gap("ptdh::mask::bound with a PtdhHolder of the joining wallet: the receiving-mask upkeep is not modelled")),
+    }
+}
+
 // ---- unbinding with the rule-9..12 reads (`membership::unbind_under`, `control::remove_effects`) ----------------------------------------------------------------------------------------------------
 /// IDENTITY_REMOVE's effects for wallet `w` of `p` (`control::remove_effects` and the caller's `Meter::add`s): the pTDH receiving mask's one read of the identity's PtdhHolder (rule 10: absent 2,400; a present
 /// summary needs the mask upkeep, a `Gap`), `unlist`, the UNBIND log entry, 1.9's unbinding rule under identity policies (a policy that names `w` needs `Policy::reduced`, a `Gap`; a pending change that names it goes),
@@ -253,11 +320,7 @@ pub fn remove(ex: &mut Exec, b: &Body) -> R {
     let pr = ex.principal(&p).ok_or(Res::State("membership::principal"))?;
     if pr.wallets < 2 { return fail(0x2110, 0); }
     if control && other { return Err(Res::Gap("IDENTITY_REMOVE of another wallet under the identity control rule (a control change decided by the senior wallets)")); }
-    if control {
-        // `control::settle_lapsed`: ControlPending[p] read, charged as made; a record that holds lapsed changes is cleared (not decoded here)
-        if ex.has(&key(0x011e, &[&p])) { return Err(Res::Gap("control::settle_lapsed with a ControlPending record (lapsed changes are not decoded)")); }
-        ex.meter_add(ABSENT)?;
-    }
+    // official `handlers::membership::remove`: only the removal of ANOTHER wallet under the control rule is a control change (`decide`, then `settle_lapsed`); a wallet's own removal reads nothing more (65,683: 2,400 RU less)
     remove_effects(ex, &p, &w)
 }
 
@@ -282,4 +345,19 @@ pub fn identity_exit(ex: &mut Exec, b: &Body) -> R {
         }
     }
     remove_effects(ex, &from, &a)
+}
+
+#[cfg(test)]
+mod control_join_tests {
+    use super::*;
+    #[test]
+    fn seniority_follows_the_control_clock() {
+        // ANCHOR is senior at once; JOINED is probationary for 7 days from the later of its cycle and the rule's first day; others are senior seniorDays after boundCycle
+        assert!(senior(1, 20_999, 0));
+        assert!(!senior(8, 20_000, 20_798));
+        assert!(senior(8, 20_000, 20_799));
+        assert!(!senior(9, 20_800, 20_801));
+        assert!(senior(9, 20_800, 20_802));
+        assert!(senior(7, 0, 20_792));
+    }
 }
