@@ -307,8 +307,8 @@ pub struct Fence {
 }
 
 /// `wallet::fence_of` over the wallet's `AccountPolicy[ADDRESS W]` (0109) record: none present is the default (not fenced, no flip). A record is read as its policy's member list: W is
-/// fenced unless its own address word is a WALLET member (`fences`). A waiting change (`pending`) whose policy would turn the fence is the part the one real v2 row (docs/EXECUTOR.md 15y) does not show: it is a named gap,
-/// never guessed.
+/// fenced unless its own address word is a WALLET member (`fences`). A waiting change (`pending`, read as in the official `WalletRecord::from_fields`) whose policy turns the fence sets `flip_ms` to its time (the one real v2
+/// row, docs/EXECUTOR.md 15y, has none; the layout of a present change is [INF] from the official source).
 pub fn wallet_fence(ov: &Ov, w: &[u8; 20]) -> Result<Fence, Unsupported> {
     let word = crate::exec::rec::addr_word(w);
     let Some(v) = ov.get(&key(0x0109, &[&word])) else { return Ok(Fence::default()) };
@@ -318,11 +318,23 @@ pub fn wallet_fence(ov: &Ov, w: &[u8; 20]) -> Result<Fence, Unsupported> {
     let mut r = Rd::val(&v).ok_or_else(|| Unsupported("fence_of: record not decodable".into()))?;
     let pol = crate::exec::rec::Policy::get(&mut r).ok_or_else(|| Unsupported("fence_of: policy not decodable".into()))?;
     let (Some(_daily), Some(_delay), Some(_solo), Some(pending)) = (r.u128(), r.u16(), r.u8(), r.u8()) else { return gap("fence_of: record tail not decodable") };
+    let fences = |p: &crate::exec::rec::Policy| !matches!(p.members.iter().position(|m| m.1 == word).map(|i| p.members[i].0), Some(MEMBER_WALLET));
+    let fenced = fences(&pol);
+    // A waiting change (`WalletRecord::from_fields`): an optional is its kind byte (0 = none, nothing after it: the real 244-byte row), else kind 1 (WEAKENING) or 2 (RECOVERY), bit 7 (0x80, by a contract
+    // wallet), then the change's policy in the same layout as the policy in force (members, nodes, daily limit u128, delay u16, solo u8), then `appliesAtMs` u64 [INF: official source; no real row holds one]. The
+    // flip is the change's time when it is not flagged and its policy's fence differs (`wallet::fence`).
+    let mut flip_ms = 0;
     if pending != 0 {
-        return gap("fence_of: a wallet record with a pending policy change (its layout is not read from a real row; docs/EXECUTOR.md 16c)");
+        if !matches!(pending & 0x7f, 1 | 2) {
+            return gap("fence_of: a wallet record with a pending change of a kind that does not decode (official `kind_decodes`)");
+        }
+        let npol = crate::exec::rec::Policy::get(&mut r).ok_or_else(|| Unsupported("fence_of: the pending policy is not decodable".into()))?;
+        let (Some(_), Some(_), Some(_), Some(at)) = (r.u128(), r.u16(), r.u8(), r.u64()) else { return gap("fence_of: the pending change's tail is not decodable") };
+        if pending & 0x80 == 0 && fences(&npol) != fenced {
+            flip_ms = at;
+        }
     }
-    let fenced = !matches!(pol.members.iter().position(|m| m.1 == word).map(|i| pol.members[i].0), Some(MEMBER_WALLET));
-    Ok(Fence { fenced, flip_ms: 0 })
+    Ok(Fence { fenced, flip_ms })
 }
 
 /// `CandidateAt` (0c15) entry at index `i`: header, account 32, weight 8, keys 1, flags 1, authorizedMs 8, lastVoteMs 8, excludedUntilDay 4, and at version 2 `fenceFlipMs` 8 (written only when not 0).
@@ -831,9 +843,10 @@ pub fn eth_input_root(input: Option<&[u8]>, item_acc: &[u8; 32]) -> Result<[u8; 
 
 /// What a block of rule `rule` holds that this executor does not code yet, by the families that exist: a block-end step whose own family is present stops with the step's name, so nothing is skipped
 /// silently and no root is committed with a slot left at zero. Each row is (first rule, family, step). Families are those of `data/rule19-state-families.json`.
+///
+/// OutboxState (0f03) and BridgeState (1605) are NOT rows: the outbox's list is carried beside the state (`outbox_root`), and what an entry or the bridge schedules is a queue item (OUTBOX_END, hashlock ends)
+/// in the EXPIRY queue, whose run (`expiry::run_item`) stops with a named gap on any due item of a kind it does not model. So these families stop a block only when an item is due, not by being present.
 pub const UNCODED: &[(u32, u16, &str)] = &[
-    (18, 0x0f03, "OutboxState: outboxRoot (commitment slot 15) needs the outbox ListAcc kept beside the state, and the OUTBOX_END / CHECK queue items, `eth::lines` delivery and the bridge queue are not run"),
-    (18, 0x1605, "BridgeState: the bridge's queue (`bridge::`, hashlock ends, outbox hooks) is not run"),
     (19, 0x0b10, "StandingPay: the standing seed (step 3) and the payments queue (standing close / purge) are not run"),
     (19, 0x1217, "PaymentRetireHead: `ai_payments::legacy` (payment migration, step 21) is not run"),
     (19, 0x1801, "Pool: pool clearing (stage 5b) and the pools queue are not run"),
@@ -847,10 +860,10 @@ pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
     // rest of the block is still compared with the official write set (the skipped step's rows then show as `only-official`). Never set by a normal run.
     let skip = std::env::var_os("EXEC_TEACHER_SKIP_UNCODED").is_some();
     let note = |s: String| SKIPPED_UNCODED.lock().unwrap().push(s);
-    // the commitment words, not a block-end step: ethInputRoot (slot 11) needs `ethItemAcc`, a list kept beside the state that `execute` does not carry yet (`eth::apply_items` returns each committed head's
-    // `itemLeaf`, `ETH_LEAVES`). A teacher-forced run (EXEC_TEACHER) compares write sets, never roots, so it goes on; every other run stops, as no root may be committed with a slot left at zero.
-    if rule >= 13 && ov.get(&eth::input_key()).is_some() && std::env::var_os("EXEC_TEACHER").is_none() {
-        return gap("rule 13 block-end: EthInput: ethInputRoot (commitment slot 11) needs ethItemAcc, a list kept beside the state, which `execute` does not carry yet (the Ethereum input's rows themselves are run: block_end::eth) [family 0x0e05 is present]");
+    // the commitment words, not a block-end step: ethInputRoot (slot 11) needs `ethItemAcc`, a list kept beside the state. A caller that carries it (`execute`: `set_beside_carried`) goes on; a
+    // caller that does not (the light checker, a bare `predict_tx`) stops here, as no root may be committed with a slot left at zero. A teacher-forced run (EXEC_TEACHER) compares write sets, never roots.
+    if rule >= 13 && ov.get(&eth::input_key()).is_some() && !beside_carried() && std::env::var_os("EXEC_TEACHER").is_none() {
+        return gap("rule 13 block-end: EthInput: ethInputRoot (commitment slot 11) needs ethItemAcc, a list kept beside the state, which this caller does not carry (`execute` does; the Ethereum input's rows themselves are run: block_end::eth) [family 0x0e05 is present]");
     }
     for (first, fam, what) in UNCODED {
         if rule >= *first && !ov.scan(&fam.to_be_bytes()).is_empty() {
@@ -882,10 +895,54 @@ pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
     Ok(())
 }
 
-/// Steps `guard_uncoded` ran past under EXEC_TEACHER_SKIP_UNCODED (drained per block by `execute`).
 /// `ethItemAcc`'s leaves of the blocks predicted since the last drain (`execute` pushes them onto its list kept beside the state).
 pub static ETH_LEAVES: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
 
+/// Set by a caller that keeps `ethItemAcc` and the outbox's list beside the state and forms slots 11 and 15 from them (`execute`): `guard_uncoded` then lets rule 13's EthInput through.
+static BESIDE_CARRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_beside_carried(on: bool) {
+    BESIDE_CARRIED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn beside_carried() -> bool {
+    BESIDE_CARRIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The class tags of the two lists kept beside the state (`chain_tx::eth_input::ITEM_ACC_CLASS`, `chain_tx::outbox::ROOT_CLASS`).
+pub const ETH_ITEM_ACC_CLASS: &str = "6529.EthItemAcc.v1";
+pub const OUTBOX_ROOT_CLASS: &str = "6529.OutboxRoot.v2";
+
+/// `ethItemAcc`'s root (`ListAcc::root` of the item frontier): an empty list is `H(tag, 0, 32 zero bytes)`.
+pub fn eth_item_acc_root(acc: &crate::beside::ListAcc) -> [u8; 32] {
+    crate::state::listacc_root(ETH_ITEM_ACC_CLASS, acc.count, &acc.peaks)
+}
+
+/// `outbox::catch_up` + `outbox::root_of` (commitment slot 15, rule 18 on): the outbox's list takes each entry's `entryId` (OutboxEntry 0f01, field 13: bytes 215..247 of the value, after the 4-byte schema)
+/// from its own length up to `OutboxState.count` (0f03, a u64 after the schema), in index order; the root is 32 zero bytes while the list is empty. An entry that is gone below the count is the official
+/// invariant `an entry appended in this block is gone`. Before rule 18 nothing is read and the slot is zero.
+pub fn outbox_root(get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, rule: u32, acc: &mut crate::beside::ListAcc) -> Result<[u8; 32], Unsupported> {
+    if rule < 18 {
+        return Ok([0; 32]);
+    }
+    let n = match get(&key(0x0f03, &[])) {
+        None => 0,
+        Some(v) if v.len() >= 12 => u64::from_be_bytes(v[4..12].try_into().unwrap()),
+        Some(_) => return gap("OutboxState not decodable"),
+    };
+    while acc.count < n {
+        let v = get(&key(0x0f01, &[&acc.count.to_be_bytes()])).ok_or_else(|| Unsupported("an outbox entry appended in this block is gone (official invariant)".into()))?;
+        let id: [u8; 32] = v.get(215..247).and_then(|b| b.try_into().ok()).ok_or_else(|| Unsupported("OutboxEntry not decodable".into()))?;
+        acc.push(id);
+    }
+    Ok(if acc.count == 0 { [0; 32] } else { crate::state::listacc_root(OUTBOX_ROOT_CLASS, acc.count, &acc.peaks) })
+}
+
+/// Slots 11 and 15 of the commitment after a block: (`ethInputRoot`, `outboxRoot`) from the state after it and the two lists beside it.
+pub fn commitment_slots(get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, rule: u32, eth_items: &crate::beside::ListAcc, outbox: &mut crate::beside::ListAcc) -> Result<([u8; 32], [u8; 32]), Unsupported> {
+    let eth = if rule >= 13 { eth_input_root(get(&eth::input_key()).as_deref(), &eth_item_acc_root(eth_items))? } else { [0; 32] };
+    Ok((eth, outbox_root(get, rule, outbox)?))
+}
+
+/// Steps `guard_uncoded` ran past under EXEC_TEACHER_SKIP_UNCODED (drained per block by `execute`).
 pub static SKIPPED_UNCODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]

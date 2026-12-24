@@ -988,6 +988,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut rep = ExecReport { snapshot_height: snap, first, last_requested: o.to, ..Default::default() };
     rep.snapshot_records = disk.range(&[], None)?.count();
     let (mut th, mut td, mut b32, chain) = load_chain(&o.data, snap, o.to)?;
+    // the two lists kept beside the state that are no state record: `ethItemAcc` (rule 13) and the outbox's list (rule 18). Both are empty before rule 13's opening; a snapshot taken after it needs
+    // them from an earlier run's `exec-beside-lists.json` (EXEC_BESIDE_LISTS_FROM or the state dir), else the run says so at the first block that needs the root (`guard_uncoded`).
+    let (mut eth_acc, mut outbox_acc, beside_known) = load_beside_lists(&o.state_dir, snap, &disk);
+    crate::block_end::set_beside_carried(beside_known);
     let (rosters, dw) = rosters_for(&o.data, &sf, &|day| disk.get(&[&[0x0c, 0x17][..], &(day as u32).to_be_bytes()].concat()).ok().flatten().is_some())?;
     let (mut rosters, mut dw) = (rosters, dw);
     // a start from a snapshot of a later day: the rosters the data folder lacks come from other runs' exec-resume.json files (EXEC_ROSTERS_FROM, comma list) and / or the
@@ -1126,6 +1130,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
         }
         crate::block_end::SKIPPED_UNCODED.lock().unwrap().clear();
+        crate::block_end::ETH_LEAVES.lock().unwrap().clear();
         let predicted = if tf_note.is_some() {
             Ok((Vec::new(), None))
         } else {
@@ -1143,6 +1148,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 eprintln!("[execute] EXEC_RU_AUTO: block {h} RU model {} header {} (delta {d:+}), predicted again with the header's RU", r.used_ru, real);
                 crate::tx_exec::RU_AUTO.lock().unwrap().insert(h, d);
                 crate::tx_exec::RU_AUTO_USED.lock().unwrap().remove(&h);
+                crate::block_end::ETH_LEAVES.lock().unwrap().clear();
                 let view = DiskView(&disk);
                 let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
                 let _ = ops;
@@ -1391,6 +1397,28 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 l["beside_error"] = serde_json::json!(format!("{e:#}").chars().take(160).collect::<String>());
             }
         }
+        // slots 11 and 15 of the commitment: the head's lists are kept beside the state (`ethItemAcc`, the outbox's list), the roots are read from the state after the block
+        for leaf in std::mem::take(&mut *crate::block_end::ETH_LEAVES.lock().unwrap()) {
+            eth_acc.push(leaf);
+        }
+        let slots = {
+            let rule_now = crate::fork_table::rule_at_slot(hdr.slot);
+            let get = |k: &[u8]| disk.get(k).ok().flatten();
+            match crate::block_end::commitment_slots(&get, rule_now, &eth_acc, &mut outbox_acc) {
+                Ok(x) => x,
+                Err(e) if teacher.is_some() => {
+                    tf_beside_err = true;
+                    if let Some(l) = tf_line.as_mut() {
+                        l["beside_error"] = serde_json::json!(format!("{e}").chars().take(160).collect::<String>());
+                    }
+                    ([0; 32], [0; 32])
+                }
+                Err(e) => {
+                    rep.first_divergence = Some(Divergence { height: h, kind: format!("{e}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h}: commitment slots 11 / 15") });
+                    break;
+                }
+            }
+        };
         let ((t1, n1), (t2, n2)) = disk.roots()?;
         let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
         let day = day_of_ms(slot_start_ms);
@@ -1419,17 +1447,17 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         };
         // A header whose rule is newer than every activated schedule entry (rule 8 from block 49159, slot 53280): the entry is in no binary we hold (0.29.0 knows versions 1..7), so
         // candidates for it are tried against the header's state root (the tree roots are right, only the rule word and the schedule root move). [INF] until one matches.
-        let words = if hdr.rule > rule && commitment(&words) != hdr.state_root {
+        let words = if hdr.rule > rule && commitment_s(&slots, &words) != hdr.state_root {
             let mut chosen = None;
             // the rule word alone (no new schedule entry), then the candidate entries
             let alone = Words { rule: hdr.rule, ..words };
-            if commitment(&alone) == hdr.state_root {
+            if commitment_s(&slots, &alone) == hdr.state_root {
                 chosen = Some(("rule word only, schedule unchanged".to_string(), sched.clone(), alone));
             }
             for (vn, v) in rule_next_candidates(&sched, hdr.rule, hdr.slot) {
                 let r2 = v.iter().filter(|e| e.a <= hdr.slot).map(|e| e.version).max().unwrap_or(1);
                 let w2 = Words { sched: schedule_root(&v, hdr.slot), rule: r2, ..words };
-                if chosen.is_none() && commitment(&w2) == hdr.state_root {
+                if chosen.is_none() && commitment_s(&slots, &w2) == hdr.state_root {
                     chosen = Some((vn, v, w2));
                     break;
                 }
@@ -1451,11 +1479,11 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
         } else {
             words
         };
-        let words = if h == first && !variants.is_empty() && commitment(&words) != hdr.state_root {
+        let words = if h == first && !variants.is_empty() && commitment_s(&slots, &words) != hdr.state_root {
             let mut chosen = None;
             for (vn, v) in variants.iter() {
                 let w2 = Words { sched: schedule_root(v, hdr.slot), ..words };
-                if commitment(&w2) == hdr.state_root {
+                if commitment_s(&slots, &w2) == hdr.state_root {
                     chosen = Some((vn.clone(), v.clone(), w2));
                     break;
                 }
@@ -1482,14 +1510,14 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             words
         };
         if o.trace.is_some() {
-            trace.push_str(&trace_row(h, &hdr.state_root, &commitment(&words), &ops));
+            trace.push_str(&trace_row(h, &hdr.state_root, &commitment_s(&slots, &words), &ops));
         }
         rep.executed += 1;
         last_rule = Some(words.rule as u32);
         let prev_words = prev_words_slot.replace(word_list(&words));
         rep.final_app_leaves = n1;
         rep.final_reg_leaves = n2;
-        if commitment(&words) == hdr.state_root {
+        if commitment_s(&slots, &words) == hdr.state_root {
             rep.matched += 1;
             last_ok = Some((h, block_root(&hdr), hdr.state_root));
             if o.verbose {
@@ -1504,7 +1532,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                     Some(p) => now.iter().zip(p.iter()).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect(),
                     None => Vec::new(),
                 };
-                eprintln!("[execute] ROOT MISMATCH at block {h}: words: {} header_state_root {} computed {}", now.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), hex::encode(hdr.state_root), hex::encode(commitment(&words)));
+                eprintln!("[execute] ROOT MISMATCH at block {h}: words: {} header_state_root {} computed {}", now.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(" "), hex::encode(hdr.state_root), hex::encode(commitment_s(&slots, &words)));
                 eprintln!("[execute] words changed since the previous executed block: {}", if prev_words.is_some() { moved.join(",") } else { "(no previous block)".into() });
             }
             // predicted put / delete counts per family in the census format (`0701:p0/d1`), next to the spec census line of this height when MEME_SPEC_DATA holds it: a family whose counts differ is the cause
@@ -1535,7 +1563,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 kind: "state_root".into(),
                 family: String::new(),
                 key: String::new(),
-                predicted: Some(hex::encode(commitment(&words))),
+                predicted: Some(hex::encode(commitment_s(&slots, &words))),
                 real: Some(hex::encode(hdr.state_root)),
                 detail: if rule != hdr.rule {
                     format!("rule {rule} from the schedule, {} in the header", hdr.rule)
@@ -1575,7 +1603,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
         }
         if let (Some(mut l), Some(w)) = (tf_line.take(), tf_out.as_mut()) {
-            l["ours_root_ok"] = serde_json::json!(!tf_beside_err && commitment(&words) == hdr.state_root);
+            l["ours_root_ok"] = serde_json::json!(!tf_beside_err && commitment_s(&slots, &words) == hdr.state_root);
             std::io::Write::write_all(w, format!("{l}\n").as_bytes())?;
         }
         if let (Ok(f), Some(at)) = (std::env::var("EXEC_DUMP_FAMILIES"), std::env::var("EXEC_DUMP_AT").ok().and_then(|x| x.parse::<u64>().ok())) {
@@ -1604,6 +1632,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     if o.save_resume && !dirty {
         if let Some((height, root, state_root)) = last_ok.filter(|l| l.0 == disk.seq()) {
             disk.checkpoint()?;
+            save_beside_lists(&o.state_dir, height, &eth_acc, &outbox_acc)?;
             Resume { height, block_root: root, state_root, th: th.clone(), td: td.clone(), b32, rosters: rosters.clone(), dw: dw.clone(), parent_slot }.save(&o.state_dir)?;
         }
     }
@@ -2171,6 +2200,35 @@ fn word_list(w: &Words) -> Vec<(&'static str, String)> {
 
 /// File name of the resume record inside an executor state directory.
 pub const RESUME_FILE: &str = "exec-resume.json";
+
+const BESIDE_LISTS_FILE: &str = "exec-beside-lists.json";
+
+/// The lists beside the state that `Resume` does not hold, as of block `snap`: `(ethItemAcc, outbox list, known)`. Known when a sidecar of the same height says so (EXEC_BESIDE_LISTS_FROM, else the
+/// state dir) or when the snapshot is before rule 13's opening (no EthInput record: both lists are empty). A state that holds an EthInput and has no sidecar is not known.
+fn load_beside_lists(state_dir: &Path, snap: u64, disk: &DiskState) -> (ListAcc, ListAcc, bool) {
+    let from = std::env::var_os("EXEC_BESIDE_LISTS_FROM").map(PathBuf::from).unwrap_or_else(|| state_dir.join(BESIDE_LISTS_FILE));
+    if let Some(v) = std::fs::read(&from).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+        if v["height"].as_u64() == Some(snap) {
+            if let (Ok(e), Ok(ob)) = (acc_from(&v["eth_items"]), acc_from(&v["outbox"])) {
+                return (e, ob, true);
+            }
+        }
+    }
+    let opened = disk.get(&crate::block_end::eth::input_key()).ok().flatten().is_some();
+    (ListAcc::default(), ListAcc::default(), !opened)
+}
+
+fn save_beside_lists(state_dir: &Path, height: u64, eth: &ListAcc, outbox: &ListAcc) -> Result<()> {
+    let tmp = state_dir.join(format!("{BESIDE_LISTS_FILE}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"height": height, "eth_items": acc_json(eth), "outbox": acc_json(outbox)}))?)?;
+    std::fs::rename(&tmp, state_dir.join(BESIDE_LISTS_FILE))?;
+    Ok(())
+}
+
+/// `commitment` with slots 11 and 15 filled (`rule19::commit::commitment19`); zero slots give `commitment`.
+fn commitment_s(slots: &(B32, B32), w: &Words) -> B32 {
+    crate::rule19::commit::commitment19(w, &slots.0, &slots.1)
+}
 
 /// Everything besides the store that the executor needs to continue after block `height` (`light::exec_check` reads it): the Beside
 /// accumulators, the day rosters and key weights it derived, the parent slot, and the root of the last block (the next block's `parent` must
