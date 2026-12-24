@@ -217,6 +217,8 @@ pub struct TdhStore {
     /// right only if its state_root matches the header's.
     pub dummy: bool,
     pub subs: std::cell::Cell<u64>,
+    /// A day with no list uses the newest held list of an earlier day (diagnostic runs that only need the identity membership, never an answer key).
+    pub fill: bool,
 }
 impl TdhStore {
     pub fn add_real(&mut self, p: &Path) {
@@ -264,8 +266,18 @@ impl TdhStore {
             }
         }
     }
+    fn pick(&self, day: u32) -> Result<&BTreeMap<[u8; 20], TdhLeaf>, ExecError> {
+        match self.days.get(&day) {
+            Some(m) => Ok(m),
+            None if self.fill => {
+                self.subs.set(self.subs.get() + 1);
+                self.days.range(..day).next_back().map(|x| x.1).ok_or(ExecError::Input("TDH day list not held by this run"))
+            }
+            None => Err(ExecError::Input("TDH day list not held by this run")),
+        }
+    }
     fn day(&self, d: &DayLists) -> Result<&BTreeMap<[u8; 20], TdhLeaf>, ExecError> {
-        self.days.get(&d.day).ok_or(ExecError::Input("TDH day list not held by this run"))
+        self.pick(d.day)
     }
 }
 impl TdhInputs for TdhStore {
@@ -299,7 +311,7 @@ impl TdhInputs for TdhStore {
         Ok(None)
     }
     fn leaf_under(&self, day: u32, _: &B32, a: &[u8; 20]) -> Result<Option<TdhLeaf>, ExecError> {
-        Ok(self.days.get(&day).ok_or(ExecError::Input("TDH day list not held by this run"))?.get(a).copied())
+        Ok(self.pick(day)?.get(a).copied())
     }
 }
 
@@ -369,6 +381,12 @@ struct Opts {
     dump_h: Vec<u64>,
     dump_dir: PathBuf,
     quiet: bool,
+    dump_all: Option<PathBuf>,
+    keep_going: bool,
+    members_days: Vec<u32>,
+    members_dir: PathBuf,
+    tdh_fill: bool,
+    extra_imports: Vec<PathBuf>,
 }
 
 fn opts() -> Opts {
@@ -391,6 +409,12 @@ fn opts() -> Opts {
         dump_h: vec![],
         dump_dir: PathBuf::from("."),
         quiet: false,
+        dump_all: None,
+        keep_going: false,
+        members_days: vec![],
+        members_dir: PathBuf::from("."),
+        tdh_fill: false,
+        extra_imports: vec![],
     };
     let list = |v: &str| v.split(',').filter(|x| !x.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
     let mut i = 0;
@@ -400,6 +424,8 @@ fn opts() -> Opts {
         match flag {
             "--tdh-dummy" => o.tdh_dummy = true,
             "--quiet" => o.quiet = true,
+            "--continue" => o.keep_going = true,
+            "--tdh-fill" => o.tdh_fill = true,
             _ => {
                 let v = need(i);
                 i += 1;
@@ -419,6 +445,10 @@ fn opts() -> Opts {
                     "--waves" => o.waves = Some(v.into()),
                     "--dump-h" => o.dump_h = v.split(',').map(|x| x.parse().unwrap()).collect(),
                     "--dump-dir" => o.dump_dir = v.into(),
+                    "--dump-all" => o.dump_all = Some(v.into()),
+                    "--members-days" => o.members_days = v.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect(),
+                    "--members-dir" => o.members_dir = v.into(),
+                    "--import-files" => o.extra_imports = list(&v),
                     other => panic!("unknown flag {other}"),
                 }
             }
@@ -432,13 +462,67 @@ fn opts() -> Opts {
     o
 }
 
+/// Heights past the canonical list: walk the parent links back from the highest block that connects to the list's last entry.
+fn extend_canonical(can: &mut BTreeMap<u64, [u8; 32]>, all: &BTreeMap<u64, Vec<RawBlock>>) {
+    let top = *can.keys().max().unwrap();
+    let tip = *all.keys().max().unwrap();
+    if tip <= top {
+        return;
+    }
+    let mut parent: BTreeMap<[u8; 32], [u8; 32]> = BTreeMap::new();
+    for (h, v) in all.range(top + 1..) {
+        let _ = h;
+        for b in v {
+            if let Ok(x) = Block::decode(&b.bytes) {
+                parent.insert(b.root, x.header.parent_root);
+            }
+        }
+    }
+    for cand in all[&tip].iter().chain(all.get(&(tip - 1)).into_iter().flatten()) {
+        let mut chain = vec![];
+        let mut r = cand.root;
+        let mut h = cand.height;
+        let ok = loop {
+            chain.push((h, r));
+            let Some(p) = parent.get(&r) else { eprintln!("chain walk: no parent entry at {h}"); break false };
+            h -= 1;
+            if h == top {
+                eprintln!("chain walk reached {top}: parent {} canonical {}", hex::encode(p), hex::encode(can[&top]));
+                break *p == can[&top];
+            }
+            r = *p;
+        };
+        if ok {
+            for (h, r) in chain {
+                can.insert(h, r);
+            }
+            eprintln!("canonical list extended from {} to {} by parent links", top + 1, cand.height);
+            return;
+        }
+    }
+    eprintln!("warning: no parent chain connects the bodies past {top} to the canonical list");
+}
+
+fn dump_err(w: &mut impl std::io::Write, h: u64, e: &str) {
+    let mut buf = vec![];
+    buf.extend(h.to_be_bytes());
+    buf.push(2);
+    buf.extend([0u8; 64]);
+    buf.extend(0u32.to_be_bytes());
+    let e = &e.as_bytes()[..e.len().min(400)];
+    buf.extend((e.len() as u16).to_be_bytes());
+    buf.extend(e);
+    w.write_all(&buf).unwrap();
+}
+
 fn main() {
     let o = opts();
     let (commit, recs) = load_snapshot(&o.snapshot);
     let mut st = state_of(&recs);
     let sched = load_schedule(&o.schedule);
-    let can = canonical(&o.canonical);
+    let mut can = canonical(&o.canonical);
     let all = load_blocks(&o.bodies, 0, o.to);
+    extend_canonical(&mut can, &all);
     // heights past the end of the canonical list (a state kept after the last export of it): the chain is the parent walk through the bodies
     let mut can = can;
     if let Some(mut h) = can.keys().next_back().map(|m| m + 1) {
@@ -492,6 +576,11 @@ fn main() {
         }
         if let Some(f) = &o.waves {
             files.push(("waves", std::fs::read(f).unwrap()));
+        }
+        // per-hash import files (`handleFixes-<keccak256>`, the third kind): named by their own file names
+        let names: Vec<String> = o.extra_imports.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        for (p, n) in o.extra_imports.iter().zip(&names) {
+            files.push((n.as_str(), std::fs::read(p).unwrap()));
         }
         if !files.is_empty() {
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, &b[..])).collect();
@@ -564,10 +653,38 @@ fn main() {
         tdh.add_weights(f);
     }
     tdh.dummy = o.tdh_dummy;
+    tdh.fill = o.tdh_fill;
     eprintln!("TDH days held: {:?} (real leaf lists: {:?}); substitutes for change/pair/actor lists: {}", tdh.days.keys().collect::<Vec<_>>(), tdh.real, tdh.dummy);
     let secp = Native;
     let (mut matched, mut exec) = (0u64, 0u64);
+    // --dump-all FILE: every block's official write set (and root) as one gzip stream: magic `TFOPS2\n`, then per block
+    // u64 height, u8 status (0 official root = header root, 1 differs, 2 official stopped), 32 predicted root, 32 header root,
+    // u32 writes, each u32 klen, key, u32 vlen (u32::MAX = delete), value. Status 2: u16 length + the error text, 0 writes.
+    let mut dump_all = o.dump_all.as_ref().map(|p| flate2::write::GzEncoder::new(std::io::BufWriter::new(std::fs::File::create(p).unwrap()), flate2::Compression::new(3)));
+    if let Some(w) = dump_all.as_mut() {
+        std::io::Write::write_all(w, b"TFOPS2\n").unwrap();
+    }
+    // identity membership (0102 AddressBinding rows: key 0102 | wallet, value starts with the principal id), kept current from every block's write set
+    let mut bind: BTreeMap<[u8; 20], [u8; 32]> = recs.iter().filter(|(k, _)| k.len() == 22 && k[..2] == [1, 2]).map(|(k, v)| (k[2..].try_into().unwrap(), v[..32].try_into().unwrap())).collect();
+    let mut members_todo: Vec<u32> = o.members_days.clone();
     for h in commit + 1..=o.to {
+        if !members_todo.is_empty() {
+            // the state a day's first block runs on = the state before the first block whose slot is at or past the day's start (slot = (day - 20771) * 2880 + 1440)
+            let nslot = all.get(&h).and_then(|v| v.first()).map(|b| b.slot).unwrap_or(0);
+            let (due, rest): (Vec<u32>, Vec<u32>) = members_todo.iter().partition(|d| ((**d as u64) - 20771) * 2880 + 1440 <= nslot);
+            members_todo = rest;
+            for d in due {
+                let mut by: BTreeMap<[u8; 32], Vec<String>> = BTreeMap::new();
+                for (w, p) in &bind {
+                    by.entry(*p).or_default().push(hex::encode(w));
+                }
+                let mut groups: Vec<Vec<String>> = by.into_values().map(|mut g| { g.sort(); g }).collect();
+                groups.sort();
+                let p = o.members_dir.join(format!("members-{d}.json"));
+                std::fs::write(&p, serde_json::to_string(&groups).unwrap()).unwrap();
+                eprintln!("members of day {d}: {} identities, {} bound wallets, state of block {} -> {}", groups.len(), bind.len(), h - 1, p.display());
+            }
+        }
         let cands = all.get(&h).map(|v| v.as_slice()).unwrap_or(&[]);
         let mut kids: Vec<&RawBlock> = cands.iter().filter(|b| Block::decode(&b.bytes).map(|x| x.header.parent_root == parent_root).unwrap_or(false)).collect();
         if kids.len() > 1 {
@@ -598,10 +715,16 @@ fn main() {
             Ok(Verdict::Valid(ap)) => ap,
             Ok(v) => {
                 println!("h {h}: verdict {v:?}");
+                if let Some(w) = dump_all.as_mut() {
+                    dump_err(w, h, &format!("verdict {v:?}"));
+                }
                 break;
             }
             Err(e) => {
                 println!("h {h}: STOP {e:?}");
+                if let Some(w) = dump_all.as_mut() {
+                    dump_err(w, h, &format!("{e:?}"));
+                }
                 break;
             }
         };
@@ -614,6 +737,48 @@ fn main() {
             matched += 1;
         }
         let diff = ap.prepared.diff().clone();
+        for (k, v) in &diff {
+            if k.len() == 22 && k[..2] == [1, 2] {
+                let w: [u8; 20] = k[2..].try_into().unwrap();
+                match v {
+                    Some(v) => { bind.insert(w, v[..32].try_into().unwrap()); }
+                    None => { bind.remove(&w); }
+                }
+            }
+        }
+        if let Some(w) = dump_all.as_mut() {
+            use std::io::Write;
+            let mut buf = Vec::with_capacity(4096);
+            buf.extend(h.to_be_bytes());
+            buf.push(if ok { 0 } else { 1 });
+            buf.extend(pred);
+            buf.extend(real);
+            buf.extend((diff.len() as u32).to_be_bytes());
+            for (k, v) in &diff {
+                buf.extend((k.len() as u32).to_be_bytes());
+                buf.extend(k);
+                match v {
+                    Some(v) => {
+                        buf.extend((v.len() as u32).to_be_bytes());
+                        buf.extend(v);
+                    }
+                    None => buf.extend(u32::MAX.to_be_bytes()),
+                }
+            }
+            // roster lists fixed by this block (the official `ap.fixes`): u32 count, each u32 day, u32 n, n x (key_id 32, weight u64, first u8, active u8)
+            buf.extend((ap.fixes.len() as u32).to_be_bytes());
+            for f in &ap.fixes {
+                buf.extend(f.day.to_be_bytes());
+                buf.extend((f.entries.len() as u32).to_be_bytes());
+                for e in &f.entries {
+                    buf.extend(e.key_id);
+                    buf.extend(e.weight.to_be_bytes());
+                    buf.push(e.first as u8);
+                    buf.push(e.active as u8);
+                }
+            }
+            w.write_all(&buf).unwrap();
+        }
         if o.dump_h.contains(&h) {
             // JSON lines [key_hex, value_hex | null], the format of meme-node's EXEC_OPS_DUMP; numbers only
             let mut out = String::new();
@@ -642,9 +807,12 @@ fn main() {
         parent_root = m.root();
         parent_slot = m.block().header.slot;
         parent_height = m.block().header.height;
-        if !ok {
+        if !ok && !o.keep_going {
             break;
         }
+    }
+    if let Some(w) = dump_all {
+        w.finish().unwrap();
     }
     println!("blocks {}..={}: executed {exec}, state_root matched {matched}/{exec}; TDH substitutes used {}", commit + 1, o.to, tdh.subs.get());
 }
