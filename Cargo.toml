@@ -1,6 +1,6 @@
 [package]
 name = "meme-node"
-version = "0.3.39"
+version = "0.3.41"
 edition = "2024"
 
 [dependencies]
@@ -10,6 +10,8 @@ clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1.1.11"
 hex = "0.4.3"
 k256 = "0.14.0"
+# P-256 (keyType 5 and 6) signature verification of rule 9+ (src/passkeys.rs): the same crate the public validator uses (RustCrypto p256 0.13)
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
 num-bigint = "0.5.1"
 ruint = "1.21.1"
 serde = { version = "1.0.229", features = ["derive"] }
