@@ -1374,6 +1374,12 @@ mod tests {
     fn id(n: u8) -> B32 {
         [n; 32]
     }
+    /// A distinct cid per rater index (a u8 `0xc0 + k` overflows past 63 raters).
+    fn cid_of(k: usize) -> B32 {
+        let mut c = [0xc0u8; 32];
+        c[30..].copy_from_slice(&(k as u16).to_be_bytes());
+        c
+    }
     fn principal(wallets: u8) -> Vec<u8> {
         let mut p = Principal::new(1, 1, [0; 20], "");
         p.wallets = wallets;
@@ -1432,7 +1438,7 @@ mod tests {
         let mut m = BTreeMap::new();
         for k in 0..n_raters {
             for j in 0..wallets[k] {
-                m.insert(wallet(k as u8, j), Leaf { cid: id(0xc0 + k as u8), identity_final: per_wallet_final * wallets[k] as u64, wallet_final: per_wallet_final, n_wallets: wallets[k] });
+                m.insert(wallet(k as u8, j), Leaf { cid: cid_of(k), identity_final: per_wallet_final * wallets[k] as u64, wallet_final: per_wallet_final, n_wallets: wallets[k] });
             }
         }
         let mut l = WalletLeaves::default();
