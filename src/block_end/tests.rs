@@ -393,9 +393,19 @@ fn a_wallet_record_with_a_pending_change_or_an_old_schema_is_a_named_gap_not_a_g
     o.put(key(0x0109, &[&addr_account(4)]), v);
     assert!(wallet_fence(&o, &w).unwrap_err().0.contains("schemaVersion 2"));
     let pol = crate::exec::rec::Policy { version: 2, members: vec![(MEMBER_WALLET, addr_account(4))], nodes: vec![] };
-    let v = pol.put(W(vec![0x01, 0x09, 0x00, 0x02])).u128(0).u16(7).u8(255).u8(1).u64(0).done();
+    // a pending change of a kind that does not decode is a named gap
+    let v = pol.put(W(vec![0x01, 0x09, 0x00, 0x02])).u128(0).u16(7).u8(255).u8(3).u64(0).done();
     o.put(key(0x0109, &[&addr_account(4)]), v);
-    assert!(wallet_fence(&o, &w).unwrap_err().0.contains("pending"));
+    assert!(wallet_fence(&o, &w).unwrap_err().0.contains("does not decode"));
+    // a WEAKENING change (kind 1) that takes the wallet's own member away turns the fence at its time; flagged (bit 7) it does not; one that keeps the fence does not either
+    let npol = |keep: bool| crate::exec::rec::Policy { version: 2, members: if keep { vec![(MEMBER_WALLET, addr_account(4))] } else { vec![] }, nodes: vec![] };
+    let rec = |kind: u8, n: &crate::exec::rec::Policy| n.put(pol.put(W(vec![0x01, 0x09, 0x00, 0x02])).u128(0).u16(7).u8(255).u8(kind)).u128(0).u16(7).u8(255).u64(9_000).done();
+    o.put(key(0x0109, &[&addr_account(4)]), rec(1, &npol(false)));
+    assert_eq!(wallet_fence(&o, &w).unwrap(), Fence { fenced: false, flip_ms: 9_000 });
+    o.put(key(0x0109, &[&addr_account(4)]), rec(0x81, &npol(false)));
+    assert_eq!(wallet_fence(&o, &w).unwrap(), Fence { fenced: false, flip_ms: 0 });
+    o.put(key(0x0109, &[&addr_account(4)]), rec(2, &npol(true)));
+    assert_eq!(wallet_fence(&o, &w).unwrap(), Fence { fenced: false, flip_ms: 0 });
     assert_eq!(wallet_fence(&ov(), &w).unwrap(), Fence::default());
 }
 
@@ -615,9 +625,15 @@ fn the_guard_names_the_step_whose_family_is_present_and_is_quiet_before_the_rule
     o.put(key(0x0e05, &[&[0]]), vec![0; 8]);
     assert!(guard_uncoded(&o, 12).is_ok());
     assert!(guard_uncoded(&o, 13).unwrap_err().0.contains("ethInputRoot"), "the rows are coded (block_end::eth); the commitment slot's list is not");
+    // a caller that carries ethItemAcc beside the state (`execute`) goes on; the flag is process-wide, so it is set and cleared inside this one test
+    set_beside_carried(true);
+    assert!(guard_uncoded(&o, 13).is_ok());
+    set_beside_carried(false);
+    // the outbox's list is carried, and its items are EXPIRY-queue items that stop when due: OutboxState alone is no stop
     let mut o = ov();
-    o.put(key(0x0f03, &[]), vec![0; 8]);
-    assert!(guard_uncoded(&o, 18).unwrap_err().0.contains("outboxRoot"));
+    o.put(key(0x0f03, &[]), vec![0; 12]);
+    o.put(key(0x1605, &[]), vec![0; 12]);
+    assert!(guard_uncoded(&o, 18).is_ok());
     // the AI queues with items pending (queue 2 and 16) and the live clock record
     let mut o = ov();
     queue::add(&mut o, queue::AI_RECLAIM, 0, &it(0x0F38, 5)).unwrap();
@@ -797,4 +813,41 @@ mod eth_input {
             assert_eq!((p.fin_num, p.fin_den, p.floor_num, p.floor_den, p.lines), (r["fin_num"].as_u64().unwrap() as u128, r["fin_den"].as_u64().unwrap() as u128, r["floor_num"].as_u64().unwrap() as u128, r["floor_den"].as_u64().unwrap() as u128, r["eth_lines"].as_bool().unwrap()), "rule {rule}");
         }
     }
+}
+
+#[test]
+fn commitment_slots_follow_the_official_lists_beside_the_state() {
+    use crate::beside::ListAcc;
+    use crate::hash::{k, t, u};
+    let mut eth = ListAcc::default();
+    let mut ob = ListAcc::default();
+    let mut o = ov();
+    let get = |o: &Ov, k: &[u8]| o.get(k);
+    // before rule 13 and with no records: both zero
+    assert_eq!(commitment_slots(&|k| get(&o, k), 12, &eth, &mut ob).unwrap(), ([0; 32], [0; 32]));
+    assert_eq!(commitment_slots(&|k| get(&o, k), 18, &eth, &mut ob).unwrap(), ([0; 32], [0; 32]), "no EthInput, no entry");
+    // the empty item list's root is H(tag, 0, 32 zero bytes)
+    assert_eq!(eth_item_acc_root(&eth), k(&[&t(ETH_ITEM_ACC_CLASS), &u(0u64), &[0u8; 32]]));
+    // an EthInput with one head leaf in the list
+    let v = W::rec(0x0e05).u64(3).u64(100).raw(&[1u8; 32]).raw(&[2u8; 32]).raw(&[3u8; 32]).u64(1_700_000_000).u64(42).u64(1).done();
+    o.put(eth::input_key(), v.clone());
+    eth.push([7u8; 32]);
+    let (e, b) = commitment_slots(&|k| get(&o, k), 13, &eth, &mut ob).unwrap();
+    assert_eq!(e, eth_input_root(Some(&v), &eth_item_acc_root(&eth)).unwrap());
+    assert_ne!(e, [0; 32]);
+    assert_eq!(b, [0; 32], "rule 13: the outbox slot is zero");
+    // rule 18: two entries (OutboxState count 2, entryId at bytes 215..247) are caught up in index order, once
+    o.put(key(0x0f03, &[]), W::rec(0x0f03).u64(2).done());
+    for (i, id) in [[0xa1u8; 32], [0xa2u8; 32]].iter().enumerate() {
+        let mut val = vec![0u8; 257];
+        val[215..247].copy_from_slice(id);
+        o.put(key(0x0f01, &[&(i as u64).to_be_bytes()]), val);
+    }
+    let (_, b) = commitment_slots(&|k| get(&o, k), 18, &eth, &mut ob).unwrap();
+    assert_eq!(b, crate::rule19::commit::outbox_root(&[[0xa1; 32], [0xa2; 32]]));
+    assert_eq!(ob.count, 2);
+    // an entry record that is gone below the count is the official invariant
+    let mut ob2 = ListAcc::default();
+    o.put(key(0x0f03, &[]), W::rec(0x0f03).u64(3).done());
+    assert!(commitment_slots(&|k| get(&o, k), 18, &eth, &mut ob2).is_err());
 }

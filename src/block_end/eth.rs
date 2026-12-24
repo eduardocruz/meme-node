@@ -9,6 +9,11 @@
 //! * rule 18's commit / completion (`eth/lines.rs` `on_commit`, `complete`; `eth/events.rs` `complete_at_commit`, `head_rule_8`): EthDeliver, for heads whose events root is NO_EVENTS and with no line
 //!   ending. A head with events (ETH_EVENTS items, listed lines) is not modelled and stops with a named gap.
 //!
+//! BLS semantics of this light executor (check 5, official `bls.verify_counted(digest, counted, aggregate)`): the item's aggregate is decoded for its shape only (exactly 96 bytes after the signers bitlist, no
+//! trailing byte) and the pairing check is NOT run, so no claim in this repository says an Ethereum head's attestation verified. Every item applied without the check is counted in `BLS_UNVERIFIED`
+//! (reports print it next to the state-root comparison). What the roster check does cover: the bitlist's length and padding bits, a non-empty signer set, and the tally. A node that wants the pairing check
+//! runs it where it holds the keys' public keys; the official harness stubs it (`AcceptAll`) too.
+//!
 //! The aggregate BLS signature of an item (check 5) is not verified here: a block the chain accepted carries a verifying aggregate, and a node that wants the check runs it where it holds the keys' public
 //! keys (the official harness stubs it too). An item that fails any other check in a block the chain accepted means the model differs, so it stops with `Unsupported`, never as an invalid block.
 use crate::exec::rec::{Rd, W};
@@ -19,6 +24,9 @@ use crate::tx_exec::Unsupported;
 fn gap<T>(what: impl Into<String>) -> Result<T, Unsupported> {
     Err(Unsupported(what.into()))
 }
+
+/// Items applied with the aggregate's pairing check not run (see the module note); never reset by a run.
+pub static BLS_UNVERIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub const FAM_HEADER: u16 = 0x0e01;
 pub const FAM_INPUT: u16 = 0x0e05;
@@ -376,7 +384,8 @@ fn one(ov: &mut Ov, i: usize, item: &Item, p: &Params, cx: &Cx) -> Result<Option
     if set.is_empty() {
         return refused(i, "no signer");
     }
-    // 5. The aggregate is not verified here (module note).
+    // 5. The aggregate is not verified here (module note): its SHAPE was checked at decode (96 bytes, nothing after it), the pairing check was not run. Counted in `BLS_UNVERIFIED`.
+    BLS_UNVERIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // 6. A set key new to the pair.
     let number = item.head.number;
     let rk = round_key(number, round);
