@@ -21,6 +21,8 @@ sha2 = "0.11.2"
 
 # Meme Watcher self-update (docs/WATCHER-RELEASES.md): HTTPS to GitHub only, Ed25519-signed manifests.
 ed25519-dalek = { version = "3.0.0", default-features = false }
+# ZIP-215 verification of a serving key's proof of possession (src/exec/ai.rs), the same crate ed25519-dalek 3 builds on
+curve25519-dalek = "5.0.0"
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
 tar = { version = "0.4.46", default-features = false }
 
