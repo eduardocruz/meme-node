@@ -34,6 +34,8 @@ pub const PRICE_ROUTES: u64 = 5_000;
 /// `bindings::merge::work::GRANT_READ` / `GRANT_REVOKE`.
 pub const PRICE_GRANT_READ: u64 = 3_000;
 pub const PRICE_GRANT_REVOKE: u64 = 15_700;
+/// Rule 18 (`Rules::devices`): the present read price a revoking unit adds (3,000 + 19,400 = 22,400 in the official draft).
+pub const PRICE_DEVICE_READ: u64 = 3_700;
 pub const PRICE_LEFTOVER_NUMBER: u64 = 1_000;
 pub const PRICE_SEAT_READ: u64 = 3_000;
 pub const PRICE_SEAT_DELETE: u64 = 2_500;
@@ -105,11 +107,11 @@ fn gap<T>(why: &'static str) -> G<T> { Err(MergeGap(why)) }
 /// What the rule set and the block add to a unit: the validator seat (rule 12 on: the routes unit reads q's `0134` seat, 3,000 RU, and deletes it, 2,500 more), the pTDH row (rule 10 on: the routes unit reads q's PtdhHolder
 /// inside its price; q's `grantsOut` above 0 starts the P65 walk, a named gap here) and the block height (the leftover's ADDRESS number is written at it; 0 = unknown, a leftover is then a named gap).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ctx { pub seat: bool, pub ptdh: bool, pub height: u64, /** the block's time in ms (0 = unknown: a grant's revocation is then a named gap) */ pub now_ms: u64 }
-impl Default for Ctx { fn default() -> Ctx { Ctx { seat: false, ptdh: true, height: 0, now_ms: 0 } } }
+pub struct Ctx { pub seat: bool, pub ptdh: bool, pub height: u64, /** the block's time in ms (0 = unknown: a grant's revocation is then a named gap) */ pub now_ms: u64, /** rule 18 on (`Rules::devices`): messaging devices, a revoking unit reads the key's MlsDevice */ pub devices: bool }
+impl Default for Ctx { fn default() -> Ctx { Ctx { seat: false, ptdh: true, height: 0, now_ms: 0, devices: false } } }
 impl Ctx {
     /// The context of a block at `slot` and `height` (rule 10 from `SLOT_R10`, the seat from `SLOT_R12`).
-    pub fn at(slot: u64, height: u64) -> Ctx { Ctx { seat: slot >= crate::fork_table::SLOT_R12, ptdh: slot >= crate::fork_table::SLOT_R10, height, now_ms: crate::state::GENESIS_MS + slot * crate::state::SLOT_MS } }
+    pub fn at(slot: u64, height: u64) -> Ctx { Ctx { seat: slot >= crate::fork_table::SLOT_R12, ptdh: slot >= crate::fork_table::SLOT_R10, height, now_ms: crate::state::GENESIS_MS + slot * crate::state::SLOT_MS, devices: slot >= crate::fork_table::SLOT_R18 } }
 }
 
 fn bal_u128<R: Rows>(r: &R, k: &[u8]) -> u128 { r.rget(k).and_then(|v| v.get(4..20).map(|b| u128::from_be_bytes(b.try_into().unwrap()))).unwrap_or(0) }
@@ -404,7 +406,7 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
             // the grants q gave, one unit each from `next` (the GRANT counter `0003[7, q]` is the count + 1), official `bindings/merge.rs` `unit_in` stage 3:
             // a grant whose Capability is absent or not ACTIVE costs GRANT_READ (3,000) and changes nothing; an ACTIVE one is revoked (`handlers/grant.rs::revoke_grant`:
             // version + 1, status REVOKED, the grantor's `grants` - 1, its ACTIVE session key under this grant REVOKED at the block height with `sessionKeys` - 1, a
-            // NAMESPACE_CLEANUP item due now) for GRANT_READ + GRANT_REVOKE (18,700). Messaging devices (a key's device list ending with it) are not modelled.
+            // NAMESPACE_CLEANUP item due now) for GRANT_READ + GRANT_REVOKE (18,700). From rule 18 (`Ctx::devices`) the key's `MlsDevice` goes with it and the unit pays one more read.
             if let Some(c) = r.rget(&key(0x0003, &[&[7], &q])) {
                 let next = c.get(4..12).map(|b| u64::from_be_bytes(b.try_into().unwrap())).unwrap_or(u64::MAX);
                 if mw.next < next {
@@ -423,8 +425,10 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
                     let mut pg = principal(r, &grantor)?;
                     pg.grants = pg.grants.checked_sub(1).ok_or(MergeGap("a grantor's grants below zero"))?;
                     let sk = key(0x0201, &[&grantor, &grantee]);
+                    let mut ends_key = false;
                     if let Some(mut sess) = r.rget(&sk).and_then(|v| SessionKey::dec(&v)) {
                         if sess.status == 1 && sess.grant_id == gid {
+                            ends_key = true;
                             sess.status = 2;
                             sess.revoked_height = cx.height;
                             r.rput(sk, sess.enc());
@@ -434,6 +438,11 @@ fn one<R: Rows>(r: &mut R, mw: &mut MergeWork, cx: &Ctx) -> G<One> {
                     r.rput(key(0x0101, &[&grantor]), pg.enc());
                     let data = [&grantor[..], &grantee[..]].concat();
                     queue_add_expiry(r, cx.now_ms, cx.now_ms, 0x0f33, &gid, &data);
+                    // messaging devices (rule 18 on, `handlers::devices::end_with_key`): the revoked key's MlsDevice goes when present, and every revoking unit pays the read (3,700) either way
+                    if cx.devices {
+                        if ends_key { let dk = key(0x0205, &[&grantor, &grantee]); if r.rget(&dk).is_some() { r.rdel(dk); } }
+                        return Ok(One::Unit(PRICE_GRANT_READ + PRICE_GRANT_REVOKE + PRICE_DEVICE_READ, "grant-revoked"));
+                    }
                     return Ok(One::Unit(PRICE_GRANT_READ + PRICE_GRANT_REVOKE, "grant-revoked"));
                 }
             }
@@ -820,7 +829,7 @@ pub(crate) mod tests {
         m.insert(key(0x0004, &[&[7], &Q, &2u64.to_be_bytes()]), W::rec(0x0004).raw(&g2).u64(5).done());
         let mut w = mw(3, 0);
         w.next = 1;
-        let cx = Ctx { seat: false, ptdh: false, height: 777, now_ms: 3 * 86_400_000 + 5 };
+        let cx = Ctx { seat: false, ptdh: false, height: 777, now_ms: 3 * 86_400_000 + 5, devices: false };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(18_700)));
         let c1 = Capability::dec(&m[&key(0x0301, &[&g1])]).unwrap();
         assert_eq!((c1.status, c1.version), (4, 4));
@@ -857,7 +866,7 @@ pub(crate) mod tests {
         m.insert(key(0x0901, &[&[1], &Q, &ASSET]), W::rec(0x0901).u128(5).done());
         m.insert(key(0x0003, &[&[3], &[0u8; 32]]), W::rec(0x0003).u64(7).done());
         let mut w = mw(2, 0);
-        let cx = Ctx { seat: false, ptdh: true, height: 55_000, now_ms: 0 };
+        let cx = Ctx { seat: false, ptdh: true, height: 55_000, now_ms: 0, devices: false };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_LEFTOVER + PRICE_LEFTOVER_NUMBER)));
         assert_eq!(w.stage, 3);
         assert!(m.get(&key(0x0901, &[&[1], &Q, &ASSET])).is_none(), "q's record goes at 0");
@@ -882,7 +891,7 @@ pub(crate) mod tests {
         holder[..4].copy_from_slice(&[8, 0x16, 0, 1]);
         m.insert(key(0x0816, &[&[1], &Q]), holder.clone());
         let mut w = mw(3, 0);
-        let plain = Ctx { seat: false, ptdh: true, height: 1, now_ms: 0 };
+        let plain = Ctx { seat: false, ptdh: true, height: 1, now_ms: 0, devices: false };
         assert_eq!(next_unit_in(&mut m.clone(), &mut w.clone(), &mut Stats::default(), &plain), Ok(Some(PRICE_ROUTES)));
         let cx = Ctx { seat: true, ..plain };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_ROUTES + PRICE_SEAT_READ + PRICE_SEAT_DELETE)));
@@ -919,7 +928,7 @@ pub(crate) mod tests {
         m.insert(key(0x0907, &[&Q, &k1]), vec![9, 7, 0, 1]);
         m.insert(key(0x0907, &[&Q, &k2]), vec![9, 7, 0, 1]);
         let mut w = mw(3, 0);
-        let cx = Ctx { seat: false, ptdh: true, height: 1, now_ms: 3 * 86_400_000 + 5 };
+        let cx = Ctx { seat: false, ptdh: true, height: 1, now_ms: 3 * 86_400_000 + 5, devices: false };
         assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(PRICE_ROUTES)));
         let k1r = m.get(&key(0x0c13, &[&k1])).unwrap();
         assert_eq!((k1r[86], u32::from_be_bytes(k1r[87..91].try_into().unwrap())), (2, 3), "NAMED -> DROPPED on day 3");
@@ -934,5 +943,26 @@ pub(crate) mod tests {
         let sc = m.get(&key(0x0c16, &[])).unwrap();
         assert_eq!((u32::from_be_bytes(sc[8..12].try_into().unwrap()), u32::from_be_bytes(sc[16..20].try_into().unwrap())), (1, 1), "next clamped, candidates - 1");
         assert!(m.get(&key(0x0c21, &[&Q])).is_none());
+    }
+
+    /// Rule 18 (`Rules::devices`), `bindings/merge.rs` stage 3: a revoking unit reads the key's device (22,400 in all) and deletes `MlsDevice[(grantor, keyId)]` when the key it revokes held one. Synthetic.
+    #[test]
+    fn stage_3_with_devices_deletes_the_revoked_keys_device_and_pays_the_read() {
+        let mut m = base();
+        let (grantee, g1): (B32, B32) = ([0x44; 32], [0x91; 32]);
+        let mut pq = principal(&m, &Q).unwrap();
+        pq.grants = 1;
+        pq.session_keys = 1;
+        m.insert(key(0x0101, &[&Q]), pq.enc());
+        m.insert(key(0x0301, &[&g1]), Capability { version: 3, grantor: Q, grantee_kind: 1, grantee, ops: vec![], flags: 0, scopes: vec![], budgets: vec![], not_before: 0, expires_at: 0, accept_mode: 0, status: 2, predecessor: None, created_height: 5 }.enc());
+        m.insert(key(0x0201, &[&Q, &grantee]), SessionKey { key_type: 1, public_key: vec![1; 32], grant_id: g1, status: 1, added_height: 6, revoked_height: 0, lanes_used: 0 }.enc());
+        m.insert(key(0x0205, &[&Q, &grantee]), vec![2, 5, 0, 1]);
+        m.insert(key(0x0003, &[&[7], &Q]), W::rec(0x0003).u64(2).done());
+        m.insert(key(0x0004, &[&[7], &Q, &1u64.to_be_bytes()]), W::rec(0x0004).raw(&g1).u64(5).done());
+        let mut w = mw(3, 0);
+        w.next = 1;
+        let cx = Ctx { seat: false, ptdh: true, height: 777, now_ms: 3 * 86_400_000 + 5, devices: true };
+        assert_eq!(next_unit_in(&mut m, &mut w, &mut Stats::default(), &cx), Ok(Some(22_400)));
+        assert!(m.get(&key(0x0205, &[&Q, &grantee])).is_none());
     }
 }
