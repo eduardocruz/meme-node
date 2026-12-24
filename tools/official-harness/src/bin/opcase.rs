@@ -154,7 +154,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -630,5 +630,167 @@ fn cases_asset(rv: u32, rules: &Rules) -> Vec<Value> {
         f(&mut o);
         v.push(run(&mk(&format!("asset-create refused: {n}"), world(rules), w1(), P, cr(o)), rules).0);
     }
+    v
+}
+
+// ------------------------------------------------------------------------------------------------ 0x1004 / 0x1005 / 0x1009 the AI row (rule 10+)
+use chain_tx::ai_ops::{self as ao, ProviderRegister, ProviderUpdate, ServingGrant, ServingGrantOwn, ServingGrantPost};
+use chain_tx::testing::SessionKey;
+
+fn skey(k: u8) -> SessionKey {
+    SessionKey::from_seed(&[0x5e, k])
+}
+fn onion(b: u8) -> Vec<u8> {
+    let mut c = vec![0xbd, 0x03];
+    c.extend([b; 34]);
+    c.push(3);
+    c.extend([0x11, 0xb1]);
+    c
+}
+
+fn cases_ai(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let mk = |name: &str, state: State, signer: Wallet, op: Op| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal: ZERO32, op, at: T0 + 1_000 };
+    let reg = || ProviderRegister { offers: 3, classes: 1, doc_cid: vec![], doc_hash: [0; 32], contact: vec![onion(7)] };
+    let w3 = || w("w3");
+    let cid = {
+        let mut c = vec![0x01, 0x55, 0x12, 0x20];
+        c.extend([9u8; 32]);
+        c
+    };
+    // register
+    let (j, regd) = run(&mk("provider-register", world(rules), w3(), Op::ProviderRegister(reg())), rules);
+    v.push(j);
+    v.push(run(&mk("provider-register with a document and three contacts", world(rules), w3(), Op::ProviderRegister(ProviderRegister { offers: 2, classes: 0, doc_cid: cid.clone(), doc_hash: [9; 32], contact: vec![onion(1), onion(2), vec![4, 192, 0, 2, 10, 6, 0x11, 0xb1]] })), rules).0);
+    v.push(run(&mk("provider-register by a wallet of an identity", world(rules), w("w1"), Op::ProviderRegister(reg())), rules).0);
+    v.push(run(&mk("provider-register again", regd.copy_full(), w3(), Op::ProviderRegister(reg())), rules).0);
+    let bad: Vec<(&str, Box<dyn Fn(&mut ProviderRegister)>)> = vec![
+        ("no offers", Box::new(|o| o.offers = 0)),
+        ("offers bit 5", Box::new(|o| o.offers = 0x21)),
+        ("classes without inference", Box::new(|o| { o.offers = 2; o.classes = 1; })),
+        ("inference without classes", Box::new(|o| o.classes = 0)),
+        ("classes bit 4", Box::new(|o| o.classes = 0x11)),
+        ("not a cid", Box::new(|o| { o.doc_cid = vec![1, 2, 3]; })),
+        ("hash without a document", Box::new(|o| o.doc_hash = [1; 32])),
+        ("document without a hash", Box::new(|o| o.doc_cid = vec![0x01, 0x55, 0x12, 0x20].into_iter().chain([9u8; 32]).collect())),
+        ("no contact", Box::new(|o| o.contact.clear())),
+        ("not a contact", Box::new(|o| o.contact = vec![vec![0xcc]])),
+        ("contact port 0", Box::new(|o| { let mut c = onion(7); let n = c.len(); c[n - 2..].copy_from_slice(&[0, 0]); o.contact = vec![c]; })),
+        ("contact twice", Box::new(|o| o.contact = vec![onion(7), onion(7)])),
+    ];
+    for (n, f) in bad {
+        let mut o = reg();
+        f(&mut o);
+        v.push(run(&mk(&format!("provider-register refused: {n}"), world(rules), w3(), Op::ProviderRegister(o)), rules).0);
+    }
+    // update
+    let upd = |ver: u32, pause: u8| ProviderUpdate { expected_version: ver, offers: 3, classes: 1, doc_cid: vec![], doc_hash: [0; 32], pause, contact: vec![onion(7)] };
+    let up = |o: ProviderUpdate| Op::ProviderUpdate(o);
+    v.push(run(&mk("provider-update no record", world(rules), w3(), up(upd(1, 1))), rules).0);
+    v.push(run(&mk("provider-update stale version", regd.copy_full(), w3(), up(upd(2, 1))), rules).0);
+    v.push(run(&mk("provider-update resume while active", regd.copy_full(), w3(), up(upd(1, 2))), rules).0);
+    v.push(run(&mk("provider-update nothing changes", regd.copy_full(), w3(), up(upd(1, 0))), rules).0);
+    let (j, paused) = run(&mk("provider-update pause", regd.copy_full(), w3(), up(upd(1, 1))), rules);
+    v.push(j);
+    v.push(run(&mk("provider-update pause while paused", paused.copy_full(), w3(), up(upd(2, 1))), rules).0);
+    let mut moved = upd(2, 2);
+    moved.contact.push(vec![4, 192, 0, 2, 10, 6, 0x11, 0xb1]);
+    v.push(run(&mk("provider-update resume with a contact", paused.copy_full(), w3(), up(moved)), rules).0);
+    let mut field = upd(1, 0);
+    field.offers = 2;
+    field.classes = 0;
+    v.push(run(&mk("provider-update a field alone", regd.copy_full(), w3(), up(field)), rules).0);
+    let mut top = regd.copy_full();
+    {
+        let mut p = typed::get::<typed::Provider, _>(&top, &keys::provider(&w3().key_id())).unwrap();
+        p.version = u32::MAX;
+        typed::put(&mut top, &keys::provider(&w3().key_id()), &p).unwrap();
+    }
+    v.push(run(&mk("provider-update version at the top", top, w3(), up(upd(u32::MAX, 1))), rules).0);
+    let ubad: Vec<(&str, Box<dyn Fn(&mut ProviderUpdate)>)> = vec![
+        ("zero version", Box::new(|o| o.expected_version = 0)),
+        ("no offers", Box::new(|o| o.offers = 0)),
+        ("classes", Box::new(|o| o.classes = 0)),
+        ("not a cid", Box::new(|o| o.doc_cid = vec![1, 2, 3])),
+        ("hash", Box::new(|o| o.doc_hash = [1; 32])),
+        ("pause 3", Box::new(|o| o.pause = 3)),
+        ("no contact", Box::new(|o| o.contact.clear())),
+        ("contact twice", Box::new(|o| o.contact = vec![onion(7), onion(7)])),
+    ];
+    for (n, f) in ubad {
+        let mut o = upd(1, 1);
+        f(&mut o);
+        v.push(run(&mk(&format!("provider-update refused: {n}"), regd.copy_full(), w3(), up(o)), rules).0);
+    }
+    // grant, own form
+    let account = w3().address();
+    let open = T0 + 1_000 + 3_600_000;
+    // `pr`: one (key, signing key) pair for each proof, in the order of the grant's new keys
+    let grant = |ver: u64, ks: &[u8], pr: &[(u8, u8)], post_before: u64| {
+        let proof = |(k, by): &(u8, u8)| skey(*by).sign(&ao::pop_digest(&rules.network_id, &skey(*k).public_key(), &account)).to_vec();
+        ServingGrant::Own(ServingGrantOwn {
+            account, auth_version: ver, keys: ks.iter().map(|k| skey(*k).public_key()).collect(), key_proofs: pr.iter().map(proof).collect(), key_count: ks.len() as u8, post_before, post_before_seconds: ao::secs(post_before),
+        })
+    };
+    let g = |o: ServingGrant| Op::ServingGrant(o);
+    let (j, g1) = run(&mk("serving-grant seats two keys", regd.copy_full(), w3(), g(grant(1, &[1, 2], &[(1, 1), (2, 2)], open))), rules);
+    v.push(j);
+    let (j, g2) = run(&mk("serving-grant leaves the first out", g1.copy_full(), w3(), g(grant(2, &[2], &[], open))), rules);
+    v.push(j);
+    v.push(run(&mk("serving-grant seats the retired key again", g2.copy_full(), w3(), g(grant(3, &[1, 2], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant reorders the kept keys", g1.copy_full(), w3(), g(grant(2, &[2, 1], &[], open))), rules).0);
+    v.push(run(&mk("serving-grant leaves every key out", g1.copy_full(), w3(), g(grant(2, &[], &[], open))), rules).0);
+    v.push(run(&mk("serving-grant adds a third key", g1.copy_full(), w3(), g(grant(2, &[1, 2, 3], &[(3, 3)], open))), rules).0);
+    v.push(run(&mk("serving-grant postBefore at the block time", regd.copy_full(), w3(), g(grant(1, &[1], &[(1, 1)], T0 + 1_000))), rules).0);
+    v.push(run(&mk("serving-grant postBefore past 7 days", regd.copy_full(), w3(), g(grant(1, &[1], &[(1, 1)], T0 + 1_000 + 7 * 86_400_000 + 1))), rules).0);
+    v.push(run(&mk("serving-grant postBefore exactly 7 days", regd.copy_full(), w3(), g(grant(1, &[1], &[(1, 1)], T0 + 1_000 + 7 * 86_400_000))), rules).0);
+    v.push(run(&mk("serving-grant no provider record", world(rules), w3(), g(grant(1, &[1], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant version ahead", regd.copy_full(), w3(), g(grant(2, &[1], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant version behind", g1.copy_full(), w3(), g(grant(1, &[1], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant another provider's key", {
+        let mut s = regd.copy_full();
+        typed::put(&mut s, &keys::serving_key_owner(&skey(9).public_key()), &typed::ServingKeyOwner { provider: [7; 32], key_index: 0 }).unwrap();
+        s
+    }, w3(), g(grant(1, &[1, 9], &[(1, 1), (9, 9)], open))), rules).0);
+    v.push(run(&mk("serving-grant a new key without its proof", regd.copy_full(), w3(), g(grant(1, &[1, 2], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant a proof by another key", regd.copy_full(), w3(), g(grant(1, &[1, 2], &[(1, 1), (2, 3)], open))), rules).0);
+    v.push(run(&mk("serving-grant no key index left", {
+        let mut s = regd.copy_full();
+        let mut p = typed::get::<typed::Provider, _>(&s, &keys::provider(&w3().key_id())).unwrap();
+        p.next_key_index = 65_535;
+        typed::put(&mut s, &keys::provider(&w3().key_id()), &p).unwrap();
+        s
+    }, w3(), g(grant(1, &[1], &[(1, 1)], open))), rules).0);
+    v.push(run(&mk("serving-grant posted by another wallet is refused", regd.copy_full(), w("sponsor"), g(grant(1, &[1], &[(1, 1)], open))), rules).0);
+    let gbad: Vec<(&str, Box<dyn Fn(&mut ServingGrantOwn)>)> = vec![
+        ("zero account", Box::new(|o| o.account = [0; 20])),
+        ("zero version", Box::new(|o| o.auth_version = 0)),
+        ("duplicate key", Box::new(|o| { let k = o.keys[0]; o.keys.push(k); o.key_count = 2; })),
+        ("a small order key", Box::new(|o| { let mut z = [0u8; 32]; z[0] = 1; o.keys[0] = z; })),
+        ("more proofs than keys", Box::new(|o| o.key_proofs.push(vec![0; 64]))),
+        ("a short proof", Box::new(|o| o.key_proofs[0] = vec![0; 63])),
+        ("key count", Box::new(|o| o.key_count = 2)),
+        ("postBeforeSeconds", Box::new(|o| o.post_before_seconds += 1)),
+    ];
+    for (n, f) in gbad {
+        let mut o = match grant(1, &[1], &[(1, 1)], open) { ServingGrant::Own(o) => o, _ => unreachable!() };
+        f(&mut o);
+        v.push(run(&mk(&format!("serving-grant refused: {n}"), regd.copy_full(), w3(), g(ServingGrant::Own(o))), rules).0);
+    }
+    // grant, signed form: step 6 only (the anchor's epoch clock and RandaoMix are the chain's, not this harness's)
+    let post = |f: &dyn Fn(&mut ServingGrantPost)| {
+        let mut o = ServingGrantPost { account, auth_version: 1, keys: vec![skey(1).public_key()], key_proofs: vec![vec![0; 64]], key_count: 1, post_before: open, anchor_epoch: 1, anchor_mix: [3; 32], signature: vec![0; 65] };
+        o.signature[0] = 1;
+        o.signature[32] = 1;
+        o.signature[64] = 27;
+        f(&mut o);
+        Op::ServingGrant(ServingGrant::Post(o))
+    };
+    v.push(run(&mk("serving-grant signed form: no signature", regd.copy_full(), w("sponsor"), post(&|o| o.signature = vec![])), rules).0);
+    v.push(run(&mk("serving-grant signed form: v 29", regd.copy_full(), w("sponsor"), post(&|o| o.signature[64] = 29)), rules).0);
+    v.push(run(&mk("serving-grant signed form: high s", regd.copy_full(), w("sponsor"), post(&|o| o.signature[32..64].fill(0xff))), rules).0);
+    v.push(run(&mk("serving-grant signed form: zero r", regd.copy_full(), w("sponsor"), post(&|o| o.signature[..32].fill(0))), rules).0);
+    v.push(run(&mk("serving-grant signed form: postBefore at the block time", regd.copy_full(), w("sponsor"), post(&|o| o.post_before = T0 + 1_000)), rules).0);
+    v.push(run(&mk("serving-grant signed form: postBefore past 7 days", regd.copy_full(), w("sponsor"), post(&|o| o.post_before = T0 + 1_000 + 7 * 86_400_000 + 1)), rules).0);
     v
 }

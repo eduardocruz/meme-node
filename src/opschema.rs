@@ -138,6 +138,13 @@ pub fn schema() -> &'static Schema {
     S.get_or_init(|| {
         let mut s = Schema::parse(SCHEMA_JSON).expect("bundled op schema");
         s.overlay(SCHEMA_OFFICIAL_JSON, &SCHEMA_OFFICIAL_REPLACES).expect("official op schema");
+        // SERVING_GRANT (0x1009) is a variant body: `uint16 case`, then case 1 `ServingGrantPost` (the overlay's) or case 2 `ServingGrantOwn` (the same fields up to `postBefore`, then `postBeforeSeconds`;
+        // official `schema::SERVING_GRANT_CASES`, `serving_grant_fields`). Each case is its own EIP-712 primary type.
+        if let Some(post) = s.types.get("ServingGrantPostBody").cloned() {
+            let mut own: Fields = post.into_iter().take_while(|(n, _)| n != "anchorEpoch").collect();
+            own.push(("postBeforeSeconds".into(), Ty::Uint(64)));
+            s.types.insert("ServingGrantOwnBody".into(), own);
+        }
         s
     })
 }
@@ -405,6 +412,9 @@ pub struct Decoded {
 pub fn decode_tx(tx: &[u8]) -> Result<Decoded> {
     let s = schema();
     let x = parse_tx(tx)?;
+    if x.op_type == SERVING_GRANT && x.op_version == 1 {
+        return decode_serving_grant(s, tx, &x);
+    }
     let (prim, _) = s.op(x.op_type, x.op_version)?;
     let (body, used) = decode_body(s, x.op_type, x.op_version, &tx[x.body_start..])?;
     ensure!(x.body_start + used == x.sigs_start, "body ends at {} but signatures start at {}", x.body_start + used, x.sigs_start);
@@ -415,6 +425,30 @@ pub fn decode_tx(tx: &[u8]) -> Result<Decoded> {
     let dom = Val::Struct(vec![("name".into(), Val::Str("6529 Network".into())), ("version".into(), Val::Str("1".into())), ("salt".into(), Val::BytesN(NETWORK_ID.to_vec()))]);
     let dh = hash_struct(&types, "EIP712Domain", &dom)?;
     Ok(Decoded { op_type: x.op_type, op_version: x.op_version, primary: prim.to_string(), body, tx_id: k(&[b"\x19\x01", &dh, &sh]) })
+}
+
+/// SERVING_GRANT's op code: a variant body (`uint16 case`, then the case's struct); the decoded `body` is one struct whose first field is `case`, then the case's fields.
+pub const SERVING_GRANT: u16 = 0x1009;
+
+fn decode_serving_grant(s: &Schema, tx: &[u8], x: &SignedTx) -> Result<Decoded> {
+    let body = &tx[x.body_start..];
+    ensure!(body.len() >= 2, "SERVING_GRANT body truncated");
+    let case = be(&body[..2]) as u16;
+    let prim = match case { 1 => "ServingGrantPost", 2 => "ServingGrantOwn", c => bail!("SERVING_GRANT case {c} is not defined") };
+    let bname = format!("{prim}Body");
+    let f = s.types.get(&bname).ok_or_else(|| anyhow!("no type {bname}"))?;
+    let mut r = R { b: &body[2..], p: 0 };
+    let inner = dec_struct(s, f, &mut r)?;
+    ensure!(x.body_start + 2 + r.p == x.sigs_start, "body ends at {} but signatures start at {}", x.body_start + 2 + r.p, x.sigs_start);
+    let mut types = s.types.clone();
+    types.insert(prim.to_string(), vec![("header".into(), Ty::Struct("TxHeader".into())), ("body".into(), Ty::Struct(bname))]);
+    let top = Val::Struct(vec![("header".into(), header_val(x)), ("body".into(), inner.clone())]);
+    let sh = hash_struct(&types, prim, &top)?;
+    let dom = Val::Struct(vec![("name".into(), Val::Str("6529 Network".into())), ("version".into(), Val::Str("1".into())), ("salt".into(), Val::BytesN(NETWORK_ID.to_vec()))]);
+    let dh = hash_struct(&types, "EIP712Domain", &dom)?;
+    let Val::Struct(mut fields) = inner else { bail!("not a struct") };
+    fields.insert(0, ("case".into(), Val::Uint(case as u128)));
+    Ok(Decoded { op_type: x.op_type, op_version: x.op_version, primary: prim.to_string(), body: Val::Struct(fields), tx_id: k(&[b"\x19\x01", &dh, &sh]) })
 }
 
 /// Full EIP-712 type string of an op (the `typeHash` preimage).
