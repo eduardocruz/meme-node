@@ -269,7 +269,12 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             let mut steps: Vec<(St, u32)> = vec![];
             for nn in (1..nk).rev() {
                 let kid: Vec<u8> = prior.get(&key(0x0917, &[&a, &nn.to_be_bytes()])).map(|e| e[4..36].to_vec()).unwrap_or(vec![0; 32]);
-                let c = S::step_cost(prior, &a, &kid, day32, nk);
+                let mut c = S::step_cost(prior, &a, &kid, day32, nk);
+                // official `settle::chunks_with` + `daily::key_unit` (rule 11 block 57816, answer key): a key whose unit has no `0912` of the day but which the account's authorization still names (`into` None, no fold) does not fold: it
+                // settles its days (`settled` 22,700 + the run's 5,700, + the payout 14,800 when the release or kind-4 balance is non-zero), the 43,200 of any other settled key bucket. Only a retiring key is the 41,000 fold.
+                if c == S::P_CLASS0 + S::P_FOLD && !retires(&a, &kid) {
+                    c = S::P_UNIT_DAY + S::P_RANGE + if S::pay_nonzero(prior, &a, &kid, day32) { S::P_PAY } else { 0 };
+                }
                 // a retiring key is a class-0 key without a unit: the fold, 41,000 (`step_cost`), whether or not the swap-remove moves another key (V33 item 3: no 7,400 atom is on the path)
                 steps.push((St::Key(nn), c));
             }

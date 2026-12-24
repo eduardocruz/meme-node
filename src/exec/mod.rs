@@ -248,7 +248,8 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
     Some(match op {
         0x101 => if r6 { 61300 } else { 27300 },
         0x102 => if r6 { 37300 } else { 10300 },
-        0x103 => if r6 { 43800 } else { 15700 },
+        // rule 10 identity extras: HANDLE_CLAIM's opWork also counts HandleTakeBack and the Handle it names, 2 reads of 3,700 (official chain-tx `work::operation_base`, `extras`; block 58570 real RU 183,950)
+        0x103 => if rule >= 10 { 43800 + 7400 } else if r6 { 43800 } else { 15700 },
         // official table (`official_work`, tests/official_work.rs): the shared-account ops are priced at their worst reads from rule 9 (wallet rules), the proposal ops from rule 10
         0x105 | 0x106 => if rule >= 9 { 32700 } else { 10700 },
         0x10b => if rule >= 9 { 43800 } else { 10700 },
