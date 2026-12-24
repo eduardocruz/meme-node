@@ -10,6 +10,7 @@
 //! No non-transfer op exists on the archived chain, so only 0x901 (the 496 chain txs, in the verifier) is data-verified.
 pub mod check;
 pub mod decisions;
+pub mod extras;
 pub mod grant;
 pub mod groups;
 pub mod h1xx;
@@ -260,6 +261,10 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x131 | 0x132 if rule >= 10 => 41_000,
         0x120 if r6 => 34700,
         0x121 if r6 => 39700,
+        // rule 10 identity extras (official `identity_extras_op_work`): the reads of each op are inside these figures
+        0x130 if rule >= 10 => 56200,
+        0x112 if rule >= 10 => 50700,
+        0x122 | 0x123 if rule >= 10 => 47100 + 2 * 5600,
         0x124 if rule >= 10 => 36000, // identity extras: the Delegation read and DELEGATION_SET's compute (official `identity_extras_op_work`)
         0x201 => if r6 { 37300 } else { 10300 },
         0x301 => if r6 { 57000 } else { 18200 },

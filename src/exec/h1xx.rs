@@ -83,19 +83,32 @@ pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
     let pid = ex.ctx.principal;
     let mut p = ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?;
     let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
+    // rule 10 (identity extras, official `handle::claim` with `Rules::identity_extras`, E7 / E15): the claimant's own RESERVED name that `HandleTakeBack[p]` names is a TAKE-BACK: it passes check 2 while reserved, skips
+    // rule 8's limits and writes no `0132 HandleClaimAt`, deletes `HandleTakeBack[p]`, and the name it gives up goes to the public cooldown (holder zero) instead of being held for p
+    let extras = ex.ctx.rules.version >= 10;
+    let take_back = extras && match ex.get(&handle_key(&new)).and_then(|v| Handle::dec(v)) {
+        Some(h) => super::extras::takes_back(ex, &pid, &new, &h, ex.ctx.now_ms)?,
+        None => false,
+    };
     // rule 8 (V86.2 / V86.7): the claim meters 2 N + 3 reads of 3,700 (N = the claimant's bound wallets, clusters not deduplicated; the cap of 16 only bounds the admission, not the meter)
     let r8 = ex.ctx.rules.version >= 8;
-    if r8 { ex.meter_add(3_700 * (2 * p.wallets as u64 + 3))?; }
+    if r8 && !take_back { ex.meter_add(3_700 * (2 * p.wallets as u64 + 3))?; }
     if p.handle != cur { return fail(0x1001, 0x20000); }
-    handle_free(ex, &new, 0x10000)?;
+    if !take_back { handle_free(ex, &new, 0x10000)?; }
     let now = ex.ctx.now_ms;
     // rule 8: the claim time of the identity, `0132 | id` = `01320001 | u64` (new family, 110 bytes); the guards of the v8 params 0x065d / 0x065f (TDH >= handleMinTdh, season) are not decoded
-    if r8 { ex.put(key(0x0132, &[&pid]), W::rec(0x0132).u64(now).done()); }
+    if r8 && !take_back { ex.put(key(0x0132, &[&pid]), W::rec(0x0132).u64(now).done()); }
     ex.put(handle_key(&new), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
+    if take_back { ex.del(&super::extras::take_back_key(&pid)); }
     if !cur.is_empty() {
         let cooldown = ex.ctx.rules.handle_cooldown_ms;
         let until = now.saturating_add(cooldown);
-        ex.put(handle_key(&cur), Handle { principal: Z32, status: 2, since: now, reserved_until: until }.enc());
+        if extras && !take_back {
+            // E7, E15: a rename's old name is held for p as a release's is, unless p's take-back record is live
+            super::extras::give_up(ex, &pid, &cur, now, until)?;
+        } else {
+            ex.put(handle_key(&cur), Handle { principal: Z32, status: 2, since: now, reserved_until: until }.enc());
+        }
         queue_add(ex, 1, until, 0x0f32, &Z32, cur.as_bytes());
     }
     p.handle = new;
@@ -445,6 +458,8 @@ pub fn delegation_set(ex: &mut Exec, b: &Body) -> R {
         }
     };
     let (coll, del, uc, all, tok) = (b.addr("collection"), b.addr("delegate"), b.u("useCase") as u16, b.u("allTokens") as u8, b.b32("tokenId"));
+    // rule 10 identity extras (safety row A2): a term for every use case but 997, which needs a delegate bound to the holder identity
+    if ex.ctx.rules.version >= 10 { super::extras::delegation_set_rules(ex, scope, &holder, b)?; }
     let (k0, k1, k2) = deleg_keys(scope, &holder, &coll, &del, uc, all, &tok);
     let existed = ex.has(&k0);
     let val = W::rec(0x0120).u64(b.u("expiry") as u64).u8(2).u64(ex.ctx.height).u64(0).u32(0).raw(&ex.ctx.actor).done();

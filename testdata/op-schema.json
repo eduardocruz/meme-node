@@ -993,6 +993,21 @@
    ]
   },
   {
+   "id": 274,
+   "name": "IDENTITY_EXIT",
+   "primary": "IdentityExit",
+   "flag": 0,
+   "fields": [
+    [
+     "from",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 275,
    "name": "IDENTITY_MERGE",
    "primary": "IdentityMerge",
@@ -1147,6 +1162,123 @@
    ]
   },
   {
+   "id": 290,
+   "name": "DELEGATION_MANAGER_SET",
+   "primary": "DelegationManagerSet",
+   "flag": 0,
+   "fields": [
+    [
+     "scope",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "holder",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "collection",
+     [
+      "address"
+     ]
+    ],
+    [
+     "delegate",
+     [
+      "address"
+     ]
+    ],
+    [
+     "useCase",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "allTokens",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "tokenId",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "expiry",
+     [
+      "uint",
+      64
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 291,
+   "name": "DELEGATION_MANAGER_REVOKE",
+   "primary": "DelegationManagerRevoke",
+   "flag": 0,
+   "fields": [
+    [
+     "scope",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "holder",
+     [
+      "bytesN",
+      32
+     ]
+    ],
+    [
+     "collection",
+     [
+      "address"
+     ]
+    ],
+    [
+     "delegate",
+     [
+      "address"
+     ]
+    ],
+    [
+     "useCase",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "allTokens",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "tokenId",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
    "id": 292,
    "name": "DELEGATION_RENOUNCE",
    "primary": "DelegationRenounce",
@@ -1196,6 +1328,79 @@
      "tokenId",
      [
       "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 304,
+   "name": "HANDLE_RELEASE",
+   "primary": "HandleRelease",
+   "flag": 0,
+   "fields": [
+    [
+     "expectedCurrent",
+     [
+      "string",
+      15
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 305,
+   "name": "PROFILE_STATEMENT_SET",
+   "primary": "ProfileStatementSet",
+   "flag": 0,
+   "fields": [
+    [
+     "slot",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
+      32
+     ]
+    ],
+    [
+     "type",
+     [
+      "uint",
+      16
+     ]
+    ],
+    [
+     "contentHash",
+     [
+      "bytesN",
+      32
+     ]
+    ]
+   ]
+  },
+  {
+   "id": 306,
+   "name": "PROFILE_STATEMENT_REMOVE",
+   "primary": "ProfileStatementRemove",
+   "flag": 0,
+   "fields": [
+    [
+     "slot",
+     [
+      "uint",
+      8
+     ]
+    ],
+    [
+     "expectedVersion",
+     [
+      "uint",
       32
      ]
     ]
@@ -2802,64 +3007,6 @@
      "approvalRef",
      [
       "bytesN",
-      32
-     ]
-    ]
-   ]
-  },
-  {
-   "id": 305,
-   "name": "PROFILE_STATEMENT_SET",
-   "primary": "ProfileStatementSet",
-   "flag": 0,
-   "fields": [
-    [
-     "slot",
-     [
-      "uint",
-      8
-     ]
-    ],
-    [
-     "expectedVersion",
-     [
-      "uint",
-      32
-     ]
-    ],
-    [
-     "type",
-     [
-      "uint",
-      16
-     ]
-    ],
-    [
-     "contentHash",
-     [
-      "bytesN",
-      32
-     ]
-    ]
-   ]
-  },
-  {
-   "id": 306,
-   "name": "PROFILE_STATEMENT_REMOVE",
-   "primary": "ProfileStatementRemove",
-   "flag": 0,
-   "fields": [
-    [
-     "slot",
-     [
-      "uint",
-      8
-     ]
-    ],
-    [
-     "expectedVersion",
-     [
-      "uint",
       32
      ]
     ]
