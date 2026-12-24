@@ -60,7 +60,24 @@ fn handlers_match_the_official_ones_on_synthetic_cases() {
         ctx.max_work = s.env.max_work;
         ctx.sig_work = 0;
         let hdr = Hdr { principal: s.env.principal, key_id: s.env.key_id, auth_ref: s.env.auth_ref, not_before: s.env.not_before };
-        let (o, after) = apply(&before, ctx, &hdr, d.op_type, &d.body);
+        let (o, after) = apply(&before, ctx.clone(), &hdr, d.op_type, &d.body);
+        // the prefetch list of the routed ops (`exec::later::wants`, what `tx_exec` hands `apply`): the same answer and the same writes from a store that holds only the listed keys
+        if meme_node::exec::later::OPS.contains(&d.op_type) && !matches!(c["answer"]["kind"].as_str(), Some("reject" | "inadmissible")) {
+            let get = |k: &[u8]| before.get(k).cloned();
+            let scan = |p: &[u8]| before.range(p.to_vec()..).take_while(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+            let q1 = |due: u64| {
+                let head = before.get(&key(0x1101, &[&[1]])).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
+                let day = |ms: u64| ms / 86_400_000;
+                let mut out = vec![key(0x1101, &[&[1]])];
+                for hb in [head.unwrap_or(day(ctx.now_ms)), day(ctx.now_ms)] { out.push(key(0x1104, &[&[1], &hb.max(day(due)).to_be_bytes()])); }
+                out
+            };
+            let w = meme_node::exec::later::wants(d.op_type, &get, &scan, &s.env.principal, &meme_node::exec::Body(&d.body), &d.tx_id, &ctx.rules.asset, &ctx.actor, &q1);
+            let mini: Store = w.iter().filter_map(|k| before.get(k).map(|v| (k.clone(), v.clone()))).collect();
+            let (o2, after2) = apply(&mini, ctx.clone(), &hdr, d.op_type, &d.body);
+            if (&o.status, o.work, o.growth) != (&o2.status, o2.work, o2.growth) || o.writes != o2.writes { bad.push((name.clone(), vec![format!("prefetch list misses a key: full {:?} work {} vs listed {:?} work {}", o.status, o.work, o2.status, o2.work)])); }
+            let _ = after2;
+        }
         let a = &c["answer"];
         let mut diffs: Vec<String> = vec![];
         match a["kind"].as_str().unwrap() {
