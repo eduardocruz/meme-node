@@ -778,23 +778,42 @@ pub const UNCODED: &[(u32, u16, &str)] = &[
 /// `UNCODED` against the overlay, plus the AI queues: queue 2 (`halt_clock::deadlines`) and queue 16 (`halt_clock::reclaim`) with items pending, and `HaltClock` itself (0x1243), whose gaps `decide` appends only
 /// under `joint_19`, a rule flag the executor does not know. The first hit is returned as `Unsupported`.
 pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
+    // teacher-forced differential (src/teacher.rs): EXEC_TEACHER_SKIP_UNCODED=1 lets the block run past a guarded step, listing the steps it did not run in `SKIPPED_UNCODED`, so the
+    // rest of the block is still compared with the official write set (the skipped step's rows then show as `only-official`). Never set by a normal run.
+    let skip = std::env::var_os("EXEC_TEACHER_SKIP_UNCODED").is_some();
+    let note = |s: String| SKIPPED_UNCODED.lock().unwrap().push(s);
     for (first, fam, what) in UNCODED {
         if rule >= *first && !ov.scan(&fam.to_be_bytes()).is_empty() {
+            if skip {
+                note(format!("rule {first} {}", what.split(':').next().unwrap_or(what)));
+                continue;
+            }
             return gap(format!("rule {first} block-end: {what} [family {fam:#06x} is present]"));
         }
     }
     if rule >= 19 {
         if ov.get(&key(0x1243, &[])).is_some() {
-            return gap("rule 19 block-end: HaltClock is present: `halt_clock::decide` runs only under `joint_19`, which is not modelled");
+            if skip {
+                note("rule 19 HaltClock".into());
+            } else {
+                return gap("rule 19 block-end: HaltClock is present: `halt_clock::decide` runs only under `joint_19`, which is not modelled");
+            }
         }
         for q in [queue::AI_DECIDING, queue::AI_RECLAIM] {
             if queue::head(ov, q)?.pending > 0 {
+                if skip {
+                    note(format!("rule 19 queue {q} pending"));
+                    continue;
+                }
                 return gap(format!("rule 19 block-end: queue {q} (AI deciding / reclaim: `halt_clock::deadlines`, `reclaim`) has items pending; their handlers (`ai_payments`, `ai_channels`) are op handlers"));
             }
         }
     }
     Ok(())
 }
+
+/// Steps `guard_uncoded` ran past under EXEC_TEACHER_SKIP_UNCODED (drained per block by `execute`).
+pub static SKIPPED_UNCODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 mod tests;
