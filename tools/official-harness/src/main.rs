@@ -523,6 +523,26 @@ fn main() {
     let mut can = canonical(&o.canonical);
     let all = load_blocks(&o.bodies, 0, o.to);
     extend_canonical(&mut can, &all);
+    // heights past the end of the canonical list (a state kept after the last export of it): the chain is the parent walk through the bodies
+    let mut can = can;
+    if let Some(mut h) = can.keys().next_back().map(|m| m + 1) {
+        let kid_of = |h: u64, prev: [u8; 32]| -> Vec<[u8; 32]> {
+            all.get(&h).map(|v| v.iter().filter(|b| Block::decode(&b.bytes).map(|x| x.header.parent_root == prev).unwrap_or(false)).map(|b| b.root).collect()).unwrap_or_default()
+        };
+        while h <= commit {
+            let prev = can[&(h - 1)];
+            let mut kids = kid_of(h, prev);
+            if kids.len() > 1 {
+                let with_child: Vec<[u8; 32]> = kids.iter().copied().filter(|r| !kid_of(h + 1, *r).is_empty()).collect();
+                if with_child.len() == 1 {
+                    kids = with_child;
+                }
+            }
+            let Some(root) = kids.first().copied() else { eprintln!("canonical walk stops at {h}: {} bodies at h, prev {}", all.get(&h).map(|v| v.len()).unwrap_or(0), hex::encode(prev)); for b in all.get(&h).into_iter().flatten() { eprintln!("  body root {} parent {}", hex::encode(b.root), match Block::decode(&b.bytes) { Ok(x) => hex::encode(x.header.parent_root), Err(e) => format!("DECODE ERROR {e:?} len {}", b.bytes.len()) }); } break };
+            can.insert(h, root);
+            h += 1;
+        }
+    }
     let mut chain = vec![];
     for h in 1..=commit {
         let root = can[&h];
