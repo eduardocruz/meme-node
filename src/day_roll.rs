@@ -287,6 +287,17 @@ pub struct Leaf {
     pub wallet_final: u64,
     pub n_wallets: u8,
 }
+/// The TDH day lists this process holds for the tx executor (`TdhInputs::leaf_under`, official chain-exec/src/tdh.rs): `execute` sets them once from the data folder (`set_held_leaves`); the run of a node
+/// that holds none leaves it empty and a 0x608 stops at its named gap. Process-global because `tx_exec` has no handle on the run's data folder.
+static HELD_LEAVES: std::sync::Mutex<Option<std::sync::Arc<WalletLeaves>>> = std::sync::Mutex::new(None);
+pub fn set_held_leaves(l: &WalletLeaves) { *HELD_LEAVES.lock().unwrap() = Some(std::sync::Arc::new(l.clone())); }
+/// `tdh::as_read(leaf_under(day, root, a))` for wallet `a`: `Some(None)` = the day is held and `a` has no leaf; `None` = the day is not held. A leaf of more than 16 wallets reads alone: its cid is the lone cluster
+/// of its wallet and its identity TDH its wallet TDH (`tdh::reads_alone`, `lone_cid`). Returns (cid, identity TDH).
+pub fn held_leaf_as_read(day: u32, a: &[u8; 20]) -> Option<Option<(B32, u64)>> {
+    let g = HELD_LEAVES.lock().unwrap();
+    let l = g.as_ref()?.day(day)?.get(a).cloned();
+    Some(l.map(|l| if l.n_wallets > 16 { (crate::exec::ids::tdh_cid(&[*a]).unwrap_or(l.cid), l.wallet_final) } else { (l.cid, l.identity_final) }))
+}
 /// TDH wallet leaves by applied day: `tdh-wallet-leaves-<day>.json` of the data folder (`parse_meta`: the spec repo's `format: 1` hex leaves of V96, or the older object form).
 #[derive(Clone, Debug, Default)]
 pub struct WalletLeaves {

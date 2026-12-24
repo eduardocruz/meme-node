@@ -212,6 +212,13 @@ fn senior(via: u8, bound_cycle: u32, n: u64) -> bool {
 /// identity's co-signers) must be senior, and more than half of p's senior wallets must have signed, else the join waits as a pending change (a named `Gap`: ControlChange / ControlPending / CONTROL_DUE
 /// are not modelled here). Applied at once: `settle_lapsed` (ControlPending[p] read, charged), the wallet bound with `via` 9 and `boundCycle` = Meta's day, and the pTDH row's read of the wallet's own PtdhHolder.
 pub fn control_join(ex: &mut Exec, p: &B32, w: &Addr) -> R {
+    let n = control_gate(ex, p)?;
+    super::member::bind(ex, w, p, VIA_MAJORITY, Z32, n as u32)?;
+    ptdh_bound_read(ex, w)
+}
+
+/// `control::{standing_of, decide, settle_lapsed}` of a control change that applies at once (the part of `control_join` before the binding); returns Meta's TDH day.
+pub fn control_gate(ex: &mut Exec, p: &B32) -> Result<u64, Res> {
     if ex.ctx.actor_tag != 1 { return Err(Res::Gap("a control change signed by other than an identity's wallet")); }
     let first = ex.ctx.actor;
     // `path_of`: an entry 0 that holds a wallet policy of its own is the identity's one signer (the wallet path), not decoded here
@@ -246,8 +253,7 @@ pub fn control_join(ex: &mut Exec, p: &B32, w: &Addr) -> R {
     // `control::settle_lapsed`
     if ex.has(&key(0x011e, &[p])) { return Err(Res::Gap("control::settle_lapsed with a ControlPending record (lapsed changes are not decoded)")); }
     ex.meter_add(ABSENT)?;
-    super::member::bind(ex, w, p, VIA_MAJORITY, Z32, n as u32)?;
-    ptdh_bound_read(ex, w)
+    Ok(n)
 }
 
 /// `ptdh::mask::bound`: the wallet's own PtdhHolder is read (present 3,700, absent 2,400), charged by the binding operation; one whose `inKeys` is not 0 sets a bit of the identity's mask (a `Gap`).

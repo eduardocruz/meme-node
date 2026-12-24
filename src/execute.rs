@@ -1025,6 +1025,7 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     rep.tdh_days = tdh.days();
     // TDH wallet leaves per applied day for the rating scan's cap::cap (`day_roll`): `tdh-wallet-leaves-<day>.json`, V96 spec data: format 1 hex leaves for 20785 and 20787..20790
     let leaves = crate::day_roll::WalletLeaves::load(&[o.data.clone(), crate_root().join("testdata/consensus")])?;
+    crate::day_roll::set_held_leaves(&leaves);
     if let Ok(t) = std::fs::read_to_string(o.data.join("tdh-residual-20789.json")) {
         match tdh.apply_residual(&t) {
             Ok(Some(n)) => {
