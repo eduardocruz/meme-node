@@ -83,6 +83,9 @@ pub fn apply_with(store: &BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, hdr: &Hdr, op: u
     if let Err((c, d)) = check_op(hdr, op, &b, &ctx.rules) { return (empty(Status::CheckReject(c, d), vec![]), None); }
     if ctx.principal != Z32 {
         if let Some(v) = store.get(&key(0x0109, &[&ctx.principal])) { base += 12 * v.len() as u64; }
+    } else if ctx.actor_tag == 0 && ctx.rules.version >= 9 {
+        // a bare wallet with its own rules (rule 9+): step 9 reads its AccountPolicy at 12 RU a byte (official `work::policy_read`; the METER trace of block 58,609: 2,928 for a 244-byte record)
+        if let Some(v) = store.get(&key(0x0109, &[&crate::exec::rec::addr_word(&ctx.actor)])) { base += 12 * v.len() as u64; }
     }
     let mut ex = Exec::new(store.clone(), ctx, base);
     let r = run(&mut ex, &b);

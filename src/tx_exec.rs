@@ -489,12 +489,12 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
     } else if policy_v2 {
         // rule-9 wallet rules (block 54,114): the wallet key (role 0, 65 bytes) and an entry of role 6 with a 64-byte signature [INF: not verified here (its message and key are not decoded) and not charged as sigWork]
-        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != 65 || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
-            return unsupported("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes)");
+        if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
+            return unsupported(format!("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes): entries (role, keyType, sig len) {:?}, header keyType {}", x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>(), e.key_type));
         }
-    } else if COSIGN_OPS.contains(&op) && !mode2 && !session && x.signatures.len() > 1 {
+    } else if (COSIGN_OPS.contains(&op) || bare) && !mode2 && !session && x.signatures.len() > 1 {
         // co-signed shared-account ops: entry 0 the wallet (role 0), then role-2 co-signers, each a 65-byte secp256k1 signature over the txId (official `signer.rs`; the list is admitted by `envelope::check_signature_list`)
-        if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || g.key_type != 1 || g.sig.len() != 65) {
+        if x.signatures[0].role != 0 || x.signatures[0].sig.len() != siglen || x.signatures[1..].iter().any(|g| g.role != 2 || !((g.key_type == 1 && g.sig.len() == 65) || (matches!(g.key_type, 5 | 6) && g.sig.len() == 64))) {
             return unsupported(format!("{opname} with a signature list other than (role 0 wallet key, role 2 co-signers of 65 bytes)"));
         }
     } else if mode2 {
@@ -502,7 +502,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             return unsupported("fee mode 2 with a signature list other than (entry 0 of one key, the sponsor's role-1 keyType-1 approval of 65 bytes)");
         }
     } else if x.signatures.len() != 1 || x.signatures[0].sig.len() != siglen {
-        return unsupported(format!("tx with a signature list other than one {siglen}-byte signature"));
+        return unsupported(format!("{opname} v{} with a signature list other than one {siglen}-byte signature: entries (role, keyType, sig len) {:?}", x.op_version, x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>()));
     }
     let sig_work = crate::nontransfer_model::sig_work(&x.signatures).map_err(|er| InvalidTx(format!("{er}")))?;
     let d = crate::opschema::decode_tx(tx).map_err(|er| Unsupported(format!("{opname} that does not decode ({er})")))?;
@@ -511,10 +511,20 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     // co-signers (role 2): each recovers over the txId; the envelope proves each address like a later entry (`0904` when absent), the meter charges `Prices::cosigner` (2 reads = 7,400 at W1) for each
     let mut cosigners: Vec<[u8; 20]> = vec![];
-    if COSIGN_OPS.contains(&op) && x.signatures.len() > 1 && !mode2 && !session {
+    if (COSIGN_OPS.contains(&op) || bare) && !policy_v2 && !join && !merge && x.signatures.len() > 1 && !mode2 && !session {
         for g in &x.signatures[1..] {
-            let c = crate::tx::recover_signer(&g.sig, &d.tx_id).map_err(|er| InvalidTx(format!("co-signer signature: {er}")))?;
-            let a: [u8; 20] = hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("co-signer is not an address".into()))?;
+            let a: [u8; 20] = match g.key_type {
+                // a P-256 / passkey co-signer (rule 9+): the key address the proof names (official `sig::verify_p256_tx` / `verify_webauthn_tx`)
+                5 | 6 => {
+                    let s64: [u8; 64] = g.sig[..].try_into().map_err(|_| InvalidTx("co-signer signature is not 64 bytes".into()))?;
+                    let r = if g.key_type == 5 { crate::esig::verify_p256_tx(&d.tx_id, &s64, &g.proof) } else { crate::esig::verify_webauthn_tx(&d.tx_id, &s64, &g.proof) };
+                    r.map_err(|er| InvalidTx(format!("keyType {} co-signer refused: 0x{:04x}", g.key_type, er.code())))?
+                }
+                _ => {
+                    let c = crate::tx::recover_signer(&g.sig, &d.tx_id).map_err(|er| InvalidTx(format!("co-signer signature: {er}")))?;
+                    hex::decode(c.trim_start_matches("0x")).ok().and_then(|v| v.try_into().ok()).ok_or_else(|| Unsupported("co-signer is not an address".into()))?
+                }
+            };
             cosigners.push(a);
         }
     }
@@ -1101,7 +1111,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     }
     ctx.hooks.cap_unchecked = true;
     ctx.hooks.claim_reserve = claim_reserve;
-    if !cosigners.is_empty() {
+    if !cosigners.is_empty() && !bare {
         ctx.actor_tag = 2;
         ctx.cosigners = cosigners.clone();
     }
@@ -1111,6 +1121,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // 0x606 `entry::change`: the per-block ordinal counter [INF: starts at 0 each block, +1 per entry change] (spec EXECUTOR-0604-0605-0606 8.4)
     ctx.hooks.entry_ordinal = Some(*ordinal);
     ctx.hooks.guess_spend_grant = guess.spend_grant;
+    if bare && !session {
+        let pk = ekey(0x0109, &[&addr_word(&signer20)]);
+        if let Some(v) = ov.get(&pk) { mini.insert(pk, v); }
+    }
     let (out, store) = apply(&mini, ctx, &hdr_of(e), op, &d.body);
     if op == 0x606 && out.status == Status::Ok && out.writes.iter().any(|w| w.tag == 0x0603) { *ordinal = ordinal.wrapping_add(1); }
     notes.extend(out.notes.iter().map(|n| n.to_string()));
@@ -1315,6 +1329,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         }
         if matches!(x.op_type, 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
+            if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;
             rep.used_ru += ru;
             rep.fee_total += fee;
