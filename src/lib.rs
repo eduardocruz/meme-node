@@ -20,6 +20,7 @@ pub mod diskstate;
 pub mod data;
 pub mod day_roll;
 pub mod merge_ratings;
+pub mod ptdh_book;
 pub mod ptdh_row;
 pub mod duties;
 pub mod ed25519_check;
