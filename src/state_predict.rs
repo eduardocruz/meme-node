@@ -665,7 +665,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         used.is_some_and(|u| u < SYSTEM_BUDGET as u64)
     };
     let saved_ops = ov.m.clone();
-    let mut sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, false);
+    let mut sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, false, cx.rosters.get(&crate::consensus::model::day_of_slot(slot)).map(|v| v.as_slice()));
     let mut off_in_finish = false;
     // Rule 7, the block that ENDS the walk (46,377, official answer key): the best-effort walk runs in the same block when the steps before it (settle chunk, bindings, merge step, rating and vote scans)
     // leave room (`used < budget`; its first unit always runs). 49,210 left none and its off-roster step came 8 slots later. The first call recorded the finish; ask the dry run for the room.
@@ -685,7 +685,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
             }
             if used.is_some_and(|u| u < SYSTEM_BUDGET as u64) {
                 ov.m = saved_ops;
-                sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, true);
+                sr = crate::predict_settle::settle_room(ov, applied, slot >= RULE6_SLOT, slot, room, true, cx.rosters.get(&crate::consensus::model::day_of_slot(slot)).map(|v| v.as_slice()));
                 off_in_finish = true;
             }
         }
@@ -878,6 +878,15 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
                     Some(v) => ov.put(k, v),
                     None => ov.del(k),
                 }
+            }
+        }
+    }
+    // rule 13: the handle corrections (import kind 3), after the waves import (`import::handle_fix`)
+    if let (true, Some(fx), Some(h)) = (rule_here >= 13, crate::handle_fix_import::loaded(), cx.seq) {
+        for (k, v) in crate::handle_fix_import::step(fx, &|k| ov.get(k), h, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS) {
+            match v {
+                Some(v) => ov.put(k, v),
+                None => ov.del(k),
             }
         }
     }
