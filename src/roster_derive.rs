@@ -217,7 +217,31 @@ pub struct FixResult {
 /// Predict the writes of the 22:00 fix of roster day `day` at instant `t_ms` from the state before the block:
 /// lapse mark (0c22/0c23), the sweep that removes the lapsed candidates by swap-remove (0c15, 0c12.number), 0c16, the 0c17 prune and the new roster.
 /// `prev_accounts` = accounts that have a key in roster(day-1); `touches` = t_last raised by the votes of the same block (account32 -> ms).
-pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>) -> Result<FixResult> {
+/// 8.1 step 3 (`consensus::roster::seats_with`, rule < 12) for the address accounts of `ents` (account, candidate weight, authorizedMs; weight 0 = not admitted): an address account with no leaf in the wallet
+/// list of the applied day weighs 0 (`Place::NoLeaf`); of the accounts whose leaf is of a cluster of at most 16 wallets, one seat a cid goes to the greatest AuthSource (refBlockNumber, authVersion; absent
+/// 2^64-1, 0, from rule version 2), then the greatest authorizedMs, then the smaller account, with weight min(weight, identityTDH), the others weigh 0. A leaf of a larger cluster (`Alone`) and an identity
+/// account are not in the result (their weight stands). Teacher-forced differential, roster 20,793 at 60,403.
+pub fn seat_weights(rec: &dyn View, ents: &[(B32, u64, u64)], dl: &BTreeMap<[u8; 20], crate::day_roll::Leaf>) -> BTreeMap<B32, u64> {
+    let mut out: BTreeMap<B32, u64> = BTreeMap::new();
+    let mut by_cid: BTreeMap<B32, Vec<((u64, u64, u64, std::cmp::Reverse<B32>), B32, u64)>> = BTreeMap::new();
+    for (a, w, auth) in ents {
+        if *w == 0 { continue; }
+        let Some(addr) = crate::exec::rec::word_addr(a) else { continue };
+        let Some(l) = dl.get(&addr) else { out.insert(*a, 0); continue };
+        if l.n_wallets > 16 { continue; }
+        let mut ak = vec![0x0c, 0x24];
+        ak.extend(a);
+        let (r, ver) = rec.get(&ak).filter(|x| x.len() >= 21).map(|x| (u64::from_be_bytes(x[5..13].try_into().unwrap()), u64::from_be_bytes(x[13..21].try_into().unwrap()))).unwrap_or((u64::MAX, 0));
+        by_cid.entry(l.cid).or_default().push(((r, ver, *auth, std::cmp::Reverse(*a)), *a, l.identity_final.min(*w)));
+    }
+    for (_, xs) in by_cid {
+        let win = xs.iter().max_by(|x, y| x.0.cmp(&y.0)).map(|x| x.1);
+        for (_, a, w) in xs { out.insert(a, if Some(a) == win { w } else { 0 }); }
+    }
+    out
+}
+
+pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet<B32>, touches: &BTreeMap<B32, u64>, leaves: Option<&BTreeMap<[u8; 20], crate::day_roll::Leaf>>) -> Result<FixResult> {
     let ckey = |o: u32| { let mut kk = vec![0x0c, 0x15]; kk.extend(o.to_be_bytes()); kk };
     let mut list: Vec<Vec<u8>> = vec![];
     for o in 0u32.. {
@@ -279,11 +303,17 @@ pub fn fix_predict(rec: &dyn View, day: u32, t_ms: u64, prev_accounts: &BTreeSet
         ops.insert(kk, None);
     }
     // roster(day): listed keys of surviving candidates with weight > 0
-    let cand: BTreeMap<B32, (u64, u64)> = list.iter().map(|v| (acct(v), (u64::from_be_bytes(v[36..44].try_into().unwrap()), eff_last(v)))).collect();
+    let mut cand: BTreeMap<B32, (u64, u64)> = list.iter().map(|v| (acct(v), (u64::from_be_bytes(v[36..44].try_into().unwrap()), eff_last(v)))).collect();
+    if let Some(dl) = leaves {
+        let ents: Vec<(B32, u64, u64)> = list.iter().map(|v| (acct(v), u64::from_be_bytes(v[36..44].try_into().unwrap()), u64::from_be_bytes(v[46..54].try_into().unwrap()))).collect();
+        for (a, w) in seat_weights(rec, &ents, dl) { if let Some(c) = cand.get_mut(&a) { c.0 = w; } }
+    }
     let mut by: BTreeMap<B32, Vec<(B32, u16)>> = BTreeMap::new();
     for (kk, v) in rec.scan(&[0x0c, 0x13]) {
         if kk.len() == 34 && v.len() > 86 && v[86] == 1 {
             let a: B32 = v[4..36].try_into()?;
+            // 8.1 step 3 (`consensus::roster::leaf_place`): an address account with no leaf in the wallet list of the applied day (`Meta.tdhCycleCurrent`) has weight 0 (`Place::NoLeaf`), whatever its candidate row
+            // still holds, and is not listed (teacher-forced differential 60,403 / 63,280 / 66,152). Without the day's list the candidate weight stands.
             if cand.get(&a).map(|c| c.0 > 0).unwrap_or(false) {
                 by.entry(a).or_default().push((kk[2..34].try_into()?, u16::from_be_bytes(v[84..86].try_into()?)));
             }
@@ -326,7 +356,7 @@ pub fn fix_report(dir: &Path, rosters: &BTreeMap<u64, Vec<B32>>) -> Result<serde
             let t_ms = (day as u64 - 1) * 86_400_000 + FIX_OFFSET_MS;
             let prev = rosters.get(&(day as u64 - 1)).ok_or_else(|| anyhow!("no roster of day {}", day - 1))?;
             let pa = accounts_of_keys(&rec, prev);
-            let f = fix_predict(&rec, day, t_ms, &pa, &BTreeMap::new())?;
+            let f = fix_predict(&rec, day, t_ms, &pa, &BTreeMap::new(), None)?;
             fix_commits += 1;
             for (kk2, v2) in &f.ops {
                 fix_ops += 1;
