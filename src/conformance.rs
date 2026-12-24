@@ -1593,6 +1593,7 @@ fn k_fee_cover(kind: &str, i: &Value) -> Result<Value> {
                 size: num(t, "size")?,
                 max_work: u64f(t, "max_work")?,
                 items,
+                claim_amount: 0,
             };
             let prices = (num(i, "p1")?, num(i, "p2")?);
             let cov = fcv::cover(&tx, prices, &v, field(i, "waves")?.as_bool().unwrap_or(false), i.get("keep_cap").map_or(Ok(0), |_| u64f(i, "keep_cap"))?).map_err(|e| anyhow!(e))?;

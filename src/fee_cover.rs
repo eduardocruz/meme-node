@@ -17,9 +17,11 @@ pub const TAG_CODE: [u16; 51] = [
     0x101, 0x102, 0x103, 0x104, 0x201, 0x301, 0x302, 0x303, 0x701, 0x901, 0x105, 0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x902, 0x903, 0x904, 0x905, 0x10d, 0x10e, 0x10f, 0x110, 0x120, 0x121, 0x401, 0x402,
     0x403, 0x404, 0x501, 0x502, 0x503, 0x504, 0x601, 0x602, 0x603, 0x604, 0x605, 0x606, 0x607, 0x608, 0x609, 0x60a, 0x610, 0x611, 0x801, 0x802, 0x803, 0x804,
 ];
+/// The fee class only depends on whether the op is one of the five the official `fees::payer_of` / `cover` single out (IDENTITY_CREATE, PENDING_CLAIM, AWARD_CLAIM, IDENTITY_KEEP, IDENTITY_LEAVE; chain-exec
+/// `fees.rs`, validator 0.31.18). Every other op of every rule (the 0.29.0 table's 46 others and everything rules 10..19 added) pays as `Payer::Principal` / `AddressAccount` whatever its code, so the tag is total:
+/// an op beyond the table gets the neutral stand-in. (Until 0.3.43 an op beyond the 51-entry table returned `None` and `tx_exec` substituted the same tag.)
 pub fn tag_of(op: u16) -> Option<u8> {
-    if matches!(op, 0x113 | 0x114 | 0x131 | 0x132) { return Some(T_RULE10_OTHER); }
-    TAG_CODE.iter().position(|c| *c == op).map(|i| i as u8)
+    Some(TAG_CODE.iter().position(|c| *c == op).map_or(T_RULE10_OTHER, |i| i as u8))
 }
 /// [INF] Stand-in tag of the rule-10 ops IDENTITY_MERGE 0x113 / IDENTITY_MERGE_STEP 0x114: the 0.29.0 `Op::code` table (51 tags) predates them and the 0.31.1 table is not read. `cover` only
 /// distinguishes the tags 0x00, 0x12, 0x14, 0x15 and 0x16 (`payer_class`, `keep_cap`), so any other value gives the same fee cover; 0xff cannot collide with a table position.
@@ -44,6 +46,8 @@ pub struct CoverTx {
     pub max_work: u64,
     /// claimed pending ids (tag 0x12 only)
     pub items: Vec<B32>,
+    /// AWARD_CLAIM's body `amount` (tag 0x14 only; 0 = all of the claimable): the payer's funds are the claimed amount (official `payer_of`, `Payer::ClaimedAmount`), not the claimable
+    pub claim_amount: u128,
 }
 
 /// The state `cover` reads.
@@ -179,7 +183,10 @@ pub fn cover(tx: &CoverTx, prices: (u128, u128), view: &dyn CoverView, waves: bo
     let p = tx.principal != [0u8; 32];
     let mut cls = payer_class(tx.tag, p);
     let mut funds = match cls {
-        3 => view.delivery(if p { &tx.principal } else { &tx.key_id }),
+        3 => {
+            let claimable = view.delivery(if p { &tx.principal } else { &tx.key_id });
+            if tx.claim_amount == 0 { claimable } else { tx.claim_amount.min(claimable) }
+        }
         0 => tx.items.iter().fold(0u128, |a, i| a.saturating_add(view.bal(0xf, i))),
         4 => view.bal(1, &tx.principal),
         _ => view.bal(2, &tx.key_id),
