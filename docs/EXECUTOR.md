@@ -2191,3 +2191,22 @@ the off-roster walk's grant-scan interplay (`votes_first`: a vote scan that star
   Fixed: 0x105 / 0x106 (rule 9+: 32,700; the 54,114 fit became `meter_add(154,300)`, same 294,100), 0x10a, 0x10b, 0x108, 0x109, 0x10c, 0x903 (rule 11+), 0x303 (rule 18+). Kept (replay-verified, handlers meter the difference): 0x101 / 0x103 from rule 8, 0x113.
 * **0x124 DELEGATION_RENOUNCE** (rule 10, base work 36,000): handler, check, schema, routing, unit test. Not yet seen in our state range.
 * **Replay:** `execute` from the valid 54,962 snapshot to 55,539: `executed 577, state_root matched 577/577` (unchanged). Past 55,539 the replay data has no bodies (55,540..57,775) and no state for the Watcher's export (66,797..110,586).
+
+## Update 16c: the block-end queues and the fence, marks, head and champion steps (`src/block_end.rs`); stage 3 revokes each grant
+
+Re-expressed from the official source (v0.31.18; each function cites its file). Everything below is a no-op while its families are absent, and no state we hold has a rule 12 to 19 family, so **nothing here is matched against a real block**: the cloud replay (37,414 to 55,539) stays 18,125 / 18,125, and the new code is covered by unit tests that port the official tests. Nothing is marked verified.
+
+Coded (`block_end.rs`, wired in `state_predict::sys_items`):
+- the queue (`chain-state/src/queue.rs`): `Queue 1101`, `QueueBucket 1104`, `QueueItem 1102`, queues EXPIRY 1, AI_DECIDING 2, MARKET 4, AI_RECLAIM 16, `add / next_due / take / run`. This answers the `rule19::queues` open questions: `seq` is the bucket's count, the head moves forward only over empty buckets, and a zero-value record is absent. Rows equal those of `merge_ratings::queue_add_expiry`.
+- the MARKET queue (rule 14, `market_queue`): ORDER_END units at 20,300; a due item stops with a named gap at the market op handler (not coded here).
+- the fence cursor (rule 12, `fence_start / fence_step`, `FenceScan 0c27`, 5,500 entries or 170 writes a chunk, skipped in the fix block `EpochClock::bars_fence_chunk`), with a named gap where a wallet's v2 `0109` pending change is needed.
+- marks clean-up (rule 13, `marks_clean`, `MarkClean 0928`) and the eth head clean (`eth_head_clean`, `EthClean 0e10`).
+- the champion pass (rule 17, `champion_scan`, `ChampionScan 1426`, freeze and unfreeze rule, 13,100 per item); a pass that runs in a block with vote steps is a named gap (the `votes_first` ordering).
+- the halt clock (`Clock`, `halt_decide`): the record codec and the decision, not wired (`joint_19` is unknown to the executor).
+- `eth_input_root` (formula only, unverified, not wired).
+
+Guarded with a named stop (`guard_uncoded`): `EthInput` from rule 13, `OutboxState`, `BridgeState`, `EthDeliver` from 18, `StandingPay`, `PaymentRetireHead`, `Pool`, `Swap` and `HaltClock` from 19, and a pending AI_DECIDING / AI_RECLAIM queue at rule 19.
+
+Merge stage 3 (`merge_ratings::one`, shared by MERGE_WORK and the 0x113 units): per grant `n` from `mw.next` below the GRANT counter, a grant that is absent or not ACTIVE costs GRANT_READ 3,000; a live one is revoked (version + 1, REVOKED, grantor `grants` - 1, its ACTIVE key under this grant REVOKED at the block height with `sessionKeys` - 1, a NAMESPACE_CLEANUP item due now) for 18,700. `Ctx` gains `now_ms`; without height and time a live grant is a named gap (the transaction path still has none). Messaging devices are not modelled.
+
+Still uncoded (named gaps): the validator authorization `0c12` (`end_authorization`, `candidate_remove`, per-key payout routes), the P65 walk of the routes unit, `scan_cut` for rating reductions, the credit of a voter holding a PtdhHolder, stages 7 and 8 on the transaction side, grant-scan work in off-roster blocks with a non-empty grant book, `votes_first`, the outbox, bridge, delivery, payments, champions-hold and pool queue handlers, `ai_payments::legacy`, the halt clock deadlines and reclaim, and the `ethInputRoot` / `outboxRoot` commitment slots.

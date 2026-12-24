@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod beside;
+pub mod block_end;
 pub mod block_facts;
 pub mod civil;
 pub mod bls;
