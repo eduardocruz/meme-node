@@ -23,7 +23,10 @@ pub mod polls;
 pub mod proposal;
 pub mod r7;
 pub mod result;
+pub mod decision_ops;
+pub mod later;
 pub mod series;
+pub mod sponsor;
 pub mod statements;
 #[cfg(test)]
 mod v73;
@@ -110,6 +113,9 @@ pub struct Hooks {
     pub approve: Option<vote::ApproveOpts>,
     /// POLICY_SET v2 (block 54,114): RU of the NEW_SIGNER's Receivable marker the envelope already wrote; the handler's fitted work (176,300, which contained it) is reduced by it, so the tx's RU stays the header's.
     pub policy_v2_marker_credit: u64,
+    /// PENDING_CLAIM / AWARD_CLAIM (official `FeeStep::claim_reservation`, `fees::take_reserve`): the fee reserve section 6 holds out of the claimed total (0x903) or has already taken out
+    /// of the claimable (0x905). 0 when the fee is not paid by the claim (sponsored, or no cover).
+    pub claim_reserve: u128,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {
@@ -135,13 +141,15 @@ pub struct Exec {
     pub growth: u64,
     pub writes: Vec<Write>,
     pub notes: Vec<&'static str>,
+    /// 0x903: the part of the reservation the handler held back from the claimed total (official `FeeStep::held_back`); `pay` needs it to equal the reserve.
+    pub claim_held: u128,
 }
 
 pub fn record_size(k: &[u8], v: &[u8]) -> u64 { 64 + k.len() as u64 + v.len() as u64 }
 
 impl Exec {
     pub fn new(st: BTreeMap<Vec<u8>, Vec<u8>>, ctx: Ctx, base_work: u64) -> Exec {
-        Exec { st, ctx, work: base_work, counted: BTreeMap::new(), before: BTreeMap::new(), growth: 0, writes: vec![], notes: vec![] }
+        Exec { st, ctx, work: base_work, counted: BTreeMap::new(), before: BTreeMap::new(), growth: 0, writes: vec![], notes: vec![], claim_held: 0 }
     }
     pub fn ru(&self) -> u64 { self.work.saturating_add(self.ctx.sig_work).saturating_add(50 * self.growth) }
     pub fn note(&mut self, n: &'static str) { if !self.notes.contains(&n) { self.notes.push(n); } }
@@ -291,7 +299,7 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         0x903 => if rule >= 11 { 27300 } else { 10300 }, // rule 11 opens the pending-credit claim at its worst reads (official table)
         0x904 => if r6 { 26200 } else { 10300 },
         0x905 => if r6 { 22500 } else { 10300 },
-        _ => return None,
+        _ => return later::base_work(op, rule),
     })
 }
 
@@ -320,4 +328,6 @@ pub struct Outcome {
     pub ru: u64,
     /// model-only simplifications taken on this path
     pub notes: Vec<&'static str>,
+    /// 0x903: what the handler held back of the claimed total for the fee
+    pub claim_held: u128,
 }

@@ -11,7 +11,7 @@ publish = false
 chain-block = { path = "official/crates/chain-block" }
 chain-exec = { path = "official/crates/chain-exec" }
 chain-state = { path = "official/crates/chain-state" }
-chain-tx = { path = "official/crates/chain-tx" }
+chain-tx = { path = "official/crates/chain-tx", features = ["test-utils"] }
 chain-econ = { path = "official/crates/chain-econ" }
 flate2 = "1"
 serde_json = "1"

@@ -91,63 +91,126 @@ pub fn payout_set(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 
-/// `pending::check_items` gate (10.2) + 0x903 `pending::claim` 0x10320e8a0 (destination = the claimer's bound principal, else the
-/// address: INF; `claim_reserving` flag path and `money::close` switch branch not modelled).
+/// A balance write that follows the official `records::write`: an all-zero record is deleted, never stored (`chain_state::records::write`).
+fn put_balance(ex: &mut Exec, kind: u8, holder: &B32, amount: u128) {
+    let asset = ex.ctx.rules.asset;
+    if amount == 0 { ex.del(&key(0x0901, &[&[kind], holder, &asset])); } else { ex.set_balance(kind, holder, &asset, amount); }
+}
+
+/// `PendingCount` after `open - 1` (official `money::close`): rewritten, an all-zero count (a recipient's, whose `nextSeq` stays 0) is deleted.
+fn count_down(ex: &mut Exec, side: u8, party: &B32) -> R {
+    let k = key(0x0906, &[&[side], party]);
+    let c = ex.get(&k).and_then(|v| PendingCount::dec(v)).unwrap_or_default();
+    let open = c.open.checked_sub(1).ok_or(Res::Internal("an open count below zero"))?;
+    if open == 0 && c.next_seq == 0 { ex.del(&k); } else { ex.put(k, PendingCount { open, next_seq: c.next_seq }.enc()); }
+    Ok(())
+}
+
+/// The ADDRESS number of `rw` (official `numbers::assign`, idempotent): the first credit to an address gives it one.
+fn address_number(ex: &mut Exec, rw: &B32) {
+    if number_of(ex, 3, &Z32, rw).is_none() { numbers_assign(ex, 3, &Z32, rw); }
+}
+
+/// 0x903 PENDING_CLAIM, re-expressed from the official `handlers::pending` (`claim`, `check_items`) and `money::claim_each` / `close` (validator 0.31.18, chain-exec; Apache-2.0).
+/// Step 9 has already refused a claim whose item is absent, empty in the currency, another address's or expired (0x2903, field 1, the item's 1-based position): `tx_exec` turns that
+/// failure into an invalid transaction. opWork is the table's start (10,300; 27,300 from rule 11, held transfers) plus 6,000 (23,200 from rule 11) for each item, metered as each closes.
+/// The claimed total less the fee reservation (`hooks.claim_reserve`, section 6.3) goes to the claimant's principal when bound below rule 11, else to `Balance[ADDRESS a]`, and the claimant's
+/// ADDRESS number is assigned even when nothing is left to credit.
 pub fn pending_claim(ex: &mut Exec, b: &Body) -> R {
     let claimer = ex.ctx.actor;
+    let held_rule = ex.ctx.rules.version >= 11;
     let ids: Vec<B32> = b.arr("pendingIds").iter().map(|x| x.as_b32()).collect();
     let asset = ex.ctx.rules.asset;
-    let mut live = vec![];
+    let mut items: Vec<(B32, Option<PendingRec>)> = vec![];
     for id in &ids {
-        let rec = ex.get(&key(0x0905, &[id])).ok_or(Res::State("0905 pending row absent"))?;
-        let amt = ex.balance(0xf, id, &asset);
-        live.push(if amt != 0 { PendingRec::dec(rec) } else { None });
+        let live = ex.get(&key(0x0905, &[id])).and_then(|v| PendingRec::dec(v)).filter(|_| ex.balance(0xf, id, &asset) != 0);
+        items.push((*id, live));
     }
-    for (i, l) in live.iter().enumerate() {
+    for (i, (_, l)) in items.iter().enumerate() {
         match l { Some(p) if p.recipient == claimer && ex.ctx.now_ms < p.expires_ms => {} _ => return fail(0x2903, 0x10000 | (i as u32 + 1)) }
     }
-    ex.meter_add(6000)?;
-    for id in &ids {
-        let p = ex.get(&key(0x0905, &[id])).and_then(|v| PendingRec::dec(v)).ok_or(Res::State("0905 row absent (duplicate id)"))?;
-        let rw = addr_word(&p.recipient);
-        for (kk, _) in [(key(0x0906, &[&[1], &p.sender]), 0), (key(0x0906, &[&[2], &rw]), 1)] {
-            if let Some(mut c) = ex.get(&kk).and_then(|v| PendingCount::dec(v)) { c.open = c.open.saturating_sub(1); ex.put(kk, c.enc()); }
-        }
+    let per_item = if held_rule { 23_200 } else { 6_000 };
+    for _ in &items { ex.meter_add(per_item)?; }
+    // the claimant's proof: from rule 17 only where no Receivable is, below 17 written whole (`champions::prove_claimant`)
+    let mk = key(0x0904, &[&claimer]);
+    if ex.ctx.rules.version < 17 || !ex.has(&mk) { ex.put(mk, empty_val(0x0904)); }
+    let mut total: u128 = 0;
+    for (id, p) in &items {
+        let p = p.as_ref().ok_or(Res::Internal("a claimed item step 9 did not admit"))?;
+        count_down(ex, 1, &p.sender)?;
+        count_down(ex, 2, &addr_word(&p.recipient))?;
         ex.del(&key(0x0905, &[id]));
-        let amt = ex.balance(0xf, id, &asset);
-        ex.set_balance(0xf, id, &asset, 0);
-        match ex.binding(&claimer) { Some(bd) => credit(ex, 1, &bd.principal, amt)?, None => credit(ex, 2, &rw, amt)? }
+        total = total.checked_add(ex.balance(0xf, id, &asset)).ok_or(Res::Internal("a claim past u128"))?;
+        put_balance(ex, 0xf, id, 0);
     }
-    ex.note("0x903: pending side values of 0906 and the claim destination are MODEL");
+    let held = ex.ctx.hooks.claim_reserve.min(total);
+    let rest = total - held;
+    ex.claim_held = held;
+    let rw = addr_word(&claimer);
+    // below rule 11 the credit reads the binding (`bound_to`); held transfers never credit an identity
+    match if held_rule { None } else { ex.binding(&claimer) } {
+        Some(bd) => { let nb = ex.balance(1, &bd.principal, &asset).checked_add(rest).ok_or(Res::Fail(0x1008, 0))?; put_balance(ex, 1, &bd.principal, nb); }
+        None => {
+            if rest > 0 { let nb = ex.balance(2, &rw, &asset).checked_add(rest).ok_or(Res::Fail(0x1008, 0))?; put_balance(ex, 2, &rw, nb); }
+            address_number(ex, &rw);
+        }
+    }
     Ok(())
 }
 
-/// 0x904 `award::set` 0x1031d80f0: mode 1 is the default (no 0919 row; a stored 1 is removed [INF]), mode 2 writes the row.
-/// `awards::list_account` (0910/0914/0915/091b refresh) is not modelled.
+/// The account an address-account operation names (official `delivery::account_of`): the principal, or at principal zero the signing wallet's address word.
+fn delivery_account(ex: &Exec) -> B32 { if ex.ctx.principal != Z32 { ex.ctx.principal } else { ex.ctx.key_id } }
+
+/// 0x904 AWARD_DELIVERY_SET, re-expressed from the official `handlers::award::set` and `chain_econ::delivery::set_mode` / `Delivery::record` (CHAIN-SPEC 1.13): the mode is written (CLAIM = record
+/// `AwardDelivery{2}`, AUTO deletes it), the claimable (`Balance[27, account]`) is kept. A switch to AUTO with claimable above 0 lists the account in the settle (1,000 RU more); the list itself
+/// (`awards::list_account`: SettleAccount, SettleAccountAt, the cursor) is written only by the day roll's code, so an account that is not listed yet stops with a named Gap.
 pub fn award_delivery_set(ex: &mut Exec, b: &Body) -> R {
-    let pid = ex.ctx.principal;
-    let cur = ex.get(&key(0x0919, &[&pid])).and_then(|v| Rd::val(v)?.u8()).unwrap_or(1);
+    let account = delivery_account(ex);
+    let asset = ex.ctx.rules.asset;
     let mode = b.u("mode") as u8;
-    if mode != cur {
-        if mode == 2 { ex.put(key(0x0919, &[&pid]), W::rec(0x0919).u8(2).done()); } else { ex.del(&key(0x0919, &[&pid])); }
+    let claimable = ex.balance(27, &account, &asset);
+    let lists = mode == 1 && claimable > 0;
+    let dk = key(0x0919, &[&account]);
+    let cur = ex.get(&dk).and_then(|v| Rd::val(v)?.u8()).unwrap_or(1);
+    if mode != cur { if mode == 2 { ex.put(dk, W::rec(0x0919).u8(2).done()); } else { ex.del(&dk); } }
+    if lists {
+        ex.meter_add(1_000)?;
+        if !ex.has(&key(0x0914, &[&account])) { return Err(Res::Gap("awards::list_account: the account joins the settle's list (SettleAccount, SettleAccountAt, cursor)")); }
     }
-    ex.note("0x904: awards::list_account refresh and delivery meter charge not modelled");
     Ok(())
 }
 
-/// 0x905 `award::claim` 0x1031d83c0 with the `award::check` gate. Only the no-route case is modelled (whole amount credited to the
-/// principal, 4xx-9xx 12.2); a stored 0907 route stops with Gap. Claimable balance = kind 27 (MODEL).
+/// 0x905 AWARD_CLAIM, re-expressed from the official `handlers::award::claim` (CHAIN-SPEC 1.13). The fee reservation has already left the claimable (`hooks.claim_reserve`, `fees::take_reserve`);
+/// the handler pays `amount - reserve` (all that is left for amount 0) out of it. An address account's goes to its address (1,500 RU, `credit_unbound`: the address number). A principal's goes by its
+/// default route (`settle::pay_claim`, within `min(maxCredits, maxPayoutCredits)` credits): only the no-route case is modelled (whole amount to the principal, work not known), a stored route stops with a Gap.
 pub fn award_claim(ex: &mut Exec, b: &Body) -> R {
     let (pid, amount, asset) = (ex.ctx.principal, b.u("amount"), ex.ctx.rules.asset);
-    if ex.balance(27, &pid, &asset) < amount { return fail(0x1007, 0x10000); }
-    let p = key(0x0907, &[&pid]);
-    if ex.st.range(p.clone()..).next().map(|(k, _)| k.starts_with(&p)).unwrap_or(false) { return Err(Res::Gap("claim_credits / payout_by_route with a stored route")); }
-    let left = ex.ctx.hooks.credits_left.unwrap_or(1024);
-    if 1 > left { return fail(0x2907, 0x20000); }
-    ex.note("0x905: settle::pay_claim / fees::pool_add legs not modelled; claimable balance kind 27 is MODEL");
-    let nb = ex.balance(27, &pid, &asset) - amount;
-    ex.set_balance(27, &pid, &asset, nb);
-    credit(ex, 1, &pid, amount)
+    let account = delivery_account(ex);
+    let reserve = ex.ctx.hooks.claim_reserve;
+    let left = ex.balance(27, &account, &asset);
+    if amount != 0 && amount > left.saturating_add(reserve) { return fail(0x1007, 0x10000); }
+    let rest = if amount == 0 { left } else { amount - reserve.min(amount) };
+    if rest > left { return Err(Res::Internal("a claim past its claimable")); }
+    if pid != Z32 {
+        let p = key(0x0907, &[&pid]);
+        if ex.st.range(p.clone()..).next().map(|(k, _)| k.starts_with(&p)).unwrap_or(false) { return Err(Res::Gap("claim_credits / payout_by_route with a stored route")); }
+        let cl = ex.ctx.hooks.credits_left.unwrap_or(1024);
+        if 1 > cl { return fail(0x2907, 0x20000); }
+        ex.note("0x905: settle::pay_claim work and credit legs of a principal's claim are not modelled");
+    }
+    put_balance(ex, 27, &account, left - rest);
+    if rest == 0 { return Ok(()); }
+    if pid == Z32 {
+        // `Prices::credit`: 1,500 at the 9 November prices (rules below 6), 3 reads = 11,100 at W1 (official `from_reads(1_500, 0, READ_RU)`)
+        ex.meter_add(if ex.ctx.rules.version >= 6 { 11_100 } else { 1_500 })?;
+        let a = word_addr(&account).ok_or(Res::Internal("an address account with no address"))?;
+        let rw = addr_word(&a);
+        let nb = ex.balance(2, &rw, &asset).checked_add(rest).ok_or(Res::Fail(0x1008, 0))?;
+        put_balance(ex, 2, &rw, nb);
+        address_number(ex, &rw);
+        return Ok(());
+    }
+    credit(ex, 1, &pid, rest)
 }
 
 /// The third key byte of `0704`: the rating matter for a principal target, **3 for a wave target** (real rows of 48305, snapshots 46635 / 47659: `0704 02 <wave> 03 <cat>`; the other wave-rating keys are not seen).
