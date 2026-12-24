@@ -319,7 +319,7 @@ fn identity_remove_from_rule_9_charges_the_policy_read_and_checks_who_signs() {
     assert!(matches!(run(&s, ctx(11, P, W2), 0x110, &rm(W1)).0.status, Status::Gap(_)));
     let (o11, _) = run(&s, ctx(11, P, W1), 0x110, &rm(W1));
     assert_eq!(o11.status, Status::Ok, "{:?}", o11.notes);
-    assert_eq!(o11.work, o10.work + ABSENT);
+    assert_eq!(o11.work, o10.work); // a wallet's own removal reads nothing more (block 65,683)
     // check 3: the last wallet
     let mut one = world();
     let mut p = Principal::dec(&one[&key(0x0101, &[&P])]).unwrap();

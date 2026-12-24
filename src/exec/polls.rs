@@ -106,14 +106,20 @@ pub fn poll_ballot(ex: &mut Exec, b: &Body) -> R {
     if ex.binding(&voter_addr).map(|bd| bd.principal) != Some(voter) { return fail(0x2111, 0x40000); }
     // `TdhInputs::leaf_under` (V76.4): unmetered, from the node's held day lists; an address with no leaf, or a leaf below minTdh (also when minTdh is 0 for an absent address), is 0x2619
     if !ex.ctx.hooks.tdh_held { return Err(Res::Gap("0x608: the node's held TDH day lists for the poll's snapshot day are not available (hooks.tdh_held); the real handler answers an internal error here, never a tx result")); }
-    match ex.ctx.hooks.tdh_weight.get(&voter_addr) { Some(t) if *t >= poll.min_tdh => {} _ => return fail(0x2619, 0x40000) }
+    // official `polls::ballot` step 4: the leaf under the poll's wallet root (`tdh::as_read`); its identity TDH against minTdh; the ballot is keyed by the leaf's cid, not by the principal (step 6)
+    let mut ballot_who = voter;
+    match ex.ctx.hooks.tdh_leaf.get(&voter_addr) {
+        Some((cid, t)) if *t >= poll.min_tdh => ballot_who = *cid,
+        Some(_) => return fail(0x2619, 0x40000),
+        None => match ex.ctx.hooks.tdh_weight.get(&voter_addr) { Some(t) if *t >= poll.min_tdh => {} _ => return fail(0x2619, 0x40000) },
+    }
     if poll.only_posters {
         ex.meter_add(BALLOT_FLAT_METER)?;
         let wave = ex.get(&key(0x0501, &[&poll.wave])).and_then(|v| Wave::dec(v)).ok_or(Res::State("0501 of the poll's wave"))?;
         let poster = super::submission::is_member(ex, &wave.post.id, wave.post.ver, &voter, &|_| String::new())?;
         if !poster && !is_manager(ex, &poll.wave, &wave, &voter)? { return fail(0x260a, 0x10000); }
     }
-    let bk = key(0x060c, &[&pid, &voter]);
+    let bk = key(0x060c, &[&pid, &ballot_who]);
     let (old_sel, old_ver) = ex.get(&bk).and_then(|v| ballot_dec(v)).unwrap_or((0, 0));
     let sel = b.u("selection") as u32;
     if b.u("priorVersion") as u32 != old_ver { return fail(0x1001, 0x30000); }
