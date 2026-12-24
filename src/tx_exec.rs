@@ -912,10 +912,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if !guess.lanes_used {
             return unsupported("session key uses a nonce lane for the first time (0202 absent): whether the envelope's nonce::set_next bumps 0201.lanesUsed (and any lane limit) is not decoded [INF: STATE-FAMILIES-A 0201 says it does, the code paths list `write?`]; rerun with --guess lanes-used");
         }
-        sk.lanes_used = sk.lanes_used.checked_add(1).ok_or_else(|| Unsupported("lanesUsed overflow".into()))?;
+        if e.nonce_lane >= 16 {
+            return unsupported(format!("nonce lane {} does not fit the 16-bit 0201.lanesUsed bitmask", e.nonce_lane));
+        }
+        sk.lanes_used |= 1u16 << e.nonce_lane;
         ov.put(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
         mini.insert(ekey(0x0201, &[&e.principal, &e.key_id]), sk.enc());
-        notes.push("0201.lanesUsed + 1 on the first use of the lane (MODEL guess)".into());
+        notes.push("0201.lanesUsed |= 1<<lane on the first use of the lane (bitmask, MODEL guess)".into());
     }
     let mut ctx = ECtx::new(ERules::chain(rv));
     ctx.height = height;
