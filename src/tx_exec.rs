@@ -1674,11 +1674,11 @@ mod tests {
         assert_eq!(absent.used_ru, 294_100, "the header RU of block 54,114");
         assert!(ov.m.get(&key(0x0904, &[&member])).is_some_and(|v| v.is_some()), "NEW_SIGNER's Receivable marker is written");
         assert!(ov.m.get(&key(0x0109, &[&w])).is_some_and(|v| v.is_some()), "the policy row");
-        // the marker already there (a signer proven before): nothing written for it, the same RU
+        // the marker already there (a signer proven before): nothing written for it and its 90 bytes (4,500 RU) are not charged (the handler's own work is the official reads, not a fit that held the marker)
         base.insert(key(0x0904, &[&member]), val(0x0904, &[]));
         let m2 = M(base);
         let (r2, ov2) = run(&m2, &tx);
-        assert_eq!(r2.expect("the tx executes").used_ru, 294_100);
+        assert_eq!(r2.expect("the tx executes").used_ru, 294_100 - 4_500);
         assert!(!ov2.m.contains_key(&key(0x0904, &[&member])));
     }
 
