@@ -165,8 +165,15 @@ pub fn join(ex: &mut Exec, b: &Body) -> R {
     if rejoin_waits(ex, &w, &pid, now, ex.ctx.rules.rejoin_wait_ms) { return fail(0x210e, 0x10000); }
     let p = ex.principal(&pid).ok_or(Res::State("membership::principal"))?;
     if p.wallets >= ex.ctx.rules.max_wallets { return fail(0x210f, 0); }
+    // rule 11, the identity control rule: with no policy in force for p the join is a control change (`handlers::membership::join`); p's AccountPolicy is read first, 12 RU a byte or an absent read
+    if super::extras::control_rule(ex.ctx.rules.version) {
+        let pol = ex.get(&key(0x0109, &[&pid])).map(|x| x.len());
+        ex.meter_add(pol.map_or(super::extras::ABSENT, |n| super::extras::POLICY_READ_PER_BYTE * n as u64))?;
+        if pol.is_none() { return super::extras::control_join(ex, &pid, &w); }
+    }
     let cycle = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
-    bind(ex, &w, &pid, 8, Z32, cycle)
+    bind(ex, &w, &pid, 8, Z32, cycle)?;
+    super::extras::ptdh_bound_read(ex, &w)
 }
 
 /// 0.3.23 model of 0x113 (`EXEC_MERGE_INCLUDE=0`): the NET effect of the merge between snapshots 53358 and 55057 written at inclusion. [INF] throughout: the handler was not read; the effects are the net diff of the one real merge (block 54,963, spec run 32, snapshots 53358 -> 55057):

@@ -58,7 +58,7 @@ pub fn derive_roster_next_l(rec: &dyn View, prev: &[B32], now_ms: u64, leaves: O
     }
     if let Some(dl) = day_leaves {
         let ents: Vec<(B32, u64, u64)> = rec.scan(&[0x0c, 0x15]).into_iter().filter(|(k, v)| k.len() == 6 && v.len() >= 66).map(|(_, v)| (v[4..36].try_into().unwrap(), u64::from_be_bytes(v[36..44].try_into().unwrap()), u64::from_be_bytes(v[46..54].try_into().unwrap()))).collect();
-        let seated = crate::roster_derive::seat_weights(rec, &ents, dl);
+        let seated = crate::roster_derive::seat_weights(rec, &ents, dl, now_ms);
         for (_, v) in rec.scan(&[0x0c, 0x15]).into_iter().filter(|(k, v)| k.len() == 6 && v.len() >= 66) {
             let a: B32 = v[4..36].try_into().unwrap();
             if let (Some(w), Some(c)) = (seated.get(&a), cand.get_mut(&v[16..36].to_vec())) { c.0 = *w; }

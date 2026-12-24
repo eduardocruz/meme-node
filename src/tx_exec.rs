@@ -642,8 +642,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             let w = b.addr("wallet");
             want.extend([ekey(0x0102, &[&w]), ekey(0x0114, &[&w]), ekey(0x0003, &[&[5], &e.principal]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x0904, &[&w]), ekey(0x0109, &[&addr_word(&w)])]);
             for kv in ov.scan(&ekey(0x0103, &[&e.principal])) {
+                let a: [u8; 20] = kv.0[kv.0.len() - 20..].try_into().unwrap();
+                want.push(ekey(0x0102, &[&a]));
                 want.push(kv.0);
             }
+            // rule 11, the identity control rule (`control::join`): p's policy and ControlPending, the signers' own policy rows and the joiner's PtdhHolder
+            want.extend([ekey(0x0109, &[&e.principal]), ekey(0x011e, &[&e.principal]), ekey(0x0816, &[&[0], &addr_word(&w)]), ekey(0x0109, &[&addr_word(&signer20)])]);
+            for c in &cosigners { want.push(ekey(0x0109, &[&addr_word(c)])); }
         }
         0x130 => {
             // HANDLE_RELEASE: the principal's handle row, HandleTakeBack and the handle it names, the cooldown-end queue item
@@ -1186,7 +1191,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let handler_ru = if generalised_leaf { out.work } else { out.ru };
     // `Prices::cosigner` (2 reads = 7,400 at W1) per role-2 entry, counted in opWork as the meter starts (`cosigner_reads_for`)
     let cosign_ru = 7_400 * cosigners.len() as u64;
-    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra + cosign_ru);
+    // rule 9 and later (official `tx.rs` step 9, `wallet_read`): a transaction signed by a wallet key (no authRef) of an account with the wallet's own AccountPolicy at its address word pays that record's read, 12 RU a byte,
+    // whether the account is the bare wallet or an identity the wallet is bound to (a bare wallet's read is in its handler's work; docs/EXECUTOR.md, 62,264: 244 bytes = 2,928 RU on a PROFILE_REPLACE of rule 11)
+    let wallet_term = if !bare && !session && rv >= 9 { ov.get(&ekey(0x0109, &[&addr_word(&signer20)])).map_or(0, |v| 12 * v.len() as u64) } else { 0 };
+    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra + cosign_ru + wallet_term);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
