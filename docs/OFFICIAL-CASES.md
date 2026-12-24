@@ -60,6 +60,21 @@ lists are checked against all 466 cases, not only the handlers. This is still "m
 `assetCreateFee` is 0 at every rule 1..19 (`opcase <schedule> rules`), so ASSET_CREATE pays no fee; a non-zero fee would need the FEE_POOL write. A prize's ESCROW_CREATE meters 2,585,600 RU of ESCROW_END items, so its cases sign maxWork 5,000,000.
 ESCROW_END (queue item 0x0F40, `exec::escrow::end`) is written from the official source with no differential case, and the block-end queue runs no kind 0x0F40 (nor 0x0F34 SPONSOR_END) yet: not routed, not compared.
 
+## Ops pass G2 (claude/fix-ops2-*)
+
+Two different claims, kept apart:
+
+| op | matches official on made-up inputs (opcase, `data/official-op-cases.json.gz`, 1091 cases) | verified on real blocks (teacher-forced, official pre-state, write set and RU) |
+|---|---|---|
+| 0x1405 COLLECTION_CREATE, 0x1407 WORK_CREATE, 0x1411 CLASS_ADD, 0x1410 CREATOR_ACCEPT (rules 12..18; `exec::nft`) | 351 cases at rules 12, 14, 18 | ok at 65021, 66689, 66696, 66704, 66734, 71626, 71712, 71734 |
+| 0x1001 MODEL_REGISTER, 0x1002 MODEL_WITHDRAW (rule 12+; `exec::models`) | 82 cases at rules 12, 19 | ok at 63536 (0x1001); 0x1002 has no real block |
+| 0x609 bare, settledHeight = block height (not time) | not in opcase | ok at 61482, 61615, 62683, 67592 and the later bare blocks |
+| 0x121 step-6 rule 10+ (`check_delegation`), 0x701 first lane bit | not in opcase | ok at 94401, 94417, 94513, 105980/106079 now only blocked by RATING_SET spend_grant |
+
+Teacher-forced full range 60,141..113,346 with this branch: ok 53,018, diff 139, unsupported 49. Nothing here marks a day verified.
+
+Still no handler (blocks): 0x1408 NFT_MINT (66739), 0x140c ORDER_CREATE (95033), PTDH 0x801 (90999, 93097, 95907, 111519), 0x113/0x114 stepped merge (110617, 110668, 111302, 111328), 0x608 held TDH day lists (104726, 105027), POLICY_SET without 0109 (64977) and multi-sig list (102874), 0x901 principal-bound (73601), queue items 0x0f45 (95090, 103705-7) and 0x0f37 (106572-3), pTDH grant scan (23 blocks), 0x609 settle with entries (71549, 113055), RATING_SET spend_grant / reduction job (105980, 106079, 83674).
+
 ## Not done yet (no handler)
 
 Ops without a handler: 0x801..0x804 (PTDH; the official handler is `handlers/ptdh.rs`, and `ptdh_row` is the block-end agent's), 0x114, 0x1407 WORK_CREATE, 0x1410, 0x1411 (`handlers/nft.rs`), 0x140c ORDER_CREATE (`handlers/market.rs`), the rule 15..19 pairs
