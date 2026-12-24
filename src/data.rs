@@ -216,6 +216,8 @@ impl BlockSource for SegDir {
 /// `(from, to)` of a body chunk file name `bodies-<from>-<to>.txt.gz`.
 pub fn chunk_range(p: &Path) -> Option<(u64, u64)> {
     let n = p.file_name()?.to_str()?.strip_prefix("bodies-")?.strip_suffix(".txt.gz")?;
+    // the gap exports (`bodies-gaps-60141-63379`) carry their range after a `gaps-` word
+    let n = n.strip_prefix("gaps-").unwrap_or(n);
     let (a, b) = n.split_once('-')?;
     Some((a.parse().ok()?, b.parse().ok()?))
 }
@@ -313,6 +315,7 @@ mod chunk_tests {
         assert_eq!(chunk_range(Path::new("x/bodies-39200-43316.txt.gz")), Some((39200, 43316)));
         assert_eq!(chunk_range(Path::new("bodies-0-4999.txt.gz")), Some((0, 4999)));
         assert_eq!(chunk_range(Path::new("headers-39200-43316.txt")), None);
+        assert_eq!(chunk_range(Path::new("bodies-gaps-60141-63379.txt.gz")), Some((60141, 63379)));
     }
 
     /// Run 1 (`bodies-39200-42391`) and run 2 (`bodies-39200-43316`, a superset) of the chain export are both in the folder: only the highest range is read.

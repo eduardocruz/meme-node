@@ -126,8 +126,16 @@ pub fn resolve(ex: &mut Exec, g: &GRef, field: u32) -> R {
 }
 /// `resolve_admin` (V69.1): `resolve`, and the admin group must not be the open group (0x1004, detail `field << 16`).
 pub fn resolve_admin(ex: &mut Exec, g: &GRef, field: u32) -> R {
-    resolve(ex, g, field)?;
-    if g.id == Z32 { return fail(0x1004, field << 16); }
+    // Official `handlers::waves::resolve_admin`: a zero group is accepted; otherwise the Group (version 0) and its GroupDef are read, and a def that
+    // admits everyone (ALL_CLAUSES with no clauses) is refused 0x1004.
+    if g.id == Z32 { return Ok(()); }
+    let version = if g.ver == 0 {
+        reads(ex, 1)?;
+        match ex.get(&key(0x0401, &[&g.id])).and_then(|v| Group::dec(v)) { Some(gr) => gr.version, None => return fail(0x2401, field << 16) }
+    } else { g.ver };
+    reads(ex, 1)?;
+    let Some(def) = ex.get(&key(0x0402, &[&g.id, &version.to_be_bytes()])).and_then(|v| crate::exec::submission::GroupDef::dec(v)) else { return fail(0x2401, field << 16) };
+    if def.mode == 2 && def.clauses.is_empty() { return fail(0x1004, field << 16); }
     Ok(())
 }
 
