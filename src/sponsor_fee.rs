@@ -57,6 +57,27 @@ impl R<'_> {
 }
 
 impl Allowance {
+    /// The record's value (`typed::sponsor::SponsorAllowance`): the header `0a01 0001`, sponsor, asset, the beneficiaries (u32 count, then kind and word), the ops (u32 count, u16 each), the five caps, flags, expiry.
+    pub fn enc(&self) -> Vec<u8> {
+        let mut o = vec![0x0a, 0x01, 0x00, 0x01];
+        o.extend_from_slice(&self.sponsor);
+        o.extend_from_slice(&self.asset_id);
+        o.extend_from_slice(&(self.beneficiaries.len() as u32).to_be_bytes());
+        for (k, v) in &self.beneficiaries {
+            o.push(*k);
+            o.extend_from_slice(v);
+        }
+        o.extend_from_slice(&(self.ops.len() as u32).to_be_bytes());
+        for c in &self.ops {
+            o.extend_from_slice(&c.to_be_bytes());
+        }
+        for x in [self.per_action_cap, self.per_beneficiary_cap, self.total_cap, self.per_beneficiary_day_cap, self.per_beneficiary_day_fail_cap] {
+            o.extend_from_slice(&x.to_be_bytes());
+        }
+        o.push(self.flags);
+        o.extend_from_slice(&self.expires_at.to_be_bytes());
+        o
+    }
     pub fn dec(v: &[u8]) -> Option<Allowance> {
         let mut r = R(v);
         if r.u16()? != 0x0a01 {
