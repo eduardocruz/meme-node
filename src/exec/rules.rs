@@ -99,6 +99,11 @@ pub const RULE7_OPS: [u16; 20] = [0x401, 0x402, 0x403, 0x404, 0x501, 0x502, 0x50
 pub const NATIVE_ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d19e9f491d047872e";
 
 impl Rules {
+    /// The official definition of this rule version (flags `fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`, ... and the key types / fee modes it admits), read from the shipped
+    /// schedule rather than rule 10's (`data/official-rule-defs.json`, docs/TX-ENVELOPE.md). `None` past rule 19.
+    pub fn def(&self) -> Option<&'static crate::rule_defs::RuleDef> {
+        crate::rule_defs::rule_def(self.version)
+    }
     /// Chain values for rule version `v`, including the 0x301 grant lists of OPS-HANDLERS-DERIVED 5.
     pub fn chain(v: u32) -> Rules {
         let r6 = v >= 6;
@@ -133,7 +138,8 @@ impl Rules {
             max_pending_per_sender: 64,
             max_pending_per_recipient: 64,
             work_selector: if r6 { 2 } else { 0 },
-            max_cosigners: if r6 { 0 } else { 15 },
+            // official `Definition::of(rules).max_cosigners` (data/official-rule-defs.json): 15 for rules 1..5, 0 for 6..8 and 15 again from rule 9 (the earlier `v >= 6 -> 0` was wrong for 9..19; the field is unread)
+            max_cosigners: crate::rule_defs::rule_def(v).map_or(if r6 { 0 } else { 15 }, |d| d.max_cosigners as u64),
             max_validity_ms: 86_400_000,
             ptdh: v >= 10,
             max_active_entries: 1_024,
