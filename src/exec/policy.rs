@@ -313,13 +313,14 @@ pub fn enc_v2(p: &Policy, daily_limit: u128, recovery_delay_days: u16, solo_stop
 /// 0x105 `policy_set` v2 (rule 9) by a bare wallet that has no policy yet: puts `0109 || 12 zero bytes || wallet` (block 54,114: the 0109 family goes 0 -> 1 rows between the snapshots,
 /// the row is the v2 record above). Everything else is a named Gap: an existing record, a principal-bound caller, the v2 `Policy::check` (version 2 bodies are accepted unchecked), the
 /// order and codes of the handler, and its work: `Meter::add(176,300)` is the amount that closes the header RU of that block (294,100 = 90,000 + 10,700 + 176,300 + 50 x (64 + 34 + 244))
-/// [INF, one block, fitted; the second signature (role 6, 64 bytes) is taken as not charged].
+/// [INF, one block, fitted; the role-6 entry (keyType 5, 64 bytes) IS charged as sigWork, 135,000 (official `signatures_work`), so the fitted handler part is 19,300 above the base work].
 pub fn policy_set_v2_bare(ex: &mut Exec, b: &Body) -> R {
     if ex.ctx.actor_tag != 0 { return Err(Res::Gap("POLICY_SET v2 by other than a bare wallet (principal-bound accounts)")); }
     let acct = addr_word(&ex.ctx.actor);
     let k = key(0x0109, &[&acct]);
     if ex.has(&k) { return Err(Res::Gap("POLICY_SET v2 on an account that already has a 0109 record (update path: weakening / strengthening for v2 is not decoded)")); }
-    ex.meter_add(154_300u64.saturating_sub(ex.ctx.hooks.policy_v2_marker_credit))?;
+    // 154,300 = 135,000 (the role-6 NEW_SIGNER entry's sigWork: official `signatures_work` charges it, a keyType-5 entry at 135,000, since 0.3.40) + 19,300 fitted handler work
+    ex.meter_add(19_300u64.saturating_sub(ex.ctx.hooks.policy_v2_marker_credit))?;
     ex.note("POLICY_SET v2: Policy::check v2, the handler order and codes are not decoded; work 176,300 fitted to block 54,114 [INF]");
     let pol = policy_of(b);
     ex.put(k, enc_v2(&pol, b.u("dailyLimit"), b.u("recoveryDelayDays") as u16, b.u("soloStop") as u8, 0));

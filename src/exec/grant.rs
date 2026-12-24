@@ -16,11 +16,23 @@ pub fn nonce_skip(ex: &mut Exec, b: &Body) -> R {
     }
     let lane = (b.u("lane") as u32).to_be_bytes();
     let nk = key(0x0202, &[&pid, &kid, &lane]);
-    let e = ex.get(&nk).and_then(|v| rd_u64(v)).unwrap_or(0);
+    // official `nonce::expected`: the namespace's Nonce record, else the principal's `nonceFloor` (0 for principal zero). The envelope has already set the SIGNING namespace to nonce + 1 (the executor hands the handler that store)
+    let e = match ex.get(&nk).and_then(|v| rd_u64(v)) {
+        Some(n) => n,
+        None if pid == Z32 => 0,
+        None => ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?.nonce_floor,
+    };
     let nn = b.u("newNext") as u64;
     if !(nn > e && nn <= e.saturating_add(0x100000)) { return fail(0x2201, 0x30000); }
     ex.put(nk, u64_val(0x0202, nn));
-    ex.note("interplay with the envelope's own nonce + 1 write is not decoded");
+    // official `nonce::set_next`: a Nonce write in a session key's namespace sets the lane's bit of `SessionKey.lanesUsed` (a bitmask, `1 << lane`), which adds no bytes
+    if pid != Z32 {
+        let sk = key(0x0201, &[&pid, &kid]);
+        if let Some(mut k) = ex.get(&sk).and_then(|v| SessionKey::dec(v)) {
+            let bit = 1u16 << (b.u("lane") as u32);
+            if k.lanes_used & bit == 0 { k.lanes_used |= bit; ex.put(sk, k.enc()); }
+        }
+    }
     Ok(())
 }
 
@@ -97,5 +109,10 @@ pub fn revoke(ex: &mut Exec, b: &Body) -> R {
     if cap.version as u128 != b.u("expectedVersion") { return fail(0x1001, 0x20000); }
     if !matches!(cap.status, 1 | 2) { return fail(0x2304, 0x10000); }
     cap.version = cap.version.checked_add(1).ok_or(Res::Fail(0x1008, 0x20000))?;
-    revoke_grant(ex, &gid, cap)
+    // rule 18 (`Rules::devices`, MLS devices): a revocation that revokes the key (the key is ACTIVE under this grant) also deletes `MlsDevice[(grantor, keyId)]` (`devices::end_with_key`)
+    let (grantor, grantee) = (cap.grantor, cap.grantee);
+    let ends_key = ex.ctx.rules.version >= 18 && ex.get(&key(0x0201, &[&grantor, &grantee])).and_then(|v| SessionKey::dec(v)).is_some_and(|k| k.status == 1 && k.grant_id == gid);
+    revoke_grant(ex, &gid, cap)?;
+    if ends_key { ex.del(&key(0x0205, &[&grantor, &grantee])); }
+    Ok(())
 }
