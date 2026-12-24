@@ -224,9 +224,9 @@ Between block 54,963 (rule 10) and today (rule 19, tip about 110,590) the execut
    0x1401 / 0x1407 / 0x140c / 0x1410 / 0x1411 (rule 12/14 NFT-order and champion ops, field lists only), 0x112 IDENTITY_EXIT, 0x122 / 0x123 manager ops, 0x114 IDENTITY_MERGE_STEP, 0x802..0x804, the AI provider ops, escrow 0xb01..0xb05,
    sponsorship 0xa02, and the ops opened by rules 15..19.
 2. **Handler-only ops without a route** (`tx_exec` gives `unsupported: op 0x..`): 0x110, 0x10a, 0x10b, 0x106, 0x108 / 0x109 / 0x10c, 0x903, 0x201, 0x303, 0x902, 0x904, 0x905, 0x10d, 0x10e.
-3. **Envelope shapes**: feeMode 1 / 2 with a sponsor (rule 11+), keyType 3 (contract wallet) and 24 (delegate), P-256 / passkey keys (5), co-signed lists other than the three seen, eth refs, `walletCosignFromRuleVersion` (rule 17),
-   `feeMode` must be 3 (rule 18). Any failing handler other than the two verified failure leaves.
-4. **Per-rule behaviour inside ops we do have**: the rule 11..19 definitions' flags (`fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`, ...) are read as rule 10's; per-op dynamic work (the `null` rows, the AI channel ops, per-item terms of the rule 15..19 ops) is not modelled.
+3. **Envelope shapes** (0.3.40, `docs/TX-ENVELOPE.md`): fee modes 1 / 2, keyType 5, the header / signature-list admission of rules 1..19, co-signing (rule 17) and the failure leaf are modelled and compared with the official
+   code; none but the P-256 signature of 54,114 and the two failure leaves is verified on a real block. Still open: eth refs, keyType 4 / 6, member-approval groups, rule-19 network forms, and the per-op "feeMode must be 3" rules of rule 18.
+4. **Per-rule behaviour inside ops we do have**: the rule 11..19 definitions' flags (`fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`, ...) are now READ from the official schedule (`rule_defs`, `exec::Rules::def()`, 0.3.40), but the handlers do not consult them yet (the per-op code that branches on them is the other threads'); per-op dynamic work (the `null` rows, the AI channel ops, per-item terms of the rule 15..19 ops) is not modelled.
 5. **Block-end / system steps of rules 11..19** (hold queue from rule 17; outbox, bridge, delivery from rule 18; payments, champions, pools from rule 19; the `ethInputRoot` and `outboxRoot` slots): another thread (`src/day_roll.rs`, `rule19/pipeline.rs`).
 
 ## Handlers pass (branch claude/handlers-*): identity extras
