@@ -101,6 +101,8 @@ pub struct Hooks {
     pub tdh_weight: BTreeMap<Addr, u64>,
     /// 0x608 `TdhInputs::leaf_under` (V76.4): the node holds the TDH day lists of the poll's snapshot day (and the root matches). false = the node cannot answer, which is never a tx result.
     pub tdh_held: bool,
+    /// 0x608: the voter wallet's leaf at the poll's snapshot day as `tdh::as_read` gives it: (cid, identity TDH); the ballot is keyed by the cid (official `polls::ballot`).
+    pub tdh_leaf: BTreeMap<Addr, (B32, u64)>,
     /// `cap::cap` result for the rater (0x701); None = the cap cannot be computed (Gap).
     pub rating_cap: Option<u128>,
     /// `Credits::left` for 0x905.
