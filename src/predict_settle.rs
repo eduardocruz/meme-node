@@ -2,6 +2,7 @@
 //! Everything is derived from the pre-state: the work limit L and the step charges (`settle::walk_limit`, `settle::step_cost`, SETTLEMENT.md section 17),
 //! which keys retire and which accounts leave the walk index ([INF], three observations: a key retires when its 0c13 record is state 2 (removed
 //! from the account's grant) or its account left the candidate list (0c12 number 0); an account is removed when its key-0 step finds no bucket left).
+use crate::exec::rec::W;
 use crate::hash::B32;
 use crate::predict_sys::*;
 use crate::settle as S;
@@ -185,6 +186,9 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         let piv: B32 = pre10[o + 48..o + 80].try_into().unwrap();
         if piv == [0u8; 32] { None } else { Some((rd(o + 32), piv)) }
     };
+    // rule version 13 (`settle::marks::MarkRead::weights`, `awards::attested`): in a walk that kept its marks, a key whose day has no mark `KeyAttest[(day, key)]` counts (0, 0) as its KeyDay's weights, in the start's splits and in its unit
+    let rule13_walk = !off_only && crate::fork_table::rule_at_slot(slot) >= 13 && (pre_idle || prior.get(&key(0x0928, &[])).is_some());
+    let unmarked = |kid: &[u8]| rule13_walk && prior.get(&key(0x0924, &[&d_t.to_be_bytes(), kid])).is_none();
     let (pp, dp, rp, pv, wd, rv);
     if off_only {
         (pp, dp, rp, pv, wd, rv) = (0, 0, None, 0, 0, None);
@@ -193,7 +197,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             .scan(&key(0x0912, &[&d_t.to_be_bytes()]))
             .iter()
             .filter(|(k, _)| prior.contains_key(k))
-            .map(|(k, v)| (k[6..38].try_into().unwrap(), u128::from_be_bytes(v[40..56].try_into().unwrap()), u32at(v, 36) as u128))
+            .map(|(k, v)| if unmarked(&k[6..38]) { (k[6..38].try_into().unwrap(), 0u128, 0u128) } else { (k[6..38].try_into().unwrap(), u128::from_be_bytes(v[40..56].try_into().unwrap()), u32at(v, 36) as u128) })
             .collect();
         let issued = u128::from_be_bytes(prior.get(&asset_k).unwrap()[22..38].try_into().unwrap());
         let i = S::issuance(d_t as u64 - S::ISSUANCE_START_DAY, issued);
@@ -219,6 +223,16 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     let start = if pre_idle { (0u32, 0u32) } else { (u32at(&pre10, 28), u32at(&pre10, 32)) };
     let limit = S::walk_limit(prior);
     let day32 = d_t;
+    // rule version 13 (`settle::step` -> `chunks_with`, `marks::block_read` / `MarkRead`): while the walk runs the block's first unit pays one more read, MarkClean's (3,700 when it exists or this block's start opens it, the absent
+    // read 2,400 when the walk started before rule 13), and in a walk that kept its marks each key bucket's unit reads the key's mark on every covered day it settles (3,700). The start under rule 13 opens MarkClean at the walk's
+    // first day when it is absent (`marks::open`) and deletes no mark.
+    let rule13 = !off_only && crate::fork_table::rule_at_slot(slot) >= 13;
+    let mark_clean_k = key(0x0928, &[]);
+    let marks_kept = rule13 && (pre_idle || prior.get(&mark_clean_k).is_some());
+    let block_read: u32 = if !rule13 { 0 } else if marks_kept { crate::block_end::READ as u32 } else { crate::block_end::ABSENT as u32 };
+    if rule13 && pre_idle && prior.get(&mark_clean_k).is_none() {
+        ov.put(mark_clean_k.clone(), W::rec(0x0928).u32(d_t).u32(0).done());
+    }
     // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
     let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
     let retires = |a: &[u8], kid: &[u8]| -> bool {
@@ -257,7 +271,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             }
             i += 1;
         }
-        let (mut work, mut n) = (S::P_BASE, 0u32);
+        let (mut work, mut n) = (S::P_BASE + block_read, 0u32);
         let mut work_before_last = 0u32;
         let mut last: Option<(u32, Option<u32>)> = None;
         let mut executed: Vec<(Vec<u8>, St)> = vec![];
@@ -274,6 +288,9 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
                 // settles its days (`settled` 22,700 + the run's 5,700, + the payout 14,800 when the release or kind-4 balance is non-zero), the 43,200 of any other settled key bucket. Only a retiring key is the 41,000 fold.
                 if c == S::P_CLASS0 + S::P_FOLD && !retires(&a, &kid) {
                     c = S::P_UNIT_DAY + S::P_RANGE + if S::pay_nonzero(prior, &a, &kid, day32) { S::P_PAY } else { 0 };
+                }
+                if marks_kept && S::mark_read_applies(prior, &a, &kid, day32) {
+                    c += crate::block_end::READ as u32;
                 }
                 // a retiring key is a class-0 key without a unit: the fold, 41,000 (`step_cost`), whether or not the swap-remove moves another key (V33 item 3: no 7,400 atom is on the path)
                 steps.push((St::Key(nn), c));
@@ -486,7 +503,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         let unit = prior.get(&unit_k(&kid));
         let x = match &unit {
             Some(u) => {
-                let (props, ws) = (u32at(u, 36) as u128, u128::from_be_bytes(u[40..56].try_into().unwrap()));
+                let (props, ws) = if unmarked(&kid) { (0u128, 0u128) } else { (u32at(u, 36) as u128, u128::from_be_bytes(u[40..56].try_into().unwrap())) };
                 let kb: B32 = kid.clone().try_into().unwrap();
                 S::share(rv, pv, wd, &kb, ws) + S::share(rp, pp, dp, &kb, props)
             }
