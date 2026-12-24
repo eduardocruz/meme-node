@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod beside;
+pub mod ai_migration;
 pub mod block_end;
 pub mod block_facts;
 pub mod civil;

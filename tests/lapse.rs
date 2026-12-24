@@ -53,7 +53,7 @@ fn fix_37601_from_state_alone() {
     let rosters = meme_node::consensus::rosterfit::rosters_from_text(&std::fs::read_to_string("testdata/consensus/day-rosters.txt").unwrap()).unwrap();
     let prev: BTreeSet<_> = accounts_of_keys(&rec, &rosters[&20784]);
     let t = 20784 * 86_400_000u64 + FIX_OFFSET_MS;
-    let f = fix_predict(&rec, 20785, t, &prev, &BTreeMap::new()).unwrap();
+    let f = fix_predict(&rec, 20785, t, &prev, &BTreeMap::new(), None).unwrap();
     assert_eq!(f.lapsed, vec![59, 71, 159, 243]);
     assert_eq!(f.counts, (310, 290, 641_952_070, 631_340_065, 213_058));
     for (k, v) in &f.ops {
