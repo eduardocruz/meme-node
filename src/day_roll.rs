@@ -718,7 +718,30 @@ pub fn reduce_value(v: i64, num: u64, den: u64) -> Option<i64> {
 /// `reduce_one(rater, matter, idx, num, den)` (V39.3 [BIN], write set from `lists::remove` / `lists::set`, OPS-HANDLERS-4xx-9xx 9.2): rating idx of the rater's list is scaled;
 /// zero removes it (swap with the last, 0702 / 0706 / 0707 re-links, 0703 count drops, the rater leaves the matter list at count 0 and the 0708 counter falls), else 0701, 0704 and
 /// 0703.spent are rewritten.
-fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> Result<(), RollGap> {
+/// The pTDH row's part of the price of the reduction unit at slot `idx` (`ratings::scan::proxy_cost`): read before the unit runs, from the rating's `viaGrant`.
+fn reduce_proxy_extra(ov: &Ov, job: &ReduceJob, idx: u32) -> Result<u64, RollGap> {
+    let Some(v06) = ov.get(&key(0x0706, &[&job.rater, &[job.matter], &idx.to_be_bytes()])) else { return gap("reduce_one", format!("0706 slot {idx} of matter {} is absent", job.matter)) };
+    let mut r = Rd::val(&v06).ok_or(RollGap { name: "reduce_one", need: "0706 record".into() })?;
+    let (tk, target, cat) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
+    let Some(rating) = ov.get(&key(0x0701, &[&job.rater, &[job.matter], &[tk], &target, &cat])).and_then(|v| Rating::dec(&v)) else { return gap("reduce_one", "0701 row of the 0706 slot is absent") };
+    match rating.via_grant { Some(via) => crate::ptdh_row::proxy_extra(ov, &job.rater, &via), None => Ok(0) }
+}
+/// `reduce_one` and, under the pTDH row (`ptdh`: rule 10 on), `ptdh::own::scan_cut`: a reduced rating whose `viaGrant` is a live grant of its rater lowers the grant's and the rater's summary's `used` of the matter by the cut.
+fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32, ptdh: bool) -> Result<(), RollGap> {
+    let (via, cut) = if ptdh {
+        let k06 = key(0x0706, &[&job.rater, &[job.matter], &idx.to_be_bytes()]);
+        let Some(v06) = ov.get(&k06) else { return gap("reduce_one", format!("0706 slot {idx} of matter {} is absent", job.matter)) };
+        let mut r = Rd::val(&v06).ok_or(RollGap { name: "reduce_one", need: "0706 record".into() })?;
+        let (tk, target, cat) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
+        let Some(rating) = ov.get(&key(0x0701, &[&job.rater, &[job.matter], &[tk], &target, &cat])).and_then(|v| Rating::dec(&v)) else { return gap("reduce_one", "0701 row of the 0706 slot is absent") };
+        let Some(new) = reduce_value(rating.value, job.num, job.den) else { return gap("reduce_one", "den = 0 or the result is outside i64 (internal errors 0x16 / 0x1b of the binary)") };
+        (rating.via_grant, rating.value.unsigned_abs().saturating_sub(new.unsigned_abs()))
+    } else { (None, 0) };
+    reduce_rows(ov, scan, job, idx)?;
+    if let Some(via) = via { crate::ptdh_row::scan_cut(ov, &job.rater, job.matter, &via, cut)?; }
+    Ok(())
+}
+fn reduce_rows(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> Result<(), RollGap> {
     let (pid, matter) = (job.rater, job.matter);
     let k06 = key(0x0706, &[&pid, &[matter], &idx.to_be_bytes()]);
     let Some(v06) = ov.get(&k06) else { return gap("reduce_one", format!("0706 slot {idx} of matter {matter} is absent")) };
@@ -726,9 +749,6 @@ fn reduce_one(ov: &mut Ov, scan: &mut RatingScan, job: &ReduceJob, idx: u32) -> 
     let (tk, target, cat) = (r.u8().unwrap_or(0), r.b32().unwrap_or([0; 32]), r.b32().unwrap_or([0; 32]));
     let rk = key(0x0701, &[&pid, &[matter], &[tk], &target, &cat]);
     let Some(mut rating) = ov.get(&rk).and_then(|v| Rating::dec(&v)) else { return gap("reduce_one", "0701 row of the 0706 slot is absent") };
-    // official `ratings::scan` under the pTDH row (rule 10): a reduced rating whose `viaGrant` names a grant also lowers the grant's and the rater's summary's `used` (`ptdh::own::scan_cut`) and its unit costs the grant
-    // read (+ the summary's when the grant is live). No lent TDH has been granted on the chain, so no such rating exists; one that appears is a named gap, never silently treated as plain.
-    if rating.via_grant.is_some() { return gap("reduce_one-via-grant", "a reduced rating carries a viaGrant: the pTDH `used` rule and its price are not modelled"); }
     let bk = key(0x0703, &[&pid, &[matter]]);
     let Some(mut bud) = ov.get(&bk).and_then(|v| RaterBudget::dec(&v)) else { return gap("reduce_one", "0703 of the rater is absent") };
     let old = rating.value;
@@ -879,14 +899,17 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     loop {
         if let Some(raw) = ov.get(&k0709) {
             let Some(mut job) = ReduceJob::dec(&raw) else { return gap("0709-layout", format!("0709 value of {} bytes, expected 57", raw.len())) };
-            if taken && used + meter::REDUCE_STEP > budget {
-                break;
-            }
             if job.next == 0 {
                 return gap("0709-next", "0709 job with next = 0 (an error of the binary)");
             }
-            reduce_one(ov, &mut scan, &job, job.next - 1)?;
-            used += meter::REDUCE_STEP;
+            // official `ratings::scan::proxy_cost` (rule 10 on, the pTDH row): a reduced rating with a `viaGrant` adds the PtdhGrant read, a live grant of its rater the holder's read and the two records' compute
+            let ptdh = crate::fork_table::rule_at_slot(inp.slot) >= 10;
+            let step = meter::REDUCE_STEP + if ptdh { reduce_proxy_extra(ov, &job, job.next - 1)? } else { 0 };
+            if taken && used + step > budget {
+                break;
+            }
+            reduce_one(ov, &mut scan, &job, job.next - 1, ptdh)?;
+            used += step;
             taken = true;
             out.reduce_steps += 1;
             if job.next == 1 {
@@ -1098,16 +1121,31 @@ fn vote_voter_plan(ov: &Ov, inp: &RollIn, applied: u32, slot: u32) -> Result<Vot
     // open until the waves' move is complete") `room_reads` = 1 + 3 x popcount(0) = 1 and the flag is taken as 0, so a source-1/3 voter reads N + 2 and the credit is the plain wallet cap (lent
     // TDH adds nothing). A state with any 0814 row is a named Gap. `EXEC_SCAN_PTDH_FLAG=1` adds one read for the unknown flag (probe).
     let ptdh_extra = if rules.ptdh {
-        // official `ptdh::credit::credit` step 1 / `room_reads`: only the VOTER's own PtdhHolder (0816, holder kind 1 = principal) changes its credit and its price; a voter with no record (every voter while no lent TDH
-        // touches it, whatever other grants exist) has the plain wallet cap and `room_reads` 1. A voter that holds one needs the Out / In reads (steps 2 to 5): a named gap.
-        if ov.get(&key(0x0816, &[&[1], &a])).is_some() { return gap("vote-ptdh", "the voter holds a PtdhHolder record (0816): its Out / In terms (`ptdh::credit::credit` steps 2 to 5) and `room_reads` are not decoded"); }
-        1 + std::env::var("EXEC_SCAN_PTDH_FLAG").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
+        // official `ptdh::credit::room_reads`: the vote scan's room test counts the most reads steps 1 to 5 of `credit` can make from the VOTER's own PtdhHolder (0816, holder kind 1 = principal): 1 with no record
+        // (every voter while no lent TDH touches it, whatever other grants exist), else 1 + 2 [narrowKeys > 0] + 2 [In records] + 3 x popcount(receivingMask). P69's record is not defined at any rule set we hold.
+        crate::ptdh_row::room_reads(ov, &a)? + std::env::var("EXEC_SCAN_PTDH_FLAG").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
     } else { 0 };
     let (credit, reads) = match d.credit_source {
         1 | 3 if rules.ptdh || d.credit_source == 1 => {
             let Some(lv) = inp.leaves.filter(|l| l.has_day(applied)) else { return gap("wallet-leaves", leaves_need(applied)) };
             let bound = bound_wallets(ov, &a);
-            (lv.cap(applied, &bound).unwrap_or(0), bound.len() as u64 + 1 + ptdh_extra)
+            let t = lv.cap(applied, &bound).unwrap_or(0);
+            let credit = match ov.get(&crate::ptdh_row::holder_key(crate::ptdh_row::PRINCIPAL, &a)) {
+                // official `decisions::credit::credit` under the pTDH row, source 1: T = cap(p), then `ptdh::credit::credit` with the scan's `need`: the whole credit for a walk (a voter above maxVotesPerVoter whose
+                // bounded walk cannot reach its first vote), else what the check tests (the peak for ENTRY scope, else spent)
+                Some(hv) if rules.ptdh && d.credit_source == 1 => {
+                    let walk = d.ended_height >= bud.f2 && u64::from(bud.f1) > rules.max_votes_per_voter;
+                    let need = if walk { u128::MAX } else { u128::from(if d.scope == 2 { bud.f4 } else { bud.f0 }) };
+                    let mask = crate::ptdh_row::Holder::dec(&hv).map(|h| h.receiving_mask).unwrap_or(0);
+                    let at = if mask != 0 {
+                        let n = ov.get(&key(0x0101, &[&a])).and_then(|v| Principal::dec(&v)).map(|p| p.wallets).unwrap_or(0);
+                        crate::ptdh_row::bound_at_wallets(ov, &a, n as u32)?
+                    } else { Vec::new() };
+                    crate::ptdh_row::credit(ov, &a, &at, &d.wave, &b, t, need)?
+                }
+                _ => t,
+            };
+            (credit, bound.len() as u64 + 1 + ptdh_extra)
         }
         // [BIN V96 8.4, `credit::credit` 0x10337e950, ptdh off] a creditor reads the 0701 Rating (creditor, matter 1, target kind 1, the voter, category = credit_param), no creditor the 0704
         // RatingTotal (target kind 1, the voter, matter 1, category); the credit is the value sign-extended, negative -> 0, absent -> 0; the scan prices it as 1 read.
