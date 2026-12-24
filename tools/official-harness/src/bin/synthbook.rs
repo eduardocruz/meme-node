@@ -4,7 +4,7 @@
 //! "matches answer key (synthetic)". This is NOT a real block (docs/OFFICIAL-ANSWER-KEY.md, "Synthetic differential").
 //! Links the official crates (Apache-2.0, https://github.com/6529-Collections/6529-validator, v0.31.18, commit bd0c606) as path dependencies; nothing of them is copied.
 use chain_exec::ptdh::{book, end as pend, holder, key, scope as sc, status};
-use chain_exec::typed::{self, AddressBinding, Meta, PtdhGrant, PtdhGrantAt, PtdhGrantorAt, PtdhNarrowAt, PtdhOut, PtdhReduce, PtdhScan, PtdhScope, VoteScan, LentCut, LentCutAt};
+use chain_exec::typed::{self, Handle, HandleTakeBack, AddressBinding, Meta, PtdhGrant, PtdhGrantAt, PtdhGrantorAt, PtdhNarrowAt, PtdhOut, PtdhReduce, PtdhScan, PtdhScope, VoteScan, LentCut, LentCutAt};
 use chain_state::keys;
 use chain_state::records;
 use chain_state::state::StateWrite;
@@ -142,6 +142,27 @@ fn run_op(ov: &mut Overlay<'_, State>, op: &Value) -> Value {
             let kind = n("kind") as u8;
             let id = if kind == holder::ADDRESS { address_word(&wallet(n("w") as u8)) } else { ident(n("w") as u8) };
             status_name(chain_exec::ptdh::mask::in_keys_changed(ov, kind, &id, op["nonzero"].as_bool().unwrap()))
+        }
+        // the expiry queue's HANDLE_COOLDOWN_END (`items::run_item_with`, `chain_state::queue`)
+        "cooldown" => {
+            let it = chain_exec::items::cooldown_end(op["handle"].as_str().unwrap(), n("due"));
+            status_name(chain_exec::items::run_item_with(ov, &it, n("now"), &chain_tx::ids::asset_fake6529(), op["extras"].as_bool().unwrap()))
+        }
+        "queue_add" => {
+            let it = chain_exec::items::cooldown_end(op["handle"].as_str().unwrap(), n("due"));
+            match chain_state::queue::add(ov, chain_state::queue::EXPIRY, n("now"), it) {
+                Ok((b, s)) => json!(format!("{b}:{s}")),
+                Err(_) => json!("error"),
+            }
+        }
+        "queue_run" => {
+            let extras = op["extras"].as_bool().unwrap();
+            let cost = if extras { 8_700 + 3_700 } else { 8_700 };
+            let r = chain_state::queue::run::<_, chain_exec::error::ExecError>(ov, chain_state::queue::EXPIRY, n("now"), n("max"), n("budget"), |_| cost, |s, it| chain_exec::items::run_item_with(s, &it, n("now"), &chain_tx::ids::asset_fake6529(), extras));
+            match r {
+                Ok(v) => json!(v.iter().map(|(b, s)| format!("{b}:{s}")).collect::<Vec<_>>().join(",")),
+                Err(_) => json!("error"),
+            }
         }
         o => panic!("op {o}"),
     }
@@ -320,18 +341,47 @@ fn main() {
         grant(s, gid(1), &ident(1), (holder::PRINCIPAL, ident(2)), &wave_scope(), 100, 0);
     };
     out.push(scenario("invariants", &b, vec![op("release", 1, 0), op("activate", 1, 0), op("activate", 1, 0), op("cut", 1, 0), json!({"op":"cut","id":1,"cut":0,"day":1,"m":1}), json!({"op":"cut","id":1,"cut":999,"day":1,"m":1}), op("end", 1, M as u64), op("end", 1, M as u64)]));
+    // the expiry queue: HANDLE_COOLDOWN_END (docs/EXECUTOR.md 16e)
+    let day = 86_400_000u64;
+    let handle_world = |s: &mut dyn StateWrite| {
+        let mut h = |name: &str, principal: B32, status: u8, until: u64| typed::put(s, &keys::handle(name), &Handle { principal_id: principal, status, since: 5, reserved_until: until }).unwrap();
+        h("zero_holder", [0; 32], Handle::RESERVED, 3 * day + 5);
+        h("held_by_p", ident(1), Handle::RESERVED, 3 * day + 5);
+        h("held_other", ident(2), Handle::RESERVED, 3 * day + 5);
+        h("claimed", ident(1), Handle::CLAIMED, 0);
+        h("reclaimed", [0; 32], Handle::RESERVED, 9 * day);
+        typed::put(s, &keys::handle_take_back(&ident(1)), &HandleTakeBack { handle: "held_by_p".into() }).unwrap();
+        typed::put(s, &keys::handle_take_back(&ident(2)), &HandleTakeBack { handle: "another".into() }).unwrap();
+    };
+    let cd = |extras: bool, handle: &str, due: u64, now: u64| json!({ "op": "cooldown", "handle": handle, "due": due, "now": now, "extras": extras });
+    for extras in [false, true] {
+        let ops: Vec<Value> = ["zero_holder", "held_by_p", "held_other", "claimed", "reclaimed", "absent"].iter().map(|h| cd(extras, h, 3 * day + 5, 4 * day)).collect();
+        out.push(scenario(&format!("cooldown extras {extras}"), &handle_world, ops));
+        out.push(scenario(&format!("cooldown not yet due, extras {extras}"), &handle_world, vec![cd(extras, "zero_holder", 3 * day + 5, 3 * day), cd(extras, "zero_holder", 3 * day + 5, 3 * day + 4)]));
+    }
+    // the queue: adds, then runs under a budget and an item cap
+    let qadd = |handle: &str, due: u64, now: u64| json!({ "op": "queue_add", "handle": handle, "due": due, "now": now });
+    let qrun = |extras: bool, now: u64, max: u64, budget: u64| json!({ "op": "queue_run", "extras": extras, "now": now, "max": max, "budget": budget });
+    for extras in [false, true] {
+        out.push(scenario(&format!("expiry queue run extras {extras}"), &handle_world, vec![
+            qadd("zero_holder", 3 * day + 5, 2 * day), qadd("held_by_p", 3 * day + 9, 2 * day), qadd("held_other", 5 * day, 2 * day), qadd("claimed", 3 * day, 2 * day), qadd("reclaimed", 9 * day, 2 * day),
+            qrun(extras, 3 * day, 10, 1_000_000), qrun(extras, 4 * day, 2, 1_000_000), qrun(extras, 4 * day, 10, 1), qrun(extras, 6 * day, 10, 20_000), qrun(extras, 6 * day, 10, 1_000_000), qrun(extras, 10 * day, 10, 1_000_000),
+        ]));
+    }
     // the P65 unit's price, weight and rooms per rule set (`chain_tx::merges`): the schedule file is the release's, public
     let mut p65 = Vec::new();
+    let mut cooldown = Vec::new();
     if let Some(path) = std::env::args().nth(1) {
         use chain_tx::schedule::{decode_schedule_file, Schedule};
         let net: [u8; 32] = hex::decode("f2da16732d8b1807cf341522824d9942be9c3d21def66ac1ee79610191c7dedf").unwrap().try_into().unwrap();
         let s = Schedule::new(decode_schedule_file(&std::fs::read(path).unwrap()).expect("schedule file"), net);
         for i in 0..s.entries().len() {
             let rules = s.rules(i).expect("rules");
+            cooldown.push(json!({ "rule": s.entries()[i].rule_version, "item": chain_exec::prices::Prices::of(rules).items().handle_cooldown_end(), "extras": rules.identity_extras, "read": rules.prices().read() }));
             if rules.ptdh() {
                 p65.push(json!({ "rule": s.entries()[i].rule_version, "unit": chain_tx::merges::p65_unit(rules.prices()), "weight": chain_tx::merges::p65_weight(rules.prices()), "room": chain_tx::merges::p65_room(rules), "step_room": chain_tx::merges::p65_step_room(rules), "holder_read": chain_tx::merges::ptdh_holder_read(rules.prices()) }));
             }
         }
     }
-    println!("{}", serde_json::to_string_pretty(&json!({ "source": "official 6529-validator v0.31.18 (commit bd0c606), made-up state, no chain data", "scenarios": out, "p65": p65 })).unwrap());
+    println!("{}", serde_json::to_string_pretty(&json!({ "source": "official 6529-validator v0.31.18 (commit bd0c606), made-up state, no chain data", "scenarios": out, "p65": p65, "cooldown": cooldown })).unwrap());
 }

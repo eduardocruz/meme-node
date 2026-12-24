@@ -48,6 +48,22 @@ fn run(ov: &mut Ov, op: &Value) -> String {
             let id = if kind == 2 { let mut w = [0u8; 32]; w[12..].copy_from_slice(&wallet(n("w"))); w } else { ident(n("w")) };
             b::in_keys_changed(ov, kind, &id, op["nonzero"].as_bool().unwrap()).map(|_| "()".to_string()).unwrap_or_else(err)
         }
+        "cooldown" | "queue_add" => {
+            let it = meme_node::block_end::queue::Item { kind: 0x0f32, due_time: n("due"), object_ref: [0; 32], data: op["handle"].as_str().unwrap().as_bytes().to_vec() };
+            if op["op"] == "cooldown" {
+                let rule = if op["extras"].as_bool().unwrap() { 10 } else { 9 };
+                meme_node::block_end::expiry::run_item(ov, &it, n("now"), rule).map(|_| "()".to_string()).unwrap_or_else(|_| "error".into())
+            } else {
+                meme_node::block_end::queue::add(ov, 1, n("now"), &it).map(|(b, s)| format!("{b}:{s}")).unwrap_or_else(|_| "error".into())
+            }
+        }
+        "queue_run" => {
+            let rule = if op["extras"].as_bool().unwrap() { 10 } else { 9 };
+            match meme_node::block_end::expiry::run(ov, n("now"), rule, n("max"), n("budget")) {
+                Ok(r) => r.ran.iter().map(|(b, s)| format!("{b}:{s}")).collect::<Vec<_>>().join(","),
+                Err(_) => "error".into(),
+            }
+        }
         o => panic!("op {o}"),
     }
 }
@@ -69,10 +85,10 @@ fn our_grant_bookkeeping_equals_the_official_functions_on_made_up_state() {
         let ours = norm(ov.m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         let theirs = norm(pairs(&sc["writes"]));
         assert_eq!(ours, theirs, "{name}: writes");
-        assert!(!theirs.is_empty(), "{name}: a scenario that writes nothing proves nothing");
+        assert!(name.contains("not yet due") || !theirs.is_empty(), "{name}: a scenario that writes nothing proves nothing");
         n += 1;
     }
-    assert_eq!(n, 19, "scenarios");
+    assert_eq!(n, 25, "scenarios");
 }
 
 /// The merge's P65 walk (`merge_ratings`, stage 3 at `matter` 1): the units take index `min(next, grantsOut) - 1` down to 0, each priced at the official P65 unit; the state it leaves is the official one.
@@ -101,4 +117,21 @@ fn the_merge_walk_leaves_the_official_state_and_prices() {
         match v { Some(v) => { want.insert(k, v); } None => { want.remove(&k); } }
     }
     assert_eq!(m, want);
+}
+
+/// The item prices of HANDLE_COOLDOWN_END and the identity extras, at every schedule entry of the release: ours are the official table's.
+#[test]
+fn the_cooldown_item_costs_and_extras_equal_the_official_table() {
+    let d: Value = serde_json::from_str(include_str!("../data/official-synth-book.json")).unwrap();
+    let rows = d["cooldown"].as_array().unwrap();
+    assert_eq!(rows.len(), 19);
+    for r in rows {
+        let rule = r["rule"].as_u64().unwrap() as u32;
+        if rule < 6 { continue; } // the queue run is modelled from the native rule sets only
+        let it = meme_node::block_end::queue::Item { kind: 0x0f32, due_time: 1, object_ref: [0; 32], data: b"x".to_vec() };
+        let ours = meme_node::block_end::expiry::item_cost(&it, rule).unwrap();
+        let theirs = r["item"].as_u64().unwrap() + if r["extras"].as_bool().unwrap() { r["read"].as_u64().unwrap() } else { 0 };
+        assert_eq!(ours, theirs, "rule {rule}");
+        assert_eq!(meme_node::block_end::expiry::extras(rule), r["extras"].as_bool().unwrap(), "rule {rule}");
+    }
 }
