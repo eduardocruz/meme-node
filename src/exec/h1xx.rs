@@ -274,10 +274,11 @@ fn set_bal(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
 /// q without leftover, grants, ratings, handle, routes, policy; p without ratings. Stage 2 (leftover, 5,500), stage 3 (routes, 5,000; the GRANT counter of q absent), the free moves of stage 4,
 /// stage 5's three first units of a matter with no rating of p (3,000 each) and the aliases unit (5,000), then stage 7's statement slots (3,500, a present row deleted), one unit each.
 /// Returns the units run and their RU; `mw` is written back by the caller.
-fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, stats: &mut crate::merge_ratings::Stats) -> Result<(u64, u64), Res> {
+fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, stats: &mut crate::merge_ratings::Stats) -> Result<(u64, u64, bool), Res> {
     let (mut ran, mut ru_total) = (0u64, 0u64);
     while ran < max_units {
         if ex.ctx.max_work.saturating_sub(ex.ru()) < room { break; }
+        let mut ended = false;
         let ru = if (2..=5).contains(&mw.stage) {
             // stages 2 to 5 (leftover, routes, q's ratings moved into p's list, p's ratings walked, the aliases unit) with the free moves that lead to the unit: `merge_ratings::next_unit` (docs/EXECUTOR.md 15q)
             match crate::merge_ratings::next_unit(ex, mw, stats) {
@@ -286,24 +287,28 @@ fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, sta
                 Err(g) => return Err(Res::Gap(g.0)),
             }
         } else {
-            match mw.stage {
-                7 if mw.next.max(1) <= MERGE_SLOTS => {
-                    let slot = mw.next.max(1);
-                    ex.del(&super::statements::statement_key(&mw.from, slot as u8));
-                    mw.next = slot + 1;
-                    stats.units.entry("statement").or_default().0 += 1;
-                    stats.units.entry("statement").or_default().1 += MERGE_STATEMENT_SLOT;
-                    MERGE_STATEMENT_SLOT
+            // stages 7 (q's statement slots one unit each, then the handle unit) and 8 (the close: q MERGED, its aliases re-pointed, MergeWork deleted), shared with the MERGE_WORK step (`merge_ratings::late_unit`)
+            let now = ex.ctx.now_ms;
+            match crate::merge_ratings::late_unit(ex, mw, now, crate::merge_ratings::HANDLE_COOLDOWN_MS) {
+                Ok(Some(l)) => {
+                    let e = stats.units.entry(l.what).or_default();
+                    e.0 += 1;
+                    e.1 += l.ru;
+                    ended = l.ended;
+                    l.ru
                 }
-                _ => return Err(Res::Gap("IDENTITY_MERGE: the units past the statement slots (handle, close) are not run by the transaction")),
+                Ok(None) => return Err(Res::Gap("IDENTITY_MERGE: a merge at a stage the transaction does not run")),
+                Err(g) => return Err(Res::Gap(g.0)),
             }
         };
         ex.meter_add(ru)?;
-        ex.put(merge_work_key(&mw.into), mw.enc());
         ran += 1;
         ru_total += ru;
+        // the unit that ends the merge deleted MergeWork itself (official `run_units` stops at the unit that deletes it)
+        if ended { return Ok((ran, ru_total, true)); }
+        ex.put(merge_work_key(&mw.into), mw.enc());
     }
-    Ok((ran, ru_total))
+    Ok((ran, ru_total, false))
 }
 
 /// 0x113 IDENTITY_MERGE (rule 10): what the OFFICIAL handler writes at inclusion (public validator `chain-exec/src/handlers/merges.rs`, `merges/mod.rs`, `bindings/merge.rs`, commit bd0c606),
@@ -393,8 +398,17 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     // effects 4 and 5: the units (each starts while `unitRoom` of maxWork remains) and the return
     let room = MERGE_DEAREST_UNIT + 800 * 50;
     let mut stats = crate::merge_ratings::Stats::default();
-    let (ran, _) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
-    if ran > 0 {
+    let (ran, _, ended) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
+    if ended {
+        // official `merges::settle`, the merge ended (point 4): one `unitFee` to FEE_POOL when it held a place in the chain's queue, then the rest of the reserve (which holds what the units would have been paid) to the payer
+        if mw.due_place != 0 { return Err(Res::Gap("IDENTITY_MERGE: a merge with a place in the chain's queue ended by a transaction (the unit's fee to FEE_POOL is not modelled here)")); }
+        let rest = ex.balance(5, &merge_id, &cur);
+        if rest != 0 {
+            set_bal(ex, 5, &merge_id, &cur, 0);
+            let now_r = ex.balance(2, &rk, &cur);
+            set_bal(ex, 2, &rk, &cur, now_r + rest);
+        }
+    } else if ran > 0 {
         let covered = ran.min(mw.units_paid);
         let back = unit_fee * covered as u128;
         let held = ex.balance(5, &merge_id, &cur);
