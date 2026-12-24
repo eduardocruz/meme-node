@@ -87,7 +87,15 @@ pub fn load_blocks(dir: &Path, lo: u64, hi: u64) -> BTreeMap<u64, Vec<RawBlock>>
             bytes.extend([0x41, 0x02]);
             let bd = hex::decode(v["body"].as_str().unwrap()).unwrap();
             // the dump over-reads by the 2 schema bytes: header field 11 counts them
+            let mut full = bytes.clone();
             bytes.extend(&bd[..bd.len() - 2]);
+            if Block::decode(&bytes).is_err() {
+                // the last record of a dump file has no over-read bytes: its body is whole
+                full.extend(&bd);
+                if Block::decode(&full).is_ok() {
+                    bytes = full;
+                }
+            }
             out.entry(h).or_default().insert(root, RawBlock { height: h, slot: v["slot"].as_u64().unwrap(), root, bytes });
         }
     }
@@ -361,6 +369,8 @@ struct Opts {
     dump_h: Vec<u64>,
     dump_dir: PathBuf,
     quiet: bool,
+    dump_all: Option<PathBuf>,
+    keep_going: bool,
 }
 
 fn opts() -> Opts {
@@ -383,6 +393,8 @@ fn opts() -> Opts {
         dump_h: vec![],
         dump_dir: PathBuf::from("."),
         quiet: false,
+        dump_all: None,
+        keep_going: false,
     };
     let list = |v: &str| v.split(',').filter(|x| !x.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
     let mut i = 0;
@@ -392,6 +404,7 @@ fn opts() -> Opts {
         match flag {
             "--tdh-dummy" => o.tdh_dummy = true,
             "--quiet" => o.quiet = true,
+            "--continue" => o.keep_going = true,
             _ => {
                 let v = need(i);
                 i += 1;
@@ -411,6 +424,7 @@ fn opts() -> Opts {
                     "--waves" => o.waves = Some(v.into()),
                     "--dump-h" => o.dump_h = v.split(',').map(|x| x.parse().unwrap()).collect(),
                     "--dump-dir" => o.dump_dir = v.into(),
+                    "--dump-all" => o.dump_all = Some(v.into()),
                     other => panic!("unknown flag {other}"),
                 }
             }
@@ -424,13 +438,67 @@ fn opts() -> Opts {
     o
 }
 
+/// Heights past the canonical list: walk the parent links back from the highest block that connects to the list's last entry.
+fn extend_canonical(can: &mut BTreeMap<u64, [u8; 32]>, all: &BTreeMap<u64, Vec<RawBlock>>) {
+    let top = *can.keys().max().unwrap();
+    let tip = *all.keys().max().unwrap();
+    if tip <= top {
+        return;
+    }
+    let mut parent: BTreeMap<[u8; 32], [u8; 32]> = BTreeMap::new();
+    for (h, v) in all.range(top + 1..) {
+        let _ = h;
+        for b in v {
+            if let Ok(x) = Block::decode(&b.bytes) {
+                parent.insert(b.root, x.header.parent_root);
+            }
+        }
+    }
+    for cand in all[&tip].iter().chain(all.get(&(tip - 1)).into_iter().flatten()) {
+        let mut chain = vec![];
+        let mut r = cand.root;
+        let mut h = cand.height;
+        let ok = loop {
+            chain.push((h, r));
+            let Some(p) = parent.get(&r) else { eprintln!("chain walk: no parent entry at {h}"); break false };
+            h -= 1;
+            if h == top {
+                eprintln!("chain walk reached {top}: parent {} canonical {}", hex::encode(p), hex::encode(can[&top]));
+                break *p == can[&top];
+            }
+            r = *p;
+        };
+        if ok {
+            for (h, r) in chain {
+                can.insert(h, r);
+            }
+            eprintln!("canonical list extended from {} to {} by parent links", top + 1, cand.height);
+            return;
+        }
+    }
+    eprintln!("warning: no parent chain connects the bodies past {top} to the canonical list");
+}
+
+fn dump_err(w: &mut impl std::io::Write, h: u64, e: &str) {
+    let mut buf = vec![];
+    buf.extend(h.to_be_bytes());
+    buf.push(2);
+    buf.extend([0u8; 64]);
+    buf.extend(0u32.to_be_bytes());
+    let e = &e.as_bytes()[..e.len().min(400)];
+    buf.extend((e.len() as u16).to_be_bytes());
+    buf.extend(e);
+    w.write_all(&buf).unwrap();
+}
+
 fn main() {
     let o = opts();
     let (commit, recs) = load_snapshot(&o.snapshot);
     let mut st = state_of(&recs);
     let sched = load_schedule(&o.schedule);
-    let can = canonical(&o.canonical);
+    let mut can = canonical(&o.canonical);
     let all = load_blocks(&o.bodies, 0, o.to);
+    extend_canonical(&mut can, &all);
     let mut chain = vec![];
     for h in 1..=commit {
         let root = can[&h];
@@ -539,6 +607,13 @@ fn main() {
     eprintln!("TDH days held: {:?} (real leaf lists: {:?}); substitutes for change/pair/actor lists: {}", tdh.days.keys().collect::<Vec<_>>(), tdh.real, tdh.dummy);
     let secp = Native;
     let (mut matched, mut exec) = (0u64, 0u64);
+    // --dump-all FILE: every block's official write set (and root) as one gzip stream: magic `TFOPS2\n`, then per block
+    // u64 height, u8 status (0 official root = header root, 1 differs, 2 official stopped), 32 predicted root, 32 header root,
+    // u32 writes, each u32 klen, key, u32 vlen (u32::MAX = delete), value. Status 2: u16 length + the error text, 0 writes.
+    let mut dump_all = o.dump_all.as_ref().map(|p| flate2::write::GzEncoder::new(std::io::BufWriter::new(std::fs::File::create(p).unwrap()), flate2::Compression::new(3)));
+    if let Some(w) = dump_all.as_mut() {
+        std::io::Write::write_all(w, b"TFOPS2\n").unwrap();
+    }
     for h in commit + 1..=o.to {
         let cands = all.get(&h).map(|v| v.as_slice()).unwrap_or(&[]);
         let mut kids: Vec<&RawBlock> = cands.iter().filter(|b| Block::decode(&b.bytes).map(|x| x.header.parent_root == parent_root).unwrap_or(false)).collect();
@@ -570,10 +645,16 @@ fn main() {
             Ok(Verdict::Valid(ap)) => ap,
             Ok(v) => {
                 println!("h {h}: verdict {v:?}");
+                if let Some(w) = dump_all.as_mut() {
+                    dump_err(w, h, &format!("verdict {v:?}"));
+                }
                 break;
             }
             Err(e) => {
                 println!("h {h}: STOP {e:?}");
+                if let Some(w) = dump_all.as_mut() {
+                    dump_err(w, h, &format!("{e:?}"));
+                }
                 break;
             }
         };
@@ -586,6 +667,39 @@ fn main() {
             matched += 1;
         }
         let diff = ap.prepared.diff().clone();
+        if let Some(w) = dump_all.as_mut() {
+            use std::io::Write;
+            let mut buf = Vec::with_capacity(4096);
+            buf.extend(h.to_be_bytes());
+            buf.push(if ok { 0 } else { 1 });
+            buf.extend(pred);
+            buf.extend(real);
+            buf.extend((diff.len() as u32).to_be_bytes());
+            for (k, v) in &diff {
+                buf.extend((k.len() as u32).to_be_bytes());
+                buf.extend(k);
+                match v {
+                    Some(v) => {
+                        buf.extend((v.len() as u32).to_be_bytes());
+                        buf.extend(v);
+                    }
+                    None => buf.extend(u32::MAX.to_be_bytes()),
+                }
+            }
+            // roster lists fixed by this block (the official `ap.fixes`): u32 count, each u32 day, u32 n, n x (key_id 32, weight u64, first u8, active u8)
+            buf.extend((ap.fixes.len() as u32).to_be_bytes());
+            for f in &ap.fixes {
+                buf.extend(f.day.to_be_bytes());
+                buf.extend((f.entries.len() as u32).to_be_bytes());
+                for e in &f.entries {
+                    buf.extend(e.key_id);
+                    buf.extend(e.weight.to_be_bytes());
+                    buf.push(e.first as u8);
+                    buf.push(e.active as u8);
+                }
+            }
+            w.write_all(&buf).unwrap();
+        }
         if o.dump_h.contains(&h) {
             // JSON lines [key_hex, value_hex | null], the format of meme-node's EXEC_OPS_DUMP; numbers only
             let mut out = String::new();
@@ -614,9 +728,12 @@ fn main() {
         parent_root = m.root();
         parent_slot = m.block().header.slot;
         parent_height = m.block().header.height;
-        if !ok {
+        if !ok && !o.keep_going {
             break;
         }
+    }
+    if let Some(w) = dump_all {
+        w.finish().unwrap();
     }
     println!("blocks {}..={}: executed {exec}, state_root matched {matched}/{exec}; TDH substitutes used {}", commit + 1, o.to, tdh.subs.get());
 }

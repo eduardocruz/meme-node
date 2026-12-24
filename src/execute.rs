@@ -1081,14 +1081,36 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
     let mut prev_words_slot: Option<Vec<(&'static str, String)>> = None;
     let mut dirty = false;
     let mut last_rule: Option<u32> = None;
+    // teacher-forced differential (src/teacher.rs, docs/DIFF-60141-TIP.md): EXEC_TEACHER = the official write sets, EXEC_TEACHER_OUT = one JSON line per block
+    let mut teacher = match std::env::var("EXEC_TEACHER") {
+        Ok(p) => Some(crate::teacher::TeacherFeed::open(Path::new(&p))?),
+        Err(_) => None,
+    };
+    let mut tf_out = match std::env::var("EXEC_TEACHER_OUT") {
+        Ok(p) => Some(std::io::BufWriter::new(std::fs::File::create(p)?)),
+        Err(_) => None,
+    };
+    let mut tf_beside_err = false;
     for h in first..=o.to {
+        let mut tf_note: Option<(&'static str, String)> = None;
+        let mut tf_line: Option<serde_json::Value> = None;
+        let off = match teacher.as_mut() {
+            Some(t) => match t.next()? {
+                Some(r) if r.height == h => Some(r),
+                Some(r) => bail!("EXEC_TEACHER: the official dump holds block {} where block {h} is next", r.height),
+                None => break,
+            },
+            None => None,
+        };
         let Some(c) = chain.get(&h) else {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: no canonical block {h} in the archive"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("the archive's block data ends before {h} (canonical-chain.txt and bodies-all/*.gz); ingest a fresh chain export (scripts/export_chain_mac.sh, docs/EXPORT-MAC.md) and re-run") });
             break;
         };
         let hdr: Header = parse_header(&c.header)?;
         let body = parse_body(&c.body)?;
-        if let Some(day) = missing_tdh_day(&body, &tdh) {
+        if let (Some(day), true) = (missing_tdh_day(&body, &tdh), teacher.is_some()) {
+            tf_note = Some(("unsupported", format!("no TDH account weights of day {day} in this run (our tables)")));
+        } else if let Some(day) = missing_tdh_day(&body, &tdh) {
             rep.first_divergence = Some(Divergence { height: h, kind: format!("no data: TDH weights of day {day}"), family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h} applies the day-{day} TDH item; {} (tables loaded: {:?})", crate::day_roll::weights_need(day), tdh.days()) });
             break;
         }
@@ -1103,7 +1125,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 rep.derived_item_checks.push(DerivedItemCheck { height: h, day, equal: d.as_slice() == item });
             }
         }
-        let predicted = {
+        let predicted = if tf_note.is_some() {
+            Ok((Vec::new(), None))
+        } else {
             let view = DiskView(&disk);
             let cx = Ctx { rosters: &rosters, dw: &dw, parent_slot, tdh: Some(&tdh), seq: Some(h), import: import.as_ref(), waves: waves.as_ref(), fee_cover: o.fee_cover, guess: o.guess, leaves: Some(&leaves) };
             predict_tx(&c.body, &view, &cx)
@@ -1124,13 +1148,21 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             }
             other => other,
         };
-        let (ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
+        let (mut ops, txr): (Vec<Op>, Option<TxReport>) = match predicted {
             Ok(x) => x,
             // a transaction the spec does not define (or one that makes the block invalid) stops the run with a named reason, not an error
             Err(e) => match e.chain().find_map(|c| c.downcast_ref::<Unsupported>().map(|u| u.to_string()).or_else(|| c.downcast_ref::<InvalidTx>().map(|u| u.to_string()))) {
+                Some(kind) if teacher.is_some() => {
+                    tf_note = Some((if kind.starts_with("unsupported") { "unsupported" } else { "invalid" }, kind));
+                    (Vec::new(), None)
+                }
                 Some(kind) => {
                     rep.first_divergence = Some(Divergence { height: h, kind, family: String::new(), key: String::new(), predicted: None, real: None, detail: format!("block {h}: section 6 (see docs/EXECUTOR.md, Transactions)") });
                     break;
+                }
+                None if teacher.is_some() => {
+                    tf_note = Some(("error", format!("{e:#}")));
+                    (Vec::new(), None)
                 }
                 None => return Err(e.context(format!("block {h}"))),
             },
@@ -1223,7 +1255,43 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
-        if let Some(d) = tx_header_check(h, &hdr, txr.as_ref()) {
+        if let Some(off) = off.as_ref() {
+            let pre = |k: &[u8]| disk.get(k).ok().flatten();
+            let hdr_div = tx_header_check(h, &hdr, txr.as_ref());
+            let ours_n = crate::teacher::normalise(&ops, &pre);
+            let off_n = crate::teacher::normalise(&off.ops, &pre);
+            let d = crate::teacher::compare(&ours_n, &off_n, 6);
+            let body_p = parse_body(&c.body)?;
+            let status = if off.status == 2 {
+                "official-stopped"
+            } else if let Some((s, _)) = &tf_note {
+                s
+            } else if !d.equal() {
+                "diff"
+            } else if hdr_div.is_some() {
+                "ru-diff"
+            } else {
+                "ok"
+            };
+            let msg = match (&tf_note, off.status, &hdr_div) {
+                (Some((_, m)), _, _) => m.clone(),
+                (_, 2, _) => off.err.clone(),
+                (_, _, Some(dv)) => format!("{}: ours {:?} header {:?}", dv.kind, dv.predicted, dv.real),
+                _ => String::new(),
+            };
+            let ru = |id: u8| hdr.resources.iter().find(|x| x.0 == id).map(|x| x.1);
+            tf_line = Some(serde_json::json!({
+                "h": h, "rule": hdr.rule, "status": status, "msg": msg.chars().take(300).collect::<String>(),
+                "ops": crate::teacher::op_types(&body_p), "dayroll": !daily_items(&body_p).is_empty(),
+                "official_root_ok": off.status == 0, "n_ours": d.n_ours, "n_official": d.n_official,
+                "fams": d.json_fams(), "sig": d.signature(), "ex": d.examples,
+                "ru_ours": txr.as_ref().map(|r| r.used_ru), "ru_header": ru(2),
+            }));
+            if off.status != 2 {
+                // the official write set is the state the next block starts from
+                ops = off.ops.clone();
+            }
+        } else if let Some(d) = tx_header_check(h, &hdr, txr.as_ref()) {
             rep.first_divergence = Some(d);
             break;
         }
@@ -1261,7 +1329,38 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 }
             }
         }
-        fold_beside(&mut th, &mut td, &mut b32, h, &body)?;
+        // teacher mode: the roster list the official 22:00 fix produced replaces ours, so a different list (the line says so) does not turn later blocks into noise
+        if let Some(off) = off.as_ref() {
+            for (day, ent) in &off.fixes {
+                let mut ids: Vec<B32> = ent.iter().map(|e| e.0).collect();
+                ids.sort();
+                let w: BTreeMap<B32, u64> = ent.iter().map(|e| (e.0, e.1)).collect();
+                let act: BTreeMap<B32, u64> = ent.iter().map(|e| (e.0, if e.3 { e.1 } else { 0 })).collect();
+                let mut ours_ids = rosters.get(&(*day as u64)).cloned().unwrap_or_default();
+                ours_ids.sort();
+                let same = ours_ids == ids && dw.get(&(*day as u64)).is_some_and(|x| x.w == w && x.act == act);
+                if let Some(l) = tf_line.as_mut() {
+                    let od = dw.get(&(*day as u64));
+                    let only_off = ids.iter().filter(|k| ours_ids.binary_search(k).is_err()).count();
+                    let only_ours = ours_ids.iter().filter(|k| ids.binary_search(k).is_err()).count();
+                    let w_diff = od.map_or(0, |x| w.iter().filter(|(k, v)| x.w.get(*k).is_some_and(|y| y != *v)).count());
+                    let a_diff = od.map_or(0, |x| act.iter().filter(|(k, v)| x.act.get(*k).is_some_and(|y| y != *v)).count());
+                    l["roster_fix"] = serde_json::json!({"day": day, "keys_official": ids.len(), "keys_ours": ours_ids.len(), "only_official": only_off, "only_ours": only_ours, "weight_differs": w_diff, "active_differs": a_diff, "ours_equal": same});
+                }
+                rosters.insert(*day as u64, ids);
+                dw.insert(*day as u64, DayW { w, act });
+            }
+        }
+        if let Err(e) = fold_beside(&mut th, &mut td, &mut b32, h, &body) {
+            // teacher mode only: the Beside lists (history leaf of the block's tx ids) are not part of the write-set comparison; a block whose tx ids our codec cannot form leaves them stale
+            if teacher.is_none() {
+                return Err(e);
+            }
+            tf_beside_err = true;
+            if let Some(l) = tf_line.as_mut() {
+                l["beside_error"] = serde_json::json!(format!("{e:#}").chars().take(160).collect::<String>());
+            }
+        }
         let ((t1, n1), (t2, n2)) = disk.roots()?;
         let slot_start_ms = GENESIS_MS + SLOT_MS * hdr.slot;
         let day = day_of_ms(slot_start_ms);
@@ -1445,6 +1544,10 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 break;
             }
         }
+        if let (Some(mut l), Some(w)) = (tf_line.take(), tf_out.as_mut()) {
+            l["ours_root_ok"] = serde_json::json!(!tf_beside_err && commitment(&words) == hdr.state_root);
+            std::io::Write::write_all(w, format!("{l}\n").as_bytes())?;
+        }
         if let (Ok(f), Some(at)) = (std::env::var("EXEC_DUMP_FAMILIES"), std::env::var("EXEC_DUMP_AT").ok().and_then(|x| x.parse::<u64>().ok())) {
             if at == h {
                 let mut out = String::new();
@@ -1458,6 +1561,9 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
                 std::fs::write(f, out)?;
             }
         }
+    }
+    if let Some(w) = tf_out.as_mut() {
+        std::io::Write::flush(w)?;
     }
     // EXEC_DIFF_FINAL=<snapshot at the height the run ended on> (use with EXEC_CONTINUE): the final store against the real snapshot, by family, numbers only (no keys)
     if let Ok(sp) = std::env::var("EXEC_DIFF_FINAL") {
