@@ -1,58 +1,56 @@
 {
  "blocks": 53206,
- "blocks_whose_tx_ids_our_codec_cannot_form": 2,
- "blocks_with_a_skipped_uncoded_step": 46955,
+ "blocks_whose_tx_ids_our_codec_cannot_form": 0,
+ "blocks_with_a_skipped_uncoded_step": 0,
  "by_block_kind": {
   "day-roll (TdhDailyApply block)": {
-   "diff": 2,
-   "ok": 17
+   "ok": 19
   },
   "tx block": {
-   "diff": 279,
+   "diff": 109,
    "invalid": 3,
-   "ok": 797,
-   "unsupported": 71
+   "ok": 1009,
+   "unsupported": 29
   },
   "tx-less block": {
-   "diff": 7255,
-   "ok": 44257,
-   "unsupported": 525
+   "diff": 47,
+   "ok": 51961,
+   "unsupported": 29
   }
  },
  "by_op_type": {
   "(no tx)": {
-   "diff": 7257,
-   "ok": 44274,
-   "unsupported": 525
+   "diff": 47,
+   "ok": 51980,
+   "unsupported": 29
   },
   "0x1001": {
    "unsupported": 1
   },
   "0x1004": {
-   "unsupported": 2
-  },
-  "0x1005": {
-   "unsupported": 2
-  },
-  "0x1009": {
-   "unsupported": 2
-  },
-  "0x101": {
-   "diff": 10,
-   "ok": 43,
-   "unsupported": 4
-  },
-  "0x102": {
-   "diff": 24,
-   "ok": 66,
-   "unsupported": 1
-  },
-  "0x103": {
-   "diff": 13,
    "ok": 2
   },
+  "0x1005": {
+   "ok": 2
+  },
+  "0x1009": {
+   "ok": 2
+  },
+  "0x101": {
+   "diff": 4,
+   "ok": 53
+  },
+  "0x102": {
+   "diff": 13,
+   "ok": 78
+  },
+  "0x103": {
+   "diff": 4,
+   "ok": 11
+  },
   "0x105": {
-   "unsupported": 6
+   "ok": 4,
+   "unsupported": 2
   },
   "0x10f": {
    "diff": 21
@@ -67,8 +65,7 @@
    "unsupported": 2
   },
   "0x120": {
-   "diff": 2,
-   "ok": 8
+   "ok": 10
   },
   "0x121": {
    "invalid": 3
@@ -80,11 +77,10 @@
    "ok": 1
   },
   "0x131": {
-   "diff": 3,
-   "ok": 11
+   "ok": 14
   },
   "0x1401": {
-   "unsupported": 1
+   "ok": 1
   },
   "0x1405": {
    "unsupported": 2
@@ -105,8 +101,7 @@
    "unsupported": 2
   },
   "0x301": {
-   "diff": 1,
-   "ok": 31
+   "ok": 32
   },
   "0x401": {
    "diff": 10
@@ -118,20 +113,18 @@
    "diff": 13
   },
   "0x603": {
-   "unsupported": 1
+   "ok": 1
   },
   "0x604": {
-   "diff": 6,
-   "ok": 35
+   "ok": 41
   },
   "0x605": {
-   "diff": 2,
-   "ok": 24
+   "ok": 26
   },
   "0x606": {
-   "diff": 36,
-   "ok": 248,
-   "unsupported": 3
+   "diff": 7,
+   "ok": 279,
+   "unsupported": 1
   },
   "0x607": {
    "diff": 2
@@ -140,129 +133,112 @@
    "unsupported": 2
   },
   "0x609": {
-   "unsupported": 19
+   "diff": 17,
+   "unsupported": 2
   },
   "0x610": {
-   "unsupported": 1
+   "ok": 1
   },
   "0x611": {
-   "unsupported": 1
+   "ok": 1
   },
   "0x701": {
-   "diff": 42,
-   "ok": 193,
-   "unsupported": 4
+   "diff": 4,
+   "ok": 232,
+   "unsupported": 3
   },
   "0x801": {
    "unsupported": 4
   },
   "0x901": {
-   "diff": 68,
-   "ok": 137,
-   "unsupported": 3
+   "diff": 2,
+   "ok": 205,
+   "unsupported": 1
   },
   "0x903": {
-   "diff": 15,
-   "ok": 1,
-   "unsupported": 4
+   "ok": 20
   },
   "0xa01": {
-   "unsupported": 1
+   "ok": 1
   }
  },
  "by_rule": {
   "11": {
-   "diff": 15,
-   "ok": 3353,
-   "unsupported": 11
+   "diff": 8,
+   "ok": 3371
   },
   "12": {
-   "diff": 22,
-   "ok": 2842,
-   "unsupported": 7
+   "diff": 6,
+   "ok": 2862,
+   "unsupported": 3
   },
   "13": {
-   "diff": 465,
-   "ok": 2365,
-   "unsupported": 35
+   "diff": 4,
+   "ok": 2856,
+   "unsupported": 5
   },
   "14": {
-   "diff": 448,
-   "ok": 2388,
-   "unsupported": 35
+   "diff": 4,
+   "ok": 2863,
+   "unsupported": 4
   },
   "15": {
-   "diff": 441,
-   "ok": 2404,
-   "unsupported": 29
+   "diff": 4,
+   "ok": 2869,
+   "unsupported": 1
   },
   "16": {
-   "diff": 2275,
-   "ok": 11918,
-   "unsupported": 157
+   "diff": 30,
+   "ok": 14319,
+   "unsupported": 1
   },
   "17": {
-   "diff": 948,
+   "diff": 16,
    "invalid": 3,
-   "ok": 4713,
-   "unsupported": 75
+   "ok": 5715,
+   "unsupported": 5
   },
   "18": {
-   "diff": 1867,
-   "ok": 9472,
-   "unsupported": 143
+   "diff": 55,
+   "ok": 11405,
+   "unsupported": 22
   },
   "19": {
-   "diff": 1055,
-   "ok": 5616,
-   "unsupported": 104
+   "diff": 29,
+   "ok": 6729,
+   "unsupported": 17
   }
  },
  "cause_labels": {
   "diff 0003 0004 0005 0101 0102 0103 010a 0117 011d 011e 0901 0a06 1101 1102 1104 | ops 0x10f": {
-   "blocks": 8,
+   "blocks": 10,
    "first": 74909,
    "last": 103041
   },
   "diff 0003 0004 0005 0403 0501 0502 0901 0a06 | ops 0x501": {
-   "blocks": 6,
+   "blocks": 8,
    "first": 91034,
-   "last": 105161
-  },
-  "diff 0003 0004 0005 0901 0902 0910 0912 0913 0914 0915 0916 0917 091d 091e 091f 0920 0922 0923 0924 | ops -": {
-   "blocks": 2,
-   "first": 89405,
-   "last": 106622
+   "last": 105306
   },
   "diff 0003 0004 0005 0901 0902 0910 0912 0913 0914 0915 0916 0917 091d 091e 091f 0920 | ops -": {
-   "blocks": 1,
+   "blocks": 2,
    "first": 63561,
-   "last": 63561
+   "last": 89405
   },
-  "diff 0003 0004 0005 0901 0902 0910 0912 0913 0914 0915 0916 0920 0922 0923 0924 | ops -": {
+  "diff 0003 0004 0005 0901 0902 0912 0913 0914 0915 0916 0920 | ops -": {
    "blocks": 1,
    "first": 80786,
    "last": 80786
   },
-  "diff 0003 0004 0005 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 4,
-   "first": 72180,
-   "last": 103761
-  },
-  "diff 0003 0004 0005 0901 0905 0906 0a06 1101 1102 1104 | ops 0x901": {
-   "blocks": 46,
-   "first": 61249,
-   "last": 109200
-  },
-  "diff 0102 0901 0a06 1214 | ops 0x10f": {
+  "diff 0101 0105 013c | ops -": {
    "blocks": 1,
-   "first": 106598,
-   "last": 106598
+   "first": 66391,
+   "last": 66391
   },
   "diff 0102 0901 0a06 | ops 0x10f": {
-   "blocks": 9,
+   "blocks": 11,
    "first": 61265,
-   "last": 101617
+   "last": 106598
   },
   "diff 0501 0502 0901 0a06 | ops 0x502": {
    "blocks": 5,
@@ -270,19 +246,34 @@
    "last": 107493
   },
   "diff 0501 0901 0a06 | ops 0x502": {
-   "blocks": 4,
+   "blocks": 5,
    "first": 81503,
-   "last": 95845
+   "last": 107397
   },
   "diff 0603 0607 0609 060e 060f 0612 0901 0a06 | ops 0x606": {
    "blocks": 2,
    "first": 80448,
    "last": 80449
   },
+  "diff 0603 0607 0609 060e 0901 0a06 | ops 0x606": {
+   "blocks": 1,
+   "first": 71525,
+   "last": 71525
+  },
+  "diff 0607 0609 060e 0901 0916 091f 0920 0a06 | ops 0x606": {
+   "blocks": 1,
+   "first": 80807,
+   "last": 80807
+  },
   "diff 0607 0609 060e 0901 0a06 | ops 0x606": {
-   "blocks": 2,
-   "first": 76337,
+   "blocks": 3,
+   "first": 71499,
    "last": 111934
+  },
+  "diff 060a | ops 0x609": {
+   "blocks": 17,
+   "first": 61482,
+   "last": 113313
   },
   "diff 060b 0901 0a06 | ops 0x607": {
    "blocks": 2,
@@ -299,105 +290,40 @@
    "first": 73263,
    "last": 73272
   },
-  "diff 0708 0901 0902 0916 0920 0922 0923 0924 0928 | ops -": {
-   "blocks": 1,
-   "first": 100886,
-   "last": 100886
-  },
-  "diff 0708 0901 0916 091f 0920 0922 0923 0924 0928 | ops -": {
-   "blocks": 3,
-   "first": 66442,
-   "last": 77921
-  },
-  "diff 0708 0922 0923 0924 0928 | ops -": {
-   "blocks": 11,
-   "first": 69309,
-   "last": 112370
-  },
-  "diff 0901 0902 0910 0912 0913 0914 0915 0916 0917 091d 091e 091f 0920 0922 0923 0924 | ops -": {
+  "diff 0901 0902 0910 0912 0913 0914 0915 0916 0917 091d 091e 091f 0920 | ops -": {
    "blocks": 4,
    "first": 98011,
    "last": 112364
   },
-  "diff 0901 0902 0910 0912 0913 0914 0915 0916 0920 0922 0923 0924 | ops -": {
+  "diff 0901 0902 0912 0913 0914 0915 0916 0920 | ops -": {
    "blocks": 1,
    "first": 95141,
    "last": 95141
   },
-  "diff 0901 0902 0910 0912 0913 0914 0916 0920 0922 0923 0924 | ops -": {
+  "diff 0901 0914 0916 0920 | ops -": {
    "blocks": 1,
    "first": 89400,
    "last": 89400
   },
-  "diff 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 186,
-   "first": 66430,
-   "last": 112366
+  "diff 0901 0916 091f 0920 | ops -": {
+   "blocks": 18,
+   "first": 69331,
+   "last": 112390
   },
-  "diff 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops 0x102": {
+  "diff 0901 0916 091f 0920 | ops 0x102": {
    "blocks": 1,
-   "first": 89394,
-   "last": 89394
+   "first": 89408,
+   "last": 89408
   },
-  "diff 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops 0x604": {
-   "blocks": 1,
-   "first": 72166,
-   "last": 72166
-  },
-  "diff 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops 0x701": {
-   "blocks": 1,
-   "first": 83648,
-   "last": 83648
-  },
-  "diff 0901 0902 0910 0912 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 4,
-   "first": 83655,
-   "last": 112360
-  },
-  "diff 0901 0902 0910 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 2,
-   "first": 83661,
-   "last": 109495
-  },
-  "diff 0901 0902 0910 0916 0920 0922 0923 0924 | ops 0x606": {
-   "blocks": 1,
-   "first": 103754,
-   "last": 103754
-  },
-  "diff 0901 0905 0906 0a06 1101 1102 1104 | ops 0x901": {
-   "blocks": 1,
-   "first": 105863,
-   "last": 105863
-  },
-  "diff 0901 0910 0912 0914 0916 0917 0920 0922 0923 0924 | ops -": {
-   "blocks": 1,
-   "first": 72171,
-   "last": 72171
-  },
-  "diff 0901 0910 0912 0916 0920 0922 0923 0924 0c13 0c14 | ops -": {
+  "diff 0901 0916 0920 0c13 0c14 | ops -": {
    "blocks": 1,
    "first": 86518,
    "last": 86518
   },
-  "diff 0901 0910 0912 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 7,
-   "first": 80792,
-   "last": 109489
-  },
-  "diff 0901 0910 0914 0916 0917 0920 0922 0923 0924 | ops -": {
-   "blocks": 1,
-   "first": 95140,
-   "last": 95140
-  },
-  "diff 0901 0910 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 8,
-   "first": 69307,
-   "last": 112369
-  },
   "diff 0901 0916 0920 | ops -": {
-   "blocks": 1,
+   "blocks": 3,
    "first": 63569,
-   "last": 63569
+   "last": 92254
   },
   "diff 0901 0a06 | ops 0x101": {
    "blocks": 4,
@@ -405,14 +331,14 @@
    "last": 106364
   },
   "diff 0901 0a06 | ops 0x102": {
-   "blocks": 11,
+   "blocks": 12,
    "first": 62264,
    "last": 106428
   },
   "diff 0901 0a06 | ops 0x103": {
-   "blocks": 12,
-   "first": 61509,
-   "last": 97557
+   "blocks": 4,
+   "first": 75471,
+   "last": 90351
   },
   "diff 0901 0a06 | ops 0x110": {
    "blocks": 4,
@@ -420,49 +346,34 @@
    "last": 103354
   },
   "diff 0901 0a06 | ops 0x401": {
-   "blocks": 9,
+   "blocks": 10,
    "first": 101647,
-   "last": 112859
+   "last": 112907
   },
   "diff 0901 0a06 | ops 0x502": {
-   "blocks": 2,
-   "first": 112862,
+   "blocks": 3,
+   "first": 108237,
    "last": 112910
   },
   "diff 0901 0a06 | ops 0x701": {
-   "blocks": 1,
+   "blocks": 2,
    "first": 96690,
-   "last": 96690
+   "last": 111070
   },
   "diff 0901 0a06 | ops 0x901": {
    "blocks": 2,
    "first": 85395,
    "last": 85399
   },
-  "diff 0901 0a06 | ops 0x903": {
-   "blocks": 14,
-   "first": 63352,
-   "last": 109202
-  },
-  "diff 0910 0912 0922 0923 0924 | ops -": {
-   "blocks": 5,
-   "first": 100880,
-   "last": 109494
-  },
-  "diff 0910 0922 0923 0924 | ops -": {
-   "blocks": 10,
-   "first": 66434,
-   "last": 112367
+  "diff 0910 | ops -": {
+   "blocks": 1,
+   "first": 69301,
+   "last": 69301
   },
   "diff 0912 | ops -": {
    "blocks": 1,
    "first": 112315,
    "last": 112315
-  },
-  "diff 0922 0923 0924 0928 | ops -": {
-   "blocks": 1,
-   "first": 89406,
-   "last": 89406
   },
   "diff 0b15 0b16 | ops -": {
    "blocks": 2,
@@ -470,9 +381,9 @@
    "last": 112314
   },
   "diff 0c13 0c14 | ops -": {
-   "blocks": 2,
+   "blocks": 3,
    "first": 63557,
-   "last": 64695
+   "last": 80800
   },
   "diff 0c13 | ops -": {
    "blocks": 2,
@@ -480,184 +391,9 @@
    "last": 78242
   },
   "diff 0c17 | ops -": {
-   "blocks": 18,
-   "first": 60403,
-   "last": 112074
-  },
-  "diff 1214 | ops -": {
-   "blocks": 32,
-   "first": 106582,
-   "last": 106668
-  },
-  "diff EthInput 0e** 0003 0004 0005 0101 0102 0103 010a 0117 011d 011e 0901 0a06 1101 1102 1104 | ops 0x10f": {
-   "blocks": 2,
-   "first": 81825,
-   "last": 102871
-  },
-  "diff EthInput 0e** 0003 0004 0005 0403 0501 0502 0901 0a06 | ops 0x501": {
-   "blocks": 2,
-   "first": 101605,
-   "last": 105306
-  },
-  "diff EthInput 0e** 0003 0004 0005 0901 0905 0906 0a06 1101 1102 1104 | ops 0x901": {
-   "blocks": 2,
-   "first": 97332,
-   "last": 105841
-  },
-  "diff EthInput 0e** 0101 0105 013c | ops -": {
-   "blocks": 1,
-   "first": 66391,
-   "last": 66391
-  },
-  "diff EthInput 0e** 0102 0901 0a06 | ops 0x10f": {
-   "blocks": 1,
-   "first": 97204,
-   "last": 97204
-  },
-  "diff EthInput 0e** 0501 0901 0a06 | ops 0x502": {
-   "blocks": 1,
-   "first": 107397,
-   "last": 107397
-  },
-  "diff EthInput 0e** 0603 0607 0609 060e 0901 0a06 | ops 0x606": {
-   "blocks": 1,
-   "first": 71525,
-   "last": 71525
-  },
-  "diff EthInput 0e** 0607 0609 060e 0901 0a06 | ops 0x606": {
-   "blocks": 1,
-   "first": 71499,
-   "last": 71499
-  },
-  "diff EthInput 0e** 0708 0901 0916 091f 0920 0922 0923 0924 0928 | ops -": {
-   "blocks": 1,
-   "first": 75373,
-   "last": 75373
-  },
-  "diff EthInput 0e** 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 0928 | ops -": {
-   "blocks": 1,
-   "first": 66426,
-   "last": 66426
-  },
-  "diff EthInput 0e** 0901 0902 0910 0912 0913 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 28,
-   "first": 66427,
-   "last": 112361
-  },
-  "diff EthInput 0e** 0901 0902 0910 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 2,
-   "first": 72175,
-   "last": 92262
-  },
-  "diff EthInput 0e** 0901 0910 0912 0916 0920 0922 0923 0924 | ops -": {
-   "blocks": 1,
-   "first": 95138,
-   "last": 95138
-  },
-  "diff EthInput 0e** 0901 0a06 | ops 0x102": {
-   "blocks": 1,
-   "first": 106351,
-   "last": 106351
-  },
-  "diff EthInput 0e** 0901 0a06 | ops 0x103": {
-   "blocks": 1,
-   "first": 70376,
-   "last": 70376
-  },
-  "diff EthInput 0e** 0901 0a06 | ops 0x401": {
-   "blocks": 1,
-   "first": 112907,
-   "last": 112907
-  },
-  "diff EthInput 0e** 0901 0a06 | ops 0x502": {
-   "blocks": 1,
-   "first": 108237,
-   "last": 108237
-  },
-  "diff EthInput 0e** 0901 0a06 | ops 0x701": {
-   "blocks": 1,
-   "first": 111070,
-   "last": 111070
-  },
-  "diff EthInput 0e** 0910 0912 0922 0923 0924 | ops -": {
-   "blocks": 1,
-   "first": 103753,
-   "last": 103753
-  },
-  "diff EthInput 0e** 0910 0922 0923 0924 | ops -": {
-   "blocks": 2,
-   "first": 69302,
-   "last": 77915
-  },
-  "diff EthInput 0e** 1214 | ops -": {
-   "blocks": 10,
-   "first": 106580,
-   "last": 106670
-  },
-  "diff EthInput 0e** | ops -": {
-   "blocks": 6896,
-   "first": 66392,
-   "last": 113342
-  },
-  "diff EthInput 0e** | ops 0x101": {
-   "blocks": 6,
-   "first": 68548,
-   "last": 106363
-  },
-  "diff EthInput 0e** | ops 0x102": {
-   "blocks": 11,
-   "first": 73899,
-   "last": 107091
-  },
-  "diff EthInput 0e** | ops 0x120": {
-   "blocks": 2,
-   "first": 68625,
-   "last": 68690
-  },
-  "diff EthInput 0e** | ops 0x131": {
-   "blocks": 3,
-   "first": 78871,
-   "last": 92580
-  },
-  "diff EthInput 0e** | ops 0x301": {
-   "blocks": 1,
-   "first": 90225,
-   "last": 90225
-  },
-  "diff EthInput 0e** | ops 0x604": {
    "blocks": 5,
-   "first": 85584,
-   "last": 107819
-  },
-  "diff EthInput 0e** | ops 0x605": {
-   "blocks": 1,
-   "first": 72149,
-   "last": 72149
-  },
-  "diff EthInput 0e** | ops 0x605,0x606": {
-   "blocks": 1,
-   "first": 102143,
-   "last": 102143
-  },
-  "diff EthInput 0e** | ops 0x606": {
-   "blocks": 28,
-   "first": 66629,
-   "last": 110943
-  },
-  "diff EthInput 0e** | ops 0x701": {
-   "blocks": 37,
-   "first": 68320,
-   "last": 112525
-  },
-  "diff EthInput 0e** | ops 0x901": {
-   "blocks": 17,
-   "first": 66641,
-   "last": 110230
-  },
-  "diff EthInput 0e** | ops 0x903": {
-   "blocks": 1,
-   "first": 82361,
-   "last": 82361
+   "first": 66152,
+   "last": 112074
   },
   "invalid: invalid block: Op::check rejected the DELEGATION_REVOKE (code #x#, detail #x#)": {
    "blocks": 3,
@@ -668,26 +404,6 @@
    "blocks": 1,
    "first": 63536,
    "last": 63536
-  },
-  "unsupported: op 0x1004 no handler": {
-   "blocks": 2,
-   "first": 60141,
-   "last": 63359
-  },
-  "unsupported: op 0x1005 no handler": {
-   "blocks": 2,
-   "first": 63323,
-   "last": 63337
-  },
-  "unsupported: op 0x1009 no handler": {
-   "blocks": 2,
-   "first": 60169,
-   "last": 63379
-  },
-  "unsupported: op 0x1401 no handler": {
-   "blocks": 1,
-   "first": 94875,
-   "last": 94875
   },
   "unsupported: op 0x1405 no handler": {
    "blocks": 2,
@@ -719,30 +435,10 @@
    "first": 66704,
    "last": 71712
   },
-  "unsupported: op 0x603 no handler": {
-   "blocks": 1,
-   "first": 91239,
-   "last": 91239
-  },
-  "unsupported: op 0x610 no handler": {
-   "blocks": 1,
-   "first": 91231,
-   "last": 91231
-  },
-  "unsupported: op 0x611 no handler": {
-   "blocks": 1,
-   "first": 77724,
-   "last": 77724
-  },
   "unsupported: op 0x801 no handler": {
    "blocks": 4,
    "first": 90999,
    "last": 111519
-  },
-  "unsupported: op 0xa01 no handler": {
-   "blocks": 1,
-   "first": 76466,
-   "last": 76466
   },
   "unsupported: unsupported: BALANCE_TRANSFER of a principal-bound tx (kind-# holder, policy term, auth)": {
    "blocks": 1,
@@ -754,25 +450,15 @@
    "first": 110617,
    "last": 111302
   },
-  "unsupported: unsupported: MarkClean part-way through a day with no AttestDay (official invariant)": {
-   "blocks": 503,
-   "first": 66443,
-   "last": 112399
+  "unsupported: unsupported: POLICY_SET v# with a signature list other than one #-byte signature: entries (role, keyType, sig len) [(#, #, #), (#, #, #), (#": {
+   "blocks": 1,
+   "first": 102874,
+   "last": 102874
   },
-  "unsupported: unsupported: PENDING_CLAIM signed by a key of type # (docs/TX-ENVELOPE.md)": {
-   "blocks": 4,
-   "first": 61605,
-   "last": 67069
-  },
-  "unsupported: unsupported: POLICY_SET signed by a key of type # (docs/TX-ENVELOPE.md)": {
-   "blocks": 4,
-   "first": 61607,
-   "last": 67072
-  },
-  "unsupported: unsupported: SETTLEMENT_REQUEST of a bare key (no principal)": {
-   "blocks": 19,
-   "first": 61482,
-   "last": 113313
+  "unsupported: unsupported: expiry queue: item kind #x# is due and its effect is not modelled here (items::run_item_at)": {
+   "blocks": 6,
+   "first": 95090,
+   "last": 106573
   },
   "unsupported: unsupported: gap in IDENTITY_MERGE_STEP: rule-# stepped identity merge: the handler's state writes, base work and numeric result codes are n": {
    "blocks": 2,
@@ -789,6 +475,16 @@
    "first": 104726,
    "last": 105027
   },
+  "unsupported: unsupported: gap in RATING_SET: RATING_SET while a # reduction job exists: the scan::reducing / merging predicate of rating::set is not deco": {
+   "blocks": 1,
+   "first": 83674,
+   "last": 83674
+  },
+  "unsupported: unsupported: gap in SETTLEMENT_REQUEST: #x# settle_step with entries: the scoring loop (exec::result score / keep_winner, the # order) is de": {
+   "blocks": 2,
+   "first": 71549,
+   "last": 113055
+  },
   "unsupported: unsupported: pTDH grant scan / settle (rule #): a grant scan is under way; only the empty-book steps are modelled (no grant exists: no # / #": {
    "blocks": 15,
    "first": 92253,
@@ -799,37 +495,27 @@
    "first": 92252,
    "last": 112351
   },
-  "unsupported: unsupported: queue::run: item # of bucket # (day #) is due and executing a queue item is not modelled (items::run_item_at)": {
-   "blocks": 6,
-   "first": 95090,
-   "last": 106573
-  },
   "unsupported: unsupported: session key uses a nonce lane for the first time (# absent): whether the envelope's nonce::set_next bumps #.lanesUsed (and any ": {
    "blocks": 2,
    "first": 105980,
    "last": 106079
-  },
-  "unsupported: unsupported: tx with a signature list other than one #-byte signature": {
-   "blocks": 1,
-   "first": 102874,
-   "last": 102874
   }
  },
- "differing_blocks": 8135,
+ "differing_blocks": 217,
  "differing_families": {
-  "0003": 101,
-  "0004": 101,
-  "0005": 101,
-  "0101": 23,
-  "0102": 31,
-  "0103": 20,
+  "0003": 34,
+  "0004": 34,
+  "0005": 34,
+  "0101": 19,
+  "0102": 27,
+  "0103": 16,
   "0104": 2,
   "0105": 3,
-  "0109": 6,
-  "010a": 20,
+  "0109": 2,
+  "010a": 16,
   "010d": 8,
   "0113": 4,
-  "0117": 20,
+  "0117": 16,
   "0118": 3,
   "011d": 14,
   "011e": 14,
@@ -838,106 +524,96 @@
   "0122": 3,
   "013c": 1,
   "0201": 2,
-  "0202": 74,
+  "0202": 32,
   "0301": 2,
   "0403": 8,
-  "0501": 20,
+  "0501": 18,
   "0502": 13,
-  "0601": 22,
-  "0603": 18,
-  "0604": 8,
+  "0601": 2,
+  "0603": 6,
+  "0604": 1,
   "0605": 2,
-  "0607": 19,
-  "0609": 39,
+  "0607": 8,
+  "0609": 8,
   "060a": 21,
   "060b": 6,
   "060c": 2,
-  "060d": 1,
-  "060e": 16,
-  "060f": 23,
+  "060e": 8,
+  "060f": 3,
   "0610": 2,
-  "0611": 15,
-  "0612": 374,
+  "0612": 13,
   "0613": 2,
-  "0701": 69,
-  "0702": 15,
-  "0703": 69,
-  "0704": 68,
+  "0701": 7,
+  "0702": 7,
+  "0703": 7,
+  "0704": 6,
   "0705": 1,
-  "0706": 15,
-  "0707": 8,
-  "0708": 367,
-  "0709": 52,
+  "0706": 7,
+  "0707": 2,
+  "0708": 26,
+  "0709": 1,
   "0810": 5,
-  "0811": 8,
+  "0811": 5,
   "0812": 5,
   "0813": 5,
-  "0816": 22,
-  "0818": 8,
-  "0819": 8,
+  "0816": 19,
+  "0818": 5,
+  "0819": 5,
   "081a": 4,
-  "081b": 43,
-  "0901": 666,
-  "0902": 266,
-  "0904": 18,
-  "0905": 53,
-  "0906": 53,
-  "0910": 305,
-  "0911": 599,
-  "0912": 852,
-  "0913": 299,
-  "0914": 14,
-  "0915": 11,
-  "0916": 367,
-  "0917": 11,
-  "091d": 8,
-  "091e": 8,
-  "091f": 49,
-  "0920": 326,
-  "0922": 399,
-  "0923": 825,
-  "0924": 825,
-  "0928": 521,
-  "0a01": 1,
-  "0a06": 761,
-  "0a07": 599,
+  "081b": 26,
+  "0901": 181,
+  "0902": 31,
+  "0904": 7,
+  "0910": 34,
+  "0911": 61,
+  "0912": 70,
+  "0913": 39,
+  "0914": 11,
+  "0915": 10,
+  "0916": 64,
+  "0917": 8,
+  "091d": 7,
+  "091e": 7,
+  "091f": 27,
+  "0920": 56,
+  "0922": 27,
+  "0923": 28,
+  "0924": 28,
+  "0928": 1,
+  "0a06": 152,
+  "0a07": 61,
   "0b15": 3,
   "0b16": 3,
-  "0c10": 599,
-  "0c11": 599,
-  "0c12": 584,
-  "0c13": 20,
-  "0c14": 15,
-  "0c15": 584,
-  "0c16": 461,
-  "0c17": 18,
-  "0c18": 157,
-  "0c19": 559,
-  "0c1a": 559,
-  "0c21": 15,
-  "0c24": 15,
+  "0c10": 61,
+  "0c11": 61,
+  "0c12": 57,
+  "0c13": 16,
+  "0c14": 12,
+  "0c15": 57,
+  "0c16": 24,
+  "0c17": 5,
+  "0c18": 18,
+  "0c19": 56,
+  "0c1a": 56,
+  "0c21": 10,
+  "0c24": 10,
   "0d05": 3,
   "0d06": 3,
-  "0d07": 95,
-  "0d0a": 94,
-  "0d0b": 94,
+  "0d07": 31,
+  "0d0a": 31,
+  "0d0b": 31,
   "0d0c": 5,
-  "0e01": 3692,
-  "0e05": 3693,
-  "0e0d": 7200,
-  "0e0e": 7234,
-  "0e0f": 3732,
-  "0e10": 3732,
-  "0e11": 1426,
-  "1101": 69,
-  "1102": 69,
-  "1104": 66,
+  "0e01": 2,
+  "0e05": 2,
+  "0e0d": 5,
+  "0e0e": 5,
+  "0e0f": 3,
+  "0e10": 3,
+  "0e11": 2,
+  "1101": 19,
+  "1102": 19,
+  "1104": 16,
   "1201": 1,
-  "1202": 6,
-  "1203": 2,
-  "1211": 2,
-  "1214": 44,
-  "1701": 1,
   "1702": 3,
   "1703": 6,
   "1704": 1,
@@ -950,21 +626,18 @@
   "1716": 1,
   "1717": 1
  },
- "distinct_cause_labels": 119,
- "distinct_signatures": 398,
+ "distinct_cause_labels": 58,
+ "distinct_signatures": 92,
  "first": 60141,
  "last": 113346,
  "official_root_equals_header": 53206,
- "ours_root_equals_header": 28,
- "skipped_steps": {
-  "rule 13 EthInput": 46955,
-  "rule 18 EthDeliver": 18256
- },
+ "ours_root_equals_header": 53206,
+ "skipped_steps": {},
  "status": {
-  "diff": 7536,
+  "diff": 156,
   "invalid": 3,
-  "ok": 45071,
-  "unsupported": 596
+  "ok": 52989,
+  "unsupported": 58
  },
  "unsupported_reasons": {
   "invalid block: Op::check rejected the DELEGATION_REVOKE (code #x#, detail #x#)": {
@@ -982,25 +655,15 @@
    "first": 110617,
    "last": 111302
   },
-  "unsupported: MarkClean part-way through a day with no AttestDay (official invariant)": {
-   "blocks": 503,
-   "first": 66443,
-   "last": 112399
+  "unsupported: POLICY_SET v# with a signature list other than one #-byte signature: entries (role, keyType, sig len) [(#, #, #), (#, #, #), (#": {
+   "blocks": 1,
+   "first": 102874,
+   "last": 102874
   },
-  "unsupported: PENDING_CLAIM signed by a key of type # (docs/TX-ENVELOPE.md)": {
-   "blocks": 4,
-   "first": 61605,
-   "last": 67069
-  },
-  "unsupported: POLICY_SET signed by a key of type # (docs/TX-ENVELOPE.md)": {
-   "blocks": 4,
-   "first": 61607,
-   "last": 67072
-  },
-  "unsupported: SETTLEMENT_REQUEST of a bare key (no principal)": {
-   "blocks": 19,
-   "first": 61482,
-   "last": 113313
+  "unsupported: expiry queue: item kind #x# is due and its effect is not modelled here (items::run_item_at)": {
+   "blocks": 6,
+   "first": 95090,
+   "last": 106573
   },
   "unsupported: gap in IDENTITY_MERGE_STEP: rule-# stepped identity merge: the handler's state writes, base work and numeric result codes are n": {
    "blocks": 2,
@@ -1017,30 +680,20 @@
    "first": 104726,
    "last": 105027
   },
+  "unsupported: gap in RATING_SET: RATING_SET while a # reduction job exists: the scan::reducing / merging predicate of rating::set is not deco": {
+   "blocks": 1,
+   "first": 83674,
+   "last": 83674
+  },
+  "unsupported: gap in SETTLEMENT_REQUEST: #x# settle_step with entries: the scoring loop (exec::result score / keep_winner, the # order) is de": {
+   "blocks": 2,
+   "first": 71549,
+   "last": 113055
+  },
   "unsupported: op #x# (no such op) [official rule # base work # RU, no handler here]": {
-   "blocks": 22,
-   "first": 60141,
+   "blocks": 15,
+   "first": 63536,
    "last": 111519
-  },
-  "unsupported: op #x# DECISION_ARCHIVE [official rule # base work # RU, no handler here]": {
-   "blocks": 1,
-   "first": 77724,
-   "last": 77724
-  },
-  "unsupported: op #x# DECISION_CREATE [official rule # base work # RU, no handler here]": {
-   "blocks": 1,
-   "first": 91231,
-   "last": 91231
-  },
-  "unsupported: op #x# DECISION_OPEN [official rule # base work # RU, no handler here]": {
-   "blocks": 1,
-   "first": 91239,
-   "last": 91239
-  },
-  "unsupported: op #x# FEE_SPONSOR_SET [official rule # base work # RU, no handler here]": {
-   "blocks": 1,
-   "first": 76466,
-   "last": 76466
   },
   "unsupported: pTDH grant scan / settle (rule #): a grant scan is under way; only the empty-book steps are modelled (no grant exists: no # / #": {
    "blocks": 15,
@@ -1052,20 +705,10 @@
    "first": 92252,
    "last": 112351
   },
-  "unsupported: queue::run: item # of bucket # (day #) is due and executing a queue item is not modelled (items::run_item_at)": {
-   "blocks": 6,
-   "first": 95090,
-   "last": 106573
-  },
   "unsupported: session key uses a nonce lane for the first time (# absent): whether the envelope's nonce::set_next bumps #.lanesUsed (and any ": {
    "blocks": 2,
    "first": 105980,
    "last": 106079
-  },
-  "unsupported: tx with a signature list other than one #-byte signature": {
-   "blocks": 1,
-   "first": 102874,
-   "last": 102874
   }
  }
 }
