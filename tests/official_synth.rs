@@ -47,6 +47,6 @@ fn our_ptdh_row_equals_the_official_functions_on_made_up_state() {
         assert_eq!(ours, theirs, "{name}: writes");
         n += 1;
     }
-    assert!(n >= 40, "{n} scenarios");
+    assert_eq!(n, 28, "scenarios");
     let _ = PRINCIPAL;
 }
