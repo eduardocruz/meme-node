@@ -15,6 +15,7 @@
 //! Every step reads nothing, writes nothing and spends nothing while its own family is absent (as the official steps do), so a state with none of the later families gives the same blocks as before. No
 //! block with one of these families exists in any state we hold (our bodies end at rule 10 / 11), so nothing here is "verified against the chain": the tests are the official code's own cases, re-expressed,
 //! and the cloud replay shows that the absent case changes nothing.
+pub mod eth;
 use crate::exec::rec::{Rd, W};
 use crate::predict_sys::{key, Ov};
 use crate::tx_exec::Unsupported;
@@ -831,10 +832,8 @@ pub fn eth_input_root(input: Option<&[u8]>, item_acc: &[u8; 32]) -> Result<[u8; 
 /// What a block of rule `rule` holds that this executor does not code yet, by the families that exist: a block-end step whose own family is present stops with the step's name, so nothing is skipped
 /// silently and no root is committed with a slot left at zero. Each row is (first rule, family, step). Families are those of `data/rule19-state-families.json`.
 pub const UNCODED: &[(u32, u16, &str)] = &[
-    (13, 0x0e05, "EthInput: ethInputRoot (commitment slot 11) needs ethItemAcc, a list kept beside the state; the head items (ETH_HEAD_ATTEST), the Ethereum input's share and its clean-up units that follow are not run"),
     (18, 0x0f03, "OutboxState: outboxRoot (commitment slot 15) needs the outbox ListAcc kept beside the state, and the OUTBOX_END / CHECK queue items, `eth::lines` delivery and the bridge queue are not run"),
     (18, 0x1605, "BridgeState: the bridge's queue (`bridge::`, hashlock ends, outbox hooks) is not run"),
-    (18, 0x0e11, "EthDeliver: the delivery queue (`delivery::`, DELIVERY_JOB_END, `eth::events`) is not run"),
     (19, 0x0b10, "StandingPay: the standing seed (step 3) and the payments queue (standing close / purge) are not run"),
     (19, 0x1217, "PaymentRetireHead: `ai_payments::legacy` (payment migration, step 21) is not run"),
     (19, 0x1801, "Pool: pool clearing (stage 5b) and the pools queue are not run"),
@@ -848,6 +847,11 @@ pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
     // rest of the block is still compared with the official write set (the skipped step's rows then show as `only-official`). Never set by a normal run.
     let skip = std::env::var_os("EXEC_TEACHER_SKIP_UNCODED").is_some();
     let note = |s: String| SKIPPED_UNCODED.lock().unwrap().push(s);
+    // the commitment words, not a block-end step: ethInputRoot (slot 11) needs `ethItemAcc`, a list kept beside the state that `execute` does not carry yet (`eth::apply_items` returns each committed head's
+    // `itemLeaf`, `ETH_LEAVES`). A teacher-forced run (EXEC_TEACHER) compares write sets, never roots, so it goes on; every other run stops, as no root may be committed with a slot left at zero.
+    if rule >= 13 && ov.get(&eth::input_key()).is_some() && std::env::var_os("EXEC_TEACHER").is_none() {
+        return gap("rule 13 block-end: EthInput: ethInputRoot (commitment slot 11) needs ethItemAcc, a list kept beside the state, which `execute` does not carry yet (the Ethereum input's rows themselves are run: block_end::eth) [family 0x0e05 is present]");
+    }
     for (first, fam, what) in UNCODED {
         if rule >= *first && !ov.scan(&fam.to_be_bytes()).is_empty() {
             if skip {
@@ -879,6 +883,9 @@ pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
 }
 
 /// Steps `guard_uncoded` ran past under EXEC_TEACHER_SKIP_UNCODED (drained per block by `execute`).
+/// `ethItemAcc`'s leaves of the blocks predicted since the last drain (`execute` pushes them onto its list kept beside the state).
+pub static ETH_LEAVES: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
+
 pub static SKIPPED_UNCODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
