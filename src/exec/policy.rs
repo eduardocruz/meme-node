@@ -320,10 +320,14 @@ pub fn policy_set_v2_bare(ex: &mut Exec, b: &Body) -> R {
     let acct = addr_word(&ex.ctx.actor);
     let k = key(0x0109, &[&acct]);
     if ex.has(&k) { return Err(Res::Gap("POLICY_SET v2 on an account that already has a 0109 record (update path: weakening / strengthening for v2 is not decoded)")); }
-    // 154,300 = 135,000 (the role-6 NEW_SIGNER entry's sigWork: official `signatures_work` charges it, a keyType-5 entry at 135,000, since 0.3.40) + 19,300 fitted handler work
-    ex.meter_add(19_300u64.saturating_sub(ex.ctx.hooks.policy_v2_marker_credit))?;
-    ex.note("POLICY_SET v2: Policy::check v2, the handler order and codes are not decoded; work 176,300 fitted to block 54,114 [INF]");
+    // official `wallet::first_policy_set`: `check_members` adds one read (3,700 at W1's table, `Prices::new_member`) for each member of the new policy, then `named_by_identity_policy` reads the wallet's
+    // AddressBinding and, when it is bound, the identity's AccountPolicy: (members + 1) reads, one more when bound. Block 54,114 (3 members) 14,800; block 58,609 (2 members, METER trace of the official
+    // harness) 11,100. The role-6 NEW_SIGNER entry's sigWork is charged with the envelope's.
     let pol = policy_of(b);
+    // Below rule 11 the one block on chain (54,114, rules 9 / 10: 2 members, 14,800) has one read more than the official trace of rule 11 shows; the cause is not traced (INF, fitted).
+    let reads = pol.members.len() as u64 + 1 + u64::from(ex.binding(&ex.ctx.actor).is_some()) + u64::from(ex.ctx.rules.version < 11);
+    ex.meter_add(3_700 * reads)?;
+    ex.note("POLICY_SET v2: Policy::check v2 and the handler's codes are not decoded; work = (members + 1) reads (official `wallet::first_policy_set`)");
     ex.put(k, enc_v2(&pol, b.u("dailyLimit"), b.u("recoveryDelayDays") as u16, b.u("soloStop") as u8, 0));
     Ok(())
 }

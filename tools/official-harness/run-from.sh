@@ -12,6 +12,8 @@ SNAP=$1; TO=$2; shift 2
 M=$MEME/testdata; S=$REPLAY_DATA
 R=""; for d in 20784 20786 20787 20788; do R="$R,$S/roster-current-$d.json"; done
 T=""; for d in 20787 20788 20789 20790 20791; do T="$T,$S/tdh-wallet-leaves-own-$d.json"; done
+# EXTRA_TDH_DAYS="20792 ...": days whose list (tdh-wallet-leaves-<day>.json) was rebuilt from the chain's own membership and hashes to the on-chain item's wallet_root (docs/CLOUD-REPLAY.md).
+for d in ${EXTRA_TDH_DAYS:-}; do T="$T,$S/tdh-wallet-leaves-$d.json"; done
 # ROSTER_RESUME=<exec-resume.json of our own state at the snapshot's height> ROSTER_RESUME_DAYS=20791: a roster list the Mac export does not hold is rebuilt from our executor's keys / weights / activity and the
 # state's 0c13 records, and held only if the official `roster::verify_list` accepts it against the state's Roster record (the day-20791 list: 54,963 on).
 RR=""; [ -n "${ROSTER_RESUME:-}" ] && RR="--roster-resume $ROSTER_RESUME --roster-resume-days ${ROSTER_RESUME_DAYS:-20791}"
