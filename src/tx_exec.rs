@@ -185,6 +185,29 @@ fn put_grow(ov: &mut Ov, k: Vec<u8>, v: Vec<u8>, grow: &mut u64) {
     ov.put(k, v);
 }
 
+/// Present and absent read prices of the shipped table (`PriceTable::W1`, official `work::sponsor`): `sponsorWork` = 3 reads (mode 1) or 2 reads (+ one absent read from rule 12) in mode 2.
+const SPONSOR_READ_RU: u64 = 3_700;
+const SPONSOR_ABSENT_RU: u64 = 2_400;
+
+/// The official definition of rule version `rv` (`data/official-rule-defs.json`); an unmodelled rule never reaches here (6..=MAX_RULE are checked first).
+fn rule_def_of(rv: u32) -> &'static crate::rule_defs::RuleDef {
+    crate::rule_defs::rule_def(rv).expect("a modelled rule version has a definition")
+}
+
+/// Steps 5 of the official admission, re-expressed in `envelope`: the header and the signature list against the rule's definition. A refusal is an invalid transaction (the block could not hold it);
+/// a path of the official code that is not modelled is a named `unsupported`. Compared with the official functions over every rule set by `tests/official_envelope.rs`.
+fn envelope_precheck(x: &crate::tx::SignedTx, rv: u32, opname: &str) -> anyhow::Result<()> {
+    use crate::envelope::{check_header, check_signature_list, Hdr, Outcome};
+    let d = rule_def_of(rv);
+    let h = Hdr::from(&x.env);
+    let res = check_header(&h, x.op_type, x.op_version, d).and_then(|_| check_signature_list(&h, x.op_type, x.op_version, &x.signatures, None, d));
+    match res {
+        Ok(()) => Ok(()),
+        Err(Outcome::Reject(r)) => invalid(format!("{opname}: the envelope is refused at admission with 0x{:04x} detail 0x{:x} (official envelope::admit, rule {rv})", r.code, r.detail)),
+        Err(Outcome::Gap(g)) => unsupported(format!("{opname}: {g}")),
+    }
+}
+
 fn bal(ov: &Ov, k: &[u8]) -> Option<u128> {
     ov.get(k).filter(|v| v.len() == 20).map(|v| u128::from_be_bytes(v[4..20].try_into().unwrap()))
 }
@@ -386,6 +409,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         // the header `rule` reads 8 from block 49178; the spec has no rule-8 schedule entry, the executor takes rule 8 as rule 7 (docs/EXECUTOR.md, blocks 47814..49286: block 49286 reproduces under it)
         notes.push("rule 8 is modelled as rule 7 (no rule-8 entry in the spec)".into());
     }
+    envelope_precheck(x, rv, opname)?;
     // a bare wallet (principal 0, actor tag 0): IDENTITY_CREATE and the two delegation ops (docs/EXECUTOR.md, blocks 47814..49286); every other op needs a principal
     let bare = e.principal == [0u8; 32];
     let policy_v2 = op == 0x105 && x.op_version == 2;
@@ -395,18 +419,23 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     if !bare && op == 0x101 {
         return unsupported("IDENTITY_CREATE signed with a principal (the handler refuses it: internal error)");
     }
+    // keyType 5 (a raw P-256 key, rule 9+) signs like keyType 1 with a 64-byte signature and the 33-byte key as its proof (`esig::verify_p256_tx`); 3, 4, 6 and 24 stop here
+    // (3 and 24 need the approvals gate, shut in every shipped schedule entry, so `envelope_precheck` already refused them with 0x0204; 4 and 6 are named gaps)
     let session = match e.key_type {
-        1 => false,
+        1 | 5 => false,
         2 => true,
-        t => return unsupported(format!("{opname} signed by a key of type {t}")),
+        t => return unsupported(format!("{opname} signed by a key of type {t} (docs/TX-ENVELOPE.md)")),
     };
     if session != e.auth_ref.is_some() {
         return unsupported(format!("{opname}: keyType {} with authRef {} (a wallet with an authRef, or a session key without one)", e.key_type, e.auth_ref.is_some()));
     }
-    if e.eth_ref.is_some() || e.sponsor_ref.is_some() || e.fee_mode != 3 {
-        return unsupported(format!("tx envelope (eth ref {}, fee mode {}, sponsor {}): only a principal paying its own fee is specified", e.eth_ref.is_some(), e.fee_mode, e.sponsor_ref.is_some()));
+    if e.eth_ref.is_some() {
+        return unsupported("tx envelope with an Ethereum reference (ethRef): not modelled");
     }
-    let siglen = if session { 64 } else { 65 };
+    // fee modes 1 and 2 (rule 11+, `sponsor_fee`): a sponsor pays; entry 1 of mode 2 is the sponsor's approval (role 1, keyType 1)
+    let mode2 = e.fee_mode == 2;
+    let sref: B32 = e.sponsor_ref.unwrap_or([0u8; 32]);
+    let siglen = if session || e.key_type == 5 { 64 } else { 65 };
     // IDENTITY_JOIN carries exactly two entries: the principal's wallet (role 0) and the joining wallet's consent (role 4, secp256k1, 65 bytes; OPS-WIRE 3); every other op has one
     let join = op == 0x10f;
     let merge = op == 0x113;
@@ -423,6 +452,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         // rule-9 wallet rules (block 54,114): the wallet key (role 0, 65 bytes) and an entry of role 6 with a 64-byte signature [INF: not verified here (its message and key are not decoded) and not charged as sigWork]
         if session || x.signatures.len() != 2 || x.signatures[0].role != 0 || x.signatures[0].sig.len() != 65 || x.signatures[1].role != 6 || x.signatures[1].sig.len() != 64 {
             return unsupported("POLICY_SET v2 with a signature list other than (role 0 wallet key 65 bytes, role 6 entry of 64 bytes)");
+        }
+    } else if mode2 {
+        if x.signatures.len() != 2 || x.signatures[0].sig.len() != siglen || x.signatures[1].role != 1 || x.signatures[1].key_type != 1 || x.signatures[1].sig.len() != 65 {
+            return unsupported("fee mode 2 with a signature list other than (entry 0 of one key, the sponsor's role-1 keyType-1 approval of 65 bytes)");
         }
     } else if x.signatures.len() != 1 || x.signatures[0].sig.len() != siglen {
         return unsupported(format!("tx with a signature list other than one {siglen}-byte signature"));
@@ -454,7 +487,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if e.key_id[..12] != [0u8; 12] {
             return invalid("key id of a type-1 key is not an address word");
         }
-        let signer = tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?;
+        let signer = if e.key_type == 5 {
+            // keyType 5: the 33-byte key (the proof) verifies the 64-byte signature over the txId, and its key address is the signer (official `sig::verify_p256_tx`)
+            let s64: [u8; 64] = x.signatures[0].sig[..].try_into().map_err(|_| InvalidTx("keyType 5 signature is not 64 bytes".into()))?;
+            let a = crate::esig::verify_p256_tx(&d.tx_id, &s64, &x.signatures[0].proof).map_err(|er| InvalidTx(format!("keyType 5 signature refused: 0x{:04x}", er.code())))?;
+            hex0x(&a)
+        } else {
+            tx_sender(tx).map_err(|er| InvalidTx(format!("signature: {er}")))?
+        };
         if signer != hex0x(&e.key_id[12..]) {
             if NEW_WIRE_OPS.contains(&op) {
                 return unsupported(format!("{opname}: signer {signer} is not the key id; the body wire of this 0.29.0 op is read from V65.1 [INF field order], so the txId may be wrong"));
@@ -761,7 +801,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         max_work: e.max_work,
         items: vec![],
     };
-    let cov = if v52 {
+    let cov = if v52 && e.fee_mode == 3 {
         let c = crate::fee_cover::cover(&ctx_tx, prices, &OvView(ov), rv >= 7, 0).map_err(Unsupported)?;
         if !c.ok {
             let f = c.fault.as_ref().unwrap();
@@ -782,6 +822,40 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         if ov.get(&mk).is_none() {
             put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
         }
+    }
+    // fee mode 2 (rule 11+): the sponsor's approval is a keyType-1 signature over `SponsorApproval(txId, maxFee)` (EIP-712) that must recover to the sponsorRef address (0x0201 naming entry 2), and the
+    // envelope proves the sponsor's address like a co-signer: `0904 || sponsor` when absent (official `tx::envelope_writes`, "the mode-2 sponsor's Receivable"). NOT checked against a real block.
+    let mut sponsor_s20: Option<[u8; 20]> = None;
+    if mode2 {
+        crate::esig::verify_sponsor_entry(&NETWORK_ID, &d.tx_id, e.max_fee, &sref, &x.signatures[1].sig).map_err(|r| InvalidTx(format!("sponsor approval refused: 0x{:04x} detail 0x{:x}", r.code, r.detail)))?;
+        let s20 = crate::envelope::word_address(&sref).ok_or_else(|| InvalidTx("sponsorRef is not an address word".into()))?;
+        // from rule 12 a sponsor whose address has an AccountPolicy (0109) is refused with 0x0306 naming field 12 (official `sponsor::resolve`)
+        crate::sponsor_fee::resolve_mode2(rule_def_of(rv).mode2_no_rules, ov.get(&ekey(0x0109, &[&addr_word(&s20)])).is_some()).map_err(|r| InvalidTx(format!("sponsor refused: 0x{:04x} detail 0x{:x}", r.code, r.detail)))?;
+        let mk = key(0x0904, &[&s20]);
+        if ov.get(&mk).is_none() {
+            put_grow(ov, mk, val(0x0904, &[]), &mut env_grow);
+            notes.push("fee mode 2: the sponsor's Receivable marker 0904 written (envelope proves the sponsor)".into());
+        }
+        sponsor_s20 = Some(s20);
+    }
+    // fee mode 1 (rule 11+): the allowance `0A01[sponsorRef]` pays. `resolve` (0x0306 / 0x0308 / tip 0x0213) and the envelope's write of the slot's SponsorUse `0A02[id, slot]` when absent (day, zeros; 156 bytes of state).
+    // A failure the allowance does not pay goes to a second payer (the account): not modelled, a named stop. NOT checked against a real block.
+    let mut mode1_ctx: Option<crate::sponsor_fee::Mode1> = None;
+    if e.fee_mode == 1 {
+        let reserve = crate::fee_cover::fee_calc(prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, 0, None).reserve;
+        let m = {
+            let get = |k: &[u8]| ov.get(k);
+            crate::sponsor_fee::resolve_mode1(&get, &sref, op, &e.principal, &e.key_id, session, e.tip_per_ru, slot_ms, &native, rule_def_of(rv).sponsor_fail_strikes, reserve)
+                .map_err(|r| InvalidTx(format!("sponsor allowance refused: 0x{:04x} detail 0x{:x}", r.code, r.detail)))?
+        };
+        if !m.pays_failure {
+            return unsupported("fee mode 1 with an allowance that does not cover failures: a failure falls to the account as the second payer (not modelled)");
+        }
+        let uk = ekey(0x0a02, &[&sref, &[m.slot]]);
+        if ov.get(&uk).is_none() {
+            put_grow(ov, uk, crate::sponsor_fee::Use { day: m.day, ..Default::default() }.enc(), &mut env_grow);
+        }
+        mode1_ctx = Some(m);
     }
     // IDENTITY_JOIN (block 54,447, rule 9; official `tx::envelope_writes_in`, `prove_joiner`): the joiner's role-4 signature proves ITS address, so `0904 || joiner` (empty value, 90 bytes = 4,500 RU) is
     // written whatever the handler does, when it is absent. The joiner of 54,447 had only received a BALANCE_TRANSFER (54,446, which writes no marker), so the marker was new; the joiner of the rule-8 join
@@ -873,6 +947,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let policy_term = if bare { 0 } else { ov.get(&ekey(0x0109, &[&e.principal])).map_or(0, |v| 12 * v.len() as u64) };
     let base_only = crate::exec::base_op_work(op, rv).map(|b| b + policy_term) == Some(out.work) && out.growth == 0;
     let mut leaf = (0u128, 0u128);
+    let mut generalised_leaf = false;
     match out.status {
         Status::Ok => {}
         Status::Fail(c, dt) if base_only => {
@@ -880,7 +955,13 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             notes.push(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: leaf with the failure code, handler overlay dropped, nonce kept, fee paid (docs/EXECUTOR.md, blocks 47814..49286)"));
         }
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
-        Status::Fail(c, dt) => return unsupported(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: the failed-tx leaf and fee are never seen on chain{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
+        // Any other handler failure (official `tx.rs`: a `Fail::Rule` is charged opWork-so-far + sigWork + 50 x envelope bytes, the handler's writes and bytes dropped): MODELLED, NOT VERIFIED -
+        // only the two leaves above are on the chain (0x2120 at 49,286; the stale rating 0x1001 of 50,692 / 50,696 / 50,700). The state growth the handler met is not charged.
+        Status::Fail(c, dt) => {
+            leaf = (c as u128, dt as u128);
+            generalised_leaf = true;
+            notes.push(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: leaf charged opWork-so-far + sigWork + envelope bytes, handler overlay dropped (official tx.rs; MODELLED, not verified against a real block)"));
+        }
         Status::Gap(m) => return unsupported(format!("gap in {opname}: {m}{}", if out.notes.is_empty() { String::new() } else { format!(" [{}]", out.notes.join(" || ")) })),
         st => return unsupported(format!("{opname} handler stopped: {st:?}")),
     }
@@ -905,7 +986,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let rating_extra = if op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
     let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
-    let ru = ru_delta_knob(height, sig_work + out.ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra);
+    let sponsor_ru = crate::sponsor_fee::sponsor_work(e.fee_mode, rule_def_of(rv).mode2_no_rules, SPONSOR_READ_RU, SPONSOR_ABSENT_RU);
+    // a failed handler's leaf counts the work it metered (`out.work`), not its state growth (official `tx.rs`); sponsorWork is part of opWork, so a failure pays it too
+    let handler_ru = if generalised_leaf { out.work } else { out.ru };
+    let ru = ru_delta_knob(height, sig_work + sponsor_ru + handler_ru + RU_PER_NEW_BYTE * env_grow + join_extra + rating_extra + merge_marker_extra);
     if ru > e.max_work {
         return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
     }
@@ -913,6 +997,29 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     let (k1, k2, kf) = (kbal(ov, 1, &signer20), kbal(ov, 2, &signer20), kbal(ov, 0x0f, &signer20));
     let base_fee = tx.len() as u128 * prices.0 + ru as u128 * prices.1;
     let mode = fee_cover.resolve(rv);
+    if e.fee_mode != 3 {
+        // a sponsored transaction (official `fees::sponsor`): the reserve must be held by the payer, the fee (base + tip) leaves it, the pool takes it. The signer pays nothing.
+        let reserve = crate::fee_cover::fee_calc(prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, 0, None).reserve;
+        let refuse = |r: crate::envelope::Reject| InvalidTx(format!("sponsored fee refused: 0x{:04x} detail 0x{:x}", r.code, r.detail));
+        let (pk, payer20, held) = if let Some(m) = &mode1_ctx {
+            let pk = key(0x0901, &[&[5], &sref, &native]);
+            let held = bal(ov, &pk).unwrap_or(0);
+            crate::sponsor_fee::cover_mode1(m, reserve, held).map_err(refuse)?;
+            (pk, m.al.sponsor, held)
+        } else {
+            let s20 = sponsor_s20.ok_or_else(|| Unsupported("fee mode 2 without a sponsor".into()))?;
+            let pk = key(0x0901, &[&[2], &addr_word(&s20), &native]);
+            let held = bal(ov, &pk).unwrap_or(0);
+            crate::sponsor_fee::cover_mode2(held, reserve).map_err(refuse)?;
+            (pk, s20, held)
+        };
+        let fee = charge_fee(ov, pk, held, e, tx.len(), ru, prices)?;
+        if let Some(m) = &mode1_ctx {
+            ov.put(ekey(0x0a02, &[&sref, &[m.slot]]), crate::sponsor_fee::settle_use(m, fee, leaf == (0, 0)).enc());
+        }
+        notes.push(format!("fee mode {}: the {} pays {fee} (reserve {reserve}); the signer pays nothing (official fees::sponsor; NOT verified against a real block)", e.fee_mode, if mode1_ctx.is_some() { "allowance" } else { "sponsor" }));
+        return Ok((d.tx_id, ru, fee, FeeHint { tx_id: d.tx_id, signer: signer20, anchor: Some(pr.anchor), payer: payer20, mode, principal: Some(e.principal), payer_class: None, signer_kind1: k1, signer_kind2: k2, signer_kind_f: kf, fee }, leaf));
+    }
     if let Some(cov) = cov {
         // V52: net effect = payer -fee (reserve taken, refund returned), pool_add(base + tip), a delegated tx's capability budget kind 4 spent += fee
         let ch = crate::fee_cover::charge(&cov.fee, prices.0, prices.1, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, ru, 0).map_err(|er| InvalidTx(format!("Fee::charge {er:?}")))?;
@@ -1004,6 +1111,10 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         let Op::Transfer(t) = &x.op else {
             return unsupported(format!("op 0x{:03x} {}{}", x.op_type, crate::ops::lookup(x.op_type).map_or("(no such op)", |o| o.0), official_note(block_rule(x.env.rule_version, slot_ms), x.op_type, x.op_version)));
         };
+        let rvt = block_rule(x.env.rule_version, slot_ms);
+        if (6..=crate::fork_table::MAX_RULE).contains(&rvt) {
+            envelope_precheck(&x, rvt, "BALANCE_TRANSFER")?;
+        }
         let e = &x.env;
         if e.principal != [0u8; 32] {
             return unsupported("BALANCE_TRANSFER of a principal-bound tx (kind-1 holder, policy term, auth)");
@@ -1545,12 +1656,18 @@ mod tests {
         assert_eq!(hex::encode(ov.m[&key(0x0706, &[&pid2, &[3], &1u32.to_be_bytes()])].clone().unwrap()), format!("0706000102{}{}", hex::encode(&wv), hex::encode(&cv)));
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
-        // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: such a failure is not a modelled leaf (unsupported, never guessed)
+        // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: since 0.3.40 this is the GENERALISED failure leaf (official `tx.rs`: ru = sigWork +
+        // opWork so far + 50 x envelope bytes, handler overlay dropped), MODELLED and not verified against a real block (only 0x2120 at 49,286 and the stale rating of 50,692 are)
         let mut m2 = pre_state_48305(2, true);
         let g: [u8; 32] = hex::decode("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821").unwrap().try_into().unwrap();
         m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
-        let e = run_48305(&m2).0.unwrap_err();
-        assert!(e.downcast_ref::<Unsupported>().unwrap().0.contains("0x2701"));
+        let (r2, ov2) = run_48305(&m2);
+        let rep2 = r2.expect("a failing handler is a leaf, not a stop");
+        assert_eq!((rep2.results[0].1, rep2.results[0].2), (0x2701, 0x30000));
+        assert!(rep2.notes.iter().any(|n| n.contains("MODELLED, not verified")), "{:?}", rep2.notes);
+        assert!(!ov2.m.contains_key(&key(0x0701, &[&pid, &[3], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])), "the handler's writes are dropped");
+        // opWork so far + sigWork + 50 x envelope bytes: 90,000 + the 11,100 prefix and the metered group reads + 50 x the envelope's growth, never the handler's state growth
+        assert_eq!(rep2.used_ru, 187_400);
     }
 
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
