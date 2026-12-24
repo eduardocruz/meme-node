@@ -74,7 +74,7 @@ fn signer(ex: &Exec) -> Result<Addr, Res> {
 }
 
 /// `typed::put` of a `Balance`: a record at 0 is deleted (the official codec keeps no zero record).
-fn put_balance(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
+pub(super) fn put_balance(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
     if amount == 0 { ex.del(&key(0x0901, &[&[kind], holder, asset])); } else { ex.set_balance(kind, holder, asset, amount); }
 }
 
