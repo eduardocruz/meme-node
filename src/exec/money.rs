@@ -18,24 +18,31 @@ fn credit(ex: &mut Exec, kind: u8, holder: &B32, amount: u128) -> R {
 /// `money::credit_address` (principal-origin transfers) / `credit_unbound` (bare-address origin) for a kind-2 recipient.
 fn credit_address(ex: &mut Exec, rw: &B32, amount: u128, from_principal: bool, sender: &B32) -> R {
     let a = word_addr(rw).ok_or(Res::Internal("recipient is no address word"))?;
-    if let Some(b) = ex.binding(&a) { return credit(ex, 1, &b.principal, amount); }
-    if !from_principal || ex.has(&key(0x0904, &[&a])) { return credit(ex, 2, rw, amount); }
-    // park as a pending claim (credit_address steps 4-6)
     let r = ex.ctx.rules.clone();
-    if amount < r.min_pending_amount { return fail(0x2906, 0); }
+    // Held transfers (rule 11, official `transfer::move_funds` / `money::credit_from_address`): an identity's credit lands at once and reads no binding; an address account's lands at once when
+    // the recipient is proven (Receivable) or the amount is below `minPendingAmount`, else it is held with the sender's address word as the item's sender.
+    let held_rule = r.version >= 11;
+    if held_rule && (from_principal || amount < r.min_pending_amount || ex.has(&key(0x0904, &[&a]))) { return credit(ex, 2, rw, amount); }
+    if !held_rule {
+        if let Some(b) = ex.binding(&a) { return credit(ex, 1, &b.principal, amount); }
+        if !from_principal || ex.has(&key(0x0904, &[&a])) { return credit(ex, 2, rw, amount); }
+        if amount < r.min_pending_amount { return fail(0x2906, 0); }
+    }
+    // park as a pending claim (official `money::hold`); a held credit meters `work::held_counts` before it reads the two counts and `work::held_write` once 0x2902 has passed
     let (ks, kr) = (key(0x0906, &[&[1], sender]), key(0x0906, &[&[2], rw]));
     let cs = ex.get(&ks).and_then(|v| PendingCount::dec(v)).unwrap_or_default();
     let cr = ex.get(&kr).and_then(|v| PendingCount::dec(v)).unwrap_or_default();
+    if held_rule { ex.meter_add(7_400)?; }
     if cs.open >= r.max_pending_per_sender || cr.open >= r.max_pending_per_recipient { return fail(0x2902, 0); }
-    let id = object_id(&ex.ctx.tx_id, 0, 0x901);
+    if held_rule { ex.meter_add(17_200)?; }
+    let id = super::ids::pending_id(sender, cs.next_seq);
     let exp = ex.ctx.now_ms.saturating_add(r.pending_expiry_ms);
     ex.put(key(0x0905, &[&id]), PendingRec { recipient: a, sender: *sender, expires_ms: exp }.enc());
     ex.set_balance(0xf, &id, &r.asset, amount);
     ex.put(ks, PendingCount { open: cs.open + 1, next_seq: cs.next_seq + 1 }.enc());
-    ex.put(kr, PendingCount { open: cr.open + 1, next_seq: cr.next_seq + 1 }.enc());
-    queue_add(ex, 1, exp, 0, &id, &[]);
-    ex.meter_add(5000)?;
-    ex.note("pending expiry queue kind and 0906 side values are not decoded (MODEL)");
+    ex.put(kr, PendingCount { open: cr.open + 1, next_seq: cr.next_seq }.enc());
+    queue_add(ex, 1, exp, 0x0f3c, &id, &[]);
+    if !held_rule { ex.meter_add(5000)?; }
     Ok(())
 }
 

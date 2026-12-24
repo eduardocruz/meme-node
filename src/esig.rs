@@ -19,6 +19,10 @@ pub enum SigError {
     Invalid,
     /// the key description does not decode (0x0215).
     KeyDesc,
+    /// keyType 6: the client data the chain refuses to rebuild (0x0210).
+    ClientData,
+    /// keyType 6: the authenticator flags (0x0211).
+    AuthFlags,
 }
 impl SigError {
     pub fn code(self) -> u16 {
@@ -26,6 +30,8 @@ impl SigError {
             SigError::HighS => crate::envelope::NONCANONICAL_SIGNATURE,
             SigError::Invalid => crate::envelope::BAD_SIGNATURE,
             SigError::KeyDesc => crate::envelope::KEY_DESC,
+            SigError::ClientData => 0x0210,
+            SigError::AuthFlags => 0x0211,
         }
     }
 }
@@ -83,6 +89,97 @@ pub fn verify_p256_tx(tx_id: &B32, sig: &[u8; 64], proof: &[u8]) -> Result<[u8; 
     let s = P256Signature::from_slice(sig).map_err(|_| SigError::Invalid)?;
     key.verify_prehash(&e, &s).map_err(|_| SigError::Invalid)?;
     Ok(key_address(crate::envelope::KEY_TYPE_P256, proof))
+}
+
+
+/// keyType 6, a passkey (official `sig::verify_webauthn_tx`, `WebAuthnProof::decode`, `webauthn_prehash`; chain-tx 0.31.18, Apache-2.0): the proof is CE-encoded `(bytes keyDesc6, uint8 flags,
+/// uint32 signCount, uint8 form, uint16 port, list<bytes32> batch, bytes tail)`; the chain rebuilds clientDataJSON and authenticatorData from it and the txId, and the signature is ECDSA over P-256
+/// of `SHA-256(authenticatorData || SHA-256(clientDataJSON))`. keyDesc6 = `Q (33) || req (1) || rpIdLen (1) || rpId`.
+pub fn verify_webauthn_tx(tx_id: &B32, sig: &[u8; 64], proof: &[u8]) -> Result<[u8; 20], SigError> {
+    let sha = |parts: &[&[u8]]| -> B32 { let mut h = Sha256::new(); for p in parts { h.update(p); } h.finalize().into() };
+    // WebAuthnProof::decode
+    let mut at = 0usize;
+    let mut take = |n: usize, err: SigError| -> Result<&[u8], SigError> {
+        let end = at.checked_add(n).filter(|&e| e <= proof.len()).ok_or(err)?;
+        let out = &proof[at..end];
+        at = end;
+        Ok(out)
+    };
+    let n = u32::from_be_bytes(take(4, SigError::KeyDesc)?.try_into().unwrap()) as usize;
+    if !(36..=99).contains(&n) { return Err(SigError::KeyDesc); }
+    let key_desc = take(n, SigError::KeyDesc)?.to_vec();
+    let cd = SigError::ClientData;
+    let flags = take(1, cd)?[0];
+    let sign_count = u32::from_be_bytes(take(4, cd)?.try_into().unwrap());
+    let form = take(1, cd)?[0];
+    let port = u16::from_be_bytes(take(2, cd)?.try_into().unwrap());
+    let count = u32::from_be_bytes(take(4, cd)?.try_into().unwrap()) as usize;
+    if count > 8 { return Err(cd); }
+    let mut batch: Vec<B32> = vec![];
+    for _ in 0..count { batch.push(take(32, cd)?.try_into().unwrap()); }
+    let tn = u32::from_be_bytes(take(4, cd)?.try_into().unwrap()) as usize;
+    if !(1..=160).contains(&tn) { return Err(cd); }
+    let tail = take(tn, cd)?.to_vec();
+    if at != proof.len() { return Err(cd); }
+    // check 1: keyDesc6
+    let (req, rp_id) = (key_desc[33], &key_desc[35..]);
+    let is_rp_id = (1..=64).contains(&rp_id.len())
+        && rp_id.split(|&b| b == b'.').all(|l| (1..=63).contains(&l.len()) && l.iter().all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && l.first() != Some(&b'-') && l.last() != Some(&b'-'));
+    if req > 1 || key_desc[34] as usize != rp_id.len() || !is_rp_id { return Err(SigError::KeyDesc); }
+    let key = decode_p256_key(&key_desc[..33])?;
+    // check 2: UP set, UV when required, AT and ED clear
+    if flags & 0x01 == 0 || (req == 1 && flags & 0x04 == 0) || flags & 0xc0 != 0 { return Err(SigError::AuthFlags); }
+    // check 3: the origin
+    let origin: Vec<u8> = if rp_id == b"localhost" {
+        if port == 80 { return Err(cd); }
+        let mut o = b"http://localhost".to_vec();
+        if port != 0 { o.push(b':'); o.extend_from_slice(port.to_string().as_bytes()); }
+        o
+    } else if port == 0 { [&b"https://"[..], rp_id].concat() } else { return Err(cd) };
+    // check 4: the challenge, the txId or the batch's
+    let challenge: B32 = if batch.is_empty() { *tx_id } else {
+        let ascending = batch.windows(2).all(|w| w[0] < w[1]);
+        if !(2..=8).contains(&batch.len()) || !ascending || !batch.contains(tx_id) { return Err(cd); }
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&t("6529.TxBatch.v1"));
+        buf.extend_from_slice(&u(64u128));
+        buf.extend_from_slice(&u(batch.len() as u128));
+        for w in &batch { buf.extend_from_slice(w); }
+        k(&[&buf])
+    };
+    // check 5: form and tail
+    if form > 1 { return Err(cd); }
+    if tail != b"}" {
+        let shaped = tail.first() == Some(&b',') && tail.last() == Some(&b'}');
+        let printable = tail.iter().all(|&b| (0x20..=0x7e).contains(&b) && b != b'\\');
+        let forbidden: [&[u8]; 5] = [b"\"type\"", b"\"challenge\"", b"\"origin\"", b"\"crossOrigin\"", b"\"topOrigin\""];
+        let repeats = forbidden.iter().any(|f| tail.windows(f.len()).any(|w| w == *f));
+        if !(shaped && printable && !repeats) { return Err(cd); }
+    }
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut b64 = Vec::with_capacity(43);
+    for chunk in challenge.chunks(3) {
+        let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let v = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for j in 0..=chunk.len() { b64.push(ALPHABET[((v >> (18 - 6 * j)) & 63) as usize]); }
+    }
+    let mut client = b"{\"type\":\"webauthn.get\",\"challenge\":\"".to_vec();
+    client.extend_from_slice(&b64);
+    client.extend_from_slice(b"\",\"origin\":\"");
+    client.extend_from_slice(&origin);
+    client.push(b'"');
+    if form == 1 { client.extend_from_slice(b",\"crossOrigin\":false"); }
+    client.extend_from_slice(&tail);
+    // check 6: authenticatorData, then the signature
+    let mut ad = [0u8; 37];
+    ad[..32].copy_from_slice(&sha(&[rp_id]));
+    ad[32] = flags;
+    ad[33..].copy_from_slice(&sign_count.to_be_bytes());
+    let e = sha(&[&ad, &sha(&[&client])]);
+    check_p256_scalars(sig)?;
+    let sg = P256Signature::from_slice(sig).map_err(|_| SigError::Invalid)?;
+    key.verify_prehash(&e, &sg).map_err(|_| SigError::Invalid)?;
+    Ok(key_address(crate::envelope::KEY_TYPE_WEBAUTHN, &key_desc))
 }
 
 /// `envelope::domain_separator`: `hashStruct(EIP712Domain{name "6529 Network", version "1", salt networkId})`.
