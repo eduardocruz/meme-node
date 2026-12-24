@@ -107,3 +107,31 @@ Next step to get valid states: fix 46,363 (replay the 8,948-block prefix in 185 
 
 From the valid 54,962 snapshot (`SNAPSHOT=$WORK/snaps/valid-54962.snap.gz EXTRA_ENV=EXEC_ROSTERS_FROM=<state-valid-54962>/exec-resume.json bash scripts/cloud_replay.sh run 54962 55539 <label>`): `executed 577, state_root matched 577/577` (25 s), as in 0.3.37.
 `run 55539 57800` stops before executing anything: `canonical blocks 1..=55539 not all found in the body chunks` (55,540..57,775 are not in the replay data; the Watcher export 66,797..110,586 has no state to start from). Nothing past 55,539 can be shown as verified until the Mac exports the gap.
+
+## Results (2026-12-24): the replay is valid to 58,581; TDH days after the identity switch
+
+Data re-synced (`bash scripts/cloud_replay.sh data`): bodies and headers now cover 55,540..113,346 (the Watcher export 57,776..66,796 and 66,797..110,586, the gaps 60,141..63,379 and the tip 110,587..113,346). Resume from the valid 55,539 snapshot
+(`SNAPSHOT=snaps/valid-55539.snap.gz EXEC_ROSTERS_FROM=state-f/exec-resume.json bash scripts/cloud_replay.sh run 55539 57812 g`): `executed 2273, state_root matched 2273/2273` (55 s; rules 10 and 11, the day roll of 20792 is the next block).
+
+* **Day 20792 needs a TDH list the cloud did not have; the cloud derives it.** The day roll at 57,813 applies the TdhDailyApply item of day 20792 (`FIRST DIVERGENCE ... no TDH weights table for applied day 20792`). All its inputs are public:
+  `tools/eth_days_fetch.py fetch 20792 20792` (read-only archive RPC, `ETH_RPC` default `https://rpc.mevblocker.io`; about 12 minutes, most of it the 582 `getClaimForToken` calls and the proofs) writes `eth-*-20792-20792.*`; the TDH of the day is then
+  `tdh_derive_days.py ... --days 20792 20792 --write-data`.
+* **The Ethereum consolidation events are not the grouping after the identity switch.** From day C (20787, rule id tdh-v1.5) the official TDH takes its groups from the chain: `Source::Membership` (tdh-core `consolidation.rs`, P26 6.6; chain-node `membership.rs`: the
+  `AddressBinding` rows of the state the day's first block runs on, grouped by principal, no four-wallet limit). This is the cause of the "+1,957 / +4 wallets" residual of days 20787..20791 (one 4-wallet Ethereum cluster the chain does not hold). With the groups of OUR OWN state at 57,812
+  (`scripts/tdh_membership_from_snapshot.py SNAP OUT.json`, then `scripts/derive_tdh_membership.py SPEC_DIR OUT.json -- OUT_DIR --days 20792 20792 --write-data`) day 20792 reproduces the on-chain item exactly: `20792 PASS (ITEM at height 57813) wallets 11200 identities 10249 tokens 130330
+  total_tdh 2221144089`, `matches chain wallet_root: True` (the plain Ethereum derivation: +3 wallets, token_count -1, total +1,656). The files it writes (`tdh-wallet-leaves-20792.json`, `tdh-account-weights-all-20792.json`, ...) go into `REPLAY_DATA`; they are a function of
+  the identity state, so they stay out of every repository. The spec repo's `tools/tdh_derive_days.py` needs one fix for the new body file names (`bodies-gaps-60141-63379.txt.gz` breaks its `int(name.split("-")[1])` sort key).
+* **Two executor fixes** (a RU price and the settle walk's unit price): `HANDLE_CLAIM` under rule 10's identity extras counts two more reads in its opWork (block 58,570, real RU 183,950; official `chain-tx work.rs` `extras`), and a key bucket that the account still
+  names and that has no unit of the day settles (22,700 + 5,700 + the payout) instead of folding (the 41,000 fold is only for a retiring key; blocks 57,826 / 57,827 differed by one settle unit). The official answer key (`tools/official-harness`, now with the parent walk for heights past the
+  canonical list, the whole last record of a body file and `EXTRA_TDH_DAYS=20792` for a rebuilt day list) matches every block 57,813..=58,582, so the differences were found as one row family each.
+* **Result 57,813..=58,581:** `executed 769, state_root matched 769/769` from the valid 57,812 snapshot (30 s). Valid states: `scratch/snaps/valid-57812.snap.gz`, `scratch/snaps/valid-58581.snap.gz` (private, never committed).
+* **Held transfers from addresses (rule 11), block 58,582.** An address account's transfer to an address that has no Receivable and is not below `minPendingAmount` is parked as a Pending item (sender = the sender's address word, id `pending_id(sender, nextSeq)`,
+  recipient count keeps `nextSeq` 0, PENDING_EXPIRE 0x0f3c queued at the expiry), metering 7,400 before the counts and 17,200 after 0x2902 (`work::held_extra` 24,600); an identity's credit lands at once and reads no binding (official `money::credit_from_address`,
+  `transfer::move_funds`). The wallet-signed fast path of `tx_exec` and `exec::money` both implement it.
+* **keyType 6 (passkey) signatures** (`esig::verify_webauthn_tx`, official `sig::verify_webauthn_tx`), block 58,606 (PENDING_CLAIM): the client data and authenticator data are rebuilt from the proof; the claim's RU lost 4,500 because the envelope's Receivable marker was
+  charged twice (the handler overlay now sees it).
+* **Rule-9 wallet policies, block 58,609:** a bare wallet's IDENTITY_CREATE with a role-2 co-signer of keyType 5 (and a keyType-6 entry 0); the first POLICY_SET's work is the official reads ((members + 1) x 3,700, plus one when the wallet is bound), and a bare wallet with
+  its own policy pays the policy read, 12 RU a byte (METER trace of the official harness: 2,928 for a 244-byte record).
+* **Result 58,582..=60,140:** `executed 1532, state_root matched 1532/1532` from the valid 58,608 snapshot (the same run is valid from 58,581 on). Valid states: `scratch/snaps/valid-58605.snap.gz`, `valid-58608.snap.gz`, `valid-60140.snap.gz`.
+* **Next divergence: block 60,141**, `0x1004 PROVIDER_REGISTER` (the AI row, P61 1.17: `Provider` records, PROVIDER numbers; then 0x1005 PROVIDER_UPDATE and 0x1009 SERVING_GRANT with ed25519 ZIP-215 proofs at 60,169, escrow 0x14xx from 65,021 on):
+  a new operation family with no handler here (official `chain-exec/src/handlers/ai.rs`, `chain-tx/src/ai_ops.rs`). Days 20793 and later also need their TDH list (fetch and derive as above) when the day roll is reached.
