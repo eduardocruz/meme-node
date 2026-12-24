@@ -90,11 +90,12 @@ pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
         Some(h) => super::extras::takes_back(ex, &pid, &new, &h, ex.ctx.now_ms)?,
         None => false,
     };
-    // rule 8 (V86.2 / V86.7): the claim meters 2 N + 3 reads of 3,700 (N = the claimant's bound wallets, clusters not deduplicated; the cap of 16 only bounds the admission, not the meter)
+    // rule 8 (V86.2 / V86.7; official `handle::claim`): P40's checks 1 and 2 come first; then `claim_limits` meters N x (cap work 3,700 + the binding read 3,700) for N = the claimant's bound wallets (clusters not
+    // deduplicated; the cap of 16 only bounds the admission). The three reads of Meta, IdentitySwitch and HandleClaimAt are in the opWork (`base_op_work`), so a refused or take-back claim pays no wallets.
     let r8 = ex.ctx.rules.version >= 8;
-    if r8 && !take_back { ex.meter_add(3_700 * (2 * p.wallets as u64 + 3))?; }
     if p.handle != cur { return fail(0x1001, 0x20000); }
     if !take_back { handle_free(ex, &new, 0x10000)?; }
+    if r8 && !take_back { ex.meter_add(3_700 * 2 * p.wallets as u64)?; }
     let now = ex.ctx.now_ms;
     // rule 8: the claim time of the identity, `0132 | id` = `01320001 | u64` (new family, 110 bytes); the guards of the v8 params 0x065d / 0x065f (TDH >= handleMinTdh, season) are not decoded
     if r8 && !take_back { ex.put(key(0x0132, &[&pid]), W::rec(0x0132).u64(now).done()); }

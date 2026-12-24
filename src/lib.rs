@@ -51,6 +51,7 @@ pub mod import_file;
 pub mod predict_import;
 pub mod predict_waves;
 pub mod waves_file;
+pub mod handle_fix_import;
 pub mod predict_settle;
 pub mod predict_sys;
 pub mod roster_derive;

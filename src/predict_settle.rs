@@ -28,8 +28,9 @@ fn in_call_window(slot: u64) -> bool {
     // official `off_roster::walk_with`: the walk runs in any block with an account to take (`left` > 0, set by the finish's `top_up`) and room; there is no slot limit after a finish (54,963: the finish was at
     // 54,955 and every block to 54,963 had no room, the call came at 54,964). With no finish seen in this run (a seed) the state's `left` and the pending test decide.
     let Some(f) = *FINISH_SLOT.lock().unwrap() else { return true };
-    let done_before = CALL_SLOT.lock().unwrap().is_some_and(|c| c > f && c != slot);
-    slot > f && !done_before
+    // a finish's `top_up` gives the walk `left` = ceil(count / 7) accounts, and each call takes one: the window stays open while the state's `left` and the pending test (`off_roster_pending`) say an account is
+    // due, so a second call of the same finish (block 69,331: the finish at slot 73,494 left 2, the first call at 73,511, the second at 73,516) is a candidate too
+    slot > f
 }
 
 
@@ -142,13 +143,13 @@ pub fn finished_here(slot: u64) -> bool {
 }
 
 pub fn settle(ov: &mut Ov, applied: u32, rule6: bool, slot: u64) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
-    settle_room(ov, applied, rule6, slot, false, false)
+    settle_room(ov, applied, rule6, slot, false, false, None)
 }
 
 /// `room`: the rating, vote and binding steps of this block left system budget over (`state_predict::sys_items` asks the roll). The official best-effort walk runs on exactly that room
 /// (`off_roster::walk_with`: `used < min(share, room)`, its first unit too), so the deferred call is made in the first block after the finish that has room. There is no latest slot: a day roll's scan
 /// can leave no room for several blocks (54,955 finish, 54,964 call).
-pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: bool, off_in_finish: bool) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
+pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: bool, off_in_finish: bool, roster: Option<&[B32]>) -> Option<(u32, u32, Vec<Vec<u8>>, bool)> {
     let prior = ov.prior;
     let k10 = key(0x0910, &[]);
     let pre10 = prior.get(&k10)?;
@@ -235,6 +236,16 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     }
     // key buckets of `a` (0917 entries) that retire: a state-2 key, or any key of an account that left the candidate list (0c12 number 0)
     let buckets_of = |a: &[u8]| -> Vec<Vec<u8>> { prior.scan(&key(0x0917, &[a])).into_iter().map(|(_, v)| v[4..36].to_vec()).collect() };
+    // official `consensus::naming::Named::namer` (the settle's `Names`): a key is named by its KeyAuth's account only while it is NAMED and the roster of the BLOCK's day carries it; a key bucket whose key
+    // no account names folds into its account's own bucket (`daily::fold_into`, the unit's `names.names(a, k)`). Block 63,561: the key of an address account that left the day-20794 roster (it is on 20792,
+    // not on 20793 / 20794) folds, the account is left with its own bucket only (`OwnUnit::Leave`) and joins the off-roster list. Only the plain case is modelled: the KeyAuth's account is `a` itself.
+    let off_the_roster = |a: &[u8], kid: &[u8]| -> bool {
+        let Some(r) = roster else { return false };
+        match prior.get(&key(0x0c13, &[kid])) {
+            Some(k) => k.len() > 86 && k[86] == 1 && k[4..36] == *a && !r.iter().any(|x| x[..] == *kid),
+            None => false,
+        }
+    };
     let retires = |a: &[u8], kid: &[u8]| -> bool {
         // V25.2 / V34.3 (block 40711; the spec says the binary tests `0916.b >= D`, the account-level form of this test): a key whose `0c13` is state 2 and that holds no `0912` unit of the
         // day retires (its account stays a candidate: 43546); a state-2 key with a unit of the day is settled like any other key (its share x is issued, nothing is merged).
@@ -242,7 +253,8 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         kid != [0u8; 32]
             && prior.get(&unit_k(kid)).is_none()
             && (prior.get(&key(0x0c13, &[kid])).map(|r| r.len() > 86 && r[86] == 2).unwrap_or(false)
-                || prior.get(&key(0x0c12, &[a])).map(|r| r.len() == 102 && u32at(&r, 70) == 0).unwrap_or(false))
+                || prior.get(&key(0x0c12, &[a])).map(|r| r.len() == 102 && u32at(&r, 70) == 0).unwrap_or(false)
+                || off_the_roster(a, kid))
     };
     let acct_retires = |a: &[u8]| buckets_of(a).iter().any(|kid| retires(a, kid));
     // every bucket retires (or none is left): the account is removed when its key-0 step runs
@@ -413,6 +425,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     // ---- per step
     let mut bal2: BTreeMap<Vec<u8>, u128> = BTreeMap::new();
     let mut bal3: BTreeMap<Vec<u8>, i128> = BTreeMap::new();
+    let mut moved4: BTreeMap<Vec<u8>, u128> = BTreeMap::new();
     let mut tomb: Vec<Vec<u8>> = vec![];
     let mut sum_x = 0u128;
     let mut skipped: Vec<(Vec<u8>, Vec<u8>)> = vec![];
@@ -467,6 +480,15 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
                 *bal3.entry(a.clone()).or_default() += add;
                 ov.del(kb);
             }
+            // `settle::fold_balances`: the fold moves the bucket's FeeAccrual (kind 4) to the own bucket too (block 63,569: the own bucket's payout carried a folded key's fees); a step 2 / 3 incident's forfeit of U is not modelled
+            let kb4 = bal_key(4, &owner);
+            if let Some(v) = prior.get(&kb4) {
+                let add = amt(&Some(v.clone()));
+                if add != 0 {
+                    *moved4.entry(a.clone()).or_default() += add;
+                }
+                ov.del(kb4);
+            }
             continue;
         }
         let pre16 = prior.get(&k16);
@@ -479,7 +501,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             // `(0, 0, D-1)` record (the three removals of the archive, 37876 / 37881: each has a non-zero merged release that the real chain does not pay)
             let (rel, es) = ov.get(&k20).and_then(|v| S::parse_entries(&v)).map(|e| S::vest_range(&e, d_t as u64, d_t as u64)).unwrap_or((0, vec![]));
             if !gone.contains(a) {
-                let w2 = amt(&prior.get(&bal_key(4, &owner)));
+                let w2 = amt(&prior.get(&bal_key(4, &owner))) + moved4.get(a).copied().unwrap_or(0);
                 ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &d_t.to_be_bytes(), &0u128.to_be_bytes(), &rel.to_be_bytes(), &w2.to_be_bytes(), &[0u8; 32]]));
                 if !es.is_empty() {
                     ov.put(k20, S::encode_entries(&es));
@@ -494,6 +516,11 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
                 continue;
             }
             ov.put(k16, val(0x0916, &[&0u64.to_be_bytes(), &(d_t - 1).to_be_bytes(), &[0u8; 80]]));
+            // the leaver keeps its own bucket unsettled (`OwnUnit::Leave`): folded fees stay in its FeeAccrual for the best-effort walk
+            if let Some(m) = moved4.get(a).copied().filter(|m| *m != 0) {
+                let k4 = bal_key(4, &owner);
+                ov.put(k4.clone(), val(0x0901, &[&(amt(&prior.get(&k4)) + m).to_be_bytes()]));
+            }
             continue;
         }
         if pre16.as_ref().map(|p| u32at(p, 12) >= d_t).unwrap_or(false) {
@@ -510,7 +537,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             None => 0,
         };
         let frm = pre16.as_ref().map(|p| u32at(p, 12) as u64 + 1).unwrap_or(d_t as u64);
-        let old = prior.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
+        let old = ov.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
         let (rel, es) = S::vest_range(&old, frm, d_t as u64);
         let es = S::add_entry(&es, d_t, x).unwrap_or(es);
         let nxt = ov.get(&key(0x0912, &[&(d_t + 1).to_be_bytes(), &kid])).is_some();
@@ -518,7 +545,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             Some(p) => (u32at(p, 4), u32at(p, 8).max(if nxt { d_t + 1 } else { 0 })),
             None => (1, 1),
         };
-        let w2 = amt(&prior.get(&bal_key(4, &owner)));
+        let w2 = amt(&prior.get(&bal_key(4, &owner))) + if kid == [0u8; 32] { moved4.get(a).copied().unwrap_or(0) } else { 0 };
         if std::env::var("SETTLE_DEBUG2").is_ok() && d_t == 20785 {
             eprintln!("STEP {} {} x {} rel {} w2 {} unit {} nxt {} old_n {} new_n {} frm {} pre16 {}", hex::encode(&a[28..]), hex::encode(&kid[..4]), x, rel, w2, unit.is_some(), nxt, old.len(), es.len(), frm, pre16.is_some());
         }
@@ -753,7 +780,7 @@ mod defer_tests {
         let run_room = |slot: u64, room: bool| {
             let view = M(m.clone());
             let mut ov = Ov { prior: &view, m: Default::default() };
-            let r = settle_room(&mut ov, 20789, true, slot, room, false);
+            let r = settle_room(&mut ov, 20789, true, slot, room, false, None);
             (r, ov.m)
         };
         let (r, w) = run_room(slot_ok + 1, true);
@@ -786,14 +813,13 @@ mod defer_tests {
             assert!(off_only && off > 0 && order.len() == 1);
             assert!(w.contains_key(&key(0x0916, &[&acct, &[0u8; 32]])), "the 0916 put is written at the early slot");
             assert_eq!(*CALL_SLOT.lock().unwrap(), Some(early));
-            // the call of this finish is made: no second candidate in a later block of the window, and the same block predicted again still is one
+            // the window follows the state's `left` and the pending test (block 69,331: a finish that left 2 has a second call in a later block); this view still holds `left`, so a later block is a candidate
             {
                 let view = M(m.clone());
                 let ov = Ov { prior: &view, m: Default::default() };
-                assert!(!off_call_candidate(&ov, 20789, early + 1), "already called for this finish");
+                assert!(off_call_candidate(&ov, 20789, early + 1), "`left` still allows an account");
                 assert!(off_call_candidate(&ov, 20789, early), "the same block again (facts sweep)");
             }
-            assert!(run_room(finish + 9, true).0.is_none(), "the call of this finish is made: no second one");
             *CALL_SLOT.lock().unwrap() = None;
             *FINISH_SLOT.lock().unwrap() = Some(slot_ok - 8);
         }

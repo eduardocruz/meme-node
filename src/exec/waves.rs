@@ -232,8 +232,8 @@ mod tests_wave {
         assert_eq!(RoleGrant::dec(&ns[&role_key(&wid, &P, ROLE_MANAGER)]), Some(RoleGrant { version: 1, grantor: P, expires: 0 }));
         assert_eq!(rd_u64(&ns[&key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32])]), Some(1098));
         assert_eq!(ns[&key(0x0004, &[&[WAVE_NUMBER_KIND], &Z32, &1097u64.to_be_bytes()])][4..36], wid);
-        // the admin group must exist and not be the open group; an absent read group is 0x2401 with the field index
-        assert_eq!(run(&st, 0x501, &cbody(&Z32)).0.status, Status::Fail(0x1004, 0x50000));
+        // a zero admin group passes (official `GroupRef::is_none`, block 91034); a missing one is 0x2401 with the field index
+        assert_eq!(run(&st, 0x501, &cbody(&Z32)).0.status, Status::Ok);
         assert_eq!(run(&st, 0x501, &cbody(&[0x7f; 32])).0.status, Status::Fail(0x2401, 0x50000));
         let mut s2 = gstore();
         s2.remove(&key(0x0402, &[&G_READ, &1u32.to_be_bytes()]));
