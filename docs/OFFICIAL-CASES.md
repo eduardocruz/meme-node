@@ -73,7 +73,7 @@ Two different claims, kept apart:
 
 Teacher-forced full range 60,141..113,346 with this branch: ok 53,018, diff 139, unsupported 49. Nothing here marks a day verified.
 
-Still no handler (blocks): 0x1408 NFT_MINT (66739), 0x140c ORDER_CREATE (95033), PTDH 0x801 (90999, 93097, 95907, 111519), 0x113/0x114 stepped merge (110617, 110668, 111302, 111328), 0x608 held TDH day lists (104726, 105027), POLICY_SET without 0109 (64977) and multi-sig list (102874), 0x901 principal-bound (73601), queue items 0x0f45 (95090, 103705-7) and 0x0f37 (106572-3), pTDH grant scan (23 blocks), 0x609 settle with entries (71549, 113055), RATING_SET spend_grant / reduction job (105980, 106079, 83674).
+Still no handler (blocks): 0x1408 NFT_MINT (66739), PTDH 0x801 (90999, 93097, 95907, 111519), 0x113/0x114 stepped merge (110617, 110668, 111302, 111328), 0x608 held TDH day lists (104726, 105027), POLICY_SET without 0109 (64977) and multi-sig list (102874), 0x901 principal-bound (73601), queue items 0x0f45 (95090, 103705-7) and 0x0f37 (106572-3), pTDH grant scan (23 blocks), 0x609 settle with entries (71549, 113055), RATING_SET spend_grant / reduction job (105980, 106079, 83674).
 
 ## Not done yet (no handler)
 
@@ -88,3 +88,7 @@ Two checkouts that build `tools/official-harness` through different manifest fol
 ## PTDH_GRANT 0x801 (rules 17 and 19)
 
 `opcase` now has `cases_ptdh`: 88 cases per rule (176 in all) covering UNLIMITED and wallet grantees, narrow scope walks, second and third grants, and refusals (end day, targets, grantees, reduce, too many, caps, step 6). The case JSON may carry `"cap"` (the grantor's wallet cap), which `tests/official_cases.rs` feeds to `hooks.rating_cap` because `tx_exec` has no cap(g) (`cap_unchecked`). All 176 match the official handler on status, code, detail, opWork, bytes and rows, and the prefetch list.
+
+## ORDER_CREATE 0x140c, PTDH_REVOKE 0x802, PTDH_END_SET 0x803
+
+opcase now covers rules 14/16/18 market SELL orders (156 cases) and rules 17/19 revoke / end-set (94 cases): 1766 cases in all, every one equal through `exec::run::apply` and the `later::wants` prefetch. Real block 95,033 (ORDER_CREATE, bare signer) equals the official write set and RU 581,050. PTDH_RATE 0x804, the ACTIVE-grant held / ENDED paths, the signed 0x1009 form and the nft lots / seed / identity-binding gaps remain. WAVE_CREATE / group replace: the signer as its own controller is not read (block 91,034). Nothing here marks a day verified.

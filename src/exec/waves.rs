@@ -86,8 +86,8 @@ pub const WAVE_NUMBER_KIND: u8 = 8;
 
 fn gref(v: &crate::opschema::Val) -> GRef { let b = Body(v); GRef { id: b.b32("groupId"), ver: b.u("version") as u32 } }
 
-/// RU of a 0x501 (V69.1): sig + 53,800 + 3,700 x reads (1 controller + 3 groups) + 50 x (222 + 329 + 179 + 302 [+ 146 if nonce 0]); the 302 holds when the kind-8 counter exists.
-pub fn create_ru(sig: u64, nonce: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 * 4 + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222 + 329 + 179 + 302) }
+/// RU of a 0x501 (V69.1): sig + 53,800 + 3,700 x reads (3 groups; the controller is the signer, not read) + 50 x (222 + 329 + 179 + 302 [+ 146 if nonce 0]); the 302 holds when the kind-8 counter exists.
+pub fn create_ru(sig: u64, nonce: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 * 3 + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222 + 329 + 179 + 302) }
 
 /// 0x501 `wave_create` (V69.1): `check_controller` (field 2), `resolve` readGroup / postGroup (fields 3 / 4), `resolve_admin` (field 5; the admin group must not be the open group, 0x1004), waveId =
 /// object_id(txId, 0, 0x501); writes in order: 0502 (waveId, 1), `policy_hash` (not stored anywhere the 227-byte layout can hold), 0501 (version 1, status 1, policyVersion 1, decisionCount 0, 64-byte tail zero [INF]),
@@ -238,7 +238,7 @@ mod tests_wave {
         assert_eq!(sizes, vec![(0x0502, 222), (0x0501, 329), (0x0403, 179), (0x0004, 151), (0x0005, 151), (0x0003, 111)]);
         // the counter existed: only the two number rows are new (302)
         assert_eq!(o.growth, 222 + 329 + 179 + 302);
-        assert_eq!(o.work, CREATE_BASE_WORK + 4 * 3_700);
+        assert_eq!(o.work, CREATE_BASE_WORK + 3 * 3_700);
         assert_eq!(o.ru, create_ru(0, 1) - 0);
         let w = Wave::dec(&ns[&key(0x0501, &[&wid])]).unwrap();
         assert_eq!((w.version, w.status, w.controller, w.admin, w.post.ver), (1, WAVE_OPEN, Some(P), GRef { id: G_ADMIN, ver: 1 }, 0));
@@ -251,9 +251,7 @@ mod tests_wave {
         let mut s2 = gstore();
         s2.remove(&key(0x0402, &[&G_READ, &1u32.to_be_bytes()]));
         assert_eq!(run(&s2, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x2401, 0x30000));
-        let mut s3 = gstore();
-        s3.remove(&key(0x0101, &[&P]));
-        assert_eq!(run(&s3, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x100f, 0x20000));
+        // the signer as its own controller is not read or tested (official `check_controller`)
     }
     fn pstore() -> (Store, B32) {
         let st = gstore();

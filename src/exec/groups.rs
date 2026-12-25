@@ -37,7 +37,7 @@ pub fn def_bytes(c: u64, k: u64) -> u64 { 167 + 33 * k + 81 * c }
 /// RU of a 0x401 (V68.2): sig + 45,700 + 3,700 x (1 + c2) + 50 x (148 + 167 + 33 k + 81 c [+ 146 if nonce 0]).
 pub fn create_ru(sig: u64, nonce: u64, c: u64, c2: u64, k: u64) -> u64 { sig + CREATE_BASE_WORK + 3_700 * (1 + c2) + 50 * ((if nonce == 0 { 146 } else { 0 }) + 148 + def_bytes(c, k)) }
 /// RU of a 0x402 (V68.3): sig + 53,100 + 3,700 x (1 + c2) + 50 x (167 + 33 k + 81 c [+ 146]).
-pub fn replace_ru(sig: u64, nonce: u64, c: u64, c2: u64, k: u64) -> u64 { sig + REPLACE_BASE_WORK + 3_700 * (1 + c2) + 50 * ((if nonce == 0 { 146 } else { 0 }) + def_bytes(c, k)) }
+pub fn replace_ru(sig: u64, nonce: u64, c: u64, c2: u64, k: u64) -> u64 { sig + REPLACE_BASE_WORK + 3_700 * c2 + 50 * ((if nonce == 0 { 146 } else { 0 }) + def_bytes(c, k)) }
 
 /// 0x401 `group_create` (V68.2): `check_controller` (field 1), `check_categories`, groupId = object_id(txId, 0, 0x401), `records::write` 0401 then 0402 (groupId, 1). The 0401 value: version 1, the
 /// controller (default the tx principal), both flag bytes the constant 1 (V70.6: `mov [..], 0x101`; the body's `visibility` is not stored there) and the creation time in ms ([INF CREATED_IS_MS]). Admission limits (<= 16 items, ranges) only reject.
@@ -251,9 +251,9 @@ mod tests {
         assert_eq!((g2.version, g2.active_from, g2.origin), (2, ctx().now_ms, 1), "V75.4: replace re-stamps activeFrom with the block time");
         let d2 = GroupDef::dec(&ns[&key(0x0402, &[&gid, &2u32.to_be_bytes()])]).unwrap();
         assert_eq!(d2.incl.len(), 2);
-        // the old version row stays; one new 0402 row of 167 + 33 x 2; the 0401 rewrite adds nothing; 1 read (the controller)
+        // the old version row stays; one new 0402 row of 167 + 33 x 2; the 0401 rewrite adds nothing; no read (the controller is the signer)
         assert!(ns.contains_key(&key(0x0402, &[&gid, &1u32.to_be_bytes()])));
-        assert_eq!((o.growth, o.work), (def_bytes(0, 2), REPLACE_BASE_WORK + 3_700));
+        assert_eq!((o.growth, o.work), (def_bytes(0, 2), REPLACE_BASE_WORK));
         assert_eq!(o.ru, replace_ru(0, 1, 0, 0, 2));
         assert_eq!(run(&st, 0x402, &rb(2, vec![], None)).0.status, Status::Fail(0x1001, 0x20000));
         assert_eq!(run(&ns, 0x402, &rb(1, vec![], None)).0.status, Status::Fail(0x1001, 0x20000));
