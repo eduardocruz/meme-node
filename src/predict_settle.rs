@@ -508,7 +508,8 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             // key retire: 0916/0920/0917 deleted, entries merged into the account's key-0 record, kind-3 bucket merged into key 0
             let z20 = key(0x0920, &[a, &[0u8; 32]]);
             let old = prior.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
-            let z = prior.get(&z20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
+            // the key-0 record as the earlier retires of this walk left it (an account can retire several keys in one block: 89,400, three of five)
+            let z = ov.get(&z20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
             let merged = merge_entries(&old, &z);
             // nothing to merge into an absent key-0 record: no write (block 43549, a key with an empty 0920)
             if !merged.is_empty() || prior.get(&z20).is_some() {
@@ -536,7 +537,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             }
             if !gone.contains(a) {
                 let k14 = key(0x0914, &[a]);
-                let mut v = prior.get(&k14).unwrap().clone();
+                let mut v = ov.get(&k14).unwrap_or_else(|| prior.get(&k14).unwrap().clone());
                 let c = u32at(&v, 8);
                 v[8..12].copy_from_slice(&(c - 1).to_be_bytes());
                 ov.put(k14, v);
