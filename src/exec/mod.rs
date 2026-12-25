@@ -30,6 +30,7 @@ pub mod series;
 pub mod ai;
 pub mod assets;
 pub mod nft;
+pub mod ptdh_ops;
 pub mod models;
 pub mod escrow;
 pub mod sponsor;

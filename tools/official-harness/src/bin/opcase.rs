@@ -24,6 +24,11 @@ use chain_tx::testing::Wallet;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+thread_local! {
+    /// The TDH day lists the official handler reads (`Env.tdh`); empty except in the pTDH cases.
+    static TDH: std::cell::RefCell<HeldLists> = std::cell::RefCell::new(HeldLists::new());
+}
+
 const T0: u64 = 1_800_000_000_000;
 const ONE: u128 = 1_000_000_000_000_000_000;
 const P: B32 = [0x7a; 32];
@@ -80,7 +85,7 @@ fn signed_bytes(c: &Case, rules: &Rules) -> Vec<u8> {
         fee_mode: 3,
         max_fee: 10 * ONE,
         // a prize's ESCROW_CREATE adds its ESCROW_END items' share of the system budget (2,646,700 at retries 7), more than the common 2,000,000
-        max_work: if matches!(&c.op, Op::EscrowCreate(o) if o.template == template::DECISION_PRIZE) || matches!(&c.op, Op::NftMint(_)) { 5_000_000 } else { 2_000_000 },
+        max_work: if matches!(&c.op, Op::EscrowCreate(o) if o.template == template::DECISION_PRIZE) || matches!(&c.op, Op::NftMint(_) | Op::PtdhGrant(_)) { 5_000_000 } else { 2_000_000 },
         ..TxHeader::default()
     };
     let mut tx = SignedTx { network_id: rules.network_id, header: h, op_type: c.op.code(), op_version: 1, body: c.op.to_value(), signatures: vec![] };
@@ -107,7 +112,10 @@ pub fn run(c: &Case, rules: &Rules) -> (Value, State) {
         Err(Fail::Stop(e)) => panic!("{}: stopped at admission: {e:?}", c.name),
         Ok((a, signers)) => {
             let params = Params::new(rules.clone());
-            let tdh = HeldLists::new();
+            let tdh = TDH.with(|t| t.borrow().clone());
+            if c.op.code() == 0x801 {
+                case["cap"] = json!(chain_exec::ratings::cap::cap(&c.state, &tdh, &c.principal).unwrap().to_string());
+            }
             let env = Env { block, params: &params, tdh: &tdh, entry_ordinal: &EntryOrdinal::new() };
             match tx::execute_signed(&c.state, &env, &a, &signers.cosigners).unwrap() {
                 TxOutcome::Inadmissible(r) => {
@@ -154,7 +162,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models), (17, cases_ptdh), (19, cases_ptdh)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -1339,5 +1347,150 @@ fn cases_models(rv: u32, rules: &Rules) -> Vec<Value> {
     based2.base_model_id = id;
     based2.relation = 1;
     v.push(run(&mk("model-register refused: base withdrawn", gone.copy_full(), w3(), reg(based2)), rules).0);
+    v
+}
+
+
+// ------------------------------------------------------------------------------------------------ 0x801 PTDH_GRANT (rule 17+)
+use chain_exec::ptdh::scan as pscan;
+use chain_exec::tdh::{Lists, TdhLeaf};
+use chain_exec::typed::{Category, Meta, PtdhOut, PtdhReduce, VoteScan};
+use chain_tx::hash::keccak256;
+use chain_tx::ptdh_ops::{GrantScope, PtdhGrant, PtdhGrantee};
+
+/// Day lists give P's wallets 1,000 and 500 TDH (cap(P) = 1,500).
+const PDAY: u32 = 100;
+const QP: B32 = [0x7b; 32];
+fn cat(n: u8) -> B32 { [0xc0 + n; 32] }
+fn wv(n: u8) -> B32 { [0x50 + n; 32] }
+fn dcn(n: u8) -> B32 { [0xd0 + n; 32] }
+/// P with two wallets and TDH on day `PDAY`, the pTDH row active, a principal QP (grantee), categories, waves 1 and 2 OPEN, decisions 1 and 2 of wave 1, decision 3 of wave 2.
+fn pworld(rules: &Rules) -> State {
+    let mut s = world(rules);
+    let mut held = HeldLists::new();
+    let leaf = |x: &Wallet, tdh: u64| TdhLeaf { wallet: x.address(), cid: keccak256(&x.address()), identity_tdh: tdh, wallet_tdh: tdh, wallet_count: 1 };
+    let mut leaves = vec![leaf(&w("w1"), 1_000), leaf(&w("w2"), 500)];
+    leaves.sort_by_key(|l| l.wallet);
+    let d = held.insert_lists(PDAY, Lists { leaves, ..Lists::default() }).unwrap();
+    typed::put(&mut s, &keys::tdh_day(PDAY), &d.tdh_day()).unwrap();
+    typed::put(&mut s, &keys::meta(), &Meta { tdh_cycle_current: PDAY }).unwrap();
+    TDH.with(|t| *t.borrow_mut() = held);
+    pscan::activate_row(&mut s).unwrap();
+    typed::put(&mut s, &keys::principal(&QP), &Principal { kind: 1, status: 1, anchor: w("w3").address(), wallets: 0, ..Principal::default() }).unwrap();
+    for n in [1u8, 2] { typed::put(&mut s, &keys::category(&cat(n)), &Category { name: format!("c{n}"), created_height: 1 }).unwrap(); }
+    for n in [1u8, 2] { typed::put(&mut s, &keys::wave(&wv(n)), &Wave { status: chain_tx::wave_ops::wave::OPEN, ..Wave::default() }).unwrap(); }
+    for (d, wave) in [(1u8, 1u8), (2, 1), (3, 2)] {
+        let mut dc = Decision { wave_id: wv(wave), status: 2, ..Decision::default() };
+        dc.config.credit_source = 1;
+        typed::put(&mut s, &keys::decision(&dcn(d)), &dc).unwrap();
+    }
+    s
+}
+fn pscope(flags: u8, cats: &[u8], rep_waves: &[u8], waves: &[u8], decs: &[u8]) -> GrantScope {
+    GrantScope { flags, categories: cats.iter().map(|n| cat(*n)).collect(), rep_waves: rep_waves.iter().map(|n| wv(*n)).collect(), waves: waves.iter().map(|n| wv(*n)).collect(), decisions: decs.iter().map(|n| dcn(*n)).collect() }
+}
+fn pgrant(sc: GrantScope, end: u32, gs: Vec<(u8, B32)>, am: Vec<u64>) -> Op {
+    Op::PtdhGrant(Box::new(PtdhGrant { scope: sc, end_day: end, grantees: gs.into_iter().map(|(kind, id)| PtdhGrantee { kind, id }).collect(), amounts: am }))
+}
+fn cases_ptdh(rv: u32, rules: &Rules) -> Vec<Value> {
+    use chain_tx::ptdh_ops::scope::{DECISIONS, NIC, REP, UNLIMITED, WAVE_REP};
+    let mut v = vec![];
+    let mk = |name: &str, state: State, op: Op| Case { name: format!("ptdh-grant {name} (rule {rv})"), rule: rv, state, signer: w("w1"), principal: P, op, at: T0 + 1_000 };
+    let end = PDAY + 10;
+    let q = || (1u8, QP);
+    let a3 = || (2u8, address_word(&w("w3").address()));
+    let a4 = || (2u8, address_word(&w("w4").address()));
+    let ok: Vec<(&str, GrantScope, Vec<(u8, B32)>, Vec<u64>)> = vec![
+        ("REP flag, a principal", pscope(REP, &[], &[], &[], &[]), vec![q()], vec![100]),
+        ("REP, NIC and wave REP flags", pscope(REP | NIC | WAVE_REP, &[], &[], &[], &[]), vec![q()], vec![100]),
+        ("two categories", pscope(0, &[1, 2], &[], &[], &[]), vec![q()], vec![250]),
+        ("a rep wave", pscope(0, &[], &[1], &[], &[]), vec![q()], vec![250]),
+        ("UNLIMITED, a wallet", pscope(UNLIMITED, &[], &[], &[], &[]), vec![a3()], vec![400]),
+        ("UNLIMITED, two grantees, one amount", pscope(UNLIMITED, &[], &[], &[], &[]), vec![q(), a3()], vec![100]),
+        ("UNLIMITED, two grantees, an amount each", pscope(UNLIMITED, &[], &[], &[], &[]), vec![q(), a3()], vec![100, 200]),
+        ("ALL_DECISIONS", pscope(DECISIONS, &[], &[], &[], &[]), vec![q()], vec![300]),
+        ("a wave", pscope(0, &[], &[], &[1], &[]), vec![q()], vec![300]),
+        ("two waves", pscope(0, &[], &[], &[1, 2], &[]), vec![a3()], vec![300]),
+        ("a decision", pscope(0, &[], &[], &[], &[1]), vec![q()], vec![300]),
+        ("a wave and a decision of another wave", pscope(0, &[], &[], &[2], &[1]), vec![q()], vec![300]),
+        ("a category and a wave", pscope(0, &[1], &[], &[1], &[]), vec![q()], vec![300]),
+        ("every list", pscope(0, &[1], &[1], &[2], &[1, 2]), vec![q(), a3(), a4()], vec![10, 20, 30]),
+        ("the whole cap", pscope(UNLIMITED, &[], &[], &[], &[]), vec![q()], vec![1_500]),
+    ];
+    for (n, sc, gs, am) in &ok {
+        v.push(run(&mk(n, pworld(rules), pgrant(sc.clone(), end, gs.clone(), am.clone())), rules).0);
+        // the same with the vote scan under way / finished on the day: D = M + 1
+        v.push(run(&mk(&format!("{n}, vote scan finished"), { let mut s = pworld(rules); typed::put(&mut s, &keys::vote_scan(), &VoteScan { finished_day: PDAY, ..VoteScan::default() }).unwrap(); s }, pgrant(sc.clone(), end + 5, gs.clone(), am.clone())), rules).0);
+    }
+    // a second and third grant by the same grantor: the narrow walk reads what the first left
+    let (j, s1) = run(&mk("first of three: a wave", pworld(rules), pgrant(pscope(0, &[], &[], &[1], &[]), end, vec![q()], vec![200])), rules);
+    v.push(j);
+    let (j, s2) = run(&mk("second of three: a decision of the same wave", s1.copy_full(), pgrant(pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![100])), rules);
+    v.push(j);
+    v.push(run(&mk("third of three: the same wave again", s2.copy_full(), pgrant(pscope(0, &[], &[], &[1], &[]), end + 3, vec![a3()], vec![100])), rules).0);
+    v.push(run(&mk("third of three: UNLIMITED beside the narrow keys", s2.copy_full(), pgrant(pscope(UNLIMITED, &[], &[], &[], &[]), end, vec![a3()], vec![100])), rules).0);
+    v.push(run(&mk("third of three: a decision of wave 2", s2.copy_full(), pgrant(pscope(0, &[], &[], &[], &[3]), end, vec![a3()], vec![100])), rules).0);
+    v.push(run(&mk("third of three: REP beside the first", s2.copy_full(), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![100])), rules).0);
+    // refusals of the handler
+    let base = || pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![100]);
+    v.push(run(&mk("refused: end day N + 1", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), PDAY + 1, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("end day N + 2", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), PDAY + 2, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: end day zero", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), 0, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("end day N + 366", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), PDAY + 366, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: end day N + 367", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), PDAY + 367, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: unknown category", pworld(rules), pgrant(pscope(0, &[3], &[], &[], &[]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: unknown rep wave", pworld(rules), pgrant(pscope(0, &[], &[3], &[], &[]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: unknown wave", pworld(rules), pgrant(pscope(0, &[], &[], &[3], &[]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: closed wave", { let mut s = pworld(rules); typed::put(&mut s, &keys::wave(&wv(2)), &Wave { status: chain_tx::wave_ops::wave::CLOSED, ..Wave::default() }).unwrap(); s }, pgrant(pscope(0, &[], &[], &[2], &[]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: unknown decision", pworld(rules), pgrant(pscope(0, &[], &[], &[], &[5]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: ended decision", { let mut s = pworld(rules); let mut d = Decision { wave_id: wv(1), status: 3, ..Decision::default() }; d.config.credit_source = 1; typed::put(&mut s, &keys::decision(&dcn(1)), &d).unwrap(); s }, pgrant(pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: decision of another credit source", { let mut s = pworld(rules); let mut d = Decision { wave_id: wv(1), status: 2, ..Decision::default() }; d.config.credit_source = 2; typed::put(&mut s, &keys::decision(&dcn(1)), &d).unwrap(); s }, pgrant(pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: a decision of a listed wave", pworld(rules), pgrant(pscope(0, &[], &[], &[1], &[1]), end, vec![q()], vec![100])), rules).0);
+    v.push(run(&mk("refused: grant to oneself", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(1, P)], vec![100])), rules).0);
+    v.push(run(&mk("refused: grant to one's own wallet", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(2, address_word(&w("w2").address()))], vec![100])), rules).0);
+    v.push(run(&mk("refused: absent principal grantee", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(1, [0x44; 32])], vec![100])), rules).0);
+    v.push(run(&mk("refused: held principal grantee is fine", { let mut s = pworld(rules); typed::put(&mut s, &keys::principal(&QP), &Principal { kind: 1, status: 2, ..Principal::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("refused: merged principal grantee", { let mut s = pworld(rules); typed::put(&mut s, &keys::principal(&QP), &Principal { kind: 1, status: 4, ..Principal::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("refused: shared account grantee", { let mut s = pworld(rules); typed::put(&mut s, &keys::principal(&QP), &Principal { kind: 2, status: 1, ..Principal::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("refused: reduction under way for the grantor", { let mut s = pworld(rules); typed::put(&mut s, &keys::ptdh_reduce(), &PtdhReduce { grantor: P, ..PtdhReduce::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("a reduction under way for another grantor", { let mut s = pworld(rules); typed::put(&mut s, &keys::ptdh_reduce(), &PtdhReduce { grantor: QP, ..PtdhReduce::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("refused: too many grants", { let mut s = pworld(rules); let mut h = chain_exec::typed::PtdhHolder::default(); h.grants_out = 4_090; typed::put(&mut s, &keys::ptdh_holder(1, &P), &h).unwrap(); s }, pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q(), a3(), a4(), (2, address_word(&w("w5").address())), (2, address_word(&w("w6").address())), (2, address_word(&w("w7").address()))], vec![1])), rules).0);
+    v.push(run(&mk("refused: too many narrow keys", { let mut s = pworld(rules); let mut h = chain_exec::typed::PtdhHolder::default(); h.grants_out = 5; h.narrow_keys = 64; typed::put(&mut s, &keys::ptdh_holder(1, &P), &h).unwrap(); s }, pgrant(pscope(0, &[], &[], &[1], &[]), end, vec![q()], vec![1])), rules).0);
+    v.push(run(&mk("refused: REP over the cap", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("REP at the cap", pworld(rules), pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![1_500])), rules).0);
+    v.push(run(&mk("refused: NIC over the cap", pworld(rules), pgrant(pscope(NIC, &[], &[], &[], &[]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("refused: wave REP over the cap", pworld(rules), pgrant(pscope(WAVE_REP, &[], &[], &[], &[]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("refused: REP over the cap with REP given already", { let mut s = pworld(rules); typed::put(&mut s, &keys::rater_budget(&P, 1), &chain_exec::typed::RaterBudget { spent: 1_450, ..Default::default() }).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("REP with REP given by oneself counted in used", { let mut s = pworld(rules); typed::put(&mut s, &keys::rater_budget(&P, 1), &chain_exec::typed::RaterBudget { spent: 1_450, ..Default::default() }).unwrap(); let mut h = chain_exec::typed::PtdhHolder::default(); h.used_rep = 1_450; h.grants_out = 0; typed::put(&mut s, &keys::ptdh_holder(1, &P), &h).unwrap(); s }, base()), rules).0);
+    v.push(run(&mk("refused: UNLIMITED over the cap", pworld(rules), pgrant(pscope(UNLIMITED, &[], &[], &[], &[]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("refused: a wave over the cap", pworld(rules), pgrant(pscope(0, &[], &[], &[1], &[]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("refused: a decision over the cap", pworld(rules), pgrant(pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![1_501])), rules).0);
+    v.push(run(&mk("refused: the second wave over the cap", s1.copy_full(), pgrant(pscope(0, &[], &[], &[2], &[]), end, vec![q()], vec![1_400])), rules).0);
+    v.push(run(&mk("refused: a decision beside its wave's key over the cap", s1.copy_full(), pgrant(pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![1_400])), rules).0);
+    // step-6 refusals
+    let st6: Vec<(&str, Op)> = vec![
+        ("reserved flag bit", pgrant(pscope(0x20 | REP, &[], &[], &[], &[]), end, vec![q()], vec![100])),
+        ("UNLIMITED with REP", pgrant(pscope(UNLIMITED | REP, &[], &[], &[], &[]), end, vec![q()], vec![100])),
+        ("UNLIMITED with a list", pgrant(pscope(UNLIMITED, &[1], &[], &[], &[]), end, vec![q()], vec![100])),
+        ("REP with a category", pgrant(pscope(REP, &[1], &[], &[], &[]), end, vec![q()], vec![100])),
+        ("WAVE_REP with a rep wave", pgrant(pscope(WAVE_REP, &[], &[1], &[], &[]), end, vec![q()], vec![100])),
+        ("DECISIONS with a wave", pgrant(pscope(DECISIONS, &[], &[], &[1], &[]), end, vec![q()], vec![100])),
+        ("empty scope", pgrant(pscope(0, &[], &[], &[], &[]), end, vec![q()], vec![100])),
+        ("a zero id", Op::PtdhGrant(Box::new(PtdhGrant { scope: GrantScope { flags: 0, categories: vec![ZERO32], ..Default::default() }, end_day: end, grantees: vec![PtdhGrantee { kind: 1, id: QP }], amounts: vec![100] }))),
+        ("category ALL", Op::PtdhGrant(Box::new(PtdhGrant { scope: GrantScope { flags: 0, categories: vec![[0xff; 32]], ..Default::default() }, end_day: end, grantees: vec![PtdhGrantee { kind: 1, id: QP }], amounts: vec![100] }))),
+        ("ids not ascending", Op::PtdhGrant(Box::new(PtdhGrant { scope: GrantScope { flags: 0, waves: vec![wv(2), wv(1)], ..Default::default() }, end_day: end, grantees: vec![PtdhGrantee { kind: 1, id: QP }], amounts: vec![100] }))),
+        ("no grantee", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![], vec![100])),
+        ("grantee kind 3", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(3, QP)], vec![100])),
+        ("grantee id zero", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(1, ZERO32)], vec![100])),
+        ("an address grantee that is no address word", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![(2, QP)], vec![100])),
+        ("a repeated grantee", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q(), a3(), q()], vec![100])),
+        ("amounts one too few", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q(), a3(), a4()], vec![1, 2])),
+        ("no amount", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![])),
+        ("an amount of zero", pgrant(pscope(REP, &[], &[], &[], &[]), end, vec![q(), a3()], vec![5, 0])),
+    ];
+    for (n, op) in st6 {
+        v.push(run(&mk(&format!("refused at step 6: {n}"), pworld(rules), op), rules).0);
+    }
+    let _ = PtdhOut::default();
     v
 }
