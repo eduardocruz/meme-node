@@ -162,7 +162,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models), (17, cases_ptdh), (19, cases_ptdh)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models), (17, cases_ptdh), (19, cases_ptdh), (14, cases_market), (16, cases_market), (18, cases_market), (17, cases_ptdh_end), (19, cases_ptdh_end)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -1492,5 +1492,201 @@ fn cases_ptdh(rv: u32, rules: &Rules) -> Vec<Value> {
         v.push(run(&mk(&format!("refused at step 6: {n}"), pworld(rules), op), rules).0);
     }
     let _ = PtdhOut::default();
+    v
+}
+
+
+// ------------------------------------------------------------------------------------------------ 0x140C ORDER_CREATE (rule 14 market, rules 14..18 here)
+use chain_tx::market_ops::{Fee, OrderCreate};
+
+fn cases_market(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let t = T0 + 1_000;
+    let mk = |name: &str, state: State, signer: Wallet, op: Op, at: u64| Case { name: format!("order-create {name} (rule {rv})"), rule: rv, state, signer, principal: ZERO32, op, at };
+    let m1 = |name: &str, state: State, signer: Wallet, principal: B32, op: Op, at: u64| Case { name: format!("market setup {name} (rule {rv})"), rule: rv, state, signer, principal, op, at };
+    let day = 86_400_000u64;
+    // a work (pooled class 1, numbered class 2) accepted and minted: w4 holds 5 pooled and numbered 1..3
+    let mut wb = work_body(ZERO32);
+    wb.creators = vec![P];
+    let (_, s1) = run(&m1("work", uworld(rules), w("w1"), P, Op::WorkCreate(Box::new(wb)), t), rules);
+    let wk = first_id(&s1, 0x1703);
+    let mut c2 = class_body(wk);
+    c2.numbering = 2;
+    let mut s = s1;
+    for c in [class_body(wk), c2] { s = run(&m1("class", s, w("w1"), P, Op::ClassAdd(Box::new(c)), t), rules).1; }
+    let draft = s.copy_full();
+    let fl = 1u16 << 4 | 1 << 8;
+    let s = run(&m1("accept", s, w("w1"), P, Op::CreatorAccept(CreatorAccept { work_id: wk, manifest_hash: [0x32; 32], class_count: 2, floor: fl, accept: 1 }), t), rules).1;
+    let s = run(&m1("mint pooled", s, w("w1"), P, Op::NftMint(mint_body(wk, 1, vec![entry("w4", 5), entry("w2", 2)])), t + 1_000), rules).1;
+    let base = run(&m1("mint numbered", s, w("w1"), P, Op::NftMint(mint_body(wk, 2, vec![entry("w4", 3)])), t + 1_000), rules).1;
+    let at = t + 10_000;
+    let cur = Params::new(rules.clone()).currency_asset;
+    let wbind = |s: &State, wk: &B32| -> B32 { chain_exec::handlers::market::work_bind(wk, &typed::get::<chain_exec::typed::Work, _>(s, &keys::work(wk)).unwrap()) };
+    let ubind = |s: &State, wk: &B32, ci: u8, serial: u64| -> B32 {
+        let u = typed::get::<chain_exec::typed::Unit, _>(s, &keys::unit(wk, ci, serial)).unwrap();
+        chain_exec::handlers::market::unit_bind(&wbind(s, wk), ci, serial, &u)
+    };
+    let body = |class: u8, serial: u64, q: u64, bind: B32| OrderCreate {
+        side: 1, work_id: wk, class_index: class, serial, quantity: q, unit_price: 5 * ONE / 100, end_unit_price: 5 * ONE / 100, pay_asset: cur, start_ms: 0, expires_ms: at + 10 * day, taker: ZERO32,
+        maker_fee: Fee::default(), bind, min_keep: 0,
+    };
+    let pb = wbind(&base, &wk);
+    let nb = |serial: u64| ubind(&base, &wk, 2, serial);
+    let oc = |o: OrderCreate| Op::OrderCreate(Box::new(o));
+    let w4 = || w("w4");
+    // executed
+    let (j, one) = run(&mk("pooled, part", base.copy_full(), w4(), oc(body(1, 0, 2, pb)), at), rules);
+    v.push(j);
+    v.push(run(&mk("pooled, all five", base.copy_full(), w4(), oc(body(1, 0, 5, pb)), at), rules).0);
+    v.push(run(&mk("pooled, the creator's primary units", base.copy_full(), w("w2"), oc(body(1, 0, 2, pb)), at), rules).0);
+    let (j, num) = run(&mk("numbered unit", base.copy_full(), w4(), oc(body(2, 2, 1, nb(2))), at), rules);
+    v.push(j);
+    v.push(run(&mk("a second pooled order of the same maker", one.copy_full(), w4(), oc(body(1, 0, 3, pb)), at + 1_000), rules).0);
+    v.push(run(&mk("a second order, another day's expiry bucket", one.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.expires_ms = at + 40 * day; oc(o) }, at + 1_000), rules).0);
+    v.push(run(&mk("a numbered order after a pooled one", one.copy_full(), w4(), oc(body(2, 1, 1, nb(1))), at + 1_000), rules).0);
+    v.push(run(&mk("a pooled order after a numbered one", num.copy_full(), w4(), oc(body(1, 0, 4, pb)), at + 1_000), rules).0);
+    v.push(run(&mk("a price falling to half", base.copy_full(), w4(), { let mut o = body(1, 0, 2, pb); o.end_unit_price = o.unit_price / 2; oc(o) }, at), rules).0);
+    v.push(run(&mk("a start in the future", base.copy_full(), w4(), { let mut o = body(1, 0, 2, pb); o.start_ms = at + day; oc(o) }, at), rules).0);
+    v.push(run(&mk("a start in the past", base.copy_full(), w4(), { let mut o = body(1, 0, 2, pb); o.start_ms = at - 5_000; oc(o) }, at), rules).0);
+    v.push(run(&mk("a private order to another wallet", base.copy_full(), w4(), { let mut o = body(1, 0, 2, pb); o.taker = address_word(&w("w5").address()); oc(o) }, at), rules).0);
+    v.push(run(&mk("the longest term", base.copy_full(), w4(), { let mut o = body(1, 0, 2, pb); o.expires_ms = at + 365 * day; oc(o) }, at), rules).0);
+    // refused at execution
+    v.push(run(&mk("refused: more pooled units than held", base.copy_full(), w4(), oc(body(1, 0, 6, pb)), at), rules).0);
+    v.push(run(&mk("refused: more than the free units", one.copy_full(), w4(), oc(body(1, 0, 4, pb)), at + 1_000), rules).0);
+    v.push(run(&mk("refused: nothing held", base.copy_full(), w("w6"), oc(body(1, 0, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: unknown work", base.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.work_id = [0x93; 32]; oc(o) }, at), rules).0);
+    v.push(run(&mk("refused: unknown class", base.copy_full(), w4(), oc(body(9, 0, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: the work is a draft", draft.copy_full(), w4(), oc(body(1, 0, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: another currency", base.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.pay_asset = [0x66; 32]; oc(o) }, at), rules).0);
+    v.push(run(&mk("refused: expired at execution", base.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.expires_ms = at; oc(o) }, at), rules).0);
+    v.push(run(&mk("refused: term beyond a year", base.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.expires_ms = at + 365 * day + 1; oc(o) }, at), rules).0);
+    v.push(run(&mk("refused: a serial of a pooled class", base.copy_full(), w4(), oc(body(1, 1, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: no serial for a numbered class", base.copy_full(), w4(), oc(body(2, 0, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: unknown serial", base.copy_full(), w4(), oc(body(2, 9, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: a serial the signer does not hold", base.copy_full(), w("w2"), oc(body(2, 1, 1, nb(1))), at), rules).0);
+    v.push(run(&mk("refused: a stale bind (pooled)", base.copy_full(), w4(), oc(body(1, 0, 1, [0x11; 32])), at), rules).0);
+    v.push(run(&mk("refused: a stale bind (numbered)", base.copy_full(), w4(), oc(body(2, 1, 1, pb)), at), rules).0);
+    v.push(run(&mk("refused: the unit is listed already", num.copy_full(), w4(), oc(body(2, 2, 1, nb(2))), at + 1_000), rules).0);
+    v.push(run(&mk("refused: the taker is the maker", base.copy_full(), w4(), { let mut o = body(1, 0, 1, pb); o.taker = address_word(&w("w4").address()); oc(o) }, at), rules).0);
+    // step 6
+    let bad: Vec<(&str, Box<dyn Fn(&mut OrderCreate)>)> = vec![
+        ("side BUY", Box::new(|o| o.side = 2)),
+        ("side 3", Box::new(|o| o.side = 3)),
+        ("side 0", Box::new(|o| o.side = 0)),
+        ("zero work", Box::new(|o| o.work_id = ZERO32)),
+        ("class 0", Box::new(|o| o.class_index = 0)),
+        ("quantity 0", Box::new(|o| o.quantity = 0)),
+        ("quantity 2^63", Box::new(|o| o.quantity = 1 << 63)),
+        ("a serial with quantity 2", Box::new(|o| { o.serial = 1; o.quantity = 2; })),
+        ("price 0", Box::new(|o| o.unit_price = 0)),
+        ("price over the maximum", Box::new(|o| o.unit_price = u128::MAX)),
+        ("end price 0", Box::new(|o| o.end_unit_price = 0)),
+        ("end price above the price", Box::new(|o| o.end_unit_price = o.unit_price + 1)),
+        ("total over the maximum", Box::new(|o| { o.unit_price = 21_000_000_000_000_000_000_000_000_000 / 2; o.end_unit_price = o.unit_price; o.quantity = 3; })),
+        ("zero pay asset", Box::new(|o| o.pay_asset = ZERO32)),
+        ("start not below expiry", Box::new(|o| o.start_ms = o.expires_ms)),
+        ("taker not an address word", Box::new(|o| o.taker = [0x44; 32])),
+        ("a fee recipient", Box::new(|o| o.maker_fee = Fee { recipient: [0x55; 32], bps: 100, flat: 0 })),
+        ("a fee with no recipient", Box::new(|o| o.maker_fee = Fee { recipient: ZERO32, bps: 100, flat: 0 })),
+        ("a fee over 10,000 bps", Box::new(|o| o.maker_fee = Fee { recipient: [0x55; 32], bps: 10_001, flat: 0 })),
+        ("zero bind", Box::new(|o| o.bind = ZERO32)),
+        ("minKeep above the price", Box::new(|o| o.min_keep = o.unit_price + 1)),
+        ("minKeep", Box::new(|o| o.min_keep = 1)),
+    ];
+    for (n, f) in bad {
+        let mut o = body(1, 0, 1, pb);
+        f(&mut o);
+        v.push(run(&mk(&format!("refused: {n}"), base.copy_full(), w4(), oc(o), at), rules).0);
+    }
+    v
+}
+
+
+// ------------------------------------------------------------------------------------------------ 0x802 PTDH_REVOKE and 0x803 PTDH_END_SET (rules 17 and 19)
+use chain_tx::ptdh_ops::{PtdhEndSet, PtdhRevoke};
+
+fn grant_ids(s: &State) -> Vec<B32> {
+    let pre = 0x0811u16.to_be_bytes();
+    rows(s).keys().filter(|k| k.len() == 34 && k[..2] == pre).map(|k| <B32>::try_from(&k[2..]).unwrap()).collect()
+}
+fn cases_ptdh_end(rv: u32, rules: &Rules) -> Vec<Value> {
+    use chain_tx::ptdh_ops::scope::{NIC, REP, UNLIMITED};
+    let mut v = vec![];
+    let t = T0 + 1_000;
+    let end = PDAY + 10;
+    let cur = Params::new(rules.clone()).currency_asset;
+    let mk = |name: &str, state: State, signer: Wallet, principal: B32, op: Op| Case { name: format!("ptdh-end {name} (rule {rv})"), rule: rv, state, signer, principal, op, at: t + 5_000 };
+    let q = || (1u8, QP);
+    let a3 = || (2u8, address_word(&w("w3").address()));
+    let a4 = || (2u8, address_word(&w("w4").address()));
+    // QP gets two bound wallets, w3 and w4 (w4 is also an ADDRESS grantee)
+    let with_qp = |mut s: State| -> State {
+        typed::put(&mut s, &keys::principal(&QP), &Principal { kind: 1, status: 1, anchor: w("w3").address(), wallets: 2, ..Principal::default() }).unwrap();
+        for (i, x) in [w("w3"), w("w4")].iter().enumerate() {
+            typed::put(&mut s, &keys::address_binding(&x.address()), &AddressBinding { principal_id: QP, via: 7, index: i as u8, ..Default::default() }).unwrap();
+            typed::put(&mut s, &keys::bound_at(&QP, i as u8), &BoundAt { address: x.address() }).unwrap();
+        }
+        money::credit_unbound(&mut s, &w("w4").address(), &cur, 100 * ONE, 1).unwrap();
+        s
+    };
+    let grant = |s: State, sc: GrantScope, e: u32, gs: Vec<(u8, B32)>, am: Vec<u64>, n: &str| -> State { run(&Case { name: format!("ptdh-end setup {n} (rule {rv})"), rule: rv, state: s, signer: w("w1"), principal: P, op: pgrant(sc, e, gs, am), at: t }, rules).1 };
+    let base = with_qp(pworld(rules));
+    let s_rep = grant(base.copy_full(), pscope(REP, &[], &[], &[], &[]), end, vec![q()], vec![100], "rep");
+    let s_wave = grant(base.copy_full(), pscope(0, &[], &[], &[1], &[]), end, vec![q()], vec![100], "wave");
+    let s_dec = grant(base.copy_full(), pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![100], "decision");
+    let s_unl = grant(base.copy_full(), pscope(UNLIMITED, &[], &[], &[], &[]), end, vec![a3(), a4()], vec![100, 50], "unlimited, two wallets");
+    let s_two = grant(s_wave.copy_full(), pscope(0, &[], &[], &[], &[1]), end + 2, vec![q()], vec![50], "wave then decision");
+    let s_three = grant(s_two.copy_full(), pscope(NIC, &[], &[], &[], &[]), end + 3, vec![q()], vec![20], "nic");
+    let s_fin = { let mut s = base.copy_full(); typed::put(&mut s, &keys::vote_scan(), &VoteScan { finished_day: PDAY, ..VoteScan::default() }).unwrap(); grant(s, pscope(0, &[], &[], &[], &[1]), end, vec![q()], vec![100], "decision, vote scan finished") };
+    let id1 = |s: &State| grant_ids(s)[0];
+    let ids = |s: &State| grant_ids(s);
+    let rev = |ids: Vec<B32>| Op::PtdhRevoke(PtdhRevoke { grant_ids: ids });
+    let ends = |id: B32, d: u32| Op::PtdhEndSet(PtdhEndSet { grant_id: id, end_day: d });
+    let (w1, w3, w4, w2) = (|| w("w1"), || w("w3"), || w("w4"), || w("w2"));
+    // ---- revoke, executed
+    for (n, s) in [("a REP grant", &s_rep), ("a wave grant", &s_wave), ("a decision grant", &s_dec), ("a decision grant, vote scan finished (D = M + 1)", &s_fin)] {
+        v.push(run(&mk(&format!("revoke {n} by the grantor"), s.copy_full(), w1(), P, rev(vec![id1(s)])), rules).0);
+    }
+    v.push(run(&mk("revoke a wave grant by the grantee principal", s_wave.copy_full(), w3(), QP, rev(vec![id1(&s_wave)])), rules).0);
+    v.push(run(&mk("revoke a REP grant by a bound wallet other than the anchor", s_rep.copy_full(), w4(), QP, rev(vec![id1(&s_rep)])), rules).0);
+    v.push(run(&mk("revoke a wallet grantee's grant as that wallet, principal zero", s_unl.copy_full(), w3(), ZERO32, rev(vec![ids(&s_unl)[0]])), rules).0);
+    v.push(run(&mk("revoke a wallet grantee's grant as a wallet bound to an identity", s_unl.copy_full(), w4(), QP, rev(vec![ids(&s_unl)[1]])), rules).0);
+    v.push(run(&mk("revoke both grants of one grant op", s_unl.copy_full(), w1(), P, rev(ids(&s_unl))), rules).0);
+    v.push(run(&mk("revoke two grants of the grantor", s_two.copy_full(), w1(), P, rev(ids(&s_two))), rules).0);
+    v.push(run(&mk("revoke the three grants of the grantor", s_three.copy_full(), w1(), P, rev(ids(&s_three))), rules).0);
+    v.push(run(&mk("revoke the middle grant of three", s_three.copy_full(), w1(), P, rev(vec![ids(&s_three)[1]])), rules).0);
+    v.push(run(&mk("revoke the first grant of three", s_three.copy_full(), w1(), P, rev(vec![ids(&s_three)[0]])), rules).0);
+    // ---- revoke, refused
+    v.push(run(&mk("revoke refused: an unknown grant", s_rep.copy_full(), w1(), P, rev(vec![[0x77; 32]])), rules).0);
+    v.push(run(&mk("revoke refused: the second id is unknown", s_two.copy_full(), w1(), P, { let mut i = ids(&s_two); i.truncate(1); i.push([0xf7; 32]); rev(i) }), rules).0);
+    v.push(run(&mk("revoke refused: not a party (the grantee of another grant)", s_unl.copy_full(), w3(), QP, rev(vec![ids(&s_unl)[0]])), rules).0);
+    v.push(run(&mk("revoke refused: a wallet that is not the grantee", s_unl.copy_full(), w2(), ZERO32, rev(vec![ids(&s_unl)[0]])), rules).0);
+    v.push(run(&mk("revoke refused: a pre-identity wallet against a principal grantee", s_rep.copy_full(), w3(), ZERO32, rev(vec![id1(&s_rep)])), rules).0);
+    v.push(run(&mk("revoke refused: the grant is ended", { let s = run(&mk("end it", s_dec.copy_full(), w1(), P, rev(vec![id1(&s_dec)])), rules).1; s }, w1(), P, rev(vec![id1(&s_dec)])), rules).0);
+    v.push(run(&mk("revoke refused: the grant is ended (ACTIVE decision grant held)", { let s = run(&mk("end it", s_fin.copy_full(), w1(), P, rev(vec![id1(&s_fin)])), rules).1; s }, w1(), P, rev(vec![id1(&s_fin)])), rules).0);
+    for (n, ids_) in [("no ids", vec![]), ("a zero id", vec![ZERO32]), ("a repeated id", vec![[3; 32], [3; 32]]), ("ids not ascending", vec![[4; 32], [3; 32]])] {
+        v.push(run(&mk(&format!("revoke refused at step 6: {n}"), s_rep.copy_full(), w1(), P, rev(ids_)), rules).0);
+    }
+    // ---- end set
+    let (g_rep, g_dec, g_wave) = (id1(&s_rep), id1(&s_dec), id1(&s_wave));
+    for (n, s, g, d) in [("shorten a REP grant", &s_rep, g_rep, end - 3), ("shorten a decision grant", &s_dec, g_dec, end - 3), ("shorten a wave grant", &s_wave, g_wave, end - 5), ("lengthen a REP grant", &s_rep, g_rep, end + 7), ("lengthen a decision grant", &s_dec, g_dec, end + 7), ("move a decision grant's day to N + 1", &s_dec, g_dec, PDAY + 1), ("move to N + 366", &s_rep, g_rep, PDAY + 366)] {
+        v.push(run(&mk(&format!("end-set {n}"), s.copy_full(), w1(), P, ends(g, d)), rules).0);
+    }
+    v.push(run(&mk("end-set the same day (nothing written)", s_rep.copy_full(), w1(), P, ends(g_rep, end)), rules).0);
+    v.push(run(&mk("end-set shorten a decision grant, vote scan finished", s_fin.copy_full(), w1(), P, ends(id1(&s_fin), end - 2)), rules).0);
+    v.push(run(&mk("end-set shorten by the grantee principal", s_rep.copy_full(), w3(), QP, ends(g_rep, end - 4)), rules).0);
+    v.push(run(&mk("end-set shorten by a wallet grantee as itself", s_unl.copy_full(), w3(), ZERO32, ends(ids(&s_unl)[0], end - 4)), rules).0);
+    v.push(run(&mk("end-set shorten by a bound wallet of a wallet grantee's identity", s_unl.copy_full(), w4(), QP, ends(ids(&s_unl)[1], end - 4)), rules).0);
+    v.push(run(&mk("end-set to a day that already has entries", s_two.copy_full(), w1(), P, ends(ids(&s_two)[0], end + 2)), rules).0);
+    v.push(run(&mk("end-set refused: an unknown grant", s_rep.copy_full(), w1(), P, ends([0x78; 32], end)), rules).0);
+    v.push(run(&mk("end-set refused: not a party", s_unl.copy_full(), w3(), QP, ends(ids(&s_unl)[0], end - 4)), rules).0);
+    v.push(run(&mk("end-set refused: the grantee lengthens", s_rep.copy_full(), w3(), QP, ends(g_rep, end + 4)), rules).0);
+    v.push(run(&mk("end-set refused: a wallet grantee lengthens", s_unl.copy_full(), w3(), ZERO32, ends(ids(&s_unl)[0], end + 4)), rules).0);
+    v.push(run(&mk("end-set refused: day N", s_rep.copy_full(), w1(), P, ends(g_rep, PDAY)), rules).0);
+    v.push(run(&mk("end-set refused: day zero", s_rep.copy_full(), w1(), P, ends(g_rep, 0)), rules).0);
+    v.push(run(&mk("end-set refused: day N + 367", s_rep.copy_full(), w1(), P, ends(g_rep, PDAY + 367)), rules).0);
+    v.push(run(&mk("end-set refused: the grant's day has come", { let mut s = s_rep.copy_full(); typed::put(&mut s, &keys::meta(), &Meta { tdh_cycle_current: end }).unwrap(); s }, w1(), P, ends(g_rep, end + 20)), rules).0);
+    v.push(run(&mk("end-set refused: ended grant", { let s = run(&mk("end it", s_fin.copy_full(), w1(), P, rev(vec![id1(&s_fin)])), rules).1; s }, w1(), P, ends(id1(&s_fin), end - 2)), rules).0);
+    v.push(run(&mk("end-set refused at step 6: a zero grant id", s_rep.copy_full(), w1(), P, ends(ZERO32, end)), rules).0);
     v
 }
