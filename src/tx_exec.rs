@@ -320,7 +320,7 @@ fn want_unbind(ov: &Ov, want: &mut Vec<Vec<u8>>, p: &B32, w: &[u8; 20]) {
     }
 }
 /// Keys an IDENTITY_MERGE / IDENTITY_MERGE_STEP of source `from` into `p` reads and writes (the stages' rows included), signed by `signer20`.
-fn want_merge(ov: &Ov, want: &mut Vec<Vec<u8>>, from: &B32, p: &B32, signer20: &[u8; 20], native: &B32) {
+fn want_merge(ov: &Ov, want: &mut Vec<Vec<u8>>, from: &B32, p: &B32, signer20: &[u8; 20], native: &B32, slot_ms: u64) {
     let native = *native;
     let signer20 = *signer20;
     use crate::exec::rec::{addr_word, key as ekey};
@@ -329,6 +329,12 @@ fn want_merge(ov: &Ov, want: &mut Vec<Vec<u8>>, from: &B32, p: &B32, signer20: &
             want.extend([ekey(0x0101, &[&from]), ekey(0x0003, &[&[5], &p]), ekey(0x0117, &[]), ekey(0x0001, &[]), ekey(0x011c, &[]), ekey(0x0918, &[&from]), ekey(0x0109, &[&from]), ekey(0x0c12, &[&from])]);
         // the rows the official handler and its first units read: MergeWork of both sides and the singleton, a running reduction, the six RaterBudgets, q's GRANT counter, its leftover, routes, fee allowance,
         // the payer's address balance (the reserve is held from it) and q's 64 statement slots
+        // stage 7's handle unit: q's 0104 row (deleted) and the expiry queue's head and the day bucket of the cooldown's end (`queue::add`)
+        want.push(ekey(0x0104, &[&from]));
+        if let Some(qq) = ov.get(&ekey(0x0101, &[&from])).and_then(|v| crate::exec::rec::Principal::dec(&v)) {
+            if !qq.handle.is_empty() { want.push(crate::exec::h1xx::handle_key(&qq.handle)); }
+        }
+        want.extend(queue1_keys(ov, slot_ms, slot_ms + crate::merge_ratings::HANDLE_COOLDOWN_MS));
         want.extend([ekey(0x0113, &[&p]), ekey(0x0113, &[&from]), ekey(0x0113, &[]), ekey(0x0709, &[]), ekey(0x0003, &[&[7], &from]), ekey(0x0901, &[&[1], &from, &native]), ekey(0x0907, &[&from, &[0u8; 32]]), ekey(0x0130, &[&from]),
             ekey(0x0901, &[&[2], &addr_word(&signer20), &native])]);
         for x in [&from, &p] {
@@ -808,14 +814,14 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         }
         // the principal's 0106 statement row of the body's slot (absent = version 0)
         0x131 | 0x132 => want.push(crate::exec::statements::statement_key(&e.principal, b.u("slot") as u8)),
-        0x113 => want_merge(ov, &mut want, &b.b32("from"), &e.principal, &signer20, &native),
+        0x113 => want_merge(ov, &mut want, &b.b32("from"), &e.principal, &signer20, &native, slot_ms),
         0x114 => {
             // the merge under way: MergeWork[into], and the rows its source and the reserve's payer need
             let into = b.b32("into");
             want.extend([ekey(0x0113, &[&into]), ekey(0x0101, &[&into])]);
             if let Some(mw) = ov.get(&ekey(0x0113, &[&into])).and_then(|v| crate::exec::h1xx::MergeWork::dec(&v)) {
                 want.extend([ekey(0x0901, &[&[5], &mw.merge_id, &mw.asset]), ekey(0x0901, &[&[2], &addr_word(&mw.payer), &mw.asset]), ekey(0x0901, &[&[0x0b], &fee_pool(), &mw.asset])]);
-                want_merge(ov, &mut want, &mw.from, &into, &signer20, &native);
+                want_merge(ov, &mut want, &mw.from, &into, &signer20, &native, slot_ms);
             }
         }
         0x101 => {
@@ -1201,6 +1207,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         ctx.cosigners = cosigners.clone();
     }
     if merge { ctx.hooks.merge_extra_entries = (x.signatures.len() as u64).saturating_sub(2); }
+    if merge && std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1") { eprintln!("[merge-dump] signature entries (role, keyType, len): {:?}", x.signatures.iter().map(|g| (g.role, g.key_type, g.sig.len())).collect::<Vec<_>>()); }
     ctx.hooks.merge_ru_fee = Some(prices.1);
     ctx.hooks.merge_currency = native;
     ctx.hooks.policy_v2_marker_credit = policy_v2_marker_credit;

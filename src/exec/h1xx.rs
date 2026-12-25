@@ -191,9 +191,10 @@ pub fn identity_merge_final(ex: &mut Exec, b: &Body) -> R {
     if b.u("keepHandle") != 0 { return Err(Res::Gap("IDENTITY_MERGE keepHandle (the handle move is not decoded)")); }
     let src = ex.principal(&from).ok_or(Res::Gap("IDENTITY_MERGE: the source principal is absent (result code not decoded)"))?;
     let dst = ex.principal(&into).ok_or(Res::State("merge: destination principal"))?;
-    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() || !src.merged_from.is_empty() || !src.handle.is_empty() || src.kind != dst.kind {
-        return Err(Res::Gap("IDENTITY_MERGE of anything but two active principals of one kind, a source without handle or earlier merges (result codes not decoded)"));
-    }
+    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() { return Err(Res::Gap("IDENTITY_MERGE of a principal that is not active, or already merged (result codes not decoded)")); }
+    if src.kind != dst.kind { return Err(Res::Gap("IDENTITY_MERGE of two principals of different kinds (result code not decoded)")); }
+    // check 4 (`merged_from`) and the handle unit are modelled: stage 5's aliases unit and `merge_ratings::late_unit` (stage 7 handle, stage 8 close) re-express the official `bindings::merge` units
+    if dst.merged_from.len() + 1 + src.merged_from.len() > MERGE_MAX_ALIASES { return Err(Res::Gap("IDENTITY_MERGE over maxMergedAliases (0x1006 not modelled)")); }
     let ws = bound_wallets(ex, &from);
     if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet merge is not decoded)")); }
     // each entry after entry 0 and the first consent adds `per_entry_in` to the opWork (the base work counts one)
@@ -237,6 +238,8 @@ pub const MERGE_PER_MOVED_WALLET: u64 = 2 * 3_700 + 2_400 + 4_000;
 /// 0.3.30, the official start of IDENTITY_MERGE (`chain_tx::merges::start_op_work`: `v6_op_work(read 3,700, absent 2,400, [wallet signer], 13 present + 4 absent reads, 15,300 compute)`) and each entry after entry 0
 /// (`per_entry_in`: AddressBinding present 3,700 + Receivable absent 2,400 + under wallet rules, rule 9, the wallet's AccountPolicy read 3,700). `base_op_work(0x113, 10)` is their sum for the one role-5 entry.
 pub const MERGE_START_WORK: u64 = 95_000;
+/// `maxMergedAliases` (0x061A) at the release schedule's value (`chain_tx::merges::KEYS_MERGES`).
+pub const MERGE_MAX_ALIASES: usize = 8;
 pub const MERGE_PER_ENTRY: u64 = 3_700 + 2_400 + 3_700;
 /// The pTDH row (rule 10, `Rules::ptdh`): check 7 reads q's PtdhHolder and check 8 p's, each charged flat at the read price (`merges::ptdh_holder_read`, 3,700 whether present or not); each moved wallet's
 /// `ptdh::mask::bound` reads the wallet's PtdhHolder (present 3,700, absent 2,400) and, when its `inKeys` is not 0, p's too and writes the mask (not modelled: a named gap).
@@ -284,6 +287,10 @@ fn set_bal(ex: &mut Exec, kind: u8, holder: &B32, asset: &B32, amount: u128) {
 /// q without leftover, grants, ratings, handle, routes, policy; p without ratings. Stage 2 (leftover, 5,500), stage 3 (routes, 5,000; the GRANT counter of q absent), the free moves of stage 4,
 /// stage 5's three first units of a matter with no rating of p (3,000 each) and the aliases unit (5,000), then stage 7's statement slots (3,500, a present row deleted), one unit each.
 /// Returns the units run and their RU; `mw` is written back by the caller.
+/// The rule set and block facts a merge unit reads (`merges::unit_of`: the validator seat from rule 12, messaging devices from rule 18, the pTDH row, the block's height and time).
+fn merge_ctx(ex: &Exec) -> crate::merge_ratings::Ctx {
+    crate::merge_ratings::Ctx { seat: ex.ctx.rules.version >= 12, ptdh: ex.ctx.rules.ptdh, height: ex.ctx.height, now_ms: ex.ctx.now_ms, devices: ex.ctx.rules.version >= 18 }
+}
 fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, stats: &mut crate::merge_ratings::Stats) -> Result<(u64, u64, bool), Res> {
     let (mut ran, mut ru_total) = (0u64, 0u64);
     while ran < max_units {
@@ -291,7 +298,7 @@ fn merge_units(ex: &mut Exec, mw: &mut MergeWork, max_units: u64, room: u64, sta
         let mut ended = false;
         let ru = if (2..=5).contains(&mw.stage) {
             // stages 2 to 5 (leftover, routes, q's ratings moved into p's list, p's ratings walked, the aliases unit) with the free moves that lead to the unit: `merge_ratings::next_unit` (docs/EXECUTOR.md 15q)
-            match crate::merge_ratings::next_unit(ex, mw, stats) {
+            match crate::merge_ratings::next_unit_in(ex, mw, stats, &merge_ctx(ex)) {
                 Ok(Some(ru)) => ru,
                 Ok(None) => return Err(Res::Gap("IDENTITY_MERGE: a merge unit past stage 5 reached through the free moves")),
                 Err(g) => return Err(Res::Gap(g.0)),
@@ -337,12 +344,16 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     if b.u("keepHandle") != 0 { return Err(Res::Gap("IDENTITY_MERGE keepHandle (the handle move is not decoded)")); }
     let src = ex.principal(&from).ok_or(Res::Gap("IDENTITY_MERGE: the source principal is absent (result code not decoded)"))?;
     let dst = ex.principal(&into).ok_or(Res::State("merge: destination principal"))?;
-    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() || !src.merged_from.is_empty() || !src.handle.is_empty() || src.kind != dst.kind {
-        return Err(Res::Gap("IDENTITY_MERGE of anything but two active principals of one kind, a source without handle or earlier merges (result codes not decoded)"));
-    }
+    if src.status != 1 || dst.status != 1 || src.merged_into.is_some() { return Err(Res::Gap("IDENTITY_MERGE of a principal that is not active, or already merged (result codes not decoded)")); }
+    if src.kind != dst.kind { return Err(Res::Gap("IDENTITY_MERGE of two principals of different kinds (result code not decoded)")); }
+    // check 4 (`merged_from`) and the handle unit are modelled: stage 5's aliases unit and `merge_ratings::late_unit` (stage 7 handle, stage 8 close) re-express the official `bindings::merge` units
+    if dst.merged_from.len() + 1 + src.merged_from.len() > MERGE_MAX_ALIASES { return Err(Res::Gap("IDENTITY_MERGE over maxMergedAliases (0x1006 not modelled)")); }
     let ws = bound_wallets(ex, &from);
-    if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet and stepped merge are not decoded)")); }
-    if dst.wallets >= ex.ctx.rules.max_wallets { return Err(Res::Gap("IDENTITY_MERGE into a full principal (MERGE_OVER_CAP code not decoded)")); }
+    if ws.len() != src.wallets as usize { return Err(Res::Gap("IDENTITY_MERGE of a source whose bound wallets are not its wallet count")); }
+    // each entry after entry 0 and the first consent adds `per_entry_in` to the opWork (`base_op_work` counts one; `tx_exec` hands the count over)
+    ex.meter_add(MERGE_PER_ENTRY * ex.ctx.hooks.merge_extra_entries)?;
+    // check 3 (official `merge`): both sides' wallets within maxWalletsPerIdentity, else IDENTITY_FULL (0x210F, field 0)
+    if dst.wallets as u16 + src.wallets as u16 > ex.ctx.rules.max_wallets as u16 { return fail(0x210f, 0); }
     // 1. MergeWork[p] and MergeWork[q] absent (0x2114), and no singleton
     if ex.has(&merge_work_key(&into)) || ex.has(&merge_work_key(&from)) || ex.has(&key(0x0113, &[])) { return Err(Res::Gap("IDENTITY_MERGE while a merge is under way (MERGE_RUNNING not modelled)")); }
     // 2. a rating reduction of p or q (0x2705)
@@ -384,21 +395,30 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     let merge_id = object_id(&ex.ctx.tx_id, 0, 0x113);
     set_bal(ex, 2, &rk, &cur, bal_r - amount);
     set_bal(ex, 5, &merge_id, &cur, amount);
-    // effect 3: step 1 (`merges::start`): q's wallet moves to p (`via` 5, `boundCycle` the merge's day), the log takes UNBIND then BIND, per moved wallet 13,800 RU
-    let a = ws[0];
+    // effect 3: step 1 (`merges::start`): q's wallets move to p ascending by address, each charged `per_moved_wallet` (13,800 RU) as it moves, `via` 5, its `cid` kept, `boundCycle` the merge's day; the log takes UNBIND then BIND
     let day = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
-    ex.meter_add(MERGE_PER_MOVED_WALLET)?;
-    if ex.ctx.rules.ptdh {
-        // `membership::bind_merged` with the pTDH row: the wallet's PtdhHolder is read; a holder with `inKeys` sets p's receiving-mask bit (p's holder read, the mask write): not modelled
-        match ptdh_holder(ex, 2, &addr_word(&a))? {
-            None => ex.meter_add(MERGE_PTDH_ABSENT)?,
-            Some(h) if h.in_keys == 0 => ex.meter_add(MERGE_PTDH_READ)?,
-            Some(_) => return Err(Res::Gap("IDENTITY_MERGE of a wallet that is the grantee of a TDH lend (p's receiving mask would be written: not modelled)")),
+    let a = ws.first().copied().unwrap_or([0u8; 20]);
+    for w in &ws {
+        ex.meter_add(MERGE_PER_MOVED_WALLET)?;
+        if ex.ctx.rules.ptdh {
+            // `membership::bind_merged` with the pTDH row: the wallet's PtdhHolder is read; a holder with `inKeys` sets p's receiving-mask bit (p's holder read, the mask write): not modelled
+            match ptdh_holder(ex, 2, &addr_word(w))? {
+                None => ex.meter_add(MERGE_PTDH_ABSENT)?,
+                Some(h) if h.in_keys == 0 => ex.meter_add(MERGE_PTDH_READ)?,
+                Some(_) => return Err(Res::Gap("IDENTITY_MERGE of a wallet that is the grantee of a TDH lend (p's receiving mask would be written: not modelled)")),
+            }
         }
+        let cid = ex.binding(w).map(|x| x.cid).unwrap_or(Z32);
+        // `membership::unbind_under` under the validator seat (rule 12+): q's seat is read, one read charged as made (`SEAT_UNBIND_READS`); the seat itself goes when it names the wallet (not modelled: a gap)
+        if ex.ctx.rules.version >= 12 {
+            ex.meter_add(MERGE_PTDH_READ)?;
+            if ex.has(&key(0x0134, &[&from])) { return Err(Res::Gap("IDENTITY_MERGE of a source holding a validator seat (validator_seat::unbound is not modelled)")); }
+        }
+        // native membership's unbinding (`membership::unbind_under` with no policy rule): the wallet leaves BoundAt by swap, an UNBIND is logged; no incident moves and no validator hook runs (`bindings::unbind` is [L] only)
+        unlist(ex, &from, w)?;
+        log_append(ex, 2, &from, w)?;
+        bind(ex, w, &into, 5, cid, day)?;
     }
-    unbind(ex, &from, &a)?;
-    log_append(ex, 2, &from, &a)?;
-    bind(ex, &a, &into, 5, Z32, day)?;
     let mut s2 = ex.principal(&from).ok_or(Res::State("merge: source"))?;
     s2.status = 3;
     s2.merged_into = Some(into);
