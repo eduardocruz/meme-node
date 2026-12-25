@@ -369,6 +369,12 @@ Teacher-forced from the official pre-state (`mn` of this branch, 60,141..=111,40
 Now matching: the 10 "control change signed by no senior wallet" blocks (74,909, 81,699, 81,825, 82,296, 93,312, 94,475, 94,479, 97,278, 102,871, 103,041) and the CONTROL_DUE items 0x0f45 (95,090, 103,705-7). Official control rule re-expressed in `src/exec/control.rs` (from chain-exec `control.rs`, Apache-2.0).
 Still differing or unsupported: poll close 0x0f37 (106,572-3: 0x0b15/0x0b16 rows and 0x0613 delete, poll_close is wired but not exact), merge 0x113/0x114 (110,617 and 111,302 gap: source with a handle or earlier merges; 110,668 and 111,328 RU 261,100 vs 250,000 and 275,300 vs 259,750 plus 0901 rows), 0x609 settle with entries (71,549, 113,055), PTDH 0x801-0x804, the pTDH grant scan with a book (23 blocks), the P65 walk. No day is marked verified.
 
+## Update (branch claude/fix-ptdh3): PTDH_GRANT 0x801
+
+New `src/exec/ptdh_ops.rs` re-expresses official `handlers/ptdh.rs` (Apache-2.0, v0.31.18) plus `ptdh_ops::check_grant`/`check_scope` and the read-once charging of `ptdh/once.rs` (3,700 present / 2,400 absent per record, cap_wallet per wallet, `prepay` into growth). Wired in `exec::later` (OPS, base_work, check, dispatch, wants), `ops.rs` and `tx_exec.rs`.
+Teacher-forced from the official pre-state (75,370..=96,000 on this build): 0x801 at 90,999, 93,097 and 95,907 now ok with RU equal to the header (291,440, 438,880, 405,180). 111,519 uses the same handler and was not re-run (disk); the three 0x606 txs in that block are unchanged.
+Not done: grant scan with a book and the P65 walk (23 blocks), 0x802-0x804 (no real blocks), 0x113/0x114 stepped merge (110,617, 111,302 gap; 110,668 and 111,328 RU is 11,100 over, plus an extra `0901` kind 2/3 and a left `0104` row), 0x140c (95,033), nft.rs gaps, 0x1009 signed form. No day is marked verified.
+
 
 ## Update 2 (branch claude/fix-ptdh2): 0x609 settle with entries, standing seed, poll close, and the off-roster cascade measured
 
