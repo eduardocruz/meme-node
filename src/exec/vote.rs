@@ -231,7 +231,10 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             if std::env::var("EXEC_VOTE_TRACE").is_ok() {
                 eprintln!("[vote-trace] h={height} src={} scope={} old={old} new={new} n_wallets={n} base_meter={base_meter} extra={extra} mode={mode} spent={} votes={} ptdh={} voter={} wallets={:?}", d.credit_source, d.scope, bud.as_ref().map(|x| x.f0).unwrap_or(0), bud.as_ref().map(|x| x.f1).unwrap_or(0), ex.ctx.rules.ptdh, hex::encode(&voter[..4]), bound.iter().map(|a| hex::encode(&a[..4])).collect::<Vec<_>>());
             }
-            let credit_meter = base_meter + extra;
+            // From the pTDH row a source-1 credit is read as `ptdh::credit::credit` reads it (`ptdh_credit` below): the PtdhHolder (one read, the +3,700 fitted above), then Out / In records only as far as `need`
+            // requires. `extra` is replaced by those exact reads for that case.
+            let ptdh_src1 = ex.ctx.rules.ptdh && d.credit_source == 1;
+            let credit_meter = base_meter + if ptdh_src1 { 0 } else { extra };
             // REP credit (source 4), official `decisions::credit::credit`: no creditor the 0704 RatingTotal (target kind 1, the voter, matter 1, category = creditParam) sum, else the creditor's 0701 Rating value
             // (creditor, matter 1, target kind 1, the voter, creditParam); absent reads 0 and a value below 0 counts as 0. It reads state only (no TDH list), so it is exact here (block 71,499: credit 1 refuses
             // spent + 1 > credit under DECISION scope, the walk releases the dead entry's vote).
@@ -247,10 +250,19 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
                 };
                 Some(val.max(0))
             } else { None };
-            let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if rep_credit.is_some() => rep_credit, None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             let (an, ao) = (i128::from(new.unsigned_abs()), i128::from(old.unsigned_abs()));
+            let (an0, ao0) = (an, ao);
+            let mut pt_reads = 0u64;
+            let need0 = if d.scope == 2 { an0 } else { (bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128 - ao0 + an0).max(0) };
+            let tdh_cap = if d.credit_source == 1 && base_meter != 0 { ex.ctx.hooks.rating_cap.or_else(|| ex.tdh_cap(&voter)) } else { None };
+            let pt_credit: Option<i128> = match tdh_cap {
+                Some(t) if ptdh_src1 => { let (c, r) = ptdh_credit(ex, &voter, &d.wave, &dec_id, t, need0 as u128)?; pt_reads = r; Some(c.min(i128::MAX as u128) as i128) }
+                Some(t) => Some(t.min(i128::MAX as u128) as i128),
+                None => None,
+            };
+            let credit: Option<i128> = match pt_credit.map(|c| c as u128).or(ex.ctx.hooks.rating_cap) { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if rep_credit.is_some() => rep_credit, None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
-            ex.meter_add(credit_meter)?;
+            ex.meter_add(credit_meter + pt_reads * 3_700)?;
             loop {
                 let spent = bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128;
                 let mut refusal: Option<(u16, u32)> = None;
@@ -523,4 +535,47 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
         }
     }
     want
+}
+
+/// P65 section 5's pTDH credit of source 1 (official `ptdh/credit.rs` `credit`, Apache-2.0, re-expressed; P69's `SignerChange` is not defined at any rule set we hold, so T is `cap(p)` and the factor 10,000),
+/// read as VOTE_SET reads it: every record one charged read (`Reader::read`, present or absent), only as far as `need` requires. `t` is `cap(p)`; the N wallet reads of `cap` are the caller's.
+/// Returns the credit and the number of reads made after them (the PtdhHolder is always the first).
+fn ptdh_credit(ex: &Exec, p: &B32, wave: &B32, dec: &B32, t: u128, need: u128) -> Result<(u128, u64), Res> {
+    use crate::ptdh_row::{Holder, KEY_DECISION, KEY_WAVE};
+    let mut reads = 1u64;
+    let Some(hv) = ex.get(&key(0x0816, &[&[1], p])) else { return Ok((t, reads)) };
+    let h = Holder::dec(hv).ok_or(Res::State("0816 PtdhHolder"))?;
+    let mut out = u128::from(h.out_u) + u128::from(h.held_u) + u128::from(h.out_a) + u128::from(h.held_a);
+    if h.narrow_keys > 0 {
+        for (k, kid) in [(KEY_WAVE, wave), (KEY_DECISION, dec)] {
+            reads += 1;
+            if let Some(v) = ex.get(&key(0x0814, &[p, &[k], kid])) { let mut r = Rd::val(v).ok_or(Res::State("0814 PtdhOut"))?; out += u128::from(r.u64().ok_or(Res::State("0814"))?) + u128::from(r.u64().ok_or(Res::State("0814"))?); }
+        }
+    }
+    let mut total = t.saturating_sub(out) + u128::from(h.in_u) + u128::from(h.in_a);
+    if need <= total { return Ok((total, reads)); }
+    let in_records = |reads: &mut u64, kind: u8, id: &B32, h: &Holder| -> Result<u128, Res> {
+        let mut sum = 0u128;
+        if h.holds_in_records() {
+            for (k, kid) in [(KEY_WAVE, wave), (KEY_DECISION, dec)] {
+                *reads += 1;
+                if let Some(v) = ex.get(&key(0x0815, &[&[kind], id, &[k], kid])) { sum += u128::from(Rd::val(v).and_then(|mut r| r.u64()).ok_or(Res::State("0815 PtdhIn"))?); }
+            }
+        }
+        Ok(sum)
+    };
+    total += in_records(&mut reads, 1, p, &h)?;
+    for i in 0..16u8 {
+        if h.receiving_mask & (1 << i) == 0 { continue; }
+        let w = ex.get(&key(0x010a, &[p, &[i]])).and_then(|v| Rd::val(v)?.addr()).ok_or(Res::State("0816 receiving-mask bit past the identity's wallets"))?;
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(&w);
+        reads += 1;
+        if let Some(wv) = ex.get(&key(0x0816, &[&[2], &word])) {
+            let wh = Holder::dec(wv).ok_or(Res::State("0816 PtdhHolder of a wallet"))?;
+            total += u128::from(wh.in_u) + u128::from(wh.in_a);
+            total += in_records(&mut reads, 2, &word, &wh)?;
+        }
+    }
+    Ok((total, reads))
 }

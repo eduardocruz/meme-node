@@ -1000,7 +1000,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1001 | 0x1002 | 0x1408 | 0x1409 | 0x140a | 0x1413 => {
+        0x801 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1001 | 0x1002 | 0x1408 | 0x1409 | 0x140a | 0x1413 => {
             // rule 11 fee sponsors and escrow and the rule 7 decision lifecycle (`exec::later`): the keys each handler reads
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             let q1 = |due: u64| queue1_keys(ov, slot_ms, due);
@@ -1280,8 +1280,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
     // Switch off with EXEC_RATING_EXTRA=0.
     let rating_extra = if false && op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    // A refused create (0x2101 at 81,866: header RU 155,000, the model 157,400) writes no binding, so it carries none of those 48 bytes: only a successful 0x101 takes the extra.
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
-    let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && leaf == (0, 0) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     let sponsor_ru = crate::sponsor_fee::sponsor_work(e.fee_mode, rule_def_of(rv).mode2_no_rules, SPONSOR_READ_RU, SPONSOR_ABSENT_RU);
     // a failed handler's leaf counts the work it metered (`out.work`), not its state growth (official `tx.rs`); sponsorWork is part of opWork, so a failure pays it too
     let handler_ru = if generalised_leaf { out.work } else { out.ru };
@@ -1434,7 +1435,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             return unsupported("gap in POLICY_SET v2: only the bare-wallet creation of block 54,114 is wired (a principal-bound v2 policy is not decoded)");
         }
         // rule 10 IDENTITY_MERGE (0x113) is wired for the one shape seen on chain (`exec::h1xx::identity_merge`, [INF]); the stepped merge 0x114 is a named gap
-        if (x.op_type == 0x901 && x.env.principal != [0u8; 32]) || matches!(x.op_type, 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x114 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if (x.op_type == 0x901 && x.env.principal != [0u8; 32]) || matches!(x.op_type, 0x801 | 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x114 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;
