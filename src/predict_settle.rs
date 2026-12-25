@@ -58,13 +58,14 @@ pub fn off_call_candidate(ov: &Ov, applied: u32, slot: u64) -> bool {
 /// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
 fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
     let Some(f) = prior.get(&key(0x091f, &[])) else { return false };
-    let (n_off, mut pos, left) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
+    let (n_off, pos, left) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
     // `OffRosterWalk::may_take` (official chain-econ daily/off_roster.rs): the walk takes an account only with `left` > 0. The finishing block's `top_up` (settle.rs `_finish`) is what sets it.
     if n_off == 0 || left == 0 {
         return false;
     }
+    // `may_take` also wants `next` inside the list: a call (not the finish's own step) never wraps `next`, only the finish's `top_up` does (block 83,674: (count 16, next 16, left 1) and no call)
     if pos >= n_off {
-        pos = 0;
+        return false;
     }
     let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { return false };
     prior.get(&key(0x0916, &[&a, &[0u8; 32]])).is_some_and(|r| u32at(&r, 12) < finished)
@@ -427,7 +428,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
                 // `off_roster::top_up` (V29.3 / V33 item 7, [BIN + data], not rule-6 specific): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)).
-                if n_off > 0 && pos >= n_off {
+                if n_off > 0 && pos >= n_off && !off_only {
                     pos = 0;
                     off_wrap = true;
                 }
