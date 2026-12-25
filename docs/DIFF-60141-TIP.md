@@ -367,3 +367,18 @@ official root = header root: 53206/53206; our commitment words over the official
 Teacher-forced from the official pre-state (`mn` of this branch, 60,141..=111,400, cascade from 83,674 unchanged, it is the same on the base build): ok 43,644, diff 7,588, unsupported 28.
 Now matching: the 10 "control change signed by no senior wallet" blocks (74,909, 81,699, 81,825, 82,296, 93,312, 94,475, 94,479, 97,278, 102,871, 103,041) and the CONTROL_DUE items 0x0f45 (95,090, 103,705-7). Official control rule re-expressed in `src/exec/control.rs` (from chain-exec `control.rs`, Apache-2.0).
 Still differing or unsupported: poll close 0x0f37 (106,572-3: 0x0b15/0x0b16 rows and 0x0613 delete, poll_close is wired but not exact), merge 0x113/0x114 (110,617 and 111,302 gap: source with a handle or earlier merges; 110,668 and 111,328 RU 261,100 vs 250,000 and 275,300 vs 259,750 plus 0901 rows), 0x609 settle with entries (71,549, 113,055), PTDH 0x801-0x804, the pTDH grant scan with a book (23 blocks), the P65 walk. No day is marked verified.
+
+
+## Update 2 (branch claude/fix-ptdh2): 0x609 settle with entries, standing seed, poll close, and the off-roster cascade measured
+
+Teacher-forced from the official pre-state, 60,141..=113,346, this branch (on top of PR 249): ok 43,684, diff 9,491, unsupported 31. **9,427 of the 9,491 diffs are one signature, a cascade that starts at block 83,674** (see below); the other 64 diff blocks are the older per-op groups (0x102 / 0x10f / 0x401 / 0x501 / 0x502 / 0x606 / 0x701 write-set or RU rows). No day is marked verified.
+
+* 0x609 SETTLEMENT_REQUEST with entries (`exec::decisions::settle_with_entries`, from `decisions/count.rs`, `score.rs`, `entry.rs`; Apache-2.0, re-expressed): real block 71,549 now equals the official write set and RU (6,097,550). 113,055 matches apart from the cascade rows. Unit test with three entries and a partial pass in `src/exec/decisions.rs`. No opcase / synthdump synthetic case was added (the harness was not rebuilt: disk).
+* Poll close (0x0f37): the wave's `PollCount` is deleted at 0 (every typed record is). 106,572-3 no longer differ.
+* Rule-19 standing seed (`state_predict::standing_seed`, over `rule19::standing`): rows `0b15` / `0b16` (4-byte header) from the parent's `0c10` mix. 106,572 now equal. Its 2,000 RU a day is not taken out of the settle's room (not needed by any block compared).
+* RATING_SET of a wave while a `0709` job exists: now `scan::reducing(p, 3)` as in `handlers/wave_rep.rs` (no gap).
+* `EXEC_TEACHER_DUMP=<height>` prints the full differing rows of one block.
+
+**The cascade from 83,674 (first real divergence).** The first diff is 83,674 (the block that starts the 113-rating reduction job `0709`, 48 reduce steps). Ours writes one best-effort settle / off-roster unit (`0901` x2, `0916`, `0920`, `091f`: count 16, next 0 -> 1, left 1 -> 0) that the official block does not, and it repeats it in every later block for 9,427 blocks because the official state never takes it. `off_call_candidate` says "not pending" there; the unit comes from the regular-walk branch of `predict_settle::settle_room` (`0910` idle, an `0911` day 20799 older than the applied day 20801). The room left after the reduction steps (about 94,500 RU of 2,000,000) is not what stops the official walk, so the official condition for taking that day / account is not what `settle_room` models. Not fixed.
+
+Still differing or unsupported (31 unsupported): pTDH grant scan with a book (23 blocks), PTDH 0x801 (4), 0x113 signature list (110,617, 111,302) and 0x114 RU/rows (110,668, 111,328), 0x1408, 0x140c (K1's area), and the 0x0b15 `0d07` rows at 109,441 / 112,314.
