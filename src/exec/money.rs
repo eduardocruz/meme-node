@@ -281,7 +281,7 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
         // official `handlers/wave_rep.rs` (v0.31.18, re-expressed): no admin-group test; `isMember(readGroup)` is the only group read (a zero group is free), and `cap(p)` reads each bound wallet once (below, as for a principal target)
         if !super::submission::is_member(ex, &w.read.id, w.read.ver, &pid, &|_| String::new())? { return fail(0x260a, 0x30000); }
         let (c0, c1) = (key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &cat]), key(0x0704, &[&[2], &target, &[totals_axis(2, matter)], &[0xff; 32]]));
-        ex.note(leak_note(format!("0x701 wave diag: read group {} ver {}; {} metered group reads (admin + read); 0703 count {}; 0704 category row {}, all-categories row {}; 0109 of the rater {}", super::submission::hx_pub(&w.read.id), w.read.ver, (ex.work - w0) / 3_700,
+        ex.note(leak_note(format!("0x701 wave diag: read group {} ver {}; {} metered group reads (read group); 0703 count {}; 0704 category row {}, all-categories row {}; 0109 of the rater {}", super::submission::hx_pub(&w.read.id), w.read.ver, (ex.work - w0) / 3_700,
             ex.get(&key(0x0703, &[&pid, &[km]])).and_then(|v| RaterBudget::dec(v)).map(|b| b.count.to_string()).unwrap_or("absent".into()),
             if ex.has(&c0) { "present" } else { "ABSENT (charged new)" }, if ex.has(&c1) { "present" } else { "ABSENT (charged new)" }, if ex.has(&key(0x0109, &[&pid])) { "present" } else { "absent" })));
     } else {

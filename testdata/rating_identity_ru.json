@@ -402,7 +402,7 @@
    }
   },
   {
-   "name": "wave-target rating update (targetKind 2): 3 x 3,700 prefix, no per-wallet charge",
+   "name": "wave-target rating update (targetKind 2): 3 x 3,700 prefix, plus the wallets cap(p) reads (official wave_rep.rs; was fitted without)",
    "kind": "ri.rating_ru",
    "evidence": "model",
    "doc": "STATE-TRANSITION V56",
@@ -415,7 +415,7 @@
     "wave": true
    },
    "expected": {
-    "ru": 172700
+    "ru": 176400
    }
   },
   {
@@ -433,7 +433,7 @@
     "totals_new": 2
    },
    "expected": {
-    "ru": 215150
+    "ru": 218850
    }
   }
  ]
