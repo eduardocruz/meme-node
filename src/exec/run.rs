@@ -31,6 +31,7 @@ fn dispatch(ex: &mut Exec, op: u16, b: &Body) -> R {
         0x10e => { h1xx::gate_keep_leave(ex, op)?; h1xx::leave(ex, b) }
         0x10f => h1xx::join(ex, b),
         0x113 => h1xx::identity_merge(ex, b),
+        0x114 => h1xx::identity_merge_step(ex, b),
         0x131 => statements::set(ex, b),
         0x132 => statements::remove(ex, b),
         0x110 if ex.ctx.rules.version >= 9 => extras::remove(ex, b),
