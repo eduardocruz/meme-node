@@ -59,6 +59,8 @@ fn handlers_match_the_official_ones_on_synthetic_cases() {
         ctx.key_id = s.env.key_id;
         ctx.max_work = s.env.max_work;
         ctx.sig_work = 0;
+        // PTDH_GRANT: cap(g) as the official handler computed it from the case's TDH day lists (the executor has no such lists)
+        if let Some(cap) = c.get("cap").and_then(|v| v.as_str()) { ctx.hooks.rating_cap = Some(cap.parse().unwrap()); }
         let hdr = Hdr { principal: s.env.principal, key_id: s.env.key_id, auth_ref: s.env.auth_ref, not_before: s.env.not_before };
         let (o, after) = apply(&before, ctx.clone(), &hdr, d.op_type, &d.body);
         // the prefetch list of the routed ops (`exec::later::wants`, what `tx_exec` hands `apply`): the same answer and the same writes from a store that holds only the listed keys
