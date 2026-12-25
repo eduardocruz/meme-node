@@ -215,6 +215,12 @@ impl Exec {
         self.put(key(0x0901, &[&[kind], holder, asset]), u128_val(0x0901, amount));
     }
     /// `0001 Meta.tdhCycleCurrent`.
+    /// `ratings::cap::cap(p)` (official `chain-exec/src/ratings/cap.rs`): p's bound wallets over the held TDH list of the applied day `Meta.tdhCycleCurrent`; 0 before the first day, None when that day's list is not held.
+    pub fn tdh_cap(&self, p: &B32) -> Option<u128> {
+        let day = self.meta_cycle()?;
+        if day == 0 { return Some(0); }
+        crate::day_roll::held_cap(day, &member::bound_wallets(self, p))
+    }
     pub fn meta_cycle(&self) -> Option<u32> { self.get(&key(0x0001, &[])).and_then(|v| Rd::val(v)?.u32()) }
     /// `Meta` + `0d03 tdh_day` present: the `tdh::current_day` of the legacy create and proposal create.
     pub fn tdh_current_day(&self) -> Option<u32> {

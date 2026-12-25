@@ -110,32 +110,116 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
         let rec = rec.ok_or(Res::State("060a value"))?;
         if rec.stage != 1 { return Err(Res::Internal("a due occurrence whose Result is already final")); }
     }
+    // `count::settle_step` (official `decisions/count.rs`, re-expressed): 1. the opening when the Result is absent (3,700 per live pause, the PauseAt walk; a covering pause writes a SKIPPED Result and the schedule
+    // step), 2. at most maxEntries scoring units, 3. the closing unit when the cursor reaches activeEntries.
     let n = settle_limits(TABLE2_N).0;
-    let live = u32::from(v.live_pauses(&dv));
-    ex.meter_add(n * u64::from(live))?;
-    let mut rows = vec![];
-    for i in 0..live { rows.push(ex.get(&pause_key(&dec, i)).and_then(|r| pause_dec(r)).ok_or(Res::State("0614 row of a live pause"))?); }
-    let (opened, pid, _, removed, kept) = pauses_opening(&rows, x);
-    if !removed.is_empty() {
-        for (i, r) in kept.iter().enumerate() { if rows.get(i) != Some(r) { ex.put(pause_key(&dec, i as u32), pause_enc(*r)); } }
-        for i in kept.len()..rows.len() { ex.del(&pause_key(&dec, i as u32)); }
-        v.set_live_pauses(&mut dv, kept.len() as u8);
-    }
     let (height, now) = (ex.ctx.height, ex.ctx.now_ms);
-    if opened {
-        ex.put(rk, settle_skipped(occ, pid.unwrap_or(0), height).enc());
+    let mut res = match ex.get(&rk).map(|r| ResultRecord::dec(r)) {
+        Some(rec) => rec.ok_or(Res::State("060a value"))?,
+        None => {
+            let live = u32::from(v.live_pauses(&dv));
+            ex.meter_add(n * u64::from(live))?;
+            let mut rows = vec![];
+            for i in 0..live { rows.push(ex.get(&pause_key(&dec, i)).and_then(|r| pause_dec(r)).ok_or(Res::State("0614 row of a live pause"))?); }
+            let (opened, pid, _, removed, kept) = pauses_opening(&rows, x);
+            if !removed.is_empty() {
+                for (i, r) in kept.iter().enumerate() { if rows.get(i) != Some(r) { ex.put(pause_key(&dec, i as u32), pause_enc(*r)); } }
+                for i in kept.len()..rows.len() { ex.del(&pause_key(&dec, i as u32)); }
+                v.set_live_pauses(&mut dv, kept.len() as u8);
+            }
+            if opened {
+                ex.put(rk, settle_skipped(occ, pid.unwrap_or(0), height).enc());
+                v.schedule_step(&mut dv, height, now)?;
+                ex.put(key(0x0601, &[&dec]), dv);
+                return Ok(());
+            }
+            settle_counting(occ)
+        }
+    };
+    if res.stage != 1 { return Err(Res::Internal("a due occurrence whose Result is already final")); }
+    let active = v.entry_count(&dv);
+    let (w, lock) = (usize::from(v.winners_per_result(&dv)), v.time_lock(&dv));
+    let mut units = 0u128;
+    while res.next < active && units < max_entries {
+        ex.meter_add(settle_limits(TABLE2_N).1)?;
+        let eid = ex.get(&key(0x0610, &[&dec, &res.next.to_be_bytes()])).and_then(|r| Rd::val(r)?.b32()).ok_or(Res::State("0610 row below activeEntries"))?;
+        let ev = ex.get(&key(0x0603, &[&eid])).cloned().ok_or(Res::State("0603 of an active entry"))?;
+        let e = super::vote::EntryView::parse(&ev)?;
+        let sc = {
+            let mut read = |seq: u32| -> Result<HistRow, Res> { ex.get(&super::vote::hist_key(&eid, seq)).and_then(|r| hist_row(r)).ok_or(Res::State("0604 row in range")) };
+            count_score(e.hist_start, e.hist_count, x, lock, &mut read)?
+        };
+        let c = Winner { entry: eid, w8: 0, score: sc, w64a: super::vote::be64(&ev, e.oa + 41)?, w64b: super::vote::be64(&ev, e.oa + 49)?, w32: super::vote::be32(&ev, e.oa + 57)? };
+        let at = res.winners.partition_point(|k| rank_before(k, &c));
+        if at < w { res.winners.insert(at, c); res.winners.truncate(w); }
+        res.next += 1;
+        units += 1;
+    }
+    let (closing, has_winners) = (res.next == active, !res.winners.is_empty());
+    // the leaves below read and rewrite the decision, so it is put first; a close with no winner writes it once, after the schedule step
+    if !closing || has_winners { ex.put(key(0x0601, &[&dec]), dv.clone()); }
+    if closing {
+        ex.meter_add(settle_limits(TABLE2_N).2)?;
+        let kept = std::mem::take(&mut res.winners);
+        let mut ranked = Vec::with_capacity(kept.len());
+        for (i, wn) in kept.into_iter().enumerate() {
+            let rank = u8::try_from(i + 1).map_err(|_| Res::Internal("more than 255 winners"))?;
+            let ek = key(0x0603, &[&wn.entry]);
+            let mut ev = ex.get(&ek).cloned().ok_or(Res::State("0603 of a kept entry"))?;
+            let io = entry_off_index(&ev).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
+            ev[io + 12..io + 20].copy_from_slice(&x.to_be_bytes());
+            ev[io + 20] = rank;
+            let (dk, dnew) = entry_leave_writes(ex, &wn.entry, &ev)?;
+            ev[io - 69] = 2;
+            let ver = u32_at(&ev, ENTRY_OFF_VERSION).checked_add(1).ok_or(Res::Internal("entry version overflow"))?;
+            ev[ENTRY_OFF_VERSION..ENTRY_OFF_VERSION + 4].copy_from_slice(&ver.to_be_bytes());
+            ex.put(ek, ev);
+            ex.put(dk, dnew);
+            ranked.push(Winner { w8: rank, ..wn });
+        }
+        let scored = res.next;
+        let mut dv = if has_winners { ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::State("0601"))? } else { dv };
+        res = settle_decided(occ, ranked, v.outcome_hash(&dv), height);
+        res.next = scored; // the cursor stays where the scoring left it (the official Result keeps `next` = activeEntries)
+        ex.put(rk.clone(), res.enc());
         v.schedule_step(&mut dv, height, now)?;
         ex.put(key(0x0601, &[&dec]), dv);
-        return Ok(());
+    } else {
+        ex.put(rk, res.enc());
     }
-    if v.entry_count(&dv) != 0 {
-        return Err(Res::Gap("0x609 settle_step with entries: the scoring loop (exec::result score / keep_winner, the 0610 order) is decoded, but the Entry's 0604 row-range slot (+0xc8), the final-score write of the settled entries (0603, entry::leave, 0605) and the partial-pass record are not located in the entry wire layout"));
-    }
-    ex.meter_add(settle_limits(TABLE2_N).2)?;
-    ex.put(rk, settle_decided(occ, vec![], v.outcome_hash(&dv), height).enc());
-    v.schedule_step(&mut dv, height, now)?;
-    ex.put(key(0x0601, &[&dec]), dv);
     Ok(())
+}
+/// A 0604 row value: t u64, totalAfter i128, integralAt i128.
+fn hist_row(v: &[u8]) -> Option<HistRow> { let mut r = Rd::val(v)?; Some((r.u64()?, r.u128()? as i128, r.u128()? as i128)) }
+/// Whether `a` ranks before `c` (official `score::rank_order`): score descending, then the last increase's time, height and ordinal descending, then entryId ascending.
+fn rank_before(a: &Winner, c: &Winner) -> bool {
+    (c.score, c.w64a, c.w64b, c.w32).cmp(&(a.score, a.w64a, a.w64b, a.w32)).then(a.entry.cmp(&c.entry)) == std::cmp::Ordering::Less
+}
+/// Official `score::search`: the newest row with `t <= x` (`t < x` when strict) by binary search over `[first, next)`; `x` may be negative.
+fn bsearch(first: u32, next: u32, x: i128, strict: bool, read: &mut dyn FnMut(u32) -> Result<HistRow, Res>) -> Result<Option<HistRow>, Res> {
+    let (mut lo, mut hi, mut found) = (first, next, None);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let r = read(mid)?;
+        let t = i128::from(r.0);
+        if if strict { t < x } else { t <= x } { found = Some(r); lo = mid + 1; } else { hi = mid; }
+    }
+    Ok(found)
+}
+fn a_of(r: Option<&HistRow>, x: u64) -> Result<i128, Res> {
+    let Some(r) = r else { return Ok(0) };
+    let dt = i128::from(x.checked_sub(r.0).ok_or(Res::Internal("A(x) from a record after x"))?);
+    r.1.checked_mul(dt).and_then(|v| v.checked_add(r.2)).ok_or(Res::Internal("an entry's score past int128"))
+}
+/// Official `score::score`: lock 0 the totalAfter of the newest row strictly before D; else floor((A(D) - A(D - L)) / L).
+pub fn count_score(first: u32, next: u32, d: u64, lock: u64, read: &mut dyn FnMut(u32) -> Result<HistRow, Res>) -> Result<i128, Res> {
+    if lock == 0 { return Ok(bsearch(first, next, i128::from(d), true, read)?.map_or(0, |r| r.1)); }
+    let at_d = bsearch(first, next, i128::from(d), false, read)?;
+    let a_d = a_of(at_d.as_ref(), d)?;
+    let from = i128::from(d) - i128::from(lock);
+    let at_from = bsearch(first, next, from, false, read)?;
+    let a_from = match at_from { Some(r) => a_of(Some(&r), u64::try_from(from).map_err(|_| Res::Internal("score past int128"))?)?, None => 0 };
+    Ok(a_d.checked_sub(a_from).ok_or(Res::Internal("score past int128"))?.div_euclid(i128::from(lock)))
 }
 
 /// 0609 voter_budget key `0609 | voter | decision` [BIN V73.5; also the data: V42.5, 163 keys, 113 distinct first fields = voters, 10 distinct second fields = decisions]; V66.2's "(decision, voter)" is superseded.
@@ -236,6 +320,7 @@ pub fn walk_release(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget
     for i in 0..steps {
         let idx = (count - 1 - i) as u32;
         let eid: B32 = ex.get(&vote_at_key(voter, dec, idx)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e row of the voter's vote list"))?;
+        if std::env::var_os("EXEC_WALK_TRACE").is_some() { eprintln!("[walk] idx={idx} eid={} 0603={}", eid.iter().map(|b| format!("{b:02x}")).collect::<String>(), ex.get(&key(0x0603, &[&eid])).is_some()); }
         let ev = ex.get(&key(0x0603, &[&eid])).ok_or(Res::State("0603 of a voted entry"))?;
         let active = entry_off_active(ev).map(|o| ev[o]).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
         if !(status == 3 || status == 4 || active != ENTRY_ACTIVE) { continue; }
@@ -401,8 +486,29 @@ pub fn want_settlement(get: Get, b: &Body) -> Vec<Vec<u8>> {
     let mut want = vec![key(0x0601, &[&dec])];
     if let Some(dv) = get(&key(0x0601, &[&dec])) {
         if let Some(v) = View::of(&dv) {
-            want.push(result_key(&dec, v.due(&dv)));
+            let x = v.due(&dv);
+            want.push(result_key(&dec, x));
             want.extend((0..u32::from(v.live_pauses(&dv))).map(|i| pause_key(&dec, i)));
+            // the count's scoring units and closing unit: each scanned entry's 0610 row, 0603, the probes of the two binary searches over its 0604 rows, its author's 0605; the last 0610 row
+            // (the entry that moves into a freed place) and the entries that can move
+            let start = get(&result_key(&dec, x)).and_then(|r| ResultRecord::dec(&r)).map_or(0, |r| r.next);
+            let active = v.entry_count(&dv);
+            let (n, lock) = (b.u("maxEntries") as u32, v.time_lock(&dv));
+            let row = |i: u32| key(0x0610, &[&dec, &i.to_be_bytes()]);
+            want.extend((0..active).map(row));
+            for i in start..active.min(start.saturating_add(n)) {
+                let Some(eid) = get(&row(i)).and_then(|r| Rd::val(&r)?.b32()) else { continue };
+                let Some(ev) = get(&key(0x0603, &[&eid])) else { continue };
+                want.push(key(0x0603, &[&eid]));
+                let Ok(e) = super::vote::EntryView::parse(&ev) else { continue };
+                let mut read = |seq: u32| -> Result<HistRow, Res> { want.push(super::vote::hist_key(&eid, seq)); get(&super::vote::hist_key(&eid, seq)).and_then(|r| hist_row(&r)).ok_or(Res::State("0604")) };
+                let _ = count_score(e.hist_start, e.hist_count, x, lock, &mut read);
+            }
+            for i in 0..active {
+                let Some(eid) = get(&row(i)).and_then(|r| Rd::val(&r)?.b32()) else { continue };
+                want.push(key(0x0603, &[&eid]));
+                if let Some(ev) = get(&key(0x0603, &[&eid])) { if ev.len() >= ENTRY_OFF_AUTHOR + 32 { want.push(key(0x0605, &[&dec, &ev[ENTRY_OFF_AUTHOR..ENTRY_OFF_AUTHOR + 32]])); } }
+            }
         }
     }
     want
@@ -638,12 +744,13 @@ mod tests {
         assert_eq!(o.work, SETTLEMENT_BASE_WORK + 2 * 3_700, "n x livePauses, no end charge on the skipped path [INF]");
     }
     #[test]
-    fn settlement_with_entries_is_a_named_gap() {
+    fn settlement_with_entries_needs_its_0610_rows() {
         let mut st = Store::new();
         st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 2, 1, DUE, 3, 0));
         let b = sb(1, 2);
         let (o, ns) = same_on_mini(&st, &wants_s(&st, &b), 0x609, &b);
-        assert!(matches!(o.status, Status::Gap(m) if m.contains("0604 row-range")));
+        // 0.3.60: the count is wired (official `count::settle_step`); a decision that counts 3 entries but holds no 0610 row is a state error, never a guess
+        assert!(matches!(o.status, Status::State(m) if m.contains("0610")), "{:?}", o.status);
         assert!(ns.is_none() && o.writes.is_empty());
     }
     #[test]

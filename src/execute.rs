@@ -1277,6 +1277,11 @@ pub fn run(o: &Opts) -> Result<ExecReport> {
             let ours_n = crate::teacher::normalise(&ops, &pre);
             let off_n = crate::teacher::normalise(&off.ops, &pre);
             let d = crate::teacher::compare(&ours_n, &off_n, 6);
+            // EXEC_TEACHER_DUMP=<height>: the full keys and values of every row that differs, on stderr (a diagnostic of the differential; nothing else reads it)
+            if std::env::var("EXEC_TEACHER_DUMP").ok().and_then(|v| v.parse::<u64>().ok()) == Some(h) {
+                let ks: std::collections::BTreeSet<&Vec<u8>> = ours_n.keys().chain(off_n.keys()).collect();
+                for k in ks { if ours_n.get(k) != off_n.get(k) { eprintln!("[teacher-dump] {h} key {} official {:?} ours {:?}", hex::encode(k), off_n.get(k).map(|v| v.as_ref().map(hex::encode)), ours_n.get(k).map(|v| v.as_ref().map(hex::encode))); } }
+            }
             // diagnostic (local only, stderr): EXEC_TEACHER_DIFF_H=h1,h2,.. prints each differing row of those blocks: family, category, key / values hex (public chain data; never written to EXEC_TEACHER_OUT)
             if let Ok(l) = std::env::var("EXEC_TEACHER_DIFF_H") {
                 if l.split(',').any(|x| x.trim().parse::<u64>().ok() == Some(h)) {

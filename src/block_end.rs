@@ -239,7 +239,8 @@ pub mod expiry {
         let ck = key(0x0613, &[&poll.wave]);
         let open = ov.get(&ck).and_then(|v| Rd::val(&v).and_then(|mut r| r.u16())).ok_or_else(|| Unsupported("PollCount (0613) of an open poll's wave does not decode".into()))?;
         let open = open.checked_sub(1).ok_or_else(|| Unsupported("an open poll its wave does not count (official invariant)".into()))?;
-        ov.put(ck, crate::exec::polls::count_value(open));
+        // `PollCount` is deleted at 0 (`typed/waves.rs`: every record's all-zero form is a deletion)
+        if open == 0 { ov.del(ck); } else { ov.put(ck, crate::exec::polls::count_value(open)); }
         poll.status = POLL_CLOSED;
         let outcome = crate::predict_waves::poll_outcome(&q, &poll.options_hash, poll.voters, &poll.tallies);
         ov.put(key(0x060b, &[&q]), poll.enc());
