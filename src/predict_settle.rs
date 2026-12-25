@@ -286,10 +286,15 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         let (mut work, mut n) = (S::P_BASE + block_read, 0u32);
         let mut work_before_last = 0u32;
         let mut last: Option<(u32, Option<u32>)> = None;
+        // where the walk resumes after a fully executed account: the next account in the walk. A replacement (the last active account, walked again where a leaver stood) resumes after the LEAVER's index,
+        // not after its own (block 69,301: the official cursor idx 186 after the replacement of the leaver at 185, not nact)
+        let mut resume_at = 0u32;
+        let mut leaver_idx = 0u32;
         let mut executed: Vec<(Vec<u8>, St)> = vec![];
         let mut costs: Vec<String> = vec![];
         let mut got: Option<(u32, u32)> = None;
         'walk: for (idx, rep) in &order {
+            if !*rep { leaver_idx = *idx; }
             let a = idx2a[idx].clone();
             let nk = prior.get(&key(0x0914, &[&a])).map(|v| u32at(&v, 8)).unwrap_or(1);
             let mut steps: Vec<(St, u32)> = vec![];
@@ -335,7 +340,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             for (j, (st, cost)) in steps.iter().enumerate() {
                 if n > 0 && work >= limit {
                     let (li, lf) = last.unwrap();
-                    got = Some(match lf { Some(f) => (li, f), None => (li + 1, 0) });
+                    got = Some(match lf { Some(f) => (li, f), None => (resume_at, 0) });
                     break 'walk;
                 }
                 work_before_last = work;
@@ -346,6 +351,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
                 n += 1;
                 let done = off + j as u32 + 1;
                 last = Some((*idx, if done < full { Some(full - done) } else { None }));
+                resume_at = if *rep { leaver_idx + 1 } else { *idx + 1 };
                 executed.push((a.clone(), *st));
             }
         }
