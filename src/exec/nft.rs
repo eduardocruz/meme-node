@@ -4,8 +4,13 @@
 //! Source: the official 6529 Validator 0.31.18 (https://github.com/6529-Collections/6529-validator, commit bd0c606, Apache-2.0, Copyright 6529 Collections), re-expressed here, not copied:
 //! `chain-tx/src/nft_ops.rs` (bodies, `Open`, `check_collection_create`, `check_work_create`, `check_class_add`, `check_creator_accept`), `chain-tx/src/work/nft.rs` (prices), `chain-exec/src/handlers/nft.rs`
 //! (`collection_create`, `work_create`, `class_add`, `creator_accept`, `refuse`, `event_root`, `in_force`), `chain-exec/src/typed/nft.rs` (the records), `chain-exec/src/heirs.rs`.
-//! Status: compared with the official handlers on made-up inputs (`tests/official_cases.rs`); NOT verified on a real block. Named gaps (never a guess): rules 19 and 20 (the rights, composition and seed rows of `works::check_class`,
-//! `private_identity_class` cleanups), a non-zero `collectionCreateFee` / `workCreateFee` (FEE_POOL), and NFT_MINT / NFT_TRANSFER / NFT_BURN (not here at all).
+//! Status: compared with the official handlers on made-up inputs (`tests/official_cases.rs`); NOT verified on a real block unless docs/OFFICIAL-CASES.md says so. Named gaps (never a guess): rules 19 and 20 (the rights, composition and seed rows of `works::check_class`,
+//! `private_identity_class` cleanups), a non-zero `collectionCreateFee` / `workCreateFee` (FEE_POOL).
+//!
+//! The unit ops (second half of this file): NFT_MINT 0x1408 (`handlers::nft::mint`), NFT_TRANSFER 0x1409 (`transfer`), NFT_BURN 0x140a (`burn`), RECEIPT_ACCEPT 0x1413 (`receipt_accept`, `settle`), with the records
+//! Holding 0x1704, Unit 0x1711, Receipt 0x1713, ReceiptCount 0x1714, Owned 0x1716 and OriginalSeal 0x1717 (`typed/nft.rs`) and the held sends of rule 12 (a unit to an address that never signed waits in a Receipt,
+//! queue item RECEIPT_END 0x0F86 at its expiry). `chain-tx/src/nft_ops.rs` (`check_mint`, `check_transfer`, `check_burn`, `check_receipt_accept`) and `work/nft.rs` (prices). Rules 12..18 only: no lots (NEW_HIGH is
+//! not open), no seed, no IDENTITY binding, no gift fee. The RECEIPT_END item itself (a receipt past `receiptExpiryMs`) is `receipt_end` here, not yet called by the block-end queue.
 use super::check::{Chk, Hdr, BOUND, CID, ENUM, FIELD};
 use super::member::{number_of, numbers_assign};
 use super::rec::*;
@@ -293,6 +298,10 @@ pub fn check(_h: &Hdr, op: u16, b: &Body, r: &Rules) -> Chk {
         0x1407 => check_work_create(b, r),
         0x1411 => check_class_add(b, r),
         0x1410 => check_creator_accept(b),
+        0x1408 => check_mint(b, r),
+        0x1409 => check_transfer(b, r),
+        0x140a => check_burn(b),
+        0x1413 => check_receipt_accept(b, r),
         _ => Err((0xffff, 0)),
     }
 }
@@ -576,10 +585,757 @@ pub fn wants(op: u16, get: super::r7::Get, b: &Body, who: &B32, tx_id: &B32, sig
                 }
             }
         }
-        _ => {}
+        _ => w.extend(wants_units(op, get, b, who, tx_id, signer)),
     }
     w
 }
 
 #[allow(dead_code)]
 fn unused(ex: &Exec) { let _ = number_of(ex, 0, &Z32, &Z32); }
+
+
+// ======================================================================================================== the unit ops (NFT_MINT, NFT_TRANSFER, NFT_BURN, RECEIPT_ACCEPT)
+const ABSENT: u64 = 2_400;
+const MINT_ENTRY: u64 = 17_800;
+/// `receipt_open + receipt_end` (`work::nft::receipt`) and `minter_records` (three reads), at the rule set that runs the NFT (reads 3,700 and absent 2,400).
+const RECEIPT_PRICE: u64 = 63_500;
+const MINTER_RECORDS: u64 = 3 * READ;
+const MAX_RECEIPTS: u64 = 64;
+const RECEIPT_EXPIRY_MS: u64 = 2_592_000_000;
+const RECEIPT_END: u16 = 0x0F86;
+const EV_MINTED: u8 = 9;
+const EV_SENT: u8 = 10;
+const EV_RECEIPT_OPENED: u8 = 11;
+const EV_RECEIPT_TAKEN: u8 = 12;
+const EV_RECEIPT_ENDED: u8 = 13;
+const EV_BURNED: u8 = 14;
+const SUPPLY_FIXED: u8 = 1;
+const SUPPLY_DECISION: u8 = 4;
+const NUM_NONE: u8 = 1;
+const NUM_AT_MINT: u8 = 2;
+const ROLE_ORIGINAL: u8 = 1;
+const BIND_FREE: u8 = 1;
+const GIFT_FREE: u8 = 1;
+
+pub fn holding_key(wid: &B32, ci: u8, holder: &B32) -> Vec<u8> { key(0x1704, &[wid, &[ci], holder]) }
+pub fn owned_key(scope: u8, id: &B32, holder: &B32) -> Vec<u8> { key(0x1716, &[&[scope], id, holder]) }
+pub fn unit_key(wid: &B32, ci: u8, serial: u64) -> Vec<u8> { key(0x1711, &[wid, &[ci], &serial.to_be_bytes()]) }
+pub fn receipt_key(id: &B32) -> Vec<u8> { key(0x1713, &[id]) }
+pub fn receipt_count_key(side: u8, party: &B32) -> Vec<u8> { key(0x1714, &[&[side], party]) }
+pub fn seal_key(creator: &B32, content_root: &B32) -> Vec<u8> { key(0x1717, &[creator, content_root]) }
+fn receipt_id(tx_id: &B32, k: u32) -> B32 { super::ids::object_id(tx_id, k, 0x1713) }
+fn u256(w: W, x: u128) -> W { w.raw(&[0u8; 16]).u128(x) }
+fn rd_u256(r: &mut Rd) -> Option<u128> { if r.take(16)?.iter().any(|b| *b != 0) { return None; } r.u128() }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lot { pub quantity: u64, pub high: u128 }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resale { pub base: u8, pub rate_bps: u16, pub price_rate_bps: u16, pub min_per_sale: u128, pub max_per_sale: u128, pub term_end_ms: u64, pub flags: u8 }
+impl Resale {
+    fn put(&self, w: W) -> W { w.u8(self.base).u16(self.rate_bps).u16(self.price_rate_bps).u128(self.min_per_sale).u128(self.max_per_sale).u64(self.term_end_ms).u8(self.flags) }
+    fn get(r: &mut Rd) -> Option<Resale> { Some(Resale { base: r.u8()?, rate_bps: r.u16()?, price_rate_bps: r.u16()?, min_per_sale: r.u128()?, max_per_sale: r.u128()?, term_end_ms: r.u64()?, flags: r.u8()? }) }
+}
+/// `Class[(workId, classIndex)]` 0x1710, whole (`typed/nft.rs` `NftClass`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Class {
+    pub role: u8, pub variation: u8, pub supply_rule: u8, pub cap: u64, pub minted: u64, pub burned: u64, pub pending_qty: u64, pub excluded_qty: u64, pub start_ms: u64, pub end_ms: u64, pub per_mint_max: u32,
+    pub closes_ms: u64, pub close_by: B32, pub close_wallet: B32, pub decision_id: B32, pub units_per_award: u64, pub numbering: u8, pub binding: u8, pub binding_arg: u64, pub binding_ref: B32, pub schedule_steps: u8,
+    pub sale_handler: u8, pub price: u128, pub pay_asset: B32, pub per_identity_cap: u64, pub gift_rule: u8, pub gift_fee: u128, pub sale_floor: u128, pub resale: Resale, pub next_resale: Resale, pub next_resale_ms: u64,
+    pub resale_act_by: B32, pub resale_act_wallet: B32, pub last_price: u128, pub high_price: u128, pub low_price: u128, pub volume: u128, pub sale_count: u64, pub patron_bps: u16, pub patron_index: u128,
+    pub mint_pass: B32, pub endow_fee: u128, pub storage: u8, pub compressed_root: B32,
+}
+impl Class {
+    pub fn enc(&self) -> Vec<u8> {
+        let w = W::rec(0x1710).u8(self.role).u8(self.variation).u8(self.supply_rule).u64(self.cap).u64(self.minted).u64(self.burned).u64(self.pending_qty).u64(self.excluded_qty).u64(self.start_ms).u64(self.end_ms)
+            .u32(self.per_mint_max).u64(self.closes_ms).raw(&self.close_by).raw(&self.close_wallet).raw(&self.decision_id).u64(self.units_per_award).u8(self.numbering).u8(self.binding).u64(self.binding_arg)
+            .raw(&self.binding_ref).u8(self.schedule_steps).u8(self.sale_handler).u128(self.price).raw(&self.pay_asset).u64(self.per_identity_cap).u8(self.gift_rule).u128(self.gift_fee).u128(self.sale_floor);
+        let w = self.next_resale.put(self.resale.put(w));
+        w.u64(self.next_resale_ms).raw(&self.resale_act_by).raw(&self.resale_act_wallet).u128(self.last_price).u128(self.high_price).u128(self.low_price).u128(self.volume).u64(self.sale_count).u16(self.patron_bps)
+            .u128(self.patron_index).raw(&self.mint_pass).u128(self.endow_fee).u8(self.storage).raw(&self.compressed_root).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<Class> {
+        let mut r = Rd::val(v)?;
+        let (role, variation, supply_rule, cap, minted, burned, pending_qty, excluded_qty, start_ms, end_ms, per_mint_max) = (r.u8()?, r.u8()?, r.u8()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u64()?, r.u32()?);
+        let (closes_ms, close_by, close_wallet, decision_id, units_per_award, numbering, binding, binding_arg, binding_ref, schedule_steps, sale_handler) = (r.u64()?, r.b32()?, r.b32()?, r.b32()?, r.u64()?, r.u8()?, r.u8()?, r.u64()?, r.b32()?, r.u8()?, r.u8()?);
+        let (price, pay_asset, per_identity_cap, gift_rule, gift_fee, sale_floor) = (r.u128()?, r.b32()?, r.u64()?, r.u8()?, r.u128()?, r.u128()?);
+        let (resale, next_resale) = (Resale::get(&mut r)?, Resale::get(&mut r)?);
+        let (next_resale_ms, resale_act_by, resale_act_wallet, last_price, high_price, low_price, volume, sale_count, patron_bps, patron_index) = (r.u64()?, r.b32()?, r.b32()?, r.u128()?, r.u128()?, r.u128()?, r.u128()?, r.u64()?, r.u16()?, r.u128()?);
+        let (mint_pass, endow_fee, storage, compressed_root) = (r.b32()?, r.u128()?, r.u8()?, r.b32()?);
+        Some(Class { role, variation, supply_rule, cap, minted, burned, pending_qty, excluded_qty, start_ms, end_ms, per_mint_max, closes_ms, close_by, close_wallet, decision_id, units_per_award, numbering, binding, binding_arg, binding_ref, schedule_steps, sale_handler, price, pay_asset, per_identity_cap, gift_rule, gift_fee, sale_floor, resale, next_resale, next_resale_ms, resale_act_by, resale_act_wallet, last_price, high_price, low_price, volume, sale_count, patron_bps, patron_index, mint_pass, endow_fee, storage, compressed_root })
+    }
+}
+fn put_lots(w: W, lots: &[Lot]) -> W { let mut w = w.u32(lots.len() as u32); for l in lots { w = w.u64(l.quantity).u128(l.high); } w }
+fn get_lots(r: &mut Rd) -> Option<Vec<Lot>> { let n = r.u32()?; let mut v = vec![]; for _ in 0..n { v.push(Lot { quantity: r.u64()?, high: r.u128()? }); } Some(v) }
+
+/// `Holding[(workId, classIndex, holder)]` 0x1704.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Holding {
+    pub quantity: u64, pub locked: u64, pub granted: u64, pub primary_qty: u64, pub unplaced_qty: u64, pub open_receipts: u32, pub avg_acquired_ms: u64, pub last_update_ms: u64, pub qty_ms: u128, pub avg_basis: u128,
+    pub patron_checkpoint: u128, pub lots_out: u64, pub lots: Vec<Lot>,
+}
+impl Holding {
+    pub fn enc(&self) -> Vec<u8> {
+        put_lots(W::rec(0x1704).u64(self.quantity).u64(self.locked).u64(self.granted).u64(self.primary_qty).u64(self.unplaced_qty).u32(self.open_receipts).u64(self.avg_acquired_ms).u64(self.last_update_ms)
+            .u128(self.qty_ms).u128(self.avg_basis).u128(self.patron_checkpoint).u64(self.lots_out), &self.lots).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<Holding> {
+        let mut r = Rd::val(v)?;
+        Some(Holding { quantity: r.u64()?, locked: r.u64()?, granted: r.u64()?, primary_qty: r.u64()?, unplaced_qty: r.u64()?, open_receipts: r.u32()?, avg_acquired_ms: r.u64()?, last_update_ms: r.u64()?, qty_ms: r.u128()?, avg_basis: r.u128()?,
+            patron_checkpoint: r.u128()?, lots_out: r.u64()?, lots: get_lots(&mut r)? })
+    }
+}
+/// `Owned[(scope, scopeId, holder)]` 0x1716; `qtyMs` is a uint256 on the wire.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Owned { pub quantity: u128, pub open_receipts: u32, pub avg_acquired_ms: u64, pub last_update_ms: u64, pub qty_ms: u128 }
+impl Owned {
+    pub fn enc(&self) -> Vec<u8> { u256(W::rec(0x1716).u128(self.quantity).u32(self.open_receipts).u64(self.avg_acquired_ms).u64(self.last_update_ms), self.qty_ms).done() }
+    pub fn dec(v: &[u8]) -> Option<Owned> { let mut r = Rd::val(v)?; Some(Owned { quantity: r.u128()?, open_receipts: r.u32()?, avg_acquired_ms: r.u64()?, last_update_ms: r.u64()?, qty_ms: rd_u256(&mut r)? }) }
+}
+/// `Unit[(workId, classIndex, serial)]` 0x1711.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unit {
+    pub holder: B32, pub status: u8, pub flags: u16, pub lock_ref: B32, pub acquired_ms: u64, pub holder_count: u32, pub transfer_count: u32, pub longest_tenure_ms: u64, pub total_held_ms: u64, pub basis: u128,
+    pub last_price: u128, pub high_price: u128, pub sale_count: u32, pub last_sale_ms: u64, pub nonce: u64, pub history_root: B32, pub mint_ref: B32, pub seed: B32, pub seed_state: u8, pub unit_manifest: B32,
+    pub state_index: u8, pub content_version: u32, pub vault_hash: B32,
+}
+impl Unit {
+    const HELD: u8 = 1;
+    const PENDING: u8 = 2;
+    const BURNED: u8 = 3;
+    const PRIMARY_PENDING: u16 = 1;
+    const LOCKS: u16 = !(1 | 2);
+    pub fn enc(&self) -> Vec<u8> {
+        W::rec(0x1711).raw(&self.holder).u8(self.status).u16(self.flags).raw(&self.lock_ref).u64(self.acquired_ms).u32(self.holder_count).u32(self.transfer_count).u64(self.longest_tenure_ms).u64(self.total_held_ms)
+            .u128(self.basis).u128(self.last_price).u128(self.high_price).u32(self.sale_count).u64(self.last_sale_ms).u64(self.nonce).raw(&self.history_root).raw(&self.mint_ref).raw(&self.seed).u8(self.seed_state)
+            .raw(&self.unit_manifest).u8(self.state_index).u32(self.content_version).raw(&self.vault_hash).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<Unit> {
+        let mut r = Rd::val(v)?;
+        Some(Unit { holder: r.b32()?, status: r.u8()?, flags: r.u16()?, lock_ref: r.b32()?, acquired_ms: r.u64()?, holder_count: r.u32()?, transfer_count: r.u32()?, longest_tenure_ms: r.u64()?, total_held_ms: r.u64()?, basis: r.u128()?,
+            last_price: r.u128()?, high_price: r.u128()?, sale_count: r.u32()?, last_sale_ms: r.u64()?, nonce: r.u64()?, history_root: r.b32()?, mint_ref: r.b32()?, seed: r.b32()?, seed_state: r.u8()?, unit_manifest: r.b32()?,
+            state_index: r.u8()?, content_version: r.u32()?, vault_hash: r.b32()? })
+    }
+}
+/// `Receipt[receiptId]` 0x1713.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Receipt {
+    pub sender: B32, pub recipient: B32, pub work_id: B32, pub class_index: u8, pub serial: u64, pub quantity: u64, pub origin: u8, pub expires_ms: u64, pub avg_basis: u128, pub primary_qty: u64, pub lots: Vec<Lot>,
+}
+impl Receipt {
+    const MINT: u8 = 1;
+    const TRANSFER: u8 = 2;
+    pub fn enc(&self) -> Vec<u8> {
+        put_lots(W::rec(0x1713).raw(&self.sender).raw(&self.recipient).raw(&self.work_id).u8(self.class_index).u64(self.serial).u64(self.quantity).u8(self.origin).u64(self.expires_ms).u128(self.avg_basis).u64(self.primary_qty), &self.lots).done()
+    }
+    pub fn dec(v: &[u8]) -> Option<Receipt> {
+        let mut r = Rd::val(v)?;
+        Some(Receipt { sender: r.b32()?, recipient: r.b32()?, work_id: r.b32()?, class_index: r.u8()?, serial: r.u64()?, quantity: r.u64()?, origin: r.u8()?, expires_ms: r.u64()?, avg_basis: r.u128()?, primary_qty: r.u64()?, lots: get_lots(&mut r)? })
+    }
+}
+
+fn get_rec<T>(ex: &Exec, k: &[u8], dec: fn(&[u8]) -> Option<T>, what: &'static str) -> Result<Option<T>, Res> {
+    match ex.get(k) { None => Ok(None), Some(v) => dec(v).map(Some).ok_or(Res::State(what)) }
+}
+fn arith<T>() -> Result<T, Res> { fail(0x1008, 0) }
+fn load_class(ex: &Exec, wid: &B32, ci: u8) -> Result<Class, Res> {
+    match get_rec(ex, &class_key(wid, ci), Class::dec, "a Class that does not decode")? { None => fail(0x1002, d(2, 0)), Some(c) => Ok(c) }
+}
+fn hold_of(ex: &Exec, wid: &B32, ci: u8, h: &B32) -> Result<Holding, Res> { Ok(get_rec(ex, &holding_key(wid, ci, h), Holding::dec, "a Holding that does not decode")?.unwrap_or_default()) }
+fn owned_of(ex: &Exec, scope: u8, id: &B32, h: &B32) -> Result<Owned, Res> { Ok(get_rec(ex, &owned_key(scope, id, h), Owned::dec, "an Owned that does not decode")?.unwrap_or_default()) }
+fn count_of(ex: &Exec, side: u8, party: &B32) -> Result<u32, Res> {
+    match ex.get(&receipt_count_key(side, party)) { None => Ok(0), Some(v) => Rd::val(v).and_then(|mut r| r.u32()).ok_or(Res::State("a ReceiptCount that does not decode")) }
+}
+fn proven(ex: &Exec, word: &B32) -> bool { word_addr(word).is_some_and(|a| ex.has(&key(0x0904, &[&a]))) }
+/// `nft_held`: the rule set runs RECEIPT_ACCEPT (every rule 12..18 of the schedule; checked by the opcase differential).
+fn held(ex: &Exec) -> bool { ex.ctx.rules.version >= 12 }
+fn put_work(ex: &mut Exec, id: &B32, w: &Work) { ex.put(work_key(id), w.enc()); }
+
+/// `handlers::nft::creator_side`: the identity the address is bound to is a creator of the work or its controller, or (heir rule) the heir of one. The second value is the Principal reads to meter (0 or 1).
+fn creator_side(ex: &Exec, holder: &B32, work: &Work) -> (bool, u64) {
+    let Some(a) = word_addr(holder) else { return (false, 0) };
+    let Some(p) = ex.binding(&a).map(|b| b.principal).filter(|p| *p != Z32) else { return (false, 0) };
+    let named = |x: &B32| work.creators.contains(x) || (work.controller != Z32 && *x == work.controller);
+    if named(&p) || !heirs(ex) { return (named(&p), 0); }
+    (merged_from(ex, &p).iter().any(named), 1)
+}
+
+// ---- the owned / holding clocks (`Clock`, `Holder`)
+struct Clock { quantity: u128, avg_acquired_ms: u64, last_update_ms: u64, qty_ms: u128 }
+impl Clock {
+    fn update(&mut self, t: u64) -> R {
+        let held = match self.quantity.checked_mul(u128::from(t.saturating_sub(self.last_update_ms))) { Some(x) => x, None => return arith() };
+        self.qty_ms = match self.qty_ms.checked_add(held) { Some(x) => x, None => return arith() };
+        self.last_update_ms = t;
+        Ok(())
+    }
+    fn acquire(&mut self, q: u128, t: u64) -> R {
+        self.update(t)?;
+        let total = match self.quantity.checked_add(q) { Some(x) => x, None => return arith() };
+        let step = match crate::fee_payout::mul_div(u128::from(t.saturating_sub(self.avg_acquired_ms)), q, total) { Some(x) => x, None => return arith() };
+        self.avg_acquired_ms += match u64::try_from(step) { Ok(x) => x, Err(_) => return arith() };
+        self.quantity = total;
+        Ok(())
+    }
+    fn dispose(&mut self, q: u128, t: u64) -> R {
+        self.update(t)?;
+        let share = match crate::fee_payout::mul_div(self.qty_ms, q, self.quantity) { Some(x) => x, None => return arith() };
+        self.qty_ms -= share;
+        self.quantity = match self.quantity.checked_sub(q) { Some(x) => x, None => return arith() };
+        Ok(())
+    }
+}
+fn owned_clock(o: &Owned) -> Clock { Clock { quantity: o.quantity, avg_acquired_ms: o.avg_acquired_ms, last_update_ms: o.last_update_ms, qty_ms: o.qty_ms } }
+fn set_owned(o: &mut Owned, c: Clock) { (o.quantity, o.avg_acquired_ms, o.last_update_ms, o.qty_ms) = (c.quantity, c.avg_acquired_ms, c.last_update_ms, c.qty_ms); }
+
+struct Holder { holder: B32, holding: Holding, work: Owned, collection: Option<Owned> }
+impl Holder {
+    fn read(ex: &Exec, wid: &B32, ci: u8, w: &Work, holder: &B32) -> Result<Holder, Res> {
+        Ok(Holder { holder: *holder, holding: hold_of(ex, wid, ci, holder)?, work: owned_of(ex, 1, wid, holder)?,
+            collection: if nz(&w.collection_id) { Some(owned_of(ex, 2, &w.collection_id, holder)?) } else { None } })
+    }
+    fn holding_clock(&self) -> Clock { let h = &self.holding; Clock { quantity: u128::from(h.quantity), avg_acquired_ms: h.avg_acquired_ms, last_update_ms: h.last_update_ms, qty_ms: h.qty_ms } }
+    fn set_holding(&mut self, c: Clock) -> R {
+        let h = &mut self.holding;
+        h.quantity = match u64::try_from(c.quantity) { Ok(x) => x, Err(_) => return arith() };
+        (h.avg_acquired_ms, h.last_update_ms, h.qty_ms) = (c.avg_acquired_ms, c.last_update_ms, c.qty_ms);
+        Ok(())
+    }
+    /// `acquire`: the Holding and both Owned counters; the unit basis `b` is 0 at every rule 12..18 (units come at basis 0 and no sale exists), so `blend` leaves the average alone.
+    fn acquire(&mut self, q: u64, t: u64, b: u128) -> R {
+        if b < self.holding.avg_basis { return Err(Res::Gap("an acquisition below the holding's average basis (blend); no rule 12..18 sale gives a basis")); }
+        let free = self.holding.quantity - self.holding.lots_out;
+        let total = u128::from(free) + u128::from(q);
+        if total != 0 && b > self.holding.avg_basis {
+            let up = match crate::fee_payout::mul_div(b - self.holding.avg_basis, u128::from(q), total) { Some(x) => x, None => return arith() };
+            self.holding.avg_basis += up;
+        }
+        let mut c = self.holding_clock();
+        c.acquire(u128::from(q), t)?;
+        self.set_holding(c)?;
+        for o in std::iter::once(&mut self.work).chain(self.collection.as_mut()) { let mut c = owned_clock(o); c.acquire(u128::from(q), t)?; set_owned(o, c); }
+        Ok(())
+    }
+    fn dispose(&mut self, q: u64, t: u64) -> R {
+        let mut c = self.holding_clock();
+        c.dispose(u128::from(q), t)?;
+        self.set_holding(c)?;
+        for o in std::iter::once(&mut self.work).chain(self.collection.as_mut()) { let mut c = owned_clock(o); c.dispose(u128::from(q), t)?; set_owned(o, c); }
+        Ok(())
+    }
+    /// `write`: the three records; at quantity 0 with no receipt open they are deleted.
+    fn write(&self, ex: &mut Exec, wid: &B32, ci: u8, w: &Work) {
+        let k = holding_key(wid, ci, &self.holder);
+        if self.holding.quantity == 0 && self.holding.open_receipts == 0 { ex.del(&k); } else { ex.put(k, self.holding.enc()); }
+        let mut one = |o: &Owned, k: Vec<u8>| { if o.quantity == 0 && o.open_receipts == 0 { ex.del(&k); } else { ex.put(k, o.enc()); } };
+        one(&self.work, owned_key(1, wid, &self.holder));
+        if let Some(c) = &self.collection { one(c, owned_key(2, &w.collection_id, &self.holder)); }
+    }
+    fn covers(&self, q: u64) -> bool { self.holding.quantity.saturating_sub(self.holding.locked).saturating_sub(self.holding.granted) >= q }
+    /// `take_marks`: which pooled units leave (unplaced, then ordinary, then primary); returns the primary ones.
+    fn take_marks(&mut self, q: u64) -> u64 {
+        let h = &mut self.holding;
+        let unplaced = q.min(h.unplaced_qty);
+        let ordinary = (q - unplaced).min(h.quantity - h.primary_qty - h.unplaced_qty);
+        let primary = q - unplaced - ordinary;
+        h.unplaced_qty -= unplaced;
+        h.primary_qty -= primary;
+        primary
+    }
+}
+fn keep_for_return(h: &mut Holder, n: i64) {
+    let add = |x: &mut u32| *x = x.saturating_add_signed(n as i32);
+    add(&mut h.holding.open_receipts);
+    add(&mut h.work.open_receipts);
+    if let Some(c) = h.collection.as_mut() { add(&mut c.open_receipts); }
+}
+fn held_unit(ex: &Exec, wid: &B32, ci: u8, serial: u64, holder: &B32) -> Result<Unit, Res> {
+    let u = owned_unit(ex, wid, ci, serial, holder)?;
+    if u.flags & Unit::LOCKS != 0 { return fail(0x341a, d(3, 0)); }
+    Ok(u)
+}
+fn owned_unit(ex: &Exec, wid: &B32, ci: u8, serial: u64, holder: &B32) -> Result<Unit, Res> {
+    let u = match get_rec(ex, &unit_key(wid, ci, serial), Unit::dec, "a Unit that does not decode")? { None => return fail(0x1002, d(3, 0)), Some(u) => u };
+    if u.status != Unit::HELD || u.holder != *holder { return fail(0x341a, d(3, 0)); }
+    Ok(u)
+}
+fn leave(u: &mut Unit, t: u64) {
+    let tenure = t.saturating_sub(u.acquired_ms);
+    u.total_held_ms = u.total_held_ms.saturating_add(tenure);
+    u.longest_tenure_ms = u.longest_tenure_ms.max(tenure);
+}
+fn class_quantity(ci: u8, q: u64) -> u64 { (u64::from(ci) << 56) | q.min((1 << 56) - 1) }
+fn class_for_serial(ex: &Exec, wid: &B32, ci: u8, serial: u64) -> Result<Class, Res> {
+    let c = load_class(ex, wid, ci)?;
+    if (serial == 0) != (c.numbering == NUM_NONE) { return fail(0x341a, d(3, 0)); }
+    Ok(c)
+}
+/// Check 7's bound (`receipt_room`): `k` more receipts keep the sender's and the recipient's open receipts within 64 each, counting what this transaction opened already.
+fn receipt_room(ex: &Exec, from: &B32, to: &B32, k: u64, (s_more, r_more): (u64, u64)) -> Result<bool, Res> {
+    let sent = u64::from(count_of(ex, 1, from)?) + s_more + k;
+    let got = u64::from(count_of(ex, 2, to)?) + r_more + k;
+    Ok(sent <= MAX_RECEIPTS && got <= MAX_RECEIPTS)
+}
+/// `open_receipt`: the transaction's `k`-th receipt, both counts raised, RECEIPT_END queued at the expiry. Returns the receiptId.
+fn open_receipt(ex: &mut Exec, k: u32, mut r: Receipt) -> Result<B32, Res> {
+    let id = receipt_id(&ex.ctx.tx_id, k);
+    for (side, party) in [(1u8, r.sender), (2u8, r.recipient)] {
+        let n = count_of(ex, side, &party)?.checked_add(1).ok_or(Res::Fail(0x1008, 0))?;
+        ex.put(receipt_count_key(side, &party), W::rec(0x1714).u32(n).done());
+    }
+    r.expires_ms = ex.ctx.now_ms.checked_add(RECEIPT_EXPIRY_MS).ok_or(Res::Internal("a receipt's end past 2^64 ms"))?;
+    ex.put(receipt_key(&id), r.enc());
+    let now = ex.ctx.now_ms;
+    let _ = now;
+    super::member::queue_add(ex, 1, r.expires_ms, RECEIPT_END, &id, &[]);
+    Ok(id)
+}
+
+fn wallet_signer(ex: &Exec) -> R {
+    if ex.ctx.actor_tag == 1 { Ok(()) } else { Err(Res::Internal("a signer step 5 refuses for a 6529 NFT operation")) }
+}
+fn pre_identity_signer(ex: &Exec) -> R {
+    if ex.ctx.actor_tag == 0 && ex.ctx.principal == Z32 { Ok(()) } else { Err(Res::Internal("a signer step 5 refuses for a 6529 NFT operation")) }
+}
+fn shut(field: u32) -> Res { Res::Fail(0x10a, d(field, 0)) }
+
+// ---- step 6
+fn mints_of(b: &Body) -> Vec<(u8, B32, u64)> { b.arr("mints").iter().map(|m| (m.u("recipientKind") as u8, m.b32("recipient"), m.u("quantity") as u64)).collect() }
+fn recipient_ok(kind: u8, r: &B32) -> bool { nz(r) && (kind != 2 || word_addr(r).is_some()) }
+pub fn check_mint(b: &Body, r: &Rules) -> Chk {
+    if !nz(&b.b32("workId")) { return e(FIELD, 1, 0); }
+    if b.u("classIndex") == 0 { return e(BOUND, 2, 0); }
+    let ms = b.raw_arr("mints");
+    if ms.is_empty() || ms.len() > MAX_MINT_UNITS as usize { return e(BOUND, 3, 0); }
+    for (i, m) in b.arr("mints").iter().enumerate() {
+        let (kind, rec, q) = (m.u("recipientKind") as u8, m.b32("recipient"), m.u("quantity"));
+        if kind != 2 { return e(ENUM, 3, i as u32 + 1); }
+        if !recipient_ok(kind, &rec) { return e(FIELD, 3, i as u32 + 1); }
+        if q == 0 || q > MAX_QUANTITY as u128 { return e(BOUND, 3, i as u32 + 1); }
+    }
+    if b.u("pay") > max_amount(r) { return e(BOUND, 4, 0); }
+    Ok(())
+}
+fn check_quantity(serial: u128, q: u128) -> Chk {
+    if q == 0 || q > MAX_QUANTITY as u128 { return e(BOUND, 4, 0); }
+    if serial != 0 && q != 1 { return e(FIELD, 4, 0); }
+    Ok(())
+}
+pub fn check_transfer(b: &Body, r: &Rules) -> Chk {
+    if !nz(&b.b32("workId")) { return e(FIELD, 1, 0); }
+    if b.u("classIndex") == 0 { return e(BOUND, 2, 0); }
+    check_quantity(b.u("serial"), b.u("quantity"))?;
+    let kind = b.u("recipientKind") as u8;
+    if kind != 2 { return e(ENUM, 5, 0); }
+    if !recipient_ok(kind, &b.b32("recipient")) { return e(FIELD, 6, 0); }
+    if b.u("asReceipt") != 0 { return e(ENUM, 7, 0); }
+    if b.u("fee") > max_amount(r) { return e(BOUND, 8, 0); }
+    Ok(())
+}
+pub fn check_burn(b: &Body) -> Chk {
+    if !nz(&b.b32("workId")) { return e(FIELD, 1, 0); }
+    if b.u("classIndex") == 0 { return e(BOUND, 2, 0); }
+    check_quantity(b.u("serial"), b.u("quantity"))
+}
+pub fn check_receipt_accept(b: &Body, r: &Rules) -> Chk {
+    if !nz(&b.b32("receiptId")) { return e(FIELD, 1, 0); }
+    if b.u("fee") > max_amount(r) { return e(BOUND, 2, 0); }
+    Ok(())
+}
+
+// ---- handlers
+/// 0x1408 (`handlers::nft::mint`).
+pub fn mint(ex: &mut Exec, b: &Body) -> R {
+    wallet_signer(ex)?;
+    let mints = mints_of(b);
+    ex.meter_add(MINT_ENTRY * mints.len() as u64)?;
+    let (p, tau) = (ex.ctx.principal, ex.ctx.now_ms);
+    let minter = addr_word(&ex.ctx.actor);
+    let (wid, ci) = (b.b32("workId"), b.u("classIndex") as u8);
+    let mut work = load_work(ex, &wid, 1)?;
+    if retired(ex, &work.birth_currency) { return fail(0x3411, d(1, 0)); }
+    if work.status != OPEN_ { return fail(0x3410, d(1, 0)); }
+    let mut class = load_class(ex, &wid, ci)?;
+    let coll = if nz(&work.collection_id) { Some(load_collection(ex, &work.collection_id)?) } else { None };
+    let cov = load_covenant(ex, &wid)?;
+    let Some(mint_power) = in_force(&cov, coll.as_ref(), P_MINT, tau) else { return fail(0x3412, d(1, 0)) };
+    if class.closes_ms != 0 && tau >= class.closes_ms { return fail(0x3414, d(2, 0)); }
+    if class.supply_rule != SUPPLY_DECISION && (b.u("resultTime") != 0 || b.u("awardIndex") != 0) { return fail(0x341e, d(5, 0)); }
+    if class.supply_rule != SUPPLY_FIXED { return Err(shut(2)); }
+    if !acts_for(ex, &p, &holder_principal(mint_power, &work)) { return fail(0x3412, d(1, 0)); }
+    if b.u("pay") != 0 { return fail(0x3417, d(4, 0)); }
+    let sum: u128 = mints.iter().map(|m| u128::from(m.2)).sum();
+    let after = u128::from(class.minted) + sum;
+    if (class.cap != 0 && after > u128::from(class.cap)) || after > MAX_QUANTITY as u128 { return fail(0x3402, d(3, 0)); }
+    let numbered = class.numbering == NUM_AT_MINT;
+    if numbered && sum > u128::from(MAX_MINT_UNITS) { return fail(0x1006, d(3, 0)); }
+    if numbered { ex.meter_add(ABSENT * sum as u64)?; }
+    if class.binding != BIND_FREE { return Err(shut(2)); }
+    // 7: the landing test, entry by entry
+    let hold = held(ex);
+    let mut lands = Vec::with_capacity(mints.len());
+    let (mut s_more, mut r_more): (u64, Vec<(B32, u64)>) = (0, vec![]);
+    for (i, m) in mints.iter().enumerate() {
+        if !hold { lands.push(true); continue; }
+        ex.meter_add(READ)?;
+        let ok = proven(ex, &m.1);
+        if !ok {
+            let k = if numbered { m.2 } else { 1 };
+            if s_more == 0 { ex.meter_add(MINTER_RECORDS)?; }
+            ex.meter_add(RECEIPT_PRICE * k)?;
+            let before = r_more.iter().find(|(a, _)| *a == m.1).map_or(0, |x| x.1);
+            if !receipt_room(ex, &minter, &m.1, k, (s_more, before))? { return fail(0x341b, d(3, i as u32 + 1)); }
+            s_more += k;
+            match r_more.iter_mut().find(|(a, _)| *a == m.1) { Some(x) => x.1 += k, None => r_more.push((m.1, k)) }
+        }
+        lands.push(ok);
+    }
+    // 8: an ORIGINAL's first mint, each creator's seal
+    let first_original = class.role == ROLE_ORIGINAL && class.minted == 0;
+    let mut seals = vec![];
+    if first_original {
+        ex.meter_add(READ * work.creators.len() as u64)?;
+        for c in work.creators.clone() {
+            let k = seal_key(&c, &work.content_root);
+            let seal = ex.get(&k).and_then(|v| { let mut r = Rd::val(v)?; Some((r.b32()?, r.b32()?)) });
+            let live = seal.is_some_and(|s| s.1 == ex.ctx.rules.asset);
+            if live && (work.re_edition_of == Z32 || seal.is_some_and(|s| s.0 != work.re_edition_of)) { return fail(0x341c, d(2, 0)); }
+            if !live { seals.push(k); }
+        }
+    }
+    // effects
+    let minted_before = class.minted;
+    class.minted = after as u64;
+    let mut serial = minted_before;
+    let mut nth = 0u32;
+    let mut minter_side: Option<bool> = None;
+    for (m, ok) in mints.iter().zip(lands) {
+        if !ok {
+            let primary = match minter_side {
+                Some(x) => x,
+                None => { let (x, reads) = creator_side(ex, &minter, &work); ex.meter_add(READ * reads)?; minter_side = Some(x); x }
+            };
+            let mut mh = Holder::read(ex, &wid, ci, &work, &minter)?;
+            keep_for_return(&mut mh, if numbered { m.2 as i64 } else { 1 });
+            mh.write(ex, &wid, ci, &work);
+            class.pending_qty = match class.pending_qty.checked_add(m.2) { Some(x) => x, None => return arith() };
+            let base = Receipt { sender: minter, recipient: m.1, work_id: wid, class_index: ci, origin: Receipt::MINT, ..Receipt::default() };
+            if numbered {
+                for _ in 0..m.2 {
+                    serial += 1;
+                    nth += 1;
+                    let id = open_receipt(ex, nth, Receipt { serial, quantity: 1, ..base.clone() })?;
+                    let minted = event_root(&Z32, EV_MINTED, tau, &ex.ctx.tx_id, &m.1, &Z32, class_quantity(ci, 1), 0);
+                    let unit = Unit { status: Unit::PENDING, lock_ref: id, flags: if primary { Unit::PRIMARY_PENDING } else { 0 },
+                        history_root: event_root(&minted, EV_RECEIPT_OPENED, tau, &ex.ctx.tx_id, &minter, &m.1, class_quantity(ci, 1), 0), ..Unit::default() };
+                    ex.put(unit_key(&wid, ci, serial), unit.enc());
+                }
+            } else {
+                let primary_qty = if primary { m.2 } else { 0 };
+                nth += 1;
+                open_receipt(ex, nth, Receipt { quantity: m.2, primary_qty, ..base })?;
+                let n = class_quantity(ci, m.2);
+                work.provenance_root = event_root(&work.provenance_root, EV_MINTED, tau, &ex.ctx.tx_id, &m.1, &Z32, n, 0);
+                work.provenance_root = event_root(&work.provenance_root, EV_RECEIPT_OPENED, tau, &ex.ctx.tx_id, &minter, &m.1, n, 0);
+            }
+            continue;
+        }
+        // the issue rule, direct to each address, at basis 0
+        let mut r = Holder::read(ex, &wid, ci, &work, &m.1)?;
+        r.acquire(m.2, tau, 0)?;
+        let (primary, reads) = creator_side(ex, &m.1, &work);
+        ex.meter_add(READ * reads)?;
+        if numbered {
+            for _ in 0..m.2 {
+                serial += 1;
+                let unit = Unit { holder: m.1, status: Unit::HELD, flags: if primary { Unit::PRIMARY_PENDING } else { 0 }, acquired_ms: tau, holder_count: 1,
+                    history_root: event_root(&Z32, EV_MINTED, tau, &ex.ctx.tx_id, &m.1, &Z32, class_quantity(ci, 1), 0), ..Unit::default() };
+                ex.put(unit_key(&wid, ci, serial), unit.enc());
+            }
+        } else {
+            if primary { r.holding.primary_qty += m.2; }
+            work.provenance_root = event_root(&work.provenance_root, EV_MINTED, tau, &ex.ctx.tx_id, &m.1, &Z32, class_quantity(ci, m.2), 0);
+        }
+        r.write(ex, &wid, ci, &work);
+    }
+    let first = if work.re_edition_of == Z32 { wid } else { work.re_edition_of };
+    let asset = ex.ctx.rules.asset;
+    for k in seals { ex.put(k, W::rec(0x1717).raw(&first).raw(&asset).done()); }
+    ex.put(class_key(&wid, ci), class.enc());
+    if !numbered { put_work(ex, &wid, &work); }
+    Ok(())
+}
+
+/// 0x1409 (`handlers::nft::transfer`).
+pub fn transfer(ex: &mut Exec, b: &Body) -> R {
+    pre_identity_signer(ex)?;
+    let (wid, ci, serial, qty) = (b.b32("workId"), b.u("classIndex") as u8, b.u("serial") as u64, b.u("quantity") as u64);
+    let to = b.b32("recipient");
+    if serial != 0 { ex.meter_add(READ)?; }
+    let (from, tau) = (addr_word(&ex.ctx.actor), ex.ctx.now_ms);
+    let mut work = load_work(ex, &wid, 1)?;
+    if retired(ex, &work.birth_currency) { return fail(0x3411, d(1, 0)); }
+    let mut class = class_for_serial(ex, &wid, ci, serial)?;
+    if class.binding != BIND_FREE || class.gift_rule != GIFT_FREE { return Err(shut(2)); }
+    if to == from { return fail(0x3408, d(6, 0)); }
+    let mut sender = Holder::read(ex, &wid, ci, &work, &from)?;
+    let unit = match serial {
+        0 if !sender.covers(qty) => return fail(0x3405, d(4, 0)),
+        0 => None,
+        n => Some(held_unit(ex, &wid, ci, n, &from)?),
+    };
+    // 5.1: the landing test
+    let lands = if held(ex) {
+        ex.meter_add(READ)?;
+        let ok = proven(ex, &to);
+        if !ok { ex.meter_add(RECEIPT_PRICE)?; }
+        ok
+    } else { true };
+    if b.u("fee") != 0 { return fail(0x3417, d(8, 0)); }
+    if !lands && !receipt_room(ex, &from, &to, 1, (0, 0))? { return fail(0x341b, d(6, 0)); }
+    if !lands {
+        keep_for_return(&mut sender, 1);
+        class.pending_qty = match class.pending_qty.checked_add(qty) { Some(x) => x, None => return arith() };
+        let base = Receipt { sender: from, recipient: to, work_id: wid, class_index: ci, origin: Receipt::TRANSFER, ..Receipt::default() };
+        match unit {
+            None => {
+                let primary_qty = sender.take_marks(qty);
+                let avg_basis = sender.holding.avg_basis;
+                sender.dispose(qty, tau)?;
+                open_receipt(ex, 1, Receipt { quantity: qty, avg_basis, primary_qty, ..base })?;
+                work.provenance_root = event_root(&work.provenance_root, EV_RECEIPT_OPENED, tau, &ex.ctx.tx_id, &from, &to, class_quantity(ci, qty), 0);
+                put_work(ex, &wid, &work);
+            }
+            Some(mut u) => {
+                sender.dispose(1, tau)?;
+                leave(&mut u, tau);
+                let id = open_receipt(ex, 1, Receipt { serial, quantity: 1, ..base })?;
+                u.holder = Z32;
+                u.status = Unit::PENDING;
+                u.lock_ref = id;
+                u.nonce += 1;
+                u.history_root = event_root(&u.history_root, EV_RECEIPT_OPENED, tau, &ex.ctx.tx_id, &from, &to, class_quantity(ci, 1), 0);
+                ex.put(unit_key(&wid, ci, serial), u.enc());
+            }
+        }
+        sender.write(ex, &wid, ci, &work);
+        ex.put(class_key(&wid, ci), class.enc());
+        return Ok(());
+    }
+    let (to_creator, reads) = creator_side(ex, &to, &work);
+    ex.meter_add(READ * reads)?;
+    let mut recipient = Holder::read(ex, &wid, ci, &work, &to)?;
+    let basis = sender.holding.avg_basis;
+    match unit {
+        None => {
+            let primary = sender.take_marks(qty);
+            sender.dispose(qty, tau)?;
+            recipient.acquire(qty, tau, basis)?;
+            if to_creator { recipient.holding.primary_qty += primary; }
+            work.provenance_root = event_root(&work.provenance_root, EV_SENT, tau, &ex.ctx.tx_id, &from, &to, class_quantity(ci, qty), 0);
+            put_work(ex, &wid, &work);
+        }
+        Some(mut u) => {
+            let primary = u.flags & Unit::PRIMARY_PENDING != 0;
+            sender.dispose(1, tau)?;
+            recipient.acquire(1, tau, u.basis)?;
+            leave(&mut u, tau);
+            u.holder = to;
+            u.acquired_ms = tau;
+            u.holder_count = u.holder_count.saturating_add(1);
+            u.transfer_count = u.transfer_count.saturating_add(1);
+            u.nonce += 1;
+            if primary && !to_creator { u.flags &= !Unit::PRIMARY_PENDING; }
+            u.history_root = event_root(&u.history_root, EV_SENT, tau, &ex.ctx.tx_id, &from, &to, class_quantity(ci, 1), 0);
+            ex.put(unit_key(&wid, ci, serial), u.enc());
+        }
+    }
+    sender.write(ex, &wid, ci, &work);
+    recipient.write(ex, &wid, ci, &work);
+    Ok(())
+}
+
+/// `settle`: a receipt's units reach `to` (its recipient, which takes them: `taker`, or its sender, `back`).
+fn settle(ex: &mut Exec, tau: u64, cause: &B32, id: &B32, r: &Receipt, to: &B32, taker: bool) -> R {
+    let back = !taker;
+    let mut work = match get_rec(ex, &work_key(&r.work_id), Work::dec, "a Work that does not decode")? { Some(w) => w, None => return Err(Res::Internal("a receipt's work")) };
+    let ck = class_key(&r.work_id, r.class_index);
+    let mut class = match get_rec(ex, &ck, Class::dec, "a Class that does not decode")? { Some(c) => c, None => return Err(Res::Internal("a receipt's class")) };
+    ex.del(&receipt_key(id));
+    if !back {
+        let mut sh = Holder::read(ex, &r.work_id, r.class_index, &work, &r.sender)?;
+        keep_for_return(&mut sh, -1);
+        sh.write(ex, &r.work_id, r.class_index, &work);
+    }
+    let mut t = Holder::read(ex, &r.work_id, r.class_index, &work, to)?;
+    if back { keep_for_return(&mut t, -1); }
+    let keep = if back { true } else { let (side, reads) = creator_side(ex, to, &work); ex.meter_add(READ * reads)?; side };
+    let kind = if back { EV_RECEIPT_ENDED } else { EV_RECEIPT_TAKEN };
+    let n = class_quantity(r.class_index, r.quantity);
+    if r.serial == 0 {
+        t.acquire(r.quantity, tau, r.avg_basis)?;
+        if keep { t.holding.primary_qty += r.primary_qty; }
+        work.provenance_root = event_root(&work.provenance_root, kind, tau, cause, &r.sender, &r.recipient, n, 0);
+        put_work(ex, &r.work_id, &work);
+    } else {
+        let uk = unit_key(&r.work_id, r.class_index, r.serial);
+        let mut u = match get_rec(ex, &uk, Unit::dec, "a Unit that does not decode")? { Some(u) => u, None => return Err(Res::Internal("a receipt's unit")) };
+        t.acquire(1, tau, u.basis)?;
+        let first = u.holder_count == 0;
+        u.holder = *to;
+        u.status = Unit::HELD;
+        u.lock_ref = Z32;
+        u.acquired_ms = tau;
+        u.nonce += 1;
+        if !back || first { u.holder_count = u.holder_count.saturating_add(1); }
+        if !back && r.origin == Receipt::TRANSFER { u.transfer_count = u.transfer_count.saturating_add(1); }
+        if !keep { u.flags &= !Unit::PRIMARY_PENDING; }
+        u.history_root = event_root(&u.history_root, kind, tau, cause, &r.sender, &r.recipient, n, 0);
+        ex.put(uk, u.enc());
+    }
+    t.write(ex, &r.work_id, r.class_index, &work);
+    class.pending_qty = match class.pending_qty.checked_sub(r.quantity) { Some(x) => x, None => return Err(Res::Internal("pendingQty below a receipt's quantity")) };
+    ex.put(ck, class.enc());
+    for (side, party) in [(1u8, &r.sender), (2u8, &r.recipient)] {
+        let c = count_of(ex, side, party)?;
+        let c = match c.checked_sub(1) { Some(c) => c, None => return Err(Res::Internal("a receipt count below 0")) };
+        if c == 0 { ex.del(&receipt_count_key(side, party)); } else { ex.put(receipt_count_key(side, party), W::rec(0x1714).u32(c).done()); }
+    }
+    Ok(())
+}
+
+/// 0x1413 (`handlers::nft::receipt_accept`).
+pub fn receipt_accept(ex: &mut Exec, b: &Body) -> R {
+    pre_identity_signer(ex)?;
+    let rid = b.b32("receiptId");
+    let r = match get_rec(ex, &receipt_key(&rid), Receipt::dec, "a Receipt that does not decode")? { None => return fail(0x1002, d(1, 0)), Some(r) => r };
+    let a = addr_word(&ex.ctx.actor);
+    if r.recipient != a { return fail(0x1004, d(1, 0)); }
+    if ex.ctx.now_ms >= r.expires_ms { return fail(0x3423, d(1, 0)); }
+    let work = match get_rec(ex, &work_key(&r.work_id), Work::dec, "a Work that does not decode")? { Some(w) => w, None => return Err(Res::Internal("a receipt's work")) };
+    if retired(ex, &work.birth_currency) { return fail(0x3411, d(1, 0)); }
+    let class = match get_rec(ex, &class_key(&r.work_id, r.class_index), Class::dec, "a Class that does not decode")? { Some(c) => c, None => return Err(Res::Internal("a receipt's class")) };
+    if class.gift_rule != GIFT_FREE { return Err(shut(1)); }
+    if b.u("fee") != 0 { return fail(0x3417, d(2, 0)); }
+    let (now, tx) = (ex.ctx.now_ms, ex.ctx.tx_id);
+    settle(ex, now, &tx, &rid, &r, &a, true)
+}
+
+/// The queue item RECEIPT_END (0x0F86) at `now`: a receipt still open at its expiry goes back to its sender (`handlers::nft::receipt_end`). Not called by the block-end queue yet (no real block reaches an expiry).
+#[allow(dead_code)]
+pub fn receipt_end(ex: &mut Exec, id: &B32, now: u64) -> R {
+    let r = match get_rec(ex, &receipt_key(id), Receipt::dec, "a Receipt that does not decode")? { None => return Ok(()), Some(r) => r };
+    if r.expires_ms > now { return Ok(()); }
+    let sender = r.sender;
+    settle(ex, now, id, id, &r, &sender, false)
+}
+
+/// 0x140a (`handlers::nft::burn`): the signing wallet's own units (`handlers::nft::burn`).
+pub fn burn(ex: &mut Exec, b: &Body) -> R {
+    pre_identity_signer(ex)?;
+    let (wid, ci, serial, qty) = (b.b32("workId"), b.u("classIndex") as u8, b.u("serial") as u64, b.u("quantity") as u64);
+    if serial != 0 { ex.meter_add(READ)?; }
+    let (holder, tau) = (addr_word(&ex.ctx.actor), ex.ctx.now_ms);
+    let mut class = class_for_serial(ex, &wid, ci, serial)?;
+    let mut work = match get_rec(ex, &work_key(&wid), Work::dec, "a Work that does not decode")? { Some(w) => w, None => return Err(Res::Internal("a class's work")) };
+    let mut h = Holder::read(ex, &wid, ci, &work, &holder)?;
+    let unit = match serial {
+        0 if !h.covers(qty) => return fail(0x3405, d(4, 0)),
+        0 => None,
+        n => {
+            let u = owned_unit(ex, &wid, ci, n, &holder)?;
+            // a locked unit: only a bound AT_MINT unit's paired hold ends with a burn, and no rule 12..18 class is bound
+            if u.flags & Unit::LOCKS != 0 { return fail(0x341a, d(3, 0)); }
+            Some(u)
+        }
+    };
+    class.burned += qty;
+    match unit {
+        None => {
+            h.take_marks(qty);
+            h.dispose(qty, tau)?;
+            work.provenance_root = event_root(&work.provenance_root, EV_BURNED, tau, &ex.ctx.tx_id, &holder, &Z32, class_quantity(ci, qty), 0);
+            put_work(ex, &wid, &work);
+        }
+        Some(mut u) => {
+            h.dispose(1, tau)?;
+            leave(&mut u, tau);
+            u.status = Unit::BURNED;
+            u.holder = Z32;
+            u.lock_ref = Z32;
+            u.flags = 0;
+            u.nonce += 1;
+            u.history_root = event_root(&u.history_root, EV_BURNED, tau, &ex.ctx.tx_id, &holder, &Z32, class_quantity(ci, 1), 0);
+            ex.put(unit_key(&wid, ci, serial), u.enc());
+        }
+    }
+    h.write(ex, &wid, ci, &work);
+    ex.put(class_key(&wid, ci), class.enc());
+    Ok(())
+}
+
+/// The keys the unit handlers read (the prefetch list of `later::wants`).
+pub fn wants_units(op: u16, get: super::r7::Get, b: &Body, who: &B32, tx_id: &B32, signer: &Addr) -> Vec<Vec<u8>> {
+    let mut w: Vec<Vec<u8>> = vec![];
+    let sw = addr_word(signer);
+    let mut party = |w: &mut Vec<Vec<u8>>, wid: &B32, ci: u8, coll: &B32, h: &B32| {
+        w.extend([holding_key(wid, ci, h), owned_key(1, wid, h), receipt_count_key(1, h), receipt_count_key(2, h), key(0x0904, &[&word_addr(h).unwrap_or([0; 20])])]);
+        if nz(coll) { w.push(owned_key(2, coll, h)); }
+        if let Some(a) = word_addr(h) {
+            w.push(key(0x0102, &[&a]));
+            if let Some(bd) = get(&key(0x0102, &[&a])).and_then(|v| Binding::dec(&v)) {
+                w.push(key(0x0101, &[&bd.principal]));
+                if let Some(pr) = get(&key(0x0101, &[&bd.principal])).and_then(|v| Principal::dec(&v)) { for x in &pr.merged_from { w.push(key(0x0101, &[x])); } }
+            }
+        }
+    };
+    let unit_common = |w: &mut Vec<Vec<u8>>, wid: &B32, ci: u8| {
+        w.extend([work_key(wid), class_key(wid, ci), covenant_key(wid)]);
+    };
+    match op {
+        0x1408 => {
+            let (wid, ci) = (b.b32("workId"), b.u("classIndex") as u8);
+            unit_common(&mut w, &wid, ci);
+            w.push(key(0x0101, &[who]));
+            if let Some(pr) = get(&key(0x0101, &[who])).and_then(|v| Principal::dec(&v)) { for a in &pr.merged_from { w.push(key(0x0101, &[a])); } }
+            let mut coll = Z32;
+            let mut creators = vec![];
+            let mut wk = None;
+            if let Some(x) = get(&work_key(&wid)).and_then(|v| Work::dec(&v)) { coll = x.collection_id; creators = x.creators.clone(); wk = Some(x); }
+            if nz(&coll) { w.push(collection_key(&coll)); }
+            let mints = mints_of(b);
+            party(&mut w, &wid, ci, &coll, &sw);
+            let minted = get(&class_key(&wid, ci)).and_then(|v| Class::dec(&v)).map(|c| c.minted).unwrap_or(0);
+            let total: u64 = mints.iter().map(|m| m.2).sum();
+            for m in &mints { party(&mut w, &wid, ci, &coll, &m.1); }
+            for i in 1..=(mints.len() as u32 + 16).min(40) { w.push(key(0x1713, &[&receipt_id(tx_id, i)])); }
+            for s in 0..total.min(16) { w.push(unit_key(&wid, ci, minted + 1 + s)); }
+            if let Some(x) = wk { for c in &creators { w.push(seal_key(c, &x.content_root)); } }
+        }
+        0x1409 | 0x140a => {
+            let (wid, ci, serial) = (b.b32("workId"), b.u("classIndex") as u8, b.u("serial") as u64);
+            unit_common(&mut w, &wid, ci);
+            let mut coll = Z32;
+            if let Some(x) = get(&work_key(&wid)).and_then(|v| Work::dec(&v)) { coll = x.collection_id; if nz(&coll) { w.push(collection_key(&coll)); } }
+            if serial != 0 { w.push(unit_key(&wid, ci, serial)); }
+            party(&mut w, &wid, ci, &coll, &sw);
+            if op == 0x1409 {
+                party(&mut w, &wid, ci, &coll, &b.b32("recipient"));
+                w.push(key(0x1713, &[&receipt_id(tx_id, 1)]));
+            }
+        }
+        0x1413 => {
+            let rid = b.b32("receiptId");
+            w.push(receipt_key(&rid));
+            if let Some(r) = get(&receipt_key(&rid)).and_then(|v| Receipt::dec(&v)) {
+                unit_common(&mut w, &r.work_id, r.class_index);
+                let mut coll = Z32;
+                if let Some(x) = get(&work_key(&r.work_id)).and_then(|v| Work::dec(&v)) { coll = x.collection_id; if nz(&coll) { w.push(collection_key(&coll)); } }
+                if r.serial != 0 { w.push(unit_key(&r.work_id, r.class_index, r.serial)); }
+                party(&mut w, &r.work_id, r.class_index, &coll, &r.sender);
+                party(&mut w, &r.work_id, r.class_index, &coll, &r.recipient);
+            }
+        }
+        _ => {}
+    }
+    w
+}
