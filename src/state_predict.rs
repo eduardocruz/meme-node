@@ -832,7 +832,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
         // `items::run_queue` of the expiry queue (native: after attest::clean, the clean-ups and the daily apply, on what they left); the day-gate drain and HANDLE_COOLDOWN_END's effect
         let now_ms = crate::state::GENESIS_MS + slot * crate::state::SLOT_MS;
         let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64);
-        queue_work = crate::block_end::expiry::run(ov, now_ms, rule_here, crate::block_end::SYSTEM_CHUNK_ITEMS, left).map_err(anyhow::Error::from)?.work;
+        queue_work = crate::block_end::expiry::run_at(ov, now_ms, rule_here, cx.seq.unwrap_or(0), crate::block_end::SYSTEM_CHUNK_ITEMS, left).map_err(anyhow::Error::from)?.work;
     }
     if std::env::var("EXEC_PTDH_SCAN").as_deref() != Ok("0") {
         let left = (SYSTEM_BUDGET as u64).saturating_sub(before_clean as u64 + clean_used as u64 + queue_work);
