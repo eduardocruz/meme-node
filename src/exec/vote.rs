@@ -48,8 +48,8 @@ pub struct DecView {
     pub max_winners: u32,
     pub next_occurrence: u32,
 }
-fn be64(v: &[u8], o: usize) -> Result<u64, Res> { Ok(u64::from_be_bytes(v.get(o..o + 8).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
-fn be32(v: &[u8], o: usize) -> Result<u32, Res> { Ok(u32::from_be_bytes(v.get(o..o + 4).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
+pub fn be64(v: &[u8], o: usize) -> Result<u64, Res> { Ok(u64::from_be_bytes(v.get(o..o + 8).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
+pub fn be32(v: &[u8], o: usize) -> Result<u32, Res> { Ok(u32::from_be_bytes(v.get(o..o + 4).ok_or(Res::State("0601 value too short"))?.try_into().unwrap())) }
 fn b32at(v: &[u8], o: usize) -> Result<B32, Res> { Ok(v.get(o..o + 32).ok_or(Res::State("0601 value too short"))?.try_into().unwrap()) }
 fn u8at(v: &[u8], o: usize) -> Result<u8, Res> { v.get(o).copied().ok_or(Res::State("0601 value too short")) }
 impl DecView {
