@@ -427,12 +427,14 @@ const BARE_OPS: [u16; 28] = [0x114, 0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x
 const COSIGN_OPS: [u16; 6] = [0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c];
 /// Ops no shipped rule set runs (official `Rules::accepts_op` is false for them at every rule version 1..19, `data/official-op-work.json`), or runs only from a later rule: the tx is refused at admission.
 const GATED_OPS: [u16; 24] = [0x902, 0x903, 0x10d, 0x10e, 0x106, 0x108, 0x109, 0x10a, 0x10b, 0x10c, 0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1401, 0x1004, 0x1005, 0x1009];
-fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> {
-    let head = ov.get(&[0x11, 0x01, 1]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
+fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> { queue_keys(ov, slot_ms, due, 1) }
+/// The head and bucket keys of queue `q` an item due at `due` reads (`member::queue_add`).
+fn queue_keys(ov: &Ov, slot_ms: u64, due: u64, q: u8) -> Vec<Vec<u8>> {
+    let head = ov.get(&[0x11, 0x01, q]).and_then(|v| (v.len() == 28).then(|| u64::from_be_bytes(v[4..12].try_into().unwrap())));
     let day = |ms: u64| ms / 86_400_000;
-    let mut out = vec![vec![0x11, 0x01, 1]];
+    let mut out = vec![vec![0x11, 0x01, q]];
     for hb in [head.unwrap_or(day(slot_ms)), day(slot_ms)] {
-        let mut kb = vec![0x11, 0x04, 1];
+        let mut kb = vec![0x11, 0x04, q];
         kb.extend(hb.max(day(due)).to_be_bytes());
         out.push(kb);
     }
@@ -1000,13 +1002,15 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
         }
-        0x801 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1001 | 0x1002 | 0x1408 | 0x1409 | 0x140a | 0x1413 => {
+        0x140c | 0x801 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0xb01..=0xb05 | 0x1401 | 0x1004 | 0x1005 | 0x1009 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1001 | 0x1002 | 0x1408 | 0x1409 | 0x140a | 0x1413 => {
             // rule 11 fee sponsors and escrow and the rule 7 decision lifecycle (`exec::later`): the keys each handler reads
             let (get, scan) = (|k: &[u8]| ov.get(k), |p: &[u8]| ov.scan(p));
             let q1 = |due: u64| queue1_keys(ov, slot_ms, due);
             want.extend(crate::exec::later::wants(op, &get, &scan, &e.principal, &b, &d.tx_id, &native, &signer20, &q1));
             // a unit sent or minted to an address that never signed opens a Receipt and queues RECEIPT_END `receiptExpiryMs` (30 days) on
             if matches!(op, 0x1408 | 0x1409) { want.extend(queue1_keys(ov, slot_ms, slot_ms + 2_592_000_000)); }
+            // ORDER_CREATE queues ORDER_END (0x0F87) on the market queue (4) at its expiry
+            if op == 0x140c { want.extend(queue_keys(ov, slot_ms, b.u("expiresMs") as u64, 4)); }
         }
         _ => return unsupported(format!("op 0x{op:x} {opname} in a principal-bound tx{}", official_note(rv, op, x.op_version))),
     }
@@ -1435,7 +1439,7 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             return unsupported("gap in POLICY_SET v2: only the bare-wallet creation of block 54,114 is wired (a principal-bound v2 policy is not decoded)");
         }
         // rule 10 IDENTITY_MERGE (0x113) is wired for the one shape seen on chain (`exec::h1xx::identity_merge`, [INF]); the stepped merge 0x114 is a named gap
-        if (x.op_type == 0x901 && x.env.principal != [0u8; 32]) || matches!(x.op_type, 0x801 | 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x114 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
+        if (x.op_type == 0x901 && x.env.principal != [0u8; 32]) || matches!(x.op_type, 0x140c | 0x801 | 0x1001 | 0x1002 | 0x1401 | 0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 | 0x1004 | 0x1005 | 0x1009 | 0xb01..=0xb05 | 0xa01 | 0xa02 | 0x603 | 0x610 | 0x611 | 0x903 | 0x904 | 0x905 | 0x902 | 0x10d | 0x10e | 0x106 | 0x108 | 0x109 | 0x10a | 0x10b | 0x10c | 0x130 | 0x112 | 0x122 | 0x123 | 0x110 | 0x201 | 0x303 | 0x101 | 0x105 | 0x10f | 0x113 | 0x114 | 0x131 | 0x132 | 0x120 | 0x121 | 0x124 | 0x102 | 0x103 | 0x301 | 0x604 | 0x701 | 0x401 | 0x402 | 0x403 | 0x404 | 0x501 | 0x502 | 0x503 | 0x504 | 0x605 | 0x606 | 0x607 | 0x608 | 0x609 | 0x60a) {
             let (id, ru, fee, hint, (code, detail)) = bound_tx(tx, &x, ov, height, slot_ms, (p1, p2), fee_cover, guess, &mut rep.notes, &mut ordinal)?;
             if std::env::var("EXEC_TX_RU_TRACE").is_ok() { eprintln!("tx ru h={height} op=0x{:03x} v{} ru={ru} code={code:#x} signers={}", x.op_type, x.op_version, x.signatures.len()); }
             rep.used_bytes += tx.len() as u64;

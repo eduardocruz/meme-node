@@ -139,6 +139,9 @@ fn enc_split(shares: &[(u8, B32, u16)]) -> Vec<u8> {
 }
 fn dec_split_len(v: &[u8]) -> Option<u32> { Rd::val(v)?.u32() }
 
+#[path = "market.rs"]
+pub mod market;
+
 pub fn collection_key(id: &B32) -> Vec<u8> { key(0x1702, &[id]) }
 pub fn work_key(id: &B32) -> Vec<u8> { key(0x1703, &[id]) }
 pub fn covenant_key(id: &B32) -> Vec<u8> { key(0x1712, &[id]) }
