@@ -8,14 +8,17 @@
 //!
 //! Named gaps (`Res::Gap`, never a guess): a session key or a bare key as the signer (the handler is wallet-only for a principal), P69's `SignerChange` record (no rule defines it, so nothing is read),
 //! and the TDH caps C and T, which need the day's wallet leaves (`hooks.rating_cap`): without the hook the cap tests are skipped and noted (`hooks.cap_unchecked`), as RATING_SET's are.
-//! PTDH_REVOKE (0x802), PTDH_END_SET (0x803) and PTDH_RATE (0x804) are not here.
+//! PTDH_REVOKE (0x802) and PTDH_END_SET (0x803) are here (`revoke`, `end_set`; the grant-ending effects are `ptdh_book::end_as_revoke`, run over a recording view and charged read-once). PTDH_RATE (0x804) is not.
 use super::check::{Chk, BOUND, ENUM, FIELD};
-use super::rec::{key, word_addr, Rd, W, Z32};
+use super::rec::{addr_word, key, word_addr, Rd, W, Z32};
 use super::{fail, Body, Exec, Res, R};
 use crate::hash::{k, t, B32};
 use crate::ptdh_book::{self as book, Out, Scope};
-use crate::ptdh_row::{self as row, Holder};
-use std::collections::BTreeSet;
+use crate::ptdh_row::{self as row, Grant, Holder};
+use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use crate::predict_sys::{Ops, Ov};
+use crate::state_predict::View;
 
 const D: fn(u32, u32) -> u32 = |f, i| (f << 16) | i;
 
@@ -525,3 +528,178 @@ pub fn wants(get: super::r7::Get, b: &Body, who: &B32, tx_id: &B32) -> Vec<Vec<u
     w
 }
 fn gs_of(b: &Body) -> Vec<(u8, B32)> { grantees(b) }
+
+
+// ---------------------------------------------------------------------------------------------------- 0x802 PTDH_REVOKE and 0x803 PTDH_END_SET
+const C_GRANT_ABSENT: u16 = 0x2802;
+const C_LAPSED: u16 = 0x2805;
+const C_NOT_LIVE: u16 = 0x2807;
+const C_NOT_PARTY: u16 = 0x2808;
+const MAX_REVOKES_PER_TX: usize = 16;
+const ENDED: u8 = 3;
+/// `maxScopeItems`' bound, at which PTDH_END_SET prices its queued units (`work::ptdh::SCOPE_ITEMS_CEILING`).
+const SCOPE_ITEMS_CEILING: u64 = 8;
+
+/// PTDH_REVOKE's step 6 (`check_revoke`): 1 to `maxRevokesPerTx` ids (0x0109, field 1), each non-zero and above the one before it (0x010D, field 1 and the item).
+pub fn check_revoke(b: &Body) -> Chk {
+    let ids = b.raw_arr("grantIds");
+    if ids.is_empty() || ids.len() > MAX_REVOKES_PER_TX { return Err((BOUND, D(1, 0))); }
+    let mut prev: Option<B32> = None;
+    for (i, v) in ids.iter().enumerate() {
+        let id: B32 = Body(v).as_b32();
+        if id == Z32 || prev.is_some_and(|p| id <= p) { return Err((FIELD, D(1, i as u32 + 1))); }
+        prev = Some(id);
+    }
+    Ok(())
+}
+/// PTDH_END_SET's step 6 (`check_end_set`): `grantId` non-zero (0x010D, field 1).
+pub fn check_end_set(b: &Body) -> Chk { if b.b32("grantId") == Z32 { Err((FIELD, D(1, 0))) } else { Ok(()) } }
+
+/// A recording view of the transaction's state under `Ov`: every key the effects read from below is logged with whether it was there.
+struct RecView<'a> { get: &'a dyn Fn(&[u8]) -> Option<Vec<u8>>, scan: &'a dyn Fn(&[u8]) -> Vec<(Vec<u8>, Vec<u8>)>, log: RefCell<BTreeMap<Vec<u8>, bool>> }
+impl View for RecView<'_> {
+    fn get(&self, k: &[u8]) -> Option<Vec<u8>> {
+        let v = (self.get)(k);
+        self.log.borrow_mut().entry(k.to_vec()).or_insert(v.is_some());
+        v
+    }
+    fn scan(&self, pre: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let r = (self.scan)(pre);
+        for (k, _) in &r { self.log.borrow_mut().entry(k.clone()).or_insert(true); }
+        r
+    }
+}
+/// `ptdh::end::end_as_revoke` over `prior` (on top of the writes `acc` already holds): the keys it touched (read from below or written) with whether each was present below, the writes, and what ending did.
+fn run_end(prior_get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, prior_scan: &dyn Fn(&[u8]) -> Vec<(Vec<u8>, Vec<u8>)>, acc: Ops, id: &B32) -> Result<(BTreeMap<Vec<u8>, bool>, Ops, book::Revoked), Res> {
+    let view = RecView { get: prior_get, scan: prior_scan, log: RefCell::new(BTreeMap::new()) };
+    let (r, m) = { let mut ov = Ov { prior: &view, m: acc }; let r = book::end_as_revoke(&mut ov, id); (r, ov.m) };
+    let rv = r.map_err(|g| Res::Gap(g.name))?;
+    let mut touched = view.log.into_inner();
+    for k in m.keys() { if !touched.contains_key(k) { let present = prior_get(k).is_some(); touched.insert(k.clone(), present); } }
+    Ok((touched, m, rv))
+}
+fn the_grant(o: &mut Once, ex: &mut Exec, id: &B32, item: u32) -> Result<Grant, Res> {
+    match o.get(ex, &row::grant_key(id))? {
+        None => fail(C_GRANT_ABSENT, D(1, item)),
+        Some(v) => Grant::dec(&v).ok_or(Res::State("PtdhGrant")),
+    }
+}
+/// `is_party`: the grant's grantor or grantee identity's signer; a wallet grantee signing as itself with principal zero; or a bound wallet of the identity an ADDRESS grantee is bound to.
+fn is_party(o: &mut Once, ex: &mut Exec, gr: &Grant) -> Result<bool, Res> {
+    let p = ex.ctx.principal;
+    if p != Z32 {
+        if gr.grantor == p || (gr.grantee_kind == row::PRINCIPAL && gr.grantee == p) { return Ok(true); }
+        if gr.grantee_kind == row::ADDRESS {
+            let a = word_addr(&gr.grantee).ok_or(Res::Internal("an ADDRESS grantee that is no address"))?;
+            let bound = o.get(ex, &key(0x0102, &[&a]))?.as_deref().and_then(super::rec::Binding::dec).map_or(Z32, |x| x.principal);
+            return Ok(bound == p);
+        }
+        return Ok(false);
+    }
+    Ok(gr.grantee_kind == row::ADDRESS && gr.grantee == addr_word(&ex.ctx.actor))
+}
+fn signer_wallet(ex: &Exec, what: &'static str) -> R {
+    // tag 1 is a wallet of the principal, tag 0 with principal zero a pre-identity wallet; a session key, a shared-account actor or a grant is another `Signer` (not modelled)
+    if (ex.ctx.actor_tag == 1 && ex.ctx.principal != Z32) || (ex.ctx.actor_tag == 0 && ex.ctx.principal == Z32) { Ok(()) } else { Err(Res::Gap(what)) }
+}
+/// Charges `touched` once each (the read price when it was there below, the absent price when not) and applies `m`.
+fn settle_effects(o: &mut Once, ex: &mut Exec, touched: &BTreeMap<Vec<u8>, bool>, m: Ops) -> R {
+    for (k, present) in touched { if o.seen.insert(k.clone()) { ex.meter_add(if *present { READ } else { ABSENT })?; } }
+    for (k, v) in m { match v { Some(v) => ex.put(k, v), None => { ex.del(&k); } } }
+    Ok(())
+}
+
+/// 0x802 (`handlers::ptdh::revoke`).
+pub fn revoke(ex: &mut Exec, b: &Body) -> R {
+    signer_wallet(ex, "PTDH_REVOKE signed by a session key, a shared-account actor or a grant (only a wallet is modelled)")?;
+    let o = &mut Once::new(ex);
+    let ids: Vec<B32> = b.raw_arr("grantIds").iter().map(|v| Body(v).as_b32()).collect();
+    for (k, id) in ids.iter().enumerate() {
+        let item = k as u32 + 1;
+        let gr = the_grant(o, ex, id, item)?;
+        let party = is_party(o, ex, &gr)?;
+        if !party { return fail(C_NOT_PARTY, D(1, item)); }
+        if gr.status == ENDED { return fail(C_NOT_LIVE, D(1, item)); }
+    }
+    for id in &ids {
+        let (touched, m, r) = {
+            let get = |k: &[u8]| ex.get(k).cloned();
+            let scan = |p: &[u8]| ex.st.range(p.to_vec()..).take_while(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+            run_end(&get, &scan, Ops::new(), id)?
+        };
+        settle_effects(o, ex, &touched, m)?;
+        if r.release_queued { ex.meter_add(crate::ptdh_sys::release(r.narrow_keys).price())?; }
+    }
+    Ok(())
+}
+
+/// 0x803 (`handlers::ptdh::end_set`).
+pub fn end_set(ex: &mut Exec, b: &Body) -> R {
+    signer_wallet(ex, "PTDH_END_SET signed by a session key, a shared-account actor or a grant (only a wallet is modelled)")?;
+    let o = &mut Once::new(ex);
+    let (id, end_day) = (b.b32("grantId"), b.u("endDay") as u32);
+    let mut gr = the_grant(o, ex, &id, 0)?;
+    let party = is_party(o, ex, &gr)?;
+    if !party { return fail(C_NOT_PARTY, D(1, 0)); }
+    if gr.status == ENDED { return fail(C_NOT_LIVE, D(1, 0)); }
+    let n_day = today(o, ex)?;
+    if gr.end_day != 0 && gr.end_day <= n_day { return fail(C_LAPSED, D(1, 0)); }
+    let lengthens = gr.end_day != 0 && (end_day == 0 || end_day > gr.end_day);
+    if lengthens && (ex.ctx.principal == Z32 || ex.ctx.principal != gr.grantor) { return fail(C_NOT_PARTY, D(1, 0)); }
+    // owner rule R2 (`ptdh::r2::end_day_ok`, not `given`): from N + 1 to N + 366, never 0
+    let (e, n) = (u64::from(end_day), u64::from(n_day));
+    if !(n + 1 <= e && e <= n + MAX_END_DAYS) { return fail(C_END_DAY, D(2, 0)); }
+    if end_day == gr.end_day { return Ok(()); }
+    let wallet = gr.grantee_kind == row::ADDRESS;
+    let mut queued = 0;
+    if end_day != 0 {
+        queued += crate::ptdh_sys::end(SCOPE_ITEMS_CEILING, wallet).price();
+        if gr.settle_day != 0 {
+            queued += crate::ptdh_sys::release(SCOPE_ITEMS_CEILING).price();
+            ex.growth += LIST_BYTES + LIST_COUNT_BYTES;
+        }
+    }
+    if gr.end_day != 0 { queued += crate::ptdh_sys::skip().price(); }
+    ex.meter_add(queued)?;
+    gr.end_day = end_day;
+    o.put(ex, row::grant_key(&id), gr.enc())?;
+    if end_day != 0 { append(o, ex, book::LAPSE, end_day, &id)?; }
+    Ok(())
+}
+
+/// The keys the two handlers read (the prefetch list): each grant, the party tests' bindings, Meta, and for a revoke the keys the grant-ending effects touch, found by running them over a recording view.
+pub fn wants_revoke_end(op: u16, get: super::r7::Get, scan: super::r7::Scan, b: &Body) -> Vec<Vec<u8>> {
+    let mut w: Vec<Vec<u8>> = vec![key(0x0001, &[]), key(0x0612, &[])];
+    let mut add_grant = |w: &mut Vec<Vec<u8>>, id: &B32| -> Option<Grant> {
+        w.push(row::grant_key(id));
+        let gr = get(&row::grant_key(id)).and_then(|v| Grant::dec(&v))?;
+        if gr.grantee_kind == row::ADDRESS { if let Some(a) = word_addr(&gr.grantee) { w.push(key(0x0102, &[&a])); } }
+        Some(gr)
+    };
+    if op == 0x803 {
+        let id = b.b32("grantId");
+        let end_day = b.u("endDay") as u32;
+        add_grant(&mut w, &id);
+        if end_day != 0 {
+            let ck = book::list_count_key(book::LAPSE, end_day);
+            w.push(ck.clone());
+            let count = get(&ck).and_then(|v| Rd::val(&v)?.u32()).unwrap_or(0);
+            w.push(book::list_key(book::LAPSE, end_day, count));
+        }
+        return w;
+    }
+    let ids: Vec<B32> = b.raw_arr("grantIds").iter().map(|v| Body(v).as_b32()).collect();
+    let mut acc = Ops::new();
+    for id in &ids {
+        let Some(gr) = add_grant(&mut w, id) else { continue };
+        if gr.status == ENDED { continue; }
+        // the keys the effects touch, the writes of the grants before it kept
+        let accg = |k: &[u8]| match acc.get(k) { Some(v) => v.clone(), None => get(k) };
+        let accs = |p: &[u8]| scan(p);
+        if let Ok((touched, m, _)) = run_end(&|k| accg(k), &accs, acc.clone(), id) {
+            w.extend(touched.into_keys());
+            acc = m;
+        }
+    }
+    w
+}
