@@ -498,6 +498,16 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             continue;
         }
         let pre16 = prior.get(&k16);
+        // `OwnUnit::Leave` of an account whose own bucket HAS a record (`daily/off_roster.rs` `own_unit`, `leave_record`: "`None` when it has one, which stays"; block 75,370): after its last key folded into
+        // the own bucket (`buckets == 1`) the own bucket's unit is not settled in the walk. The record stays (cycle unchanged), nothing is released or credited (no kind-2), the merged entries are kept as the fold
+        // left them and the balances stay in the own bucket's kind 3 / kind 4 for the best-effort walk (`close_account`: it goes to the off-roster list).
+        if pre16.is_some() && kid == [0u8; 32] && gone.contains(a) {
+            if let Some(m) = moved4.get(a).copied().filter(|m| *m != 0) {
+                let k4 = bal_key(4, &owner);
+                ov.put(k4.clone(), val(0x0901, &[&(amt(&prior.get(&k4)) + m).to_be_bytes()]));
+            }
+            continue;
+        }
         if pre16.is_none() && kid == [0u8; 32] {
             if !acct_retires(a) && !gone.contains(a) {
                 continue;
