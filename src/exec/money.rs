@@ -259,9 +259,10 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     // official `rating::set` (chain-exec/src/handlers/rating.rs), first checks: under a rule set that runs the merges (rule 10+) RATING_SET fails 0x2705 (REDUCTION_UNDER_WAY, no field) while `MergeWork[p]` (the keyed
     // form, 0x0113) exists or p is MERGING (`merges::names`, status 3); a wave's REP (`wave_rep::set`) is next; then `scan::reducing(p, matter)`: the one RatingReduce job (0x0709) names this rater and matter.
     if let Some(v) = ex.get(&key(0x0709, &[])) {
-        if tk == 2 { return Err(Res::Gap("RATING_SET of a wave while a 0709 reduction job exists (wave_rep::set's own reduction check is not decoded)")); }
+        // `wave_rep::set` (handlers/wave_rep.rs) asks `scan::reducing(p, WAVE_REP = 3)` after its own work: the job must name this rater and matter 3; a wave rating's `matter` field is the wave-REP matter.
+        let m = if tk == 2 { 3 } else { matter };
         match crate::day_roll::ReduceJob::dec(v) {
-            Some(j) if j.rater == pid && j.matter == matter => return fail(0x2705, 0),
+            Some(j) if j.rater == pid && j.matter == m => return fail(0x2705, 0),
             Some(_) => {}
             None => return Err(Res::State("an undecodable 0709 reduction job")),
         }
