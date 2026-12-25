@@ -298,6 +298,11 @@ pub fn held_leaf_as_read(day: u32, a: &[u8; 20]) -> Option<Option<(B32, u64)>> {
     let l = g.as_ref()?.day(day)?.get(a).cloned();
     Some(l.map(|l| if l.n_wallets > 16 { (crate::exec::ids::tdh_cid(&[*a]).unwrap_or(l.cid), l.wallet_final) } else { (l.cid, l.identity_final) }))
 }
+/// `cap::cap_wallets_on` over the node's held day lists (`set_held_leaves`): None when the day's list is not held.
+pub fn held_cap(day: u32, bound: &[[u8; 20]]) -> Option<u128> {
+    let g = HELD_LEAVES.lock().unwrap();
+    g.as_ref()?.cap(day, bound)
+}
 /// TDH wallet leaves by applied day: `tdh-wallet-leaves-<day>.json` of the data folder (`parse_meta`: the spec repo's `format: 1` hex leaves of V96, or the older object form).
 #[derive(Clone, Debug, Default)]
 pub struct WalletLeaves {
