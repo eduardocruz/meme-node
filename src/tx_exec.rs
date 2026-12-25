@@ -920,6 +920,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
             }
             want.push(ekey(0x0109, &[&e.principal]));
+            // check 5's reads: Meta (the applied TDH day of cap(p)), p's PtdhHolder and the PtdhGrant the old rating's viaGrant names (rule 10+, `ptdh::own::check5`)
+            want.extend([ekey(0x0001, &[]), ekey(0x0816, &[&[1], &e.principal])]);
+            let km0 = crate::exec::money::totals_axis(tk, matter);
+            if let Some(g) = ov.get(&ekey(0x0701, &[&e.principal, &[km0], &[tk], &target, &cat])).and_then(|v| crate::exec::rec::Rating::dec(&v)).and_then(|r| r.via_grant) { want.push(ekey(0x0811, &[&g])); }
             let km = crate::exec::money::totals_axis(tk, matter);
             want.push(ekey(0x0703, &[&e.principal, &[km]]));
             want.push(ekey(0x0701, &[&e.principal, &[km], &[tk], &target, &cat]));
@@ -1268,7 +1272,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // [INF] fitted constant: the first RATING_SET of rule 10 (block 55,059, a new 0701 row of a rater with no 0703 row) has header RU 208,950, the model 206,550: +48 bytes = 2,400 RU. Which row grows by
     // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
     // Switch off with EXEC_RATING_EXTRA=0.
-    let rating_extra = if op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let rating_extra = if false && op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
     let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     let sponsor_ru = crate::sponsor_fee::sponsor_work(e.fee_mode, rule_def_of(rv).mode2_no_rules, SPONSOR_READ_RU, SPONSOR_ABSENT_RU);
