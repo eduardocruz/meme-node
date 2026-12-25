@@ -155,8 +155,10 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
         res.next += 1;
         units += 1;
     }
-    ex.put(key(0x0601, &[&dec]), dv);
-    if res.next == active {
+    let (closing, has_winners) = (res.next == active, !res.winners.is_empty());
+    // the leaves below read and rewrite the decision, so it is put first; a close with no winner writes it once, after the schedule step
+    if !closing || has_winners { ex.put(key(0x0601, &[&dec]), dv.clone()); }
+    if closing {
         ex.meter_add(settle_limits(TABLE2_N).2)?;
         let kept = std::mem::take(&mut res.winners);
         let mut ranked = Vec::with_capacity(kept.len());
@@ -176,13 +178,15 @@ pub fn settlement_request(ex: &mut Exec, b: &Body) -> R {
             ranked.push(Winner { w8: rank, ..wn });
         }
         let scored = res.next;
-        res = settle_decided(occ, ranked, v.outcome_hash(&ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::State("0601"))?), height);
+        let mut dv = if has_winners { ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::State("0601"))? } else { dv };
+        res = settle_decided(occ, ranked, v.outcome_hash(&dv), height);
         res.next = scored; // the cursor stays where the scoring left it (the official Result keeps `next` = activeEntries)
-        let mut dv = ex.get(&key(0x0601, &[&dec])).cloned().ok_or(Res::State("0601"))?;
+        ex.put(rk.clone(), res.enc());
         v.schedule_step(&mut dv, height, now)?;
         ex.put(key(0x0601, &[&dec]), dv);
+    } else {
+        ex.put(rk, res.enc());
     }
-    ex.put(rk, res.enc());
     Ok(())
 }
 /// A 0604 row value: t u64, totalAfter i128, integralAt i128.
@@ -740,12 +744,13 @@ mod tests {
         assert_eq!(o.work, SETTLEMENT_BASE_WORK + 2 * 3_700, "n x livePauses, no end charge on the skipped path [INF]");
     }
     #[test]
-    fn settlement_with_entries_is_a_named_gap() {
+    fn settlement_with_entries_needs_its_0610_rows() {
         let mut st = Store::new();
         st.insert(key(0x0601, &[&DEC]), sdec(&[], 0, 2, 1, DUE, 3, 0));
         let b = sb(1, 2);
         let (o, ns) = same_on_mini(&st, &wants_s(&st, &b), 0x609, &b);
-        assert!(matches!(o.status, Status::Gap(m) if m.contains("0604 row-range")));
+        // 0.3.60: the count is wired (official `count::settle_step`); a decision that counts 3 entries but holds no 0610 row is a state error, never a guess
+        assert!(matches!(o.status, Status::State(m) if m.contains("0610")), "{:?}", o.status);
         assert!(ns.is_none() && o.writes.is_empty());
     }
     #[test]
