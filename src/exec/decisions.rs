@@ -236,6 +236,7 @@ pub fn walk_release(ex: &mut Exec, voter: &B32, dec: &B32, bud: &mut VoterBudget
     for i in 0..steps {
         let idx = (count - 1 - i) as u32;
         let eid: B32 = ex.get(&vote_at_key(voter, dec, idx)).and_then(|v| v.get(4..36)?.try_into().ok()).ok_or(Res::State("060e row of the voter's vote list"))?;
+        if std::env::var_os("EXEC_WALK_TRACE").is_some() { eprintln!("[walk] idx={idx} eid={} 0603={}", eid.iter().map(|b| format!("{b:02x}")).collect::<String>(), ex.get(&key(0x0603, &[&eid])).is_some()); }
         let ev = ex.get(&key(0x0603, &[&eid])).ok_or(Res::State("0603 of a voted entry"))?;
         let active = entry_off_active(ev).map(|o| ev[o]).ok_or(Res::State("0603 value does not have the 0x604 layout"))?;
         if !(status == 3 || status == 4 || active != ENTRY_ACTIVE) { continue; }

@@ -232,7 +232,22 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
                 eprintln!("[vote-trace] h={height} src={} scope={} old={old} new={new} n_wallets={n} base_meter={base_meter} extra={extra} mode={mode} spent={} votes={} ptdh={} voter={} wallets={:?}", d.credit_source, d.scope, bud.as_ref().map(|x| x.f0).unwrap_or(0), bud.as_ref().map(|x| x.f1).unwrap_or(0), ex.ctx.rules.ptdh, hex::encode(&voter[..4]), bound.iter().map(|a| hex::encode(&a[..4])).collect::<Vec<_>>());
             }
             let credit_meter = base_meter + extra;
-            let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
+            // REP credit (source 4), official `decisions::credit::credit`: no creditor the 0704 RatingTotal (target kind 1, the voter, matter 1, category = creditParam) sum, else the creditor's 0701 Rating value
+            // (creditor, matter 1, target kind 1, the voter, creditParam); absent reads 0 and a value below 0 counts as 0. It reads state only (no TDH list), so it is exact here (block 71,499: credit 1 refuses
+            // spent + 1 > credit under DECISION scope, the walk releases the dead entry's vote).
+            let rep_credit: Option<i128> = if d.credit_source == 4 {
+                let k = match d.creditor {
+                    Some(c) => key(0x0701, &[&c, &[1], &[1], &voter, &d.credit_param]),
+                    None => key(0x0704, &[&[1], &voter, &[1], &d.credit_param]),
+                };
+                let val: i128 = match (d.creditor.is_some(), ex.get(&k)) {
+                    (_, None) => 0,
+                    (true, Some(r)) => Rating::dec(r).map(|r| r.value as i128).ok_or(Res::State("0701 of the creditor"))?,
+                    (false, Some(r)) => Total::dec(r).map(|t| t.sum).ok_or(Res::State("0704 rating total"))?,
+                };
+                Some(val.max(0))
+            } else { None };
+            let credit: Option<i128> = match ex.ctx.hooks.rating_cap { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if rep_credit.is_some() => rep_credit, None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             let (an, ao) = (i128::from(new.unsigned_abs()), i128::from(old.unsigned_abs()));
             // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
             ex.meter_add(credit_meter)?;
@@ -474,6 +489,10 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
     if let Some(dv) = get(&key(0x0601, &[&dec])).and_then(|v| DecView::parse(&v).ok()) {
         let (vg, vv) = dv.vote_group;
         super::r7::want_member(get, scan, &mut want, &super::r7::GRef { id: vg, ver: vv }, who);
+        // REP credit (source 4): the voter's 0704 RatingTotal, or the creditor's 0701 Rating
+        if dv.credit_source == 4 {
+            want.push(match dv.creditor { Some(c) => key(0x0701, &[&c, &[1], &[1], who, &dv.credit_param]), None => key(0x0704, &[&[1], who, &[1], &dv.credit_param]) });
+        }
     }
     if let Some(e) = get(&key(0x0603, &[&eid])).and_then(|v| EntryView::parse(&v).ok()) {
         if e.hist_count > 0 { want.push(hist_key(&eid, e.hist_count - 1)); }
@@ -485,7 +504,8 @@ pub fn want_vote_set(get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<u8>> 
     if let Some(bd) = get(&budget_key(&dec, who)).and_then(|v| VoterBudget::dec(&v)) {
         for i in 0..bd.f1 {
             want.push(vote_at_key(who, &dec, i));
-            if let Some(e) = get(&vote_at_key(who, &dec, i)).and_then(|x| x.get(4..36).map(|s| s.to_vec())) { want.push(key(0x0607, &[who, &dec, &e])); }
+            // the release walk (`votes::walk`) reads each voted entry's 0603 (a retry after Room::test refused)
+            if let Some(e) = get(&vote_at_key(who, &dec, i)).and_then(|x| x.get(4..36).map(|s| s.to_vec())) { want.extend([key(0x0607, &[who, &dec, &e]), key(0x0603, &[&e])]); }
         }
         want.push(vote_at_key(who, &dec, bd.f1));
         if bd.f3 != u32::MAX { want.push(voter_at_key(bd.f3)); }
