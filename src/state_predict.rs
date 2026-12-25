@@ -640,6 +640,11 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     grants(b, ov, cx, slot, applied, &mut f16);
     membership_day(ov, cx.seq.unwrap_or(0), slot, cx.parent_slot);
     ptdh_activate(ov, slot, applied);
+    // rule 19: the standing seed (`handlers/standing/seeds.rs::seed_apply`, system step 3: after the switch deletion, before the settle) writes the day's seed, the cursor and the retention of the old groups. The mix is
+    // the PARENT's (this block's own 0c10 is formed below from the header). Its RU (2,000 a day filled) is not taken out of the settle's room here.
+    if rule_here >= 19 {
+        standing_seed(ov, prior, slot, cx.seq.unwrap_or(0))?;
+    }
     // under the native rule sets (rule 10 on) the expiry queue runs after the marks' clean-up (`block_end::expiry`), not here
     if rule_here < 10 {
         queue_drain(ov, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
@@ -1452,4 +1457,39 @@ mod tally_tests {
         put_tally(&mut ov, &E, k.clone(), v, 0);
         assert_ne!(ov[&k], Some(v2));
     }
+}
+
+
+/// `rule19::standing::seed_apply` over the overlay: the cursor `0b16` and the day groups `0b15` (raw records, spec BLOCK-END-RULE19 section 3.5), the parent's RANDAO mix from `0c10`.
+fn standing_seed(ov: &mut crate::predict_sys::Ov, prior: &dyn View, slot: u64, height: u64) -> Result<u64, crate::tx_exec::Unsupported> {
+    use crate::rule19::standing::{seed_apply, Cursor, Group, SeedErr, Store};
+    let day = crate::consensus::model::day_of_slot(slot) as u32;
+    let bad = |what: &str| crate::tx_exec::Unsupported(format!("standing seed (rule 19): {what}"));
+    let mut st = Store::default();
+    if let Some(c) = ov.get(&crate::predict_sys::key(0x0b16, &[])) {
+        st.cursor = Some(Cursor::decode(c.get(4..).unwrap_or(&[])).map_err(|_| bad("the seed cursor does not decode"))?);
+    }
+    let first_group = st.cursor.map_or(day / 32, |c| (c.day / 32).saturating_sub(2));
+    for g in first_group..=day / 32 {
+        if let Some(b) = ov.get(&crate::predict_sys::key(0x0b15, &[&g.to_be_bytes()])) {
+            st.groups.insert(g, Group::decode(b.get(4..).unwrap_or(&[])).map_err(|_| bad("a day-seeds group does not decode"))?);
+        }
+    }
+    let before: Vec<u32> = st.groups.keys().copied().collect();
+    let mix: Option<crate::hash::B32> = prior.get(&vec![0x0c, 0x10]).filter(|v| v.len() >= 36).map(|v| v[4..36].try_into().unwrap());
+    let used = seed_apply(&mut st, day, height, 2_880, mix.as_ref()).map_err(|e| match e { SeedErr::MissingRandao => bad("no RANDAO state"), SeedErr::Corrupt(w) => bad(w) })?;
+    for g in before.iter().filter(|g| !st.groups.contains_key(g)) {
+        ov.del(crate::predict_sys::key(0x0b15, &[&g.to_be_bytes()]));
+    }
+    for (g, grp) in &st.groups {
+        let k = crate::predict_sys::key(0x0b15, &[&g.to_be_bytes()]);
+        let v = [&[0x0b, 0x15, 0, 1][..], &grp.encode()].concat();
+        if ov.get(&k).as_deref() != Some(&v[..]) { ov.put(k, v); }
+    }
+    if let Some(c) = st.cursor {
+        let k = crate::predict_sys::key(0x0b16, &[]);
+        let v = [&[0x0b, 0x16, 0, 1][..], &c.encode()].concat();
+        if ov.get(&k).as_deref() != Some(&v[..]) { ov.put(k, v); }
+    }
+    Ok(used)
 }
