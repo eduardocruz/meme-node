@@ -80,7 +80,7 @@ fn signed_bytes(c: &Case, rules: &Rules) -> Vec<u8> {
         fee_mode: 3,
         max_fee: 10 * ONE,
         // a prize's ESCROW_CREATE adds its ESCROW_END items' share of the system budget (2,646,700 at retries 7), more than the common 2,000,000
-        max_work: if matches!(&c.op, Op::EscrowCreate(o) if o.template == template::DECISION_PRIZE) { 5_000_000 } else { 2_000_000 },
+        max_work: if matches!(&c.op, Op::EscrowCreate(o) if o.template == template::DECISION_PRIZE) || matches!(&c.op, Op::NftMint(_)) { 5_000_000 } else { 2_000_000 },
         ..TxHeader::default()
     };
     let mut tx = SignedTx { network_id: rules.network_id, header: h, op_type: c.op.code(), op_version: 1, body: c.op.to_value(), signatures: vec![] };
@@ -154,7 +154,7 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_models), (19, cases_models)] {
+    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models)] {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
@@ -1058,6 +1058,198 @@ fn cases_nft(rv: u32, rules: &Rules) -> Vec<Value> {
     v
 }
 
+
+// ------------------------------------------------------------------------------------------------ 0x1408 / 0x1409 / 0x140a / 0x1413 the 6529 NFT unit ops (rules 12..18)
+use chain_tx::nft_ops::{MintEntry, NftBurn, NftMint, NftTransfer, ReceiptAccept};
+
+/// `nworld` plus funds for `w4`, `w5` and `w6` (a credit writes no Receivable: `w5` and `w6` have never signed, `w4` has).
+fn uworld(rules: &Rules) -> State {
+    let mut s = nworld(rules);
+    let cur = Params::new(rules.clone()).currency_asset;
+    for x in [w("w4"), w("w5"), w("w6")] { money::credit_unbound(&mut s, &x.address(), &cur, 100 * ONE, 1).unwrap(); }
+    s
+}
+fn entry(who: &str, q: u64) -> MintEntry { MintEntry { recipient_kind: 2, recipient: address_word(&w(who).address()), quantity: q } }
+fn mint_body(work: B32, class: u8, mints: Vec<MintEntry>) -> NftMint { NftMint { work_id: work, class_index: class, mints, pay: 0, result_time: 0, award_index: 0 } }
+fn cases_units(rv: u32, rules: &Rules) -> Vec<Value> {
+    let mut v = vec![];
+    let day = 86_400_000u64;
+    let mk = |name: &str, state: State, signer: Wallet, principal: B32, op: Op, at: u64| Case { name: format!("{name} (rule {rv})"), rule: rv, state, signer, principal, op, at };
+    let t = T0 + 1_000;
+    let (w1, w2) = (|| w("w1"), || w("w2"));
+    let fl = 1u16 << 4 | 1 << 8;
+    let wc = |o: WorkCreate| Op::WorkCreate(Box::new(o));
+    let ca = |o: ClassAdd| Op::ClassAdd(Box::new(o));
+    let acc = |wk: B32, cls: u8| Op::CreatorAccept(CreatorAccept { work_id: wk, manifest_hash: [0x32; 32], class_count: cls, floor: fl, accept: 1 });
+    let mint = |o: NftMint| Op::NftMint(o);
+    let xfer = |wk: B32, ci: u8, serial: u64, q: u64, to: &str| Op::NftTransfer(NftTransfer { work_id: wk, class_index: ci, serial, quantity: q, recipient_kind: 2, recipient: address_word(&w(to).address()), as_receipt: 0, fee: 0 });
+    let burn = |wk: B32, ci: u8, serial: u64, q: u64| Op::NftBurn(NftBurn { work_id: wk, class_index: ci, serial, quantity: q });
+    // an open work with a pooled class 1, a numbered class 2 and an ORIGINAL class 3 (state `base`), standalone and in a collection
+    let build = |coll: B32, creators: Vec<B32>, base_state: State| -> (State, B32) {
+        let mut wb = work_body(coll);
+        wb.creators = creators;
+        let (_, s1) = run(&mk("units: work", base_state, w1(), P, wc(wb), t), rules);
+        let wk = first_id(&s1, 0x1703);
+        let mut s = s1;
+        let mut c2 = class_body(wk);
+        c2.numbering = 2;
+        let mut c3 = class_body(wk);
+        c3.role = 1; c3.cap = 1; c3.numbering = 2;
+        for c in [class_body(wk), c2, c3] { s = run(&mk("units: class", s, w1(), P, ca(c), t), rules).1; }
+        let s = run(&mk("units: accept", s, w1(), P, acc(wk, 3), t), rules).1;
+        (s, wk)
+    };
+    let (base, wk) = build(ZERO32, vec![P], uworld(rules));
+    let (_, with_coll) = run(&mk("units: collection", uworld(rules), w1(), P, Op::CollectionCreate(CollectionCreate { conservation_tier: 3, delay_days: 5, bans: Bans(vec![]), metadata_cid: vec![] }), t), rules);
+    let coll = first_id(&with_coll, 0x1702);
+    let (cbase, cwk) = build(coll, vec![P], with_coll.copy_full());
+    let t2 = t + 1_000;
+    // ---- mints
+    let (j, m_pool) = run(&mk("mint pooled to a wallet that has signed", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 5)])), t2), rules);
+    v.push(j);
+    let (j, m_pool_r) = run(&mk("mint pooled to a wallet that never signed (a receipt)", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w5", 5)])), t2), rules);
+    v.push(j);
+    v.push(run(&mk("mint pooled to the creator's own wallet (primary mark)", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w2", 3)])), t2), rules).0);
+    v.push(run(&mk("mint pooled to two entries, one signed one not", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 2), entry("w5", 3)])), t2), rules).0);
+    v.push(run(&mk("mint pooled twice to one new wallet in one tx", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w5", 2), entry("w5", 3)])), t2), rules).0);
+    v.push(run(&mk("mint pooled to a signed wallet that already holds", m_pool.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 4)])), t2 + 5_000), rules).0);
+    v.push(run(&mk("mint pooled in a collection", cbase.copy_full(), w1(), P, mint(mint_body(cwk, 1, vec![entry("w4", 5), entry("w5", 1)])), t2), rules).0);
+    let (j, m_num) = run(&mk("mint numbered to a wallet that has signed", base.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w4", 3)])), t2), rules);
+    v.push(j);
+    let (j, m_num_r) = run(&mk("mint numbered by receipt", base.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w5", 2), entry("w4", 1)])), t2), rules);
+    v.push(j);
+    v.push(run(&mk("mint numbered to the creator's wallet", base.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w2", 2)])), t2), rules).0);
+    v.push(run(&mk("mint numbered in a collection", cbase.copy_full(), w1(), P, mint(mint_body(cwk, 2, vec![entry("w4", 2), entry("w6", 1)])), t2), rules).0);
+    let (j, m_orig) = run(&mk("mint the ORIGINAL (first mint seals)", base.copy_full(), w1(), P, mint(mint_body(wk, 3, vec![entry("w4", 1)])), t2), rules);
+    v.push(j);
+    v.push(run(&mk("mint the ORIGINAL by receipt", base.copy_full(), w1(), P, mint(mint_body(wk, 3, vec![entry("w5", 1)])), t2), rules).0);
+    v.push(run(&mk("mint refused: the ORIGINAL again (cap 1)", m_orig.copy_full(), w1(), P, mint(mint_body(wk, 3, vec![entry("w4", 1)])), t2 + 5_000), rules).0);
+    // a re-edition of the sealed content: a second work with the same content root has its first ORIGINAL mint refused by the seal
+    let mut again = work_body(ZERO32);
+    again.creators = vec![P];
+    let (_, s_again) = run(&mk("units: second work, same content", m_orig.copy_full(), w1(), P, wc(again), t2 + 1_000), rules);
+    let wk2 = { let mut ids = vec![]; for (k, _) in rows(&s_again) { if k.len() == 34 && k[..2] == 0x1703u16.to_be_bytes() { ids.push(<B32>::try_from(&k[2..]).unwrap()); } } ids.into_iter().find(|i| *i != wk).unwrap() };
+    let mut o2 = class_body(wk2);
+    o2.role = 1; o2.cap = 1; o2.numbering = 2;
+    let (_, s_again) = run(&mk("units: its class", s_again, w1(), P, ca(o2), t2 + 1_000), rules);
+    let (_, s_again) = run(&mk("units: its accept", s_again, w1(), P, acc(wk2, 1), t2 + 1_000), rules);
+    v.push(run(&mk("mint refused: the content's ORIGINAL is sealed already", s_again, w1(), P, mint(mint_body(wk2, 1, vec![entry("w4", 1)])), t2 + 2_000), rules).0);
+    // refusals
+    v.push(run(&mk("mint refused: unknown work", base.copy_full(), w1(), P, mint(mint_body([0x91; 32], 1, vec![entry("w4", 1)])), t2), rules).0);
+    v.push(run(&mk("mint refused: unknown class", base.copy_full(), w1(), P, mint(mint_body(wk, 9, vec![entry("w4", 1)])), t2), rules).0);
+    let (_, draft_world) = run(&mk("units: a draft", uworld(rules), w1(), P, wc(work_body(ZERO32)), t), rules);
+    let dwk = first_id(&draft_world, 0x1703);
+    v.push(run(&mk("mint refused: the work is a draft", draft_world.copy_full(), w1(), P, mint(mint_body(dwk, 1, vec![entry("w4", 1)])), t2), rules).0);
+    v.push(run(&mk("mint refused: not the creator holding MINT", base.copy_full(), w("w3"), Q, mint(mint_body(wk, 1, vec![entry("w4", 1)])), t2), rules).0);
+    let mut o = mint_body(wk, 1, vec![entry("w4", 1)]);
+    o.pay = 5;
+    v.push(run(&mk("mint refused: pay not 0", base.copy_full(), w1(), P, mint(o), t2), rules).0);
+    let mut o = mint_body(wk, 1, vec![entry("w4", 1)]);
+    o.result_time = 5;
+    v.push(run(&mk("mint refused: an award named on a FIXED class", base.copy_full(), w1(), P, mint(o), t2), rules).0);
+    v.push(run(&mk("mint refused: over the cap", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 60), entry("w5", 41)])), t2), rules).0);
+    v.push(run(&mk("mint at the cap", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 60), entry("w5", 40)])), t2), rules).0);
+    v.push(run(&mk("mint refused: numbered over 16 units", base.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w4", 9), entry("w5", 8)])), t2), rules).0);
+    v.push(run(&mk("mint numbered 16 units to one signed wallet", base.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w4", 16)])), t2), rules).0);
+    let bad_mint: Vec<(&str, Box<dyn Fn(&mut NftMint)>)> = vec![
+        ("zero work", Box::new(|o| o.work_id = ZERO32)),
+        ("class 0", Box::new(|o| o.class_index = 0)),
+        ("no entries", Box::new(|o| o.mints = vec![])),
+        ("recipient kind 1", Box::new(|o| o.mints[0].recipient_kind = 1)),
+        ("zero recipient", Box::new(|o| o.mints[0].recipient = ZERO32)),
+        ("not an address word", Box::new(|o| o.mints[0].recipient = [0x44; 32])),
+        ("quantity 0", Box::new(|o| o.mints[0].quantity = 0)),
+        ("quantity 2^63", Box::new(|o| o.mints[0].quantity = 1 << 63)),
+        ("pay over the maximum", Box::new(|o| o.pay = u128::MAX)),
+    ];
+    for (n, f) in bad_mint {
+        let mut o = mint_body(wk, 1, vec![entry("w4", 1)]);
+        f(&mut o);
+        v.push(run(&mk(&format!("mint refused: {n}"), base.copy_full(), w1(), P, mint(o), t2), rules).0);
+    }
+    // ---- transfers (from w4, which holds pooled 5 / numbered serials 1..3 after the mints above)
+    let both = {
+        let (_, a) = run(&mk("units: pooled", base.copy_full(), w1(), P, mint(mint_body(wk, 1, vec![entry("w4", 5), entry("w2", 2)])), t2), rules);
+        run(&mk("units: numbered", a, w1(), P, mint(mint_body(wk, 2, vec![entry("w4", 3)])), t2), rules).1
+    };
+    let t3 = t2 + 10_000;
+    v.push(run(&mk("transfer pooled to a wallet that has signed", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 2, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer pooled to a wallet that never signed (a receipt)", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 2, "w5"), t3), rules).0);
+    v.push(run(&mk("transfer all pooled units", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 5, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer pooled from the creator's wallet (primary units leave)", both.copy_full(), w2(), ZERO32, xfer(wk, 1, 0, 2, "w4"), t3), rules).0);
+    v.push(run(&mk("transfer pooled to a creator's wallet", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 2, "w2"), t3), rules).0);
+    v.push(run(&mk("transfer numbered to a wallet that has signed", both.copy_full(), w("w4"), ZERO32, xfer(wk, 2, 2, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer numbered by receipt", both.copy_full(), w("w4"), ZERO32, xfer(wk, 2, 2, 1, "w5"), t3), rules).0);
+    v.push(run(&mk("transfer refused: to oneself", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 2, "w4"), t3), rules).0);
+    v.push(run(&mk("transfer refused: more than held", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 6, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: nothing held", both.copy_full(), w("w6"), ZERO32, xfer(wk, 1, 0, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: a serial of a pooled class", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 1, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: no serial for a numbered class", both.copy_full(), w("w4"), ZERO32, xfer(wk, 2, 0, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: unknown serial", both.copy_full(), w("w4"), ZERO32, xfer(wk, 2, 9, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: a serial the signer does not hold", both.copy_full(), w("w2"), ZERO32, xfer(wk, 2, 1, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: unknown work", both.copy_full(), w("w4"), ZERO32, xfer([0x92; 32], 1, 0, 1, "w1"), t3), rules).0);
+    v.push(run(&mk("transfer refused: unknown class", both.copy_full(), w("w4"), ZERO32, xfer(wk, 7, 0, 1, "w1"), t3), rules).0);
+    let mut o = NftTransfer { work_id: wk, class_index: 1, serial: 0, quantity: 1, recipient_kind: 2, recipient: address_word(&w("w1").address()), as_receipt: 0, fee: 1 };
+    v.push(run(&mk("transfer refused: a fee on a FREE gift rule", both.copy_full(), w("w4"), ZERO32, Op::NftTransfer(o.clone()), t3), rules).0);
+    let bad_x: Vec<(&str, Box<dyn Fn(&mut NftTransfer)>)> = vec![
+        ("zero work", Box::new(|o| o.work_id = ZERO32)),
+        ("class 0", Box::new(|o| o.class_index = 0)),
+        ("quantity 0", Box::new(|o| o.quantity = 0)),
+        ("quantity 2^63", Box::new(|o| o.quantity = 1 << 63)),
+        ("a serial with quantity 2", Box::new(|o| { o.serial = 1; o.quantity = 2; })),
+        ("recipient kind 1", Box::new(|o| o.recipient_kind = 1)),
+        ("zero recipient", Box::new(|o| o.recipient = ZERO32)),
+        ("not an address word", Box::new(|o| o.recipient = [0x44; 32])),
+        ("as receipt", Box::new(|o| o.as_receipt = 1)),
+        ("fee over the maximum", Box::new(|o| o.fee = u128::MAX)),
+    ];
+    o.fee = 0;
+    for (n, f) in bad_x {
+        let mut x = o.clone();
+        f(&mut x);
+        v.push(run(&mk(&format!("transfer refused: {n}"), both.copy_full(), w("w4"), ZERO32, Op::NftTransfer(x), t3), rules).0);
+    }
+    // ---- burns
+    v.push(run(&mk("burn pooled", both.copy_full(), w("w4"), ZERO32, burn(wk, 1, 0, 2), t3), rules).0);
+    v.push(run(&mk("burn all pooled", both.copy_full(), w("w4"), ZERO32, burn(wk, 1, 0, 5), t3), rules).0);
+    v.push(run(&mk("burn pooled from the creator's wallet (primary units)", both.copy_full(), w2(), ZERO32, burn(wk, 1, 0, 2), t3), rules).0);
+    v.push(run(&mk("burn numbered", both.copy_full(), w("w4"), ZERO32, burn(wk, 2, 3, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: more than held", both.copy_full(), w("w4"), ZERO32, burn(wk, 1, 0, 6), t3), rules).0);
+    v.push(run(&mk("burn refused: nothing held", both.copy_full(), w("w6"), ZERO32, burn(wk, 1, 0, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: another wallet's serial", both.copy_full(), w2(), ZERO32, burn(wk, 2, 1, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: unknown serial", both.copy_full(), w("w4"), ZERO32, burn(wk, 2, 8, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: a serial of a pooled class", both.copy_full(), w("w4"), ZERO32, burn(wk, 1, 1, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: unknown class", both.copy_full(), w("w4"), ZERO32, burn(wk, 5, 0, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: zero work", both.copy_full(), w("w4"), ZERO32, burn(ZERO32, 1, 0, 1), t3), rules).0);
+    v.push(run(&mk("burn refused: quantity 0", both.copy_full(), w("w4"), ZERO32, burn(wk, 1, 0, 0), t3), rules).0);
+    // ---- receipts: the accept of what the mints and transfers above opened
+    let rid = |s: &State| first_id(s, 0x1713);
+    let r_pool = rid(&m_pool_r);
+    v.push(run(&mk("receipt-accept a pooled mint receipt", m_pool_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: r_pool, fee: 0 }), t3), rules).0);
+    let r_num = rid(&m_num_r);
+    v.push(run(&mk("receipt-accept a numbered mint receipt", m_num_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: r_num, fee: 0 }), t3), rules).0);
+    v.push(run(&mk("receipt-accept refused: another wallet", m_pool_r.copy_full(), w("w6"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: r_pool, fee: 0 }), t3), rules).0);
+    v.push(run(&mk("receipt-accept refused: expired", m_pool_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: r_pool, fee: 0 }), t2 + 31 * day), rules).0);
+    v.push(run(&mk("receipt-accept refused: unknown receipt", m_pool_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: [0x93; 32], fee: 0 }), t3), rules).0);
+    v.push(run(&mk("receipt-accept refused: a fee", m_pool_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: r_pool, fee: 1 }), t3), rules).0);
+    v.push(run(&mk("receipt-accept refused: zero id", m_pool_r.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: ZERO32, fee: 0 }), t3), rules).0);
+    // a transfer receipt, pooled and numbered, then taken
+    let (_, x_pool) = run(&mk("units: transfer by receipt", both.copy_full(), w("w4"), ZERO32, xfer(wk, 1, 0, 2, "w5"), t3), rules);
+    v.push(run(&mk("receipt-accept a pooled transfer receipt", x_pool.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: rid(&x_pool), fee: 0 }), t3 + 1_000), rules).0);
+    let (_, x_num) = run(&mk("units: numbered transfer by receipt", both.copy_full(), w("w4"), ZERO32, xfer(wk, 2, 2, 1, "w5"), t3), rules);
+    v.push(run(&mk("receipt-accept a numbered transfer receipt", x_num.copy_full(), w("w5"), ZERO32, Op::ReceiptAccept(ReceiptAccept { receipt_id: rid(&x_num), fee: 0 }), t3 + 1_000), rules).0);
+    // receipts that fill a recipient's bound: 64 numbered units to one never-signed wallet in 4 mints, then a 65th
+    let mut full = base.copy_full();
+    let mut cl = class_body(wk);
+    cl.numbering = 2;
+    let _ = &mut cl;
+    let mut cur = full.copy_full();
+    for i in 0..4u64 { cur = run(&mk("units: fill receipts", cur, w1(), P, mint(mint_body(wk, 2, vec![entry("w5", 16)])), t2 + i), rules).1; }
+    full = cur;
+    v.push(run(&mk("mint refused: the recipient's receipt bound (65th)", full.copy_full(), w1(), P, mint(mint_body(wk, 2, vec![entry("w5", 1)])), t2 + 9), rules).0);
+    let _ = (m_num, m_orig, m_pool);
+    v
+}
 
 // ------------------------------------------------------------------------------------------------ 0x1001 / 0x1002 the model list (rule 12+)
 use chain_tx::ai_models::{ModelRegister, ModelWithdraw};
