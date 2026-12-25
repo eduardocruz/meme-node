@@ -403,10 +403,19 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
         // STATE-TRANSITION V25.1 as corrected by V28.3 (block 40709, account c07a67f5..: rows 0 live, 1 and 2 ended since day 20781; 0c12 after the grant: keys 1, listed 1):
         // the slots are visited in descending order; a key that is not in the grant, has state 2 and `day + 2 <= block day` is dropped with the swap-with-last of
         // `list_remove` (the last 0c14 record moves into the hole, the moved key's 0c13 slot byte is rewritten, the last 0c14 is deleted) and its 0c13 is deleted.
-        let held: Vec<(B32, u8, u32)> = oldkeys.iter().map(|(kid, rec)| (*kid, rec.get(86).copied().unwrap_or(1), u32at(rec, 87))).collect();
+        let mut held: Vec<(B32, u8, u32)> = oldkeys.iter().map(|(kid, rec)| (*kid, rec.get(86).copied().unwrap_or(1), u32at(rec, 87))).collect();
         let by_slot: Vec<B32> = slots.iter().map(|(_, kid)| *kid).collect();
         let contiguous = slots.iter().enumerate().all(|(i, (sl, _))| *sl as usize == i) && slots.len() == total as usize;
         let want_ids: Vec<B32> = want.iter().map(|w| w.0).collect();
+        // official `consensus::auth::write` (chain-exec, Apache-2.0) step 3 appends the grant's new keys to the list (`list_add`), ascending by key id, BEFORE step 4 walks the list from its last index down and
+        // removes the ended keys the grant leaves out (`list_remove`: the last entry moves into the hole). So an appended key is the "last entry" that fills a hole (block 80,800: the new key takes the dropped
+        // key's slot 0, the key of slot 2 stays; the transient slot 3 is put and deleted).
+        let appended: Vec<B32> = if contiguous { want_ids.iter().filter(|w| !oldkeys.iter().any(|o| o.0 == **w)).copied().collect() } else { vec![] };
+        let mut by_slot_all = by_slot.clone();
+        for kid in &appended {
+            held.push((*kid, 1, day));
+            by_slot_all.push(*kid);
+        }
         let (removed, _moved, cur) = if contiguous { grant_compact(&held, &want_ids, day) } else { (vec![], vec![], by_slot.clone()) };
         for kid in &removed {
             ov.del(key(0x0c13, &[kid]));
@@ -416,8 +425,8 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
                 ov.put(key(0x0c14, &[&a32, &[i as u8]]), val(0x0c14, &[kid]));
             }
         }
-        for i in cur.len()..by_slot.len() {
-            ov.del(key(0x0c14, &[&a32, &[slots[i].0]]));
+        for i in cur.len()..by_slot_all.len() {
+            ov.del(key(0x0c14, &[&a32, &[slots.get(i).map(|s| s.0).unwrap_or(i as u8)]]));
         }
         let total = cur.len() as u8;
         let new_slot = |kid: &B32| cur.iter().position(|c| c == kid).map(|p| p as u8);
@@ -453,10 +462,14 @@ pub fn grants(b: &crate::body::Body, ov: &mut Ov, cx: &Ctx, slot: u64, applied: 
             if oldkeys.iter().any(|o| o.0 == *kid) {
                 continue;
             }
-            ov.put(key(0x0c13, &[kid]), val(0x0c13, &[&a32, &k.pubkey, &k.bps.to_be_bytes(), &[1], &day.to_be_bytes(), &[nxt]]));
-            ov.put(key(0x0c14, &[&a32, &[nxt]]), val(0x0c14, &[kid]));
+            // the slot the key holds after the list's removals (an appended key of a contiguous list is in `cur`)
+            let slot = new_slot(kid).unwrap_or(nxt);
+            ov.put(key(0x0c13, &[kid]), val(0x0c13, &[&a32, &k.pubkey, &k.bps.to_be_bytes(), &[1], &day.to_be_bytes(), &[slot]]));
+            if new_slot(kid).is_none() {
+                ov.put(key(0x0c14, &[&a32, &[nxt]]), val(0x0c14, &[kid]));
+                nxt += 1;
+            }
             listed.push((*kid, k.pubkey, k.bps));
-            nxt += 1;
         }
         listed.sort_by(|a, b| a.0.cmp(&b.0));
         let mut v21 = val(0x0c21, &[&(listed.len() as u32).to_be_bytes()]);

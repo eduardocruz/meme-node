@@ -372,6 +372,7 @@ struct Opts {
     roster_json: Vec<PathBuf>,
     roster_resume: Option<PathBuf>,
     roster_resume_days: Vec<u32>,
+    beside_lists: Option<PathBuf>,
     to: u64,
     tdh_real: Vec<PathBuf>,
     tdh_weights: Vec<PathBuf>,
@@ -400,6 +401,7 @@ fn opts() -> Opts {
         roster_json: vec![],
         roster_resume: None,
         roster_resume_days: vec![],
+        beside_lists: None,
         to: 0,
         tdh_real: vec![],
         tdh_weights: vec![],
@@ -437,6 +439,7 @@ fn opts() -> Opts {
                     "--genesis" => o.genesis = v.into(),
                     "--roster-json" => o.roster_json = list(&v),
                     "--roster-resume" => o.roster_resume = Some(v.into()),
+                    "--beside-lists" => o.beside_lists = Some(v.into()),
                     "--roster-resume-days" => o.roster_resume_days = v.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect(),
                     "--to" => o.to = v.parse().unwrap(),
                     "--tdh-real" => o.tdh_real = list(&v),
@@ -550,6 +553,17 @@ fn main() {
         chain.push(Block::decode(&rb.bytes).expect("decode"));
     }
     let mut beside = beside_through(&sched, &chain);
+    // `--beside-lists <file>` (the `.beside.json` next to a snapshot saved by `meme-node execute --save-resume`: `eth_items` and `outbox`, each {count, peaks}): the two lists the exported bodies do
+    // not fold (an eth head's items, the outbox entries), set by their frontier, so a snapshot past the first eth head or outbox entry reproduces its header's state_root.
+    if let Some(f) = &o.beside_lists {
+        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        let acc = |v: &serde_json::Value, class: &'static str| {
+            let peaks: Vec<B32> = v["peaks"].as_array().unwrap().iter().map(|p| hex::decode(p.as_str().unwrap()).unwrap().try_into().unwrap()).collect();
+            chain_tx::hash::ListAcc::from_frontier(class, v["count"].as_u64().unwrap(), peaks).expect("a frontier with one peak per set bit")
+        };
+        beside.eth_items = acc(&j["eth_items"], chain_tx::eth_input::ITEM_ACC_CLASS);
+        beside.outbox = acc(&j["outbox"], chain_tx::outbox::ROOT_CLASS);
+    }
     let last = chain.last().unwrap();
     {
         let c = beside.finalized_commitment(&st, &sched, last.header.slot, last.header.height).expect("commitment");
