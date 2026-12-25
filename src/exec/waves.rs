@@ -178,13 +178,15 @@ pub fn want_wave(op: u16, get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<
     match op {
         0x501 => {
             want.extend([key(0x0101, &[&b.opt_b32("controller").unwrap_or(*who)]), key(0x0003, &[&[WAVE_NUMBER_KIND], &Z32])]);
-            for f in ["readGroup", "postGroup", "adminGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+            for f in ["readGroup", "postGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+            want_resolve_admin(&mut want, get, &gref(b.f("adminGroup")));
         }
         0x502 => {
             let wid = b.b32("waveId");
             want_manager(get, scan, &mut want, &wid, who);
             want.push(key(0x0101, &[&b.opt_b32("newController").unwrap_or(*who)]));
-            for f in ["readGroup", "postGroup", "adminGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+            for f in ["readGroup", "postGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
+            want_resolve_admin(&mut want, get, &gref(b.f("adminGroup")));
             if let Some(w) = get(&key(0x0501, &[&wid])).and_then(|v| Wave::dec(&v)) { want.push(key(0x0502, &[&wid, &(w.version + 1).to_be_bytes()])); want.push(key(0x0502, &[&wid, &(w.policy_version + 1).to_be_bytes()])); }
         }
         _ => {

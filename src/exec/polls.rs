@@ -82,7 +82,8 @@ pub fn poll_create(ex: &mut Exec, b: &Body) -> R {
     // 0d03: boundary u64, tdhRuleId b32, cutoffNumber u64, cutoffHash b32, cutoffTimestamp u64, walletRoot b32 (the poll's tdh_root [INF: walletRoot])
     let tdh_root = { let mut r = Rd::val(&day_rec).ok_or(Res::State("0d03"))?; let _ = (r.u64(), r.b32(), r.u64(), r.b32(), r.u64()); r.b32().unwrap_or(Z32) };
     let n = b.u("optionCount") as u8;
-    let poll = Poll { wave: wid, options_hash: b.b32("optionsHash"), n, max_choices: b.u("maxChoices") as u8, close: b.u("closeTime") as u64, snapshot_day: snap, min_tdh: b.u("minTdh") as u64, tdh_root, only_posters: b.bool("onlyPosters"), status: POLL_OPEN, voters: 0, tallies: vec![0; n as usize], last: 0 };
+    // the poll's last byte is `origin` (official `handlers/polls.rs` `create`: `origin: NATIVE` = 1; block 103,175)
+    let poll = Poll { wave: wid, options_hash: b.b32("optionsHash"), n, max_choices: b.u("maxChoices") as u8, close: b.u("closeTime") as u64, snapshot_day: snap, min_tdh: b.u("minTdh") as u64, tdh_root, only_posters: b.bool("onlyPosters"), status: POLL_OPEN, voters: 0, tallies: vec![0; n as usize], last: 1 };
     ex.put(key(0x060b, &[&pid]), poll.enc());
     ex.put(ck, count_value(cnt.map_or(1, |c| c + 1)));
     queue_add(ex, 1, poll.close, POLL_CLOSE_KIND, &pid, &poll.close.to_be_bytes());
