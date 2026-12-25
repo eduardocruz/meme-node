@@ -102,8 +102,10 @@ pub fn is_manager(ex: &mut Exec, wave_id: &B32, w: &Wave, who: &B32) -> Result<b
 /// `check_controller(controller)` (V68.1): one metered `Reader::read` of 0101; the controller defaults to the tx principal; absent or not active (status 1) is
 /// 0x100f TARGET_INACTIVE (detail `field << 16`).
 pub fn check_controller(ex: &mut Exec, controller: Option<B32>, field: u32) -> R {
-    reads(ex, 1)?;
     let c = controller.unwrap_or(ex.ctx.principal);
+    // official `groups::check_controller` (v0.31.18, re-expressed): the signer is its own controller, no read and no status test (the work counts "a controller other than p"; block 91,034, rule 17)
+    if c == ex.ctx.principal { return Ok(()); }
+    reads(ex, 1)?;
     match ex.principal(&c) { Some(p) if p.status == 1 => Ok(()), _ => fail(0x100f, field << 16) }
 }
 /// `check_categories(clauses)` (V68.1): per metric-2 clause one metered read of 0705, absent 0x2703 CATEGORY_NOT_FOUND (detail = clause index << 16 [INF base 0]).
