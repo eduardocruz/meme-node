@@ -90,6 +90,8 @@ pub fn open_wave(ex: &Exec, id: &B32) -> Result<Wave, Res> {
 /// `Reader::is_manager(principal, wave)` (V65.2, V70.2 `0x1033903c0`): one metered read of the 0403 role row (role 1); a row with expiresAt 0 is a manager at once; otherwise
 /// `is_member(admin group)`, otherwise a row with `now < expiresAt`; an expired grant is ignored, not deleted.
 pub fn is_manager(ex: &mut Exec, wave_id: &B32, w: &Wave, who: &B32) -> Result<bool, Res> {
+    // Official `waves/membership.rs` `Reader::is_manager` (v0.31.18, Apache-2.0, re-expressed): the wave's controller is a manager before any read is made (no 0403 read, no metered read).
+    if w.controller == Some(*who) { return Ok(true); }
     reads(ex, 1)?;
     let row = ex.get(&role_key(wave_id, who, ROLE_MANAGER)).and_then(|v| RoleGrant::dec(v));
     if matches!(&row, Some(g) if g.expires == 0) { return Ok(true); }

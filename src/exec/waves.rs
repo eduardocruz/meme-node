@@ -123,22 +123,35 @@ pub fn wave_policy_replace(ex: &mut Exec, b: &Body) -> R {
     let me = ex.ctx.principal;
     if !is_manager(ex, &wid, &w, &me)? { return fail(0x1004, 0x10000); }
     if b.opt_b32("decisionId").is_some() { return Err(Res::Gap("0x502 with a decisionId is `lifecycle::policy_replace`: the decision policy / config rows (0601, 060d) are not decoded (V69.2)")); }
-    let nc = b.opt_b32("newController");
-    check_controller(ex, nc, 5)?;
+    // Official `handlers/waves.rs` `wave_policy_replace` (v0.31.18, Apache-2.0, re-expressed): the controller read only when a new controller is named (and only the wave's controller may name one, field 5),
+    // a changed admin group is the controller's alone (field 8), `expectedVersion` is the Wave's `version` (field 2), then the three group reads; a refusal 0x100c needs the groups, the controller and the
+    // metadata CID all unchanged; a WavePolicy row (version + 1) is written only when a group changed, the Wave always (version + 1, the new CID).
+    let nc = b.opt_b32("newController").filter(|c| *c != Z32);
     let (rg, pg, ag) = (gref(b.f("readGroup")), gref(b.f("postGroup")), gref(b.f("adminGroup")));
+    if nc.is_some() && w.controller != Some(me) { return fail(0x1004, 0x50000); }
+    if ag != w.admin && w.controller != Some(me) { return fail(0x1004, 0x80000); }
+    if b.u("expectedVersion") != u128::from(w.version) { return fail(0x1001, 0x20000); }
+    if let Some(c) = nc { check_controller(ex, Some(c), 5)?; }
     resolve(ex, &rg, 6)?;
     resolve(ex, &pg, 7)?;
-    resolve_admin(ex, &ag, 8)?;
-    if (ag != w.admin || rg != w.read) && w.controller != Some(me) { return fail(0x1004, 0x80000); }
-    if b.u("expectedVersion") != u128::from(w.policy_version) { return fail(0x1001, 0x20000); }
+    if ag == w.admin { resolve(ex, &ag, 8)?; } else { resolve_admin(ex, &ag, 8)?; }
+    let groups_change = rg != w.read || pg != w.post || ag != w.admin;
     let controller = nc.or(w.controller);
-    if rg == w.read && pg == w.post && ag == w.admin && controller == w.controller { return fail(0x100c, 0); }
+    let cid = b.bytes("metadataCid");
+    if !groups_change && cid == w.cid && controller == w.controller { return fail(0x100c, 0); }
     let nv = w.version.checked_add(1).ok_or(Res::Internal("wave version overflow"))?;
-    let npv = w.policy_version.checked_add(1).ok_or(Res::Internal("wave policy version overflow"))?;
-    let pv = policy_value(rg, pg, ag, ex.ctx.height);
-    let ph = policy_hash(&pv);
-    ex.put(key(0x0502, &[&wid, &nv.to_be_bytes()]), pv);
-    ex.put(key(0x0501, &[&wid]), Wave { controller, version: nv, policy_version: npv, read: rg, post: pg, admin: ag, policy_hash: ph, ..w }.enc());
+    let mut nw = Wave { controller, version: nv, cid, ..w.clone() };
+    if groups_change {
+        let npv = w.policy_version.checked_add(1).ok_or(Res::Internal("wave policy version overflow"))?;
+        let pv = policy_value(rg, pg, ag, ex.ctx.height);
+        nw.policy_hash = policy_hash(&pv);
+        nw.policy_version = npv;
+        nw.read = rg;
+        nw.post = pg;
+        nw.admin = ag;
+        ex.put(key(0x0502, &[&wid, &npv.to_be_bytes()]), pv);
+    }
+    ex.put(key(0x0501, &[&wid]), nw.enc());
     Ok(())
 }
 
@@ -172,7 +185,7 @@ pub fn want_wave(op: u16, get: Get, scan: Scan, who: &B32, b: &Body) -> Vec<Vec<
             want_manager(get, scan, &mut want, &wid, who);
             want.push(key(0x0101, &[&b.opt_b32("newController").unwrap_or(*who)]));
             for f in ["readGroup", "postGroup", "adminGroup"] { want_resolve(&mut want, &gref(b.f(f))); }
-            if let Some(w) = get(&key(0x0501, &[&wid])).and_then(|v| Wave::dec(&v)) { want.push(key(0x0502, &[&wid, &(w.version + 1).to_be_bytes()])); }
+            if let Some(w) = get(&key(0x0501, &[&wid])).and_then(|v| Wave::dec(&v)) { want.push(key(0x0502, &[&wid, &(w.version + 1).to_be_bytes()])); want.push(key(0x0502, &[&wid, &(w.policy_version + 1).to_be_bytes()])); }
         }
         _ => {
             want.push(key(0x0501, &[&b.b32("waveId")]));
