@@ -201,7 +201,7 @@ pub fn settle_lapsed(ex: &mut Exec, p: &B32) -> R {
     ex.meter_add(if present { super::extras::READ } else { super::extras::ABSENT })?;
     if !list.lapsed.is_empty() {
         clear_lapsed(ex, &mut list);
-        ex.put(pending_key(p), list.enc());
+        store_pending(ex, p, &list);
     }
     Ok(())
 }
@@ -240,13 +240,18 @@ fn unlist_change(list: &mut Pending, id: &B32) -> R {
     Ok(())
 }
 
+/// ControlPending[p] stored; with all three lists empty the record is deleted (official `control::save_pending`).
+fn store_pending(ex: &mut Exec, p: &B32, list: &Pending) {
+    if list.changes.is_empty() && list.proposers.is_empty() && list.lapsed.is_empty() { ex.del(&pending_key(p)); } else { ex.put(pending_key(p), list.enc()); }
+}
+
 /// `forget`: change `id` deleted with its entry in ControlPending[p]; with `clear`, p's lapsed changes too.
 fn forget(ex: &mut Exec, p: &B32, id: &B32, clear: bool) -> R {
     ex.del(&change_key(id));
     let (mut list, _) = pending_of(ex, p)?;
     unlist_change(&mut list, id)?;
     if clear { clear_lapsed(ex, &mut list); }
-    ex.put(pending_key(p), list.enc());
+    store_pending(ex, p, &list);
     Ok(())
 }
 
