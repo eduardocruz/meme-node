@@ -216,12 +216,90 @@ pub mod expiry {
     pub fn item_cost(it: &queue::Item, rule: u32) -> Result<u64, Unsupported> {
         match it.kind {
             HANDLE_COOLDOWN_END => Ok(COOLDOWN_WORK + if extras(rule) { READ } else { 0 }),
+            // OCCURRENCE, a poll's close (`ItemCosts::poll_close`, 14,800 at the schedule's prices) and CONTROL_DUE (`control::due_work`, 376,600)
+            OCCURRENCE => Ok(POLL_CLOSE_WORK),
+            CONTROL_DUE => Ok(crate::exec::control::DUE_WORK),
             k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
         }
     }
-    /// `items::run_item_with` (`end_cooldown`) at block time `now`; an item that is not yet due does nothing.
-    pub fn run_item(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32) -> Result<(), Unsupported> {
+    pub const OCCURRENCE: u16 = 0x0F37;
+    pub const CONTROL_DUE: u16 = crate::exec::control::CONTROL_DUE;
+    /// `ItemCosts::poll_close`.
+    pub const POLL_CLOSE_WORK: u64 = 14_800;
+
+    /// `decisions::polls::close` (P61 1.16): if Poll[q] is OPEN with `closeTime` equal to the item's data, the wave's open count falls, the poll is CLOSED and its Result (occurrence 0, DECIDED, the outcome hash,
+    /// settledHeight the block's height) is written at (q, closeTime).
+    pub fn poll_close(ov: &mut Ov, it: &queue::Item, height: u64) -> Result<(), Unsupported> {
+        use crate::exec::polls::{Poll, POLL_CLOSED, POLL_OPEN};
+        let q = it.object_ref;
+        let Some(pv) = ov.get(&key(0x060b, &[&q])) else { return Ok(()) };
+        let at = u64::from_be_bytes(it.data.as_slice().try_into().map_err(|_| Unsupported("an OCCURRENCE item's data is not 8 bytes (official invariant)".into()))?);
+        let mut poll = Poll::dec(&pv).ok_or_else(|| Unsupported("Poll (060b) does not decode".into()))?;
+        if poll.status != POLL_OPEN || poll.close != at { return Ok(()); }
+        let ck = key(0x0613, &[&poll.wave]);
+        let open = ov.get(&ck).and_then(|v| Rd::val(&v).and_then(|mut r| r.u16())).ok_or_else(|| Unsupported("PollCount (0613) of an open poll's wave does not decode".into()))?;
+        let open = open.checked_sub(1).ok_or_else(|| Unsupported("an open poll its wave does not count (official invariant)".into()))?;
+        ov.put(ck, crate::exec::polls::count_value(open));
+        poll.status = POLL_CLOSED;
+        let outcome = crate::predict_waves::poll_outcome(&q, &poll.options_hash, poll.voters, &poll.tallies);
+        ov.put(key(0x060b, &[&q]), poll.enc());
+        let r = crate::exec::result::ResultRecord { occurrence: 0, status: crate::exec::result::RESULT_DECIDED, pause_id: 0, winners: vec![], outcome_hash: outcome, settled_height: height, stage: crate::exec::result::STAGE_FINAL, next: 0, origin: crate::exec::result::ORIGIN_NATIVE };
+        ov.put(crate::exec::result::result_key(&q, at), r.enc());
+        Ok(())
+    }
+
+    /// Runs the exec handler `f` over the keys it reads, taken from the overlay, and writes back what it changed (`exec::control::due`, a system item).
+    pub fn with_exec(ov: &mut Ov, rule: u32, now: u64, height: u64, keys: Vec<Vec<u8>>, prefixes: Vec<Vec<u8>>, f: &dyn Fn(&mut crate::exec::Exec) -> Result<(), crate::exec::Res>) -> Result<(), Unsupported> {
+        let mut st = std::collections::BTreeMap::new();
+        for k in keys { if let Some(v) = ov.get(&k) { st.insert(k, v); } }
+        for pre in prefixes { for (k, v) in ov.scan(&pre) { st.insert(k, v); } }
+        let mut ctx = crate::exec::Ctx::new(crate::exec::Rules::chain(rule));
+        ctx.now_ms = now;
+        ctx.height = height;
+        let mut ex = crate::exec::Exec::new(st, ctx, 0);
+        f(&mut ex).map_err(|e| Unsupported(format!("queue item: {e:?}")))?;
+        let touched: std::collections::BTreeSet<Vec<u8>> = ex.writes.iter().map(|w| w.key.clone()).collect();
+        for k in touched {
+            match ex.st.get(&k) { Some(v) => ov.put(k, v.clone()), None => ov.del(k) }
+        }
+        Ok(())
+    }
+
+    /// CONTROL_DUE (`control::due`): the change's identity, its wallets and the rows the effects touch are read from the overlay.
+    pub fn control_due(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
+        use crate::exec::rec::{addr_word, key as ekey};
+        let id = it.object_ref;
+        let Some(cv) = ov.get(&crate::exec::control::change_key(&id)) else { return Ok(()) };
+        let c = crate::exec::control::Change::dec(&cv).ok_or_else(|| Unsupported("ControlChange (011d) does not decode".into()))?;
+        let p = c.principal;
+        let mut keys = vec![crate::exec::control::change_key(&id), crate::exec::control::pending_key(&p), ekey(0x0001, &[]), ekey(0x0101, &[&p]), ekey(0x0109, &[&p]), ekey(0x0102, &[&c.proposer]), ekey(0x0102, &[&c.wallet]),
+            ekey(0x0114, &[&c.wallet]), ekey(0x0117, &[]), ekey(0x0003, &[&[5], &p]), ekey(0x0918, &[&p]), ekey(0x0c12, &[&p]), ekey(0x0c12, &[&addr_word(&c.wallet)]), ekey(0x0816, &[&[0], &addr_word(&c.wallet)]),
+            ekey(0x0816, &[&[1], &p]), ekey(0x0134, &[&p]), ekey(0x0109, &[&addr_word(&c.wallet)]), ekey(0x0109, &[&addr_word(&c.proposer)])];
+        for a in &c.cosigners { keys.push(ekey(0x0109, &[&addr_word(a)])); }
+        if let Some(l) = ov.get(&crate::exec::control::pending_key(&p)).and_then(|v| crate::exec::control::Pending::dec(&v)) {
+            for x in l.changes.iter().chain(l.lapsed.iter()) { keys.push(crate::exec::control::change_key(x)); }
+        }
+        // the wallets' bindings and kind-5 numbers (`lowest_bound`, `unlist`, the anchor's move), the BoundAt slots
+        let mut prefixes = vec![ekey(0x0103, &[&p]), ekey(0x010a, &[&p])];
+        for (k, _) in ov.scan(&ekey(0x0103, &[&p])) {
+            let a: [u8; 20] = k[k.len() - 20..].try_into().map_err(|_| Unsupported("0103 key".into()))?;
+            keys.push(ekey(0x0102, &[&a]));
+            keys.push(ekey(0x0005, &[&[5], &p, &addr_word(&a)]));
+        }
+        prefixes.push(vec![0x11, 0x04, 1]);
+        keys.push(vec![0x11, 0x01, 1]);
+        let item_id = it.object_ref;
+        let due_time = it.due_time;
+        with_exec(ov, rule, now, height, keys, prefixes, &move |ex| crate::exec::control::due(ex, &item_id, due_time))
+    }
+
+    /// `items::run_item_with` (`end_cooldown`, the poll close and CONTROL_DUE) at block time `now`; an item that is not yet due does nothing.
+    pub fn run_item(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32) -> Result<(), Unsupported> { run_item_at(ov, it, now, rule, 0) }
+    /// `run_item` at block `height` (the poll's Result and a control change's numbers record it).
+    pub fn run_item_at(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
         if it.due_time > now { return Ok(()); }
+        if it.kind == OCCURRENCE { return poll_close(ov, it, height); }
+        if it.kind == CONTROL_DUE { return control_due(ov, it, now, rule, height); }
         if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
         let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;
         let hk = handle_key(handle)?;
@@ -250,11 +328,13 @@ pub mod expiry {
         Ok(())
     }
     /// `items::run_queue` over the EXPIRY queue: at most `max_items` items within `work_budget`.
-    pub fn run(ov: &mut Ov, now_ms: u64, rule: u32, max_items: u64, work_budget: u64) -> Result<super::QueueRun, Unsupported> {
+    pub fn run(ov: &mut Ov, now_ms: u64, rule: u32, max_items: u64, work_budget: u64) -> Result<super::QueueRun, Unsupported> { run_at(ov, now_ms, rule, 0, max_items, work_budget) }
+    /// `run` at block `height`.
+    pub fn run_at(ov: &mut Ov, now_ms: u64, rule: u32, height: u64, max_items: u64, work_budget: u64) -> Result<super::QueueRun, Unsupported> {
         let mut work = 0u64;
         let ran = queue::run(ov, queue::EXPIRY, now_ms, max_items, work_budget, &|it| item_cost(it, rule), &mut |ov, it| {
             work = work.saturating_add(item_cost(&it, rule)?);
-            run_item(ov, &it, now_ms, rule)
+            run_item_at(ov, &it, now_ms, rule, height)
         })?;
         Ok(super::QueueRun { ran, work })
     }
