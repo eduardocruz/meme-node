@@ -247,6 +247,8 @@ fn scan_put(ex: &mut Exec, a: u32, b: u32, rest: &[u8]) { ex.put(key(0x0708, &[]
 /// Gaps (stop with `Res::Gap`): `check_scope` against grant scopes, `spend_grant` of a grantee (unless `hooks.guess_spend_grant`), a running 0709 job (the
 /// `scan::reducing` predicate of this op is not decoded), and `cap::cap` itself (hook `rating_cap`; with `hooks.cap_unchecked` the 0x2702 test is skipped and noted).
 /// A rating of an absent category with a name creates it (0705 + kind-4 number, V55.2); targetKind 2 is `wave_rep::set` (V56.1, first on chain: 48305).
+/// `maxRatingsPerRater` (official `params`, 4,096).
+pub const MAX_RATINGS_PER_RATER: u64 = 4_096;
 pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     let (pid, matter, tk, target, cat) = (ex.ctx.principal, b.u("matter") as u8, b.u("targetKind") as u8, b.b32("target"), b.b32("category"));
     // the rating family (0701 / 0702 / 0703 / 0706 / 0704) of a wave target lives under axis 3, not the matter (real 48305 puts)
@@ -306,12 +308,44 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
     if ex.principal(&target).map_or(false, |t| matches!(t.status, 3 | 4)) && nv.unsigned_abs() >= oabs { return fail(0x210c, 0); }
     let mut via: Option<B32> = None;
     let spent = (bud.spent as u128 + nv.unsigned_abs() as u128).saturating_sub(oabs as u128);
-    match ex.ctx.hooks.rating_cap {
-        Some(cap) => if spent > cap.min(1u128 << 59) && nv.unsigned_abs() > oabs { return fail(0x2702, 0x60000); },
-        None if ex.ctx.hooks.cap_unchecked => ex.note("0x701: cap::cap (TDH wallet leaves) not evaluated, 0x2702 OVER_RATING_BUDGET not checked"),
+    // check 5 (official `handlers/rating.rs` `check_5`): cap(p) from the held TDH day list (hook `rating_cap` overrides); from the pTDH row (rule 10+) `ptdh::own::check5` reads p's PtdhHolder and the PtdhGrant the old
+    // `viaGrant` names (each charged as made: present 3,700, absent 2,400) and passes `own_new <= cap - out && spent_new <= min(cap, 2^59)` or `own_new <= own`; before it `new <= min(cap, 2^59)` or `new <= spent`.
+    let cap_val = match ex.ctx.hooks.rating_cap { Some(c) => Some(c), None => ex.tdh_cap(&pid) };
+    if std::env::var_os("EXEC_RATING_TRACE").is_some() { eprintln!("[rating] h={} matter={matter} cap={:?} spent={} old={oabs} new={} day={:?} wallets={}", ex.ctx.height, cap_val, bud.spent, nv.unsigned_abs(), ex.meta_cycle(), super::member::bound_wallets(ex, &pid).len()); }
+    match cap_val {
+        None if ex.ctx.hooks.cap_unchecked => ex.note("0x701: cap::cap (TDH wallet leaves of the applied day) not held, 0x2702 OVER_RATING_BUDGET not checked"),
         None => return Err(Res::Gap("cap::cap (TDH day wallet leaves) needs the hook rating_cap")),
+        Some(cap) if ex.ctx.rules.ptdh => {
+            let hk = key(0x0816, &[&[1], &pid]);
+            let holder = ex.get(&hk).cloned();
+            let mut reads = if holder.is_some() { 3_700 } else { 2_400 };
+            let h = match &holder { Some(v) => crate::ptdh_row::Holder::dec(v).ok_or(Res::State("0816 PtdhHolder"))?, None => crate::ptdh_row::Holder::default() };
+            let (used, out) = match matter { 1 => (h.used_rep, h.out_rep), 2 => (h.used_nic, h.out_nic), 3 => (h.used_wave_rep, h.out_wave_rep), _ => return Err(Res::Internal("a rating of no matter pTDH knows")) };
+            let mut used_new = i128::from(used);
+            if let Some(g) = old.as_ref().and_then(|o| o.via_grant).filter(|g| *g != Z32) {
+                let gv = ex.get(&key(0x0811, &[&g])).cloned();
+                reads += if gv.is_some() { 3_700 } else { 2_400 };
+                if let Some(gv) = gv {
+                    let gr = crate::ptdh_row::Grant::dec(&gv).ok_or(Res::State("0811 PtdhGrant"))?;
+                    if matches!(gr.status, crate::ptdh_row::PENDING | crate::ptdh_row::ACTIVE) && gr.grantor == pid && nv != ov { return Err(Res::Gap("0x701 check 5: a change of a rating that rides a live pTDH grant (the grant's trim / replace effects)")); }
+                }
+            }
+            let (os, ns) = (i128::from(oabs), i128::from(nv.unsigned_abs()));
+            let spent0 = i128::from(bud.spent);
+            let (own, spent_new) = (spent0 - i128::from(used), spent0 - os + ns);
+            let own_new = spent_new - used_new;
+            used_new = 0; let _ = used_new;
+            let capi = i128::try_from(cap).unwrap_or(i128::MAX);
+            let room = own_new <= capi - i128::from(out) && spent_new <= capi.min(1i128 << 59);
+            // `cx.meter.add(v.reads.ru(prices))`: the PtdhHolder read (present 3,700, absent 2,400) and the old viaGrant's PtdhGrant read, charged also when check 5 then refuses (the fitted +2,400 of `tx_exec`
+            // `rating_extra` for a 0x701 was this read of an absent holder)
+            ex.meter_add(reads)?;
+            if !(room || own_new <= own) { return fail(0x2702, 0x60000); }
+        }
+        Some(cap) => if spent > cap.min(1u128 << 59) && nv.unsigned_abs() > oabs { return fail(0x2702, 0x60000); },
     }
-    ex.note("0x701: 0x2704 limits not modelled");
+    // check 6 (official `rating::set`): a new rating needs the rater's count below `maxRatingsPerRater` (4,096), else 0x2704 with no field; check 5's wallet reads are paid by then
+    if old.as_ref().map_or(0, |o| o.value) == 0 && nv != 0 && u64::from(bud.count) >= MAX_RATINGS_PER_RATER { return fail(0x2704, 0); }
     // check 7 `rating::spend_grant` (official handlers/rating.rs): a session key's grant spends |value - old value| of its budget of kind = matter (0x100D OVER_GRANT_BUDGET with no such budget, or past its limit); a change of 0 spends
     // nothing; the rating's viaGrant is the grant
     if ex.ctx.actor_tag == 3 {
