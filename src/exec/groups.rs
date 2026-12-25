@@ -272,7 +272,7 @@ mod tests {
     const MEMBER: B32 = [0x4d; 32];
     fn rstore() -> Store {
         let mut st = Store::new();
-        st.insert(key(0x0501, &[&WAVE]), wave_with(GRef { id: [0xad; 32], ver: 1 }, P).enc());
+        st.insert(key(0x0501, &[&WAVE]), wave_with(GRef { id: [0xad; 32], ver: 1 }, [0x99; 32]).enc());
         st.insert(role_key(&WAVE, &P, ROLE_MANAGER), RoleGrant { version: 1, grantor: P, expires: 0 }.enc());
         st.insert(key(0x0101, &[&MEMBER]), principal_rec());
         st
