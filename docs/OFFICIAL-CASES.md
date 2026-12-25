@@ -84,3 +84,7 @@ Envelope leftovers (rule-18 "feeMode must be 3", keyType 4 / 6, member-approval 
 ## Harness build note
 
 Two checkouts that build `tools/official-harness` through different manifest folders share one cargo fingerprint when they share `CARGO_TARGET_DIR`: a stale `opcase` is reused. Delete `release/.fingerprint/official-harness-*/` of the stale unit (or touch and check the binary's mtime) before trusting a rebuild.
+
+## PTDH_GRANT 0x801 (rules 17 and 19)
+
+`opcase` now has `cases_ptdh`: 88 cases per rule (176 in all) covering UNLIMITED and wallet grantees, narrow scope walks, second and third grants, and refusals (end day, targets, grantees, reduce, too many, caps, step 6). The case JSON may carry `"cap"` (the grantor's wallet cap), which `tests/official_cases.rs` feeds to `hooks.rating_cap` because `tx_exec` has no cap(g) (`cap_unchecked`). All 176 match the official handler on status, code, detail, opWork, bytes and rows, and the prefetch list.
