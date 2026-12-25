@@ -306,7 +306,7 @@ mod vector_tests {
         let wid = [0xe1; 32];
         let mk = |expires: u64, admin_lists_me: bool| {
             let mut st = Store::new();
-            let w = wave_with(GRef { id: [0xad; 32], ver: 1 }, P);
+            let w = wave_with(GRef { id: [0xad; 32], ver: 1 }, [0x99; 32]);
             st.insert(key(0x0501, &[&wid]), w.enc());
             st.insert(role_key(&wid, &P, ROLE_MANAGER), RoleGrant { version: 1, grantor: P, expires }.enc());
             let def = GroupDef { mode: 1, clauses: vec![], incl: if admin_lists_me { vec![(1, P)] } else { vec![] }, excl: vec![], incl_refs: 0, excl_refs: 0 };

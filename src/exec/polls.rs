@@ -178,7 +178,7 @@ mod tests {
     /// A wave whose admin group is the open... not allowed (admin must exist), so the principal is the wave's manager through a 0403 row (one metered read, no group read).
     fn store() -> Store {
         let mut m = Store::new();
-        m.insert(key(0x0501, &[&WAVE]), wave_with(GRef { id: ADMIN, ver: 1 }, P).enc());
+        m.insert(key(0x0501, &[&WAVE]), wave_with(GRef { id: ADMIN, ver: 1 }, [0x99; 32]).enc());
         m.insert(role_key(&WAVE, &P, ROLE_MANAGER), RoleGrant { version: 1, grantor: P, expires: 0 }.enc());
         m.insert(key(0x0001, &[]), W::rec(0x0001).u32(DAY).done());
         m.insert(key(0x0d03, &[&DAY.to_be_bytes()]), W::rec(0x0d03).u64(1).done());
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(ns.unwrap()[&key(0x0613, &[&WAVE])], count_value(16));
         // closed wave, absent wave, non-manager
         let mut s3 = store();
-        let mut w = wave_with(GRef { id: ADMIN, ver: 1 }, P);
+        let mut w = wave_with(GRef { id: ADMIN, ver: 1 }, [0x99; 32]);
         w.status = WAVE_CLOSED;
         s3.insert(key(0x0501, &[&WAVE]), w.enc());
         assert_eq!(run(&s3, 0x607, &b).0.status, Status::Fail(0x2501, 0x10000));
@@ -394,7 +394,7 @@ mod tests {
         let (o5, _) = run_ballot(&s5, &bbody(&pid5, &[1], 1), None);
         assert_eq!((o5.status, o5.work), (Status::Ok, BALLOT_BASE_WORK + BALLOT_FLAT_METER));
         let mut s6 = s5.clone();
-        let mut w = wave_with(GRef { id: ADMIN, ver: 1 }, P);
+        let mut w = wave_with(GRef { id: ADMIN, ver: 1 }, [0x99; 32]);
         w.post = GRef { id: [0xb0; 32], ver: 1 };
         s6.insert(key(0x0501, &[&WAVE]), w.enc());
         s6.insert(key(0x0402, &[&[0xb0; 32], &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&[0xb0; 32]));
