@@ -851,3 +851,20 @@ fn commitment_slots_follow_the_official_lists_beside_the_state() {
     o.put(key(0x0f03, &[]), W::rec(0x0f03).u64(3).done());
     assert!(commitment_slots(&|k| get(&o, k), 18, &eth, &mut ob2).is_err());
 }
+
+#[test]
+fn a_poll_close_deletes_the_waves_count_at_zero_and_keeps_it_above() {
+    // `decisions::polls::close` (official): the wave's PollCount falls by one and, as every typed record, is deleted at 0
+    use crate::exec::polls::{count_value, Poll, POLL_CLOSED, POLL_OPEN};
+    let (q, wave, at) = ([7u8; 32], [8u8; 32], 5_000u64);
+    let poll = Poll { wave, options_hash: [1; 32], n: 2, max_choices: 1, close: at, snapshot_day: 3, tdh_root: [2; 32], min_tdh: 0, only_posters: false, status: POLL_OPEN, voters: 0, tallies: vec![0, 0], last: 0 };
+    let item = queue::Item { kind: expiry::OCCURRENCE, due_time: at, object_ref: q, data: at.to_be_bytes().to_vec() };
+    for (before, after) in [(1u16, None), (2, Some(1u16))] {
+        let mut o = ov();
+        o.put(key(0x060b, &[&q]), poll.enc());
+        o.put(key(0x0613, &[&wave]), count_value(before));
+        expiry::poll_close(&mut o, &item, 99).unwrap();
+        assert_eq!(o.get(&key(0x0613, &[&wave])), after.map(count_value), "count {before}");
+        assert_eq!(Poll::dec(&o.get(&key(0x060b, &[&q])).unwrap()).unwrap().status, POLL_CLOSED);
+    }
+}
