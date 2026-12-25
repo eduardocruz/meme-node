@@ -197,6 +197,14 @@ pub fn want_resolve(want: &mut Vec<Vec<u8>>, g: &GRef) {
     want.push(if g.ver != 0 { key(0x0402, &[&g.id, &g.ver.to_be_bytes()]) } else { key(0x0401, &[&g.id]) });
 }
 
+/// `resolve_admin` also reads the GroupDef of a version-0 group's current version (official `handlers/waves.rs` `resolve_admin`; block 107,472 replaced the admin group by one named at version 0).
+pub fn want_resolve_admin(want: &mut Vec<Vec<u8>>, get: Get, g: &GRef) {
+    want_resolve(want, g);
+    if g.id != Z32 && g.ver == 0 {
+        if let Some(gr) = get(&key(0x0401, &[&g.id])).and_then(|v| Group::dec(&v)) { want.push(key(0x0402, &[&g.id, &gr.version.to_be_bytes()])); }
+    }
+}
+
 /// The prefetch list of one rule-7 op (everything the handler of `op` reads besides the envelope's 0101 / 0109 / 0301 keys, which the caller adds).
 pub fn wants(op: u16, get: Get, scan: Scan, who: &B32, b: &super::Body, slot_ms: u64) -> Vec<Vec<u8>> {
     match op {
