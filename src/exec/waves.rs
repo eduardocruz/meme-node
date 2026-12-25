@@ -238,8 +238,9 @@ mod tests_wave {
         assert_eq!(sizes, vec![(0x0502, 222), (0x0501, 329), (0x0403, 179), (0x0004, 151), (0x0005, 151), (0x0003, 111)]);
         // the counter existed: only the two number rows are new (302)
         assert_eq!(o.growth, 222 + 329 + 179 + 302);
-        assert_eq!(o.work, CREATE_BASE_WORK + 4 * 3_700);
-        assert_eq!(o.ru, create_ru(0, 1) - 0);
+        // no controller named: the signer needs no read (block 91,034), so the 3 group reads only
+        assert_eq!(o.work, CREATE_BASE_WORK + 3 * 3_700);
+        assert_eq!(o.ru, create_ru(0, 1) - 3_700);
         let w = Wave::dec(&ns[&key(0x0501, &[&wid])]).unwrap();
         assert_eq!((w.version, w.status, w.controller, w.admin, w.post.ver), (1, WAVE_OPEN, Some(P), GRef { id: G_ADMIN, ver: 1 }, 0));
         assert_eq!(RoleGrant::dec(&ns[&role_key(&wid, &P, ROLE_MANAGER)]), Some(RoleGrant { version: 1, grantor: P, expires: 0 }));
@@ -251,9 +252,10 @@ mod tests_wave {
         let mut s2 = gstore();
         s2.remove(&key(0x0402, &[&G_READ, &1u32.to_be_bytes()]));
         assert_eq!(run(&s2, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x2401, 0x30000));
+        // the signer as controller (none named) is not read (official `check_controller`), so a missing Principal record of the signer fails nothing here
         let mut s3 = gstore();
         s3.remove(&key(0x0101, &[&P]));
-        assert_eq!(run(&s3, 0x501, &cbody(&G_ADMIN)).0.status, Status::Fail(0x100f, 0x20000));
+        assert_eq!(run(&s3, 0x501, &cbody(&G_ADMIN)).0.status, Status::Ok);
     }
     fn pstore() -> (Store, B32) {
         let st = gstore();
