@@ -1273,8 +1273,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
     // 48 bytes (a rule-10 ptdh row, or a larger 0703 / 0701 value) is NOT known, so only the RU is fitted (the state root of 55,059 shows the rest). The only 0x701 in the headers 54,900..55,539 is 55,059.
     // Switch off with EXEC_RATING_EXTRA=0.
     let rating_extra = if false && op == 0x701 && rv >= 10 && out.writes.iter().any(|w| w.tag == 0x0701) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    // A refused create (0x2101 at 81,866: header RU 155,000, the model 157,400) writes no binding, so it carries none of those 48 bytes: only a successful 0x101 takes the extra.
     // [INF] run 46: the six +2,400 gaps (56,043 second tx, 56,070, 56,115, 56,248, 56,807 = ratings that UPDATE an existing row, and 56,194 = IDENTITY_CREATE v1) show the same 48 bytes: at rule 10 every rating write (new or update) and the 0x101 carry them. 54,969 (an earlier 0x101, a +2,100 gap under the old model) is not checked.
-    let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
+    let rating_extra = rating_extra + if op == 0x101 && rv >= 10 && leaf == (0, 0) && std::env::var("EXEC_RATING_EXTRA").map_or(true, |v| v != "0") { RATING_RULE10_EXTRA_RU } else { 0 };
     let sponsor_ru = crate::sponsor_fee::sponsor_work(e.fee_mode, rule_def_of(rv).mode2_no_rules, SPONSOR_READ_RU, SPONSOR_ABSENT_RU);
     // a failed handler's leaf counts the work it metered (`out.work`), not its state growth (official `tx.rs`); sponsorWork is part of opWork, so a failure pays it too
     let handler_ru = if generalised_leaf { out.work } else { out.ru };
