@@ -58,13 +58,14 @@ pub fn off_call_candidate(ov: &Ov, applied: u32, slot: u64) -> bool {
 /// Is the next off-roster account's key-0 record behind the finished day (`finished` = 0910 finishedDay)? Same position and wrap rule as the step itself.
 fn off_roster_pending(prior: &dyn crate::state_predict::View, finished: u32) -> bool {
     let Some(f) = prior.get(&key(0x091f, &[])) else { return false };
-    let (n_off, mut pos, left) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
+    let (n_off, pos, left) = (u32at(&f, 4), u32at(&f, 8), u32at(&f, 12));
     // `OffRosterWalk::may_take` (official chain-econ daily/off_roster.rs): the walk takes an account only with `left` > 0. The finishing block's `top_up` (settle.rs `_finish`) is what sets it.
     if n_off == 0 || left == 0 {
         return false;
     }
+    // `may_take` also wants `next` inside the list: a call (not the finish's own step) never wraps `next`, only the finish's `top_up` does (block 83,674: (count 16, next 16, left 1) and no call)
     if pos >= n_off {
-        pos = 0;
+        return false;
     }
     let Some(a) = prior.get(&key(0x091d, &[&pos.to_be_bytes()])).map(|v| v[4..36].to_vec()) else { return false };
     prior.get(&key(0x0916, &[&a, &[0u8; 32]])).is_some_and(|r| u32at(&r, 12) < finished)
@@ -102,6 +103,54 @@ fn merge_entries(a: &[S::Entry], b: &[S::Entry]) -> Vec<S::Entry> {
 enum St {
     Key(u32),
     K0,
+}
+
+/// The settle list's positions while accounts leave it (`SettleCursor::unlist`, chain-econ `daily.rs`, Apache-2.0; `awards::unlist` moves the accounts it names). `ends` are the walk's, the previous
+/// day's and the day's range ends (`RANGES` order, the 0910 fields at 16, 20 and 24), `accounts` the list's length (0910 at 12). `pos` holds only the places that changed: place -> the account's
+/// index in the list the walk started from. A leaver's place is filled from the inside out: the ranges are taken by their ends from the smallest (ties in `RANGES` order); inside a range the place gets
+/// the range's last account (`end - 1`), whose end falls by one, and the place it leaves goes on to the next range out; a place past them all gets the list's last account. Up to four accounts move.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ListSim {
+    pub(crate) pos: BTreeMap<u32, u32>,
+    pub(crate) ends: [u32; 3],
+    pub(crate) accounts: u32,
+}
+
+impl ListSim {
+    pub(crate) fn new(ends: [u32; 3], accounts: u32) -> ListSim {
+        ListSim { pos: BTreeMap::new(), ends, accounts }
+    }
+    /// The index (in the starting list) of the account now at place `p`.
+    pub(crate) fn at(&self, p: u32) -> u32 {
+        self.pos.get(&p).copied().unwrap_or(p)
+    }
+    /// The account at place `index` leaves. Returns the moves `(from, to)` in order.
+    pub(crate) fn unlist(&mut self, index: u32) -> Vec<(u32, u32)> {
+        let last = self.accounts - 1;
+        let mut order = [0usize, 1, 2];
+        order.sort_by_key(|r| self.ends[*r]);
+        let (mut i, mut moves) = (index, Vec::new());
+        for r in order {
+            let end = self.ends[r];
+            if i < end {
+                if i != end - 1 {
+                    moves.push((end - 1, i));
+                }
+                i = end - 1;
+                self.ends[r] = i;
+            }
+        }
+        if i != last {
+            moves.push((last, i));
+        }
+        for (from, to) in &moves {
+            let a = self.at(*from);
+            self.pos.insert(*to, a);
+        }
+        self.pos.remove(&last);
+        self.accounts = last;
+        moves
+    }
 }
 
 /// Returns the work the walk spent when the block executes settlement work (None otherwise), and how much of it is the off-roster step (STATE-TRANSITION V29: not part of
@@ -268,18 +317,30 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         off_work: u32,
         nact: u32,
         costs: Vec<String>,
+        sim: ListSim,
     }
     let plan = |gone: &[Vec<u8>]| -> Plan {
-        let n_gone = gone.len() as u32;
-        let nact = if pre_idle { nacc - n_gone } else { u32at(&pre10, 16) };
-        let gone_idx: Vec<u32> = gone.iter().filter_map(|a| prior.get(&key(0x0914, &[a])).map(|v| u32at(&v, 4))).collect();
-        let mut order: Vec<(u32, bool)> = vec![];
+        // the settle list while its leavers go (official `SettleCursor::unlist`: the ranges are kept, so the place of a leaver is refilled from the inside out and the walk takes the account that lands there)
+        let mut sim = ListSim::new(if pre_idle { [nacc; 3] } else { [u32at(&pre10, 16), u32at(&pre10, 20), u32at(&pre10, 24)] }, tot);
+        if off_only {
+            sim.ends[0] = 0;
+        }
+        let nact = sim.ends[0];
+        let mut order: Vec<(u32, bool, u32)> = vec![];
         let mut i = start.0;
-        let bound = if off_only { 0 } else if pre_idle { nact } else { nact - n_gone };
-        while i < bound && idx2a.contains_key(&i) {
-            order.push((i, false));
-            if gone_idx.contains(&i) {
-                order.push((nact - 1, true));
+        while i < sim.ends[0] && idx2a.contains_key(&sim.at(i)) {
+            let mut rep = false;
+            loop {
+                let o = sim.at(i);
+                order.push((o, rep, i));
+                if !gone.contains(&idx2a[&o]) {
+                    break;
+                }
+                sim.unlist(i);
+                if i >= sim.ends[0] {
+                    break;
+                }
+                rep = true;
             }
             i += 1;
         }
@@ -293,9 +354,9 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         let mut executed: Vec<(Vec<u8>, St)> = vec![];
         let mut costs: Vec<String> = vec![];
         let mut got: Option<(u32, u32)> = None;
-        'walk: for (idx, rep) in &order {
+        'walk: for (orig, rep, idx) in &order {
             if !*rep { leaver_idx = *idx; }
-            let a = idx2a[idx].clone();
+            let a = idx2a[orig].clone();
             let nk = prior.get(&key(0x0914, &[&a])).map(|v| u32at(&v, 8)).unwrap_or(1);
             let mut steps: Vec<(St, u32)> = vec![];
             for nn in (1..nk).rev() {
@@ -367,7 +428,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             if let Some(f) = prior.get(&key(0x091f, &[])) {
                 let (n_off, mut pos) = (u32at(&f, 4), u32at(&f, 8));
                 // `off_roster::top_up` (V29.3 / V33 item 7, [BIN + data], not rule-6 specific): `next >= count` wraps to 0 before the step (block 43557: (6, 6, 0) -> slot 0 -> (6, 1, 0)).
-                if n_off > 0 && pos >= n_off {
+                if n_off > 0 && pos >= n_off && !off_only {
                     pos = 0;
                     off_wrap = true;
                 }
@@ -395,7 +456,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             }
         }
         if std::env::var("SETTLE_DEBUG").is_ok() && got.is_some() { eprintln!("  work_before_last_step {} work_after {} limit {}", work_before_last, work, limit); }
-        Plan { executed, got, off_done, off_start, work, off_work: work - work_walk, nact, costs }
+        Plan { executed, got, off_done, off_start, work, off_work: work - work_walk, nact, costs, sim }
     };
     // removed accounts: those whose key-0 step runs with no bucket left (an account already off the index has no 0914 record). The removal changes the
     // walk order (the replacement account follows), so iterate to a fixpoint.
@@ -414,7 +475,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
         gone = g;
         pl = plan(&gone);
     }
-    let Plan { executed, got, off_done, off_start, work: walk_work, off_work, nact, costs } = pl;
+    let Plan { executed, got, off_done, off_start, work: walk_work, off_work, nact, costs, sim } = pl;
     if std::env::var("SETTLE_COSTS").is_ok() {
         eprintln!("SETTLE day {} base {} limit {} got {:?} total {} off {}", d_t, S::P_BASE, limit, got, walk_work, off_work);
         for c in &costs {
@@ -447,7 +508,8 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             // key retire: 0916/0920/0917 deleted, entries merged into the account's key-0 record, kind-3 bucket merged into key 0
             let z20 = key(0x0920, &[a, &[0u8; 32]]);
             let old = prior.get(&k20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
-            let z = prior.get(&z20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
+            // the key-0 record as the earlier retires of this walk left it (an account can retire several keys in one block: 89,400, three of five)
+            let z = ov.get(&z20).and_then(|v| S::parse_entries(&v)).unwrap_or_default();
             let merged = merge_entries(&old, &z);
             // nothing to merge into an absent key-0 record: no write (block 43549, a key with an empty 0920)
             if !merged.is_empty() || prior.get(&z20).is_some() {
@@ -475,7 +537,7 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
             }
             if !gone.contains(a) {
                 let k14 = key(0x0914, &[a]);
-                let mut v = prior.get(&k14).unwrap().clone();
+                let mut v = ov.get(&k14).unwrap_or_else(|| prior.get(&k14).unwrap().clone());
                 let c = u32at(&v, 8);
                 v[8..12].copy_from_slice(&(c - 1).to_be_bytes());
                 ov.put(k14, v);
@@ -643,22 +705,23 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     let n_off0 = prior.get(&key(0x091f, &[])).map_or(0, |f| u32at(&f, 4));
     // the walk of the day ended in this block (no account left to walk, not an off-roster-only call): the block runs `_finish`'s `top_up`
     let finished_here = got.is_none() && !off_only;
-    for (gi, a) in gone.iter().enumerate() {
-        let i0 = u32at(&prior.get(&key(0x0914, &[a])).unwrap(), 4);
-        let rep = idx2a[&(nact - 1)].clone();
-        let lastall = idx2a[&(tot - 1)].clone();
-        let mut v = prior.get(&key(0x0914, &[&rep])).unwrap().clone();
-        v[4..8].copy_from_slice(&i0.to_be_bytes());
-        ov.put(key(0x0914, &[&rep]), v);
-        ov.put(key(0x0915, &[&i0.to_be_bytes()]), val(0x0915, &[&rep]));
-        ov.del(key(0x0914, &[a]));
-        ov.put(key(0x0915, &[&(nact - 1).to_be_bytes()]), val(0x0915, &[&lastall]));
-        ov.del(key(0x0915, &[&(tot - 1).to_be_bytes()]));
-        if lastall != rep {
-            let mut v = prior.get(&key(0x0914, &[&lastall])).unwrap().clone();
-            v[4..8].copy_from_slice(&(nact - 1).to_be_bytes());
-            ov.put(key(0x0914, &[&lastall]), v);
+    // the settle list after its leavers went (`ListSim`, official `SettleCursor::unlist` / `awards::unlist`): every place that changed holds the account that moved there, the places from the new length up
+    // are removed, and each moved account's `0914` index follows
+    for (p, o) in &sim.pos {
+        if *p == *o {
+            continue;
         }
+        let moved = &idx2a[o];
+        let mut v = prior.get(&key(0x0914, &[moved])).unwrap().clone();
+        v[4..8].copy_from_slice(&p.to_be_bytes());
+        ov.put(key(0x0914, &[moved]), v);
+        ov.put(key(0x0915, &[&p.to_be_bytes()]), val(0x0915, &[moved]));
+    }
+    for p in sim.accounts..tot {
+        ov.del(key(0x0915, &[&p.to_be_bytes()]));
+    }
+    for (gi, a) in gone.iter().enumerate() {
+        ov.del(key(0x0914, &[a]));
         let n_off = n_off0 + gi as u32;
         ov.put(key(0x091d, &[&n_off.to_be_bytes()]), val(0x091d, &[a]));
         ov.put(key(0x091e, &[a]), val(0x091e, &[&(n_off + 1).to_be_bytes()]));
@@ -711,9 +774,8 @@ pub fn settle_room(ov: &mut Ov, applied: u32, _rule6: bool, slot: u64, room: boo
     }
     let t12 = u32at(&new, 12) - n_gone;
     new[12..16].copy_from_slice(&t12.to_be_bytes());
-    for o in [16usize, 20, 24] {
-        let c = u32at(&new, o) - n_gone;
-        new[o..o + 4].copy_from_slice(&c.to_be_bytes());
+    for (o, e) in [16usize, 20, 24].into_iter().zip(sim.ends) {
+        new[o..o + 4].copy_from_slice(&e.to_be_bytes());
     }
     match got {
         None => {

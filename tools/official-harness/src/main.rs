@@ -329,7 +329,7 @@ impl RosterStore for Held {
 }
 
 /// Roster entries of `roster-current-<day>.json` (key_id, account, weight, active, first), pubkeys from the state's 0c13 records.
-pub fn roster_from_json(p: &Path, recs: &Recs) -> (u32, Vec<RosterEntry>) {
+pub fn roster_from_json(p: &Path, recs: &Recs) -> Option<(u32, Vec<RosterEntry>)> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
     let day = v["day"].as_u64().unwrap() as u32;
     let h32 = |s: &str| -> Vec<u8> { hex::decode(s.trim_start_matches("0x")).unwrap() };
@@ -339,7 +339,8 @@ pub fn roster_from_json(p: &Path, recs: &Recs) -> (u32, Vec<RosterEntry>) {
         // 0c13 record key = 0c13 || 32-byte key id; value = 4-byte header || account(32) || pubkey(48) ...
         let mut rk = vec![0x0c, 0x13];
         rk.extend(key_id);
-        let rec = recs.get(&rk).unwrap_or_else(|| panic!("no 0c13 record for key {}", hex::encode(key_id)));
+        // a key the state no longer holds (its account left after the list's day): the list cannot be rebuilt from this state, skipped
+        let Some(rec) = recs.get(&rk) else { return None };
         let pubkey: [u8; 48] = rec[36..84].try_into().unwrap();
         let acct = h32(k["account"].as_str().unwrap());
         let mut account = [0u8; 32];
@@ -354,7 +355,7 @@ pub fn roster_from_json(p: &Path, recs: &Recs) -> (u32, Vec<RosterEntry>) {
         });
     }
     out.sort_by(|a, b| a.key_id.cmp(&b.key_id));
-    (day, out)
+    Some((day, out))
 }
 
 fn hashes_line(dir: &Path, name: &str) -> B32 {
@@ -372,6 +373,7 @@ struct Opts {
     roster_json: Vec<PathBuf>,
     roster_resume: Option<PathBuf>,
     roster_resume_days: Vec<u32>,
+    beside_lists: Option<PathBuf>,
     to: u64,
     tdh_real: Vec<PathBuf>,
     tdh_weights: Vec<PathBuf>,
@@ -400,6 +402,7 @@ fn opts() -> Opts {
         roster_json: vec![],
         roster_resume: None,
         roster_resume_days: vec![],
+        beside_lists: None,
         to: 0,
         tdh_real: vec![],
         tdh_weights: vec![],
@@ -437,6 +440,7 @@ fn opts() -> Opts {
                     "--genesis" => o.genesis = v.into(),
                     "--roster-json" => o.roster_json = list(&v),
                     "--roster-resume" => o.roster_resume = Some(v.into()),
+                    "--beside-lists" => o.beside_lists = Some(v.into()),
                     "--roster-resume-days" => o.roster_resume_days = v.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect(),
                     "--to" => o.to = v.parse().unwrap(),
                     "--tdh-real" => o.tdh_real = list(&v),
@@ -550,6 +554,17 @@ fn main() {
         chain.push(Block::decode(&rb.bytes).expect("decode"));
     }
     let mut beside = beside_through(&sched, &chain);
+    // `--beside-lists <file>` (the `.beside.json` next to a snapshot saved by `meme-node execute --save-resume`: `eth_items` and `outbox`, each {count, peaks}): the two lists the exported bodies do
+    // not fold (an eth head's items, the outbox entries), set by their frontier, so a snapshot past the first eth head or outbox entry reproduces its header's state_root.
+    if let Some(f) = &o.beside_lists {
+        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+        let acc = |v: &serde_json::Value, class: &'static str| {
+            let peaks: Vec<B32> = v["peaks"].as_array().unwrap().iter().map(|p| hex::decode(p.as_str().unwrap()).unwrap().try_into().unwrap()).collect();
+            chain_tx::hash::ListAcc::from_frontier(class, v["count"].as_u64().unwrap(), peaks).expect("a frontier with one peak per set bit")
+        };
+        beside.eth_items = acc(&j["eth_items"], chain_tx::eth_input::ITEM_ACC_CLASS);
+        beside.outbox = acc(&j["outbox"], chain_tx::outbox::ROOT_CLASS);
+    }
     let last = chain.last().unwrap();
     {
         let c = beside.finalized_commitment(&st, &sched, last.header.slot, last.header.height).expect("commitment");
@@ -592,7 +607,10 @@ fn main() {
     let mut held = Held::default();
     // every roster list file given (a comma list): the ones that verify against the state's Roster record of their day are held
     for f in &o.roster_json {
-        let (day, entries) = roster_from_json(f, &recs);
+        let Some((day, entries)) = roster_from_json(f, &recs) else {
+            eprintln!("roster list {}: a key it names is not in the state, skipped", f.display());
+            continue;
+        };
         let Ok(rec) = chain_exec::typed::get::<chain_exec::typed::Roster, _>(&st, &chain_state::keys::roster(day)) else {
             eprintln!("roster list of day {day}: no Roster record in the state, skipped");
             continue;
@@ -616,9 +634,14 @@ fn main() {
             rk.extend(k);
             recs.get(&rk).unwrap_or_else(|| panic!("no 0c13 record for a roster key"))[4..36].try_into().unwrap()
         };
+        let acct_opt = |k: &B32| -> Option<B32> {
+            let mut rk = vec![0x0c, 0x13];
+            rk.extend(k);
+            recs.get(&rk).map(|r| r[4..36].try_into().unwrap())
+        };
         for &day in &o.roster_resume_days {
             let ids: Vec<B32> = v["rosters"][day.to_string()].as_array().unwrap().iter().map(|x| h32(x.as_str().unwrap())).collect();
-            let prev: std::collections::BTreeSet<B32> = v["rosters"][(day - 1).to_string()].as_array().map(|a| a.iter().map(|x| acct_of(&h32(x.as_str().unwrap()))).collect()).unwrap_or_default();
+            let prev: std::collections::BTreeSet<B32> = v["rosters"][(day - 1).to_string()].as_array().map(|a| a.iter().filter_map(|x| acct_opt(&h32(x.as_str().unwrap()))).collect()).unwrap_or_default();
             let dw = &v["dw"][day.to_string()];
             let mut w = BTreeMap::new();
             let mut act = BTreeMap::new();

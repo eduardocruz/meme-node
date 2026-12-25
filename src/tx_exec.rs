@@ -1508,6 +1508,24 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
             return unsupported("self transfer (failure 0x2901)");
         }
         let Some(sb) = bal(ov, &sk) else { return unsupported("sender has no kind-2 balance (failure 0x1007)") };
+        // check 2 of the official `transfer::from_address` for a PRINCIPAL recipient (chain-exec handlers/transfer.rs, Apache-2.0; block 85,395): `takes_principal`. Under identity policies (rule version 7 on) money
+        // never goes into an identity: only a SHARED principal that is ACTIVE takes it; before, ACTIVE or HELD. Else 0x100F, field 4: the handler's effects are dropped, the envelope's (nonce, marker) stay,
+        // the fee is charged, and the RU is the signature work and the op's base work plus the growth of what stayed (no recipient row).
+        if to_principal {
+            let rec = ov.get(&key(0x0101, &[&t.recipient])).unwrap();
+            let (kind, status) = (rec[4], rec[5]);
+            let takes = if rvt >= 7 { kind == 2 && status == 1 } else { status == 1 || status == 2 };
+            if !takes {
+                let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + RU_PER_NEW_BYTE * grow;
+                let fee = charge_fee(ov, sk.clone(), sb, e, tx.len(), ru, (p1, p2))?;
+                rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer, principal: None, payer_class: None, signer_kind1: 0, signer_kind2: sb, signer_kind_f: 0, fee });
+                rep.used_bytes += tx.len() as u64;
+                rep.used_ru += ru;
+                rep.fee_total += fee;
+                rep.results.push((id, 0x100f, 4 << 16, fee, ru as u128));
+                continue;
+            }
+        }
         if sb < t.amount {
             return unsupported("insufficient balance (failure 0x1007)");
         }

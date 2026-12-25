@@ -251,10 +251,10 @@ mod tests {
         assert_eq!((g2.version, g2.active_from, g2.origin), (2, ctx().now_ms, 1), "V75.4: replace re-stamps activeFrom with the block time");
         let d2 = GroupDef::dec(&ns[&key(0x0402, &[&gid, &2u32.to_be_bytes()])]).unwrap();
         assert_eq!(d2.incl.len(), 2);
-        // the old version row stays; one new 0402 row of 167 + 33 x 2; the 0401 rewrite adds nothing; 1 read (the controller)
+        // the old version row stays; one new 0402 row of 167 + 33 x 2; the 0401 rewrite adds nothing; no read (no new controller named: official `check_controller` reads only another's Principal)
         assert!(ns.contains_key(&key(0x0402, &[&gid, &1u32.to_be_bytes()])));
-        assert_eq!((o.growth, o.work), (def_bytes(0, 2), REPLACE_BASE_WORK + 3_700));
-        assert_eq!(o.ru, replace_ru(0, 1, 0, 0, 2));
+        assert_eq!((o.growth, o.work), (def_bytes(0, 2), REPLACE_BASE_WORK));
+        assert_eq!(o.ru, replace_ru(0, 1, 0, 0, 2) - 3_700);
         assert_eq!(run(&st, 0x402, &rb(2, vec![], None)).0.status, Status::Fail(0x1001, 0x20000));
         assert_eq!(run(&ns, 0x402, &rb(1, vec![], None)).0.status, Status::Fail(0x1001, 0x20000));
         // the same definition and controller: NO_CHANGE
