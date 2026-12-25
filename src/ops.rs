@@ -59,6 +59,7 @@ pub const OPS: &[(u16, &str, &str)] = &[
     (0x903, "PENDING_CLAIM", "PendingClaim"),
     (0x904, "AWARD_DELIVERY_SET", "AwardDeliverySet"),
     (0x905, "AWARD_CLAIM", "AwardClaim"),
+    (0x801, "PTDH_GRANT", "PtdhGrant"),
     (0xa01, "FEE_SPONSOR_SET", "FeeSponsorSet"),
     (0xa02, "FEE_SPONSOR_REVOKE", "FeeSponsorRevoke"),
     (0xc01, "VALIDATOR_ENROLL", "ValidatorEnroll"),
