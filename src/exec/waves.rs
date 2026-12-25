@@ -111,8 +111,8 @@ pub fn wave_create(ex: &mut Exec, b: &Body) -> R {
     Ok(())
 }
 
-/// RU of a 0x502 wave form (V69.2): sig + 57,100 + 3,700 x (is_manager reads + 1 + 3) + 50 x (222 [+ 146 if nonce 0]).
-pub fn policy_ru(sig: u64, nonce: u64, manager_reads: u64) -> u64 { sig + POLICY_BASE_WORK + 3_700 * (manager_reads + 4) + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222) }
+/// RU of a 0x502 wave form that changes a group (official `handlers/waves.rs`; the binary-era V69.2 model also read the controller): sig + 57,100 + 3,700 x (is_manager reads + 3 group reads) + 50 x (222 [+ 146 if nonce 0]).
+pub fn policy_ru(sig: u64, nonce: u64, manager_reads: u64) -> u64 { sig + POLICY_BASE_WORK + 3_700 * (manager_reads + 3) + 50 * ((if nonce == 0 { 146 } else { 0 }) + 222) }
 
 /// 0x502 `wave_policy_replace`, wave form (V69.2): `open_wave`, `is_manager` (0x1004 d 0x10000); `decisionId` present is `lifecycle::policy_replace` (a decision's policy and config: the 060d / 0601
 /// DecisionConfig encoding is not decoded) and refuses with a `Gap`. Without it: `check_controller(newController)` (field 5), `resolve` read / post (6 / 7), `resolve_admin` (8), a changed admin or read group
@@ -282,10 +282,17 @@ mod tests_wave {
         assert_eq!((w.version, w.policy_version, w.read.id), (2, 2, g2));
         assert_eq!(record_size(&key(0x0502, &[&wid, &2u32.to_be_bytes()]), &ns[&key(0x0502, &[&wid, &2u32.to_be_bytes()])]), 222);
         assert_eq!(o.growth, 222);
-        // manager reads: the 0403 row grants (1) + 1 controller + 3 groups
-        assert_eq!(o.ru, policy_ru(0, 1, 1) - 0);
+        // manager reads: the controller is a manager with no read; 3 group reads (the controller read is only for a named new controller)
+        assert_eq!(o.ru, policy_ru(0, 1, 0) - 0);
         assert_eq!(run(&st, 0x502, &pbody(&wid, 2, &g2)).0.status, Status::Fail(0x1001, 0x20000));
-        assert_eq!(run(&st, 0x502, &pbody(&wid, 1, &G_READ)).0.status, Status::Fail(0x100c, 0));
+        // official `wave_policy_replace`: a refusal 0x100c needs the groups, the controller and the metadata CID all unchanged; a changed CID alone is a change (the Wave's version moves, no new WavePolicy)
+        let w0 = Wave::dec(&st[&key(0x0501, &[&wid])]).unwrap();
+        let same = |cid: Vec<u8>| { let mut b = pbody(&wid, 1, &G_READ); if let Val::Struct(f) = &mut b { f[10].1 = Val::Bytes(cid); } b };
+        assert_eq!(run(&st, 0x502, &same(w0.cid.clone())).0.status, Status::Fail(0x100c, 0));
+        let (o2, ns2) = run(&st, 0x502, &same(vec![1, 2, 3]));
+        assert_eq!(o2.status, Status::Ok);
+        let w2 = Wave::dec(&ns2.unwrap()[&key(0x0501, &[&wid])]).unwrap();
+        assert_eq!((w2.version, w2.policy_version, w2.cid), (2, 1, vec![1, 2, 3]));
         let mut with_dec = pbody(&wid, 1, &g2);
         if let Val::Struct(f) = &mut with_dec { f[2].1 = Val::Opt(Some(Box::new(Val::BytesN(vec![1; 32])))); }
         assert!(matches!(run(&st, 0x502, &with_dec).0.status, Status::Gap(_)));
