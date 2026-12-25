@@ -56,6 +56,19 @@ const fn end_path(k: u64, wallet: bool, walk: bool) -> Unit {
 }
 /// A lapse, a cut and a lent-vote cut of a grant: one price, the worst of their paths.
 pub const fn end(k: u64, wallet: bool) -> Unit { Unit::worse(end_path(k, wallet, false), end_path(k, wallet, true)) }
+/// A grant phase 2's walk passes and keeps (`work::ptdh::walked`): PtdhReduce, its PtdhGrantAt entry, the grant, its scope and k Out.
+pub const fn walked(k: u64) -> Unit { Unit { reads: 4 + k, writes: 0, compute: ops(3 + k, 1, 0, 0, 0) } }
+/// A grant the walk skips, cut that day or ENDED (`work::ptdh::walk_skipped`).
+pub const fn walk_skipped() -> Unit { Unit { reads: 3, writes: 0, compute: ops(2, 1, 0, 0, 0) } }
+/// Phase 2 passing a grantor already checked this scan (`work::ptdh::grantor_skipped`).
+pub const fn grantor_skipped() -> Unit { Unit { reads: 3, writes: 0, compute: ops(2, 1, 0, 0, 0) } }
+/// The recompute part of a grantor's check (`work::ptdh::recompute`): 3 reads a narrow key and the Out's `reduceDen` written for each of `over`.
+pub const fn recompute(narrow: u64, over: u64) -> Unit { Unit { reads: 3 * narrow, writes: over, compute: up_100(narrow * (2 * DECODE_LARGE + DECODE_SMALL) + over * WRITE_LARGE) } }
+/// A grantor's check with its recompute, one unit (`work::ptdh::check`); `narrow` 0 is the check alone.
+pub const fn check(wallets: u64, narrow: u64) -> Unit {
+    let rec = recompute(narrow, narrow);
+    Unit { reads: 6 + wallets + rec.reads, writes: 2 + rec.writes, compute: ops(5, 1 + wallets, 2, 0, 0) + rec.compute }
+}
 /// What a step's first unit in a block reads beside its own records: PtdhScan, Meta and VoteScan.
 pub const fn block_start() -> Unit { Unit { reads: 3, writes: 0, compute: up_100(2 * DECODE_LARGE + DECODE_SMALL) } }
 /// A day-list entry that does not act.

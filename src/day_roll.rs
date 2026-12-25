@@ -274,6 +274,8 @@ impl VoteJob {
 // ---- the vote-scan start gate (V72.8 [BIN], corrects V71.5; vectors r7.scan_gate2) ----
 
 /// `decisions::scan::start` gate: import completed, `votes_may_start` (true at rule 7), `010d.doneDay >= Meta day` (A = the applied day), `A > 0612.finishedDay`, `scanMatter == 0`.
+/// `Rules::grant_scan_wait_ms` (0x0686) at its default.
+pub const GRANT_SCAN_WAIT_MS: u64 = 7_200_000;
 pub fn vote_scan_gate(may_start: bool, import_completed: bool, meta_day: u32, binding_done_day: u32, finished_day: u32, scan_matter: u8) -> bool {
     may_start && import_completed && binding_done_day >= meta_day && meta_day > finished_day && scan_matter == 0
 }
@@ -896,7 +898,10 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
     };
     let applied = inp.applied;
     let job_open = ov.get(&k0709).is_some();
-    let pending = scan.matter != 0 || applied > scan.finished_day || job_open || vs.as_ref().is_some_and(|v| v.matter != 0 || applied > v.finished_day);
+    // the pTDH row (rule 10 on): the grant scan runs between the rating scan and the vote scan (`system.rs`, `ptdh::scan::run`), or after the vote scan while that one runs ahead of it (`votes_first`)
+    let ptdh_on = crate::fork_table::rule_at_slot(inp.slot) >= 10 && ov.get(&key(0x081b, &[])).is_some();
+    let now_ms = crate::state::GENESIS_MS + inp.slot * crate::state::SLOT_MS;
+    let pending = (ptdh_on && crate::ptdh_scan::pending(ov, applied)) || scan.matter != 0 || applied > scan.finished_day || job_open || vs.as_ref().is_some_and(|v| v.matter != 0 || applied > v.finished_day);
     if !pending {
         return Ok(out);
     }
@@ -1015,13 +1020,21 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         ov.put(k0708, new);
     }
 
+    // the grant scan before the vote scan, unless the vote scan runs ahead of it (`ptdh::scan::votes_first`)
+    let votes_first = ptdh_on && crate::ptdh_scan::votes_first(ov);
+    let grant_in = crate::ptdh_scan::ScanIn { applied, now_ms, leaves: inp.leaves };
+    if ptdh_on && !votes_first {
+        used += crate::ptdh_scan::run(ov, &grant_in, budget.saturating_sub(used))?;
+    }
     // ---- vote scan (V71.5 start gate, one voter per step, first step always taken, budget = what is left) ----
     if let Some(mut v) = vs.take().filter(|_| !knob("EXEC_VOTE_SCAN_OFF", "1")) {
         let before = v.clone();
         if v.matter == 0 {
             let Some(done) = waves_import_complete(ov) else { return gap("050b-layout", "the waves import cursor 050b does not decode: vote_scan_gate cannot read 'import completed'") };
             let bdone = ov.get(&key(0x010d, &[])).filter(|b| b.len() >= 21).map(|b| crate::predict_sys::u32at(&b, 17)).unwrap_or(0);
-            if vote_scan_gate(true, done, applied, bdone, v.finished_day, v.matter) {
+            // `votes_may_start` under the pTDH row: the day's grant scan has finished, or one under way has run `grantScanWaitMs` (7,200,000 ms, `Rules::grant_scan_wait_ms`)
+            let may = !ptdh_on || ov.get(&key(0x081b, &[])).and_then(|x| crate::predict_sys::PtdhScan::dec(&x)).is_some_and(|sc| sc.finished_day >= applied || (sc.phase != 0 && now_ms >= sc.start_ms.saturating_add(GRANT_SCAN_WAIT_MS)));
+            if vote_scan_gate(may, done, applied, bdone, v.finished_day, v.matter) {
                 v = vote_scan_start_row(&v, applied);
                 out.log.push(format!("vote scan 0612 starts for day {applied}: voters {}", v.voters));
             }
@@ -1117,6 +1130,9 @@ pub fn run(ov: &mut Ov, inp: &RollIn) -> Result<RollOut, RollGap> {
         if v != before {
             ov.put(k0612, v.enc());
         }
+    }
+    if ptdh_on && votes_first {
+        used += crate::ptdh_scan::run(ov, &grant_in, budget.saturating_sub(used))?;
     }
     out.spent = (used - inp.used as u64).min(u32::MAX as u64) as u32;
     Ok(out)
