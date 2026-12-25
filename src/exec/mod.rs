@@ -9,6 +9,7 @@
 //! (listed in docs/OPS-GAPS.md; the handler records a `note` in the outcome when it takes such a path).
 //! No non-transfer op exists on the archived chain, so only 0x901 (the 496 chain txs, in the verifier) is data-verified.
 pub mod check;
+pub mod control;
 pub mod decisions;
 pub mod extras;
 pub mod grant;
@@ -123,6 +124,8 @@ pub struct Hooks {
     /// PENDING_CLAIM / AWARD_CLAIM (official `FeeStep::claim_reservation`, `fees::take_reserve`): the fee reserve section 6 holds out of the claimed total (0x903) or has already taken out
     /// of the claimable (0x905). 0 when the fee is not paid by the claim (sponsored, or no cover).
     pub claim_reserve: u128,
+    /// 0x113: the signature entries after entry 0 beyond the first source consent (`signer::merge_signers`: p's other wallets, q's other wallets); each adds `per_entry_in` to the opWork.
+    pub merge_extra_entries: u64,
 }
 impl Ctx {
     pub fn new(rules: Rules) -> Ctx {
@@ -272,6 +275,8 @@ pub fn base_op_work(op: u16, rule: u32) -> Option<u64> {
         // one role-5 entry on chain = 104,800. The handler meters the rest (`h1xx::identity_merge`: caps, PtdhHolder reads, a moved wallet, each unit). Before 0.3.30 this was a FITTED 172,000 (387,250 before
         // 0.3.24) that also hid the role-5 signature's 90,000 sigWork and two PtdhHolder reads: no free parameter is left (docs/EXECUTOR.md update 15t).
         // `EXEC_MERGE_INCLUDE=0` (the 0.3.23 net-effect model) keeps its own fit, 297,250 (387,250 less the 90,000 of sigWork that is now charged).
+        // IDENTITY_MERGE_STEP: `step_op_work` with principal zero, 33,600, less the two reserve reads the handler adds back at what it finds (`step_reserve_reads`, 7,400)
+        0x114 if rule >= 10 => 26_200,
         0x113 if rule >= 10 => if h1xx::merge_inclusion() { h1xx::MERGE_START_WORK + h1xx::MERGE_PER_ENTRY } else { 297_250 },
         // rule 10 PROFILE_STATEMENT_SET / REMOVE [BIN 0.31.1]: `work::base_op_work_at` calls `v6_op_work(a, b, kinds [0, 1], 2, 2, 0, 10,300)` = 10,300 + 2a + max(4a + 3b, 5a + 2b)
         // with a = 3,700 (read) and b = 2,400 = 41,000; the four on-chain txs (57,137 / 57,142 / 57,148 / 57,635, each a new 173-byte 0106 row = 8,650) cost 139,650 = 90,000 + 41,000 + 8,650

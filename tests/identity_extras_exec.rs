@@ -315,8 +315,9 @@ fn identity_remove_from_rule_9_charges_the_policy_read_and_checks_who_signs() {
     assert_eq!(o10.work, o9.work + ABSENT);
     // check 1: a wallet removes itself; another wallet only under a policy (rule 9, 10) -- no policy: 0x2112 field 1
     assert_eq!(run(&s, ctx(10, P, W2), 0x110, &rm(W1)).0.status, Status::Fail(0x2112, 0x10000));
-    // rule 11 (the identity control rule, no policy): a removal of another wallet is a control change (not modelled), a self-removal reads ControlPending
-    assert!(matches!(run(&s, ctx(11, P, W2), 0x110, &rm(W1)).0.status, Status::Gap(_)));
+    // rule 11 (the identity control rule, no policy): a removal of another wallet is a control change, a self-removal reads ControlPending
+    // (0.3.59: the official control-change path is wired, `exec::control`; this fixture holds no Meta record, so the standing read is a State error, not a Gap)
+    assert!(matches!(run(&s, ctx(11, P, W2), 0x110, &rm(W1)).0.status, Status::State(_)));
     let (o11, _) = run(&s, ctx(11, P, W1), 0x110, &rm(W1));
     assert_eq!(o11.status, Status::Ok, "{:?}", o11.notes);
     assert_eq!(o11.work, o10.work); // a wallet's own removal reads nothing more (block 65,683)

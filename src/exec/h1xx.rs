@@ -195,7 +195,9 @@ pub fn identity_merge_final(ex: &mut Exec, b: &Body) -> R {
         return Err(Res::Gap("IDENTITY_MERGE of anything but two active principals of one kind, a source without handle or earlier merges (result codes not decoded)"));
     }
     let ws = bound_wallets(ex, &from);
-    if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet and stepped merge are not decoded)")); }
+    if ws.len() != 1 || src.wallets != 1 { return Err(Res::Gap("IDENTITY_MERGE of a source with other than one bound wallet (the multi-wallet merge is not decoded)")); }
+    // each entry after entry 0 and the first consent adds `per_entry_in` to the opWork (the base work counts one)
+    ex.meter_add(MERGE_PER_ENTRY * ex.ctx.hooks.merge_extra_entries)?;
     if dst.wallets >= ex.ctx.rules.max_wallets { return Err(Res::Gap("IDENTITY_MERGE into a full principal (MERGE_OVER_CAP code not decoded)")); }
     let a = ws[0];
     let cycle = ex.meta_cycle().ok_or(Res::State("0001 meta"))?;
@@ -407,8 +409,26 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
     let room = MERGE_DEAREST_UNIT + 800 * 50;
     let mut stats = crate::merge_ratings::Stats::default();
     let (ran, _, ended) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
+    merge_settle(ex, &mut mw, ran, ended)?;
+    if std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1") {
+        eprintln!("[merge-dump] 0x113 at block {}: p {} q {} wallet {} U {units} unitFee {unit_fee} reserve {amount} units run {ran} MergeWork stage {} matter {} next {} unitsPaid {} payer balance {} -> {}",
+            ex.ctx.height, hex::encode(&into[..4]), hex::encode(&from[..4]), hex::encode(a), mw.stage, mw.matter, mw.next, mw.units_paid, bal_r, ex.balance(2, &rk, &cur));
+        eprintln!("[merge-dump] 0x113 ratings: p gave {n_p}, q gave {n_q}; U = {n_p} + 2 x {n_q} + 1 + {MERGE_FIXED_UNITS} = {units}; the transaction's units: {}", stats.line());
+        let mut fams: BTreeMap<u16, (u32, u32)> = BTreeMap::new();
+        for w in &ex.writes { let e = fams.entry(w.tag).or_default(); if w.removed { e.1 += 1 } else { e.0 += 1 } }
+        eprintln!("[merge-dump] families written (puts/dels): {}", fams.iter().map(|(t, (p, d))| format!("{t:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" "));
+        for w in ex.writes.iter().filter(|w| !w.removed) { if let Some(v) = ex.get(&w.key) { eprintln!("[merge-dump] row {} = {}", hex::encode(&w.key), hex::encode(v)); } }
+    }
+    ex.note("IDENTITY_MERGE inclusion writes and work follow the official handler (no fitted RU since 0.3.30); the real header RU 527,400 of block 54,963 is reproduced term by term (docs/EXECUTOR.md 15t)");
+    Ok(())
+}
+
+/// Official `merges::settle` (`handlers::merges::{merge, step}`): when the merge ended in this transaction (point 4) one `unitFee` goes to FEE_POOL if it held a place in the chain's queue and the rest of the reserve
+/// (which holds what the units would have been paid) to the reservePayer; else the units run are paid back to the payer from the reserve and `unitsPaid` falls, `MergeWork` rewritten.
+fn merge_settle(ex: &mut Exec, mw: &mut MergeWork, ran: u64, ended: bool) -> R {
+    let (merge_id, cur, unit_fee, into) = (mw.merge_id, mw.asset, mw.unit_fee, mw.into);
+    let rk = addr_word(&mw.payer);
     if ended {
-        // official `merges::settle`, the merge ended (point 4): one `unitFee` to FEE_POOL when it held a place in the chain's queue, then the rest of the reserve (which holds what the units would have been paid) to the payer
         if mw.due_place != 0 { pay_unit_fee(ex, &merge_id, &cur, unit_fee)?; }
         let rest = ex.balance(5, &merge_id, &cur);
         if rest != 0 {
@@ -426,17 +446,25 @@ pub fn identity_merge(ex: &mut Exec, b: &Body) -> R {
         mw.units_paid -= covered;
         ex.put(merge_work_key(&into), mw.enc());
     }
-    if std::env::var("EXEC_MERGE_DUMP").is_ok_and(|v| v == "1") {
-        eprintln!("[merge-dump] 0x113 at block {}: p {} q {} wallet {} U {units} unitFee {unit_fee} reserve {amount} units run {ran} MergeWork stage {} matter {} next {} unitsPaid {} payer balance {} -> {}",
-            ex.ctx.height, hex::encode(&into[..4]), hex::encode(&from[..4]), hex::encode(a), mw.stage, mw.matter, mw.next, mw.units_paid, bal_r, ex.balance(2, &rk, &cur));
-        eprintln!("[merge-dump] 0x113 ratings: p gave {n_p}, q gave {n_q}; U = {n_p} + 2 x {n_q} + 1 + {MERGE_FIXED_UNITS} = {units}; the transaction's units: {}", stats.line());
-        let mut fams: BTreeMap<u16, (u32, u32)> = BTreeMap::new();
-        for w in &ex.writes { let e = fams.entry(w.tag).or_default(); if w.removed { e.1 += 1 } else { e.0 += 1 } }
-        eprintln!("[merge-dump] families written (puts/dels): {}", fams.iter().map(|(t, (p, d))| format!("{t:04x}:p{p}/d{d}")).collect::<Vec<_>>().join(" "));
-        for w in ex.writes.iter().filter(|w| !w.removed) { if let Some(v) = ex.get(&w.key) { eprintln!("[merge-dump] row {} = {}", hex::encode(&w.key), hex::encode(v)); } }
-    }
-    ex.note("IDENTITY_MERGE inclusion writes and work follow the official handler (no fitted RU since 0.3.30); the real header RU 527,400 of block 54,963 is reproduced term by term (docs/EXECUTOR.md 15t)");
     Ok(())
+}
+
+/// 0x114 IDENTITY_MERGE_STEP (rule 10, official `handlers::merges::step`): more units of the merge into `into`, at the sender's cost. `MergeWork[into]` must exist (0x1002, field 1); the reserve and
+/// `Balance[ADDRESS reservePayer]` are read, 3,700 present or 2,400 absent each (admission counted both present and the transaction started without them: `step_reserve_reads`); a transaction with a principal adds
+/// the envelope's 9,800 (`step_principal_extra`); units run up to `maxUnits` while 72,550 RU of maxWork remain (`step_unit_room`, the unit room and the return's 151 bytes at 50); then the return to the reservePayer.
+pub fn identity_merge_step(ex: &mut Exec, b: &Body) -> R {
+    let into = b.b32("into");
+    let Some(v) = ex.get(&merge_work_key(&into)) else { return fail(0x1002, 0x10000) };
+    let mut mw = MergeWork::dec(v).ok_or(Res::State("0x0113 MergeWork does not decode"))?;
+    if ex.ctx.principal != Z32 { ex.meter_add(9_800)?; }
+    for k in [key(0x0901, &[&[5], &mw.merge_id, &mw.asset]), key(0x0901, &[&[2], &addr_word(&mw.payer), &mw.asset])] {
+        let c = if ex.has(&k) { MERGE_PTDH_READ } else { MERGE_PTDH_ABSENT };
+        ex.meter_add(c)?;
+    }
+    let room = MERGE_DEAREST_UNIT + 800 * 50 + 151 * 50;
+    let mut stats = crate::merge_ratings::Stats::default();
+    let (ran, _, ended) = merge_units(ex, &mut mw, b.u("maxUnits") as u64, room, &mut stats)?;
+    merge_settle(ex, &mut mw, ran, ended)
 }
 
 /// Official `merges::reserve::pay_fee` (`held_money::pay_fee`) for a merge that held a place in the chain's queue and is ended by a transaction (`merges::settle`, point 4): one `unitFee` moves from the reserve
