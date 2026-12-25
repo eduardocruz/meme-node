@@ -289,7 +289,9 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
                 } else if v.tgt_epoch + 1 == cur {
                     v.src_epoch == *pj && v.src_root[..] == pj_root[..]
                 } else {
-                    true
+                    // official `consensus/votes.rs::apply`: `source` holds only for a vote of the block's epoch or the epoch before; a vote of an older epoch (inside a wider
+                    // inclusion window) has `w` 0 and earns nothing (block 112,315)
+                    false
                 };
                 valid &= src_ok;
             }
@@ -321,7 +323,10 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
         let listed = |k: &B32| {
             let mut ck = vec![0x0c, 0x13];
             ck.extend(k);
-            prior.get(&ck).map_or(true, |r| r.len() != 92 || r[86] == 1) && !retired.contains(k)
+            // official `consensus/naming.rs` `Named::namer` (end of block, 7.3): the key is named only if its KeyAuth is NAMED and it is on the roster of the BLOCK's day, so a key that
+            // left the roster at the day's roll earns no unit weight for a vote of the day before (block 112,315)
+            let on_roster = rosters.get(&day_now).map_or(true, |ids| ids.contains(k));
+            on_roster && prior.get(&ck).map_or(true, |r| r.len() != 92 || r[86] == 1) && !retired.contains(k)
         };
         let mut order: Vec<(u64, B32, bool, u128)> = if listed(&proposer) { vec![(day_now, proposer, true, 0)] } else { vec![] };
         for c in credited.iter().filter(|c| listed(&c.0)) {

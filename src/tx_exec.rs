@@ -1996,7 +1996,8 @@ mod tests {
             m.insert(key(0x0904, &[&signer]), val(0x0904, &[]));
         }
         let mut p = Principal::new(1, 1000, signer.clone().try_into().unwrap(), "rater");
-        p.wallets = 1;
+        // the real rater holds 2 bound wallets (0103 rows of the 54,962 state): the official `Reader::cap` reads each once, which are the two 3,700 reads of this block's RU (not group reads)
+        p.wallets = 2;
         m.insert(key(0x0101, &[&pid]), p.enc());
         m.insert(key(0x0102, &[&signer]), Binding { principal: pid, via: 1, cid: [0; 32], bound_cycle: 0, index: 0 }.enc());
         m.insert(key(0x0705, &[&cat]), W::rec(0x0705).bytes(b"quality").u64(1).done());
@@ -2032,11 +2033,11 @@ mod tests {
         let m = pre_state_48305(2, true);
         let (r, ov) = run_48305(&m);
         let rep = r.unwrap();
-        // 90,000 sig + 11,100 inline prefix + 2 x 3,700 group reads (0401 + 0402) + 50 x (353 + 0701 + 0702 + 0706 new bytes) = header resource 2 of 48305
+        // 90,000 sig + 11,100 inline prefix + 2 x 3,700 wallet reads of `cap(p)` (the read group is zero: free) + 50 x (353 + 0701 + 0702 + 0706 new bytes) = header resource 2 of 48305
         assert_eq!((rep.used_bytes, rep.used_ru), (353, 213_850));
         assert_eq!(hex::encode(rep.results_root), "c8e8ed7bdade5291c2e86451a22e67df6d80e59e208d537e25725ac28a102ffb");
         let pid = parse_tx(&hex::decode(TX_48305).unwrap()).unwrap().env.principal;
-        assert!(rep.notes.iter().any(|n| n.contains("2 metered group reads") && n.contains("0703 count 1") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
+        assert!(rep.notes.iter().any(|n| n.contains("0 metered group reads") && n.contains("0703 count 1") && n.contains("category row present, all-categories row present")), "{:?}", rep.notes);
         let t = |c: &[u8]| crate::exec::rec::Total::dec(ov.m[&key(0x0704, &[&[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &[3], c])].as_ref().unwrap()).unwrap();
         assert_eq!((t(&[0xff; 32]).sum, t(&[0xff; 32]).raters), (0x1bc99f + 1000, 0x33));
         // the whole rating family sits under axis 3 with the real values
@@ -2048,18 +2049,7 @@ mod tests {
         assert_eq!(hex::encode(ov.m[&key(0x0706, &[&pid2, &[3], &1u32.to_be_bytes()])].clone().unwrap()), format!("0706000102{}{}", hex::encode(&wv), hex::encode(&cv)));
         // one totals row less in the pre-state = one more new record (+160 bytes = +8,000 RU)
         assert_eq!(run_48305(&pre_state_48305(1, true)).0.unwrap().used_ru, 221_850);
-        // a rater inside the wave's admin group fails 0x2701 after the 11,100 prefix and the group reads were metered: since 0.3.40 this is the GENERALISED failure leaf (official `tx.rs`: ru = sigWork +
-        // opWork so far + 50 x envelope bytes, handler overlay dropped), MODELLED and not verified against a real block (only 0x2120 at 49,286 and the stale rating of 50,692 are)
-        let mut m2 = pre_state_48305(2, true);
-        let g: [u8; 32] = hex::decode("e48a72ff5ce4827255c8ec2659b0aaf279d5e9e5257ed42b2c3d113791d6d821").unwrap().try_into().unwrap();
-        m2.0.insert(key(0x0402, &[&g, &1u32.to_be_bytes()]), crate::exec::submission::GroupDef { mode: 1, clauses: vec![], incl: vec![(1, pid)], excl: vec![], incl_refs: 0, excl_refs: 0 }.enc(&g));
-        let (r2, ov2) = run_48305(&m2);
-        let rep2 = r2.expect("a failing handler is a leaf, not a stop");
-        assert_eq!((rep2.results[0].1, rep2.results[0].2), (0x2701, 0x30000));
-        assert!(rep2.notes.iter().any(|n| n.contains("MODELLED, not verified")), "{:?}", rep2.notes);
-        assert!(!ov2.m.contains_key(&key(0x0701, &[&pid, &[3], &[2], &hex::decode("a946f5e438ef0b79a982cb4cbabada2f500a1d797b94da1d90c6b2efb66e713e").unwrap(), &hex::decode("5d871351bc927e282ec1785ac186a6dc5b9b8787ab18016f70a292d0d4be8f4c").unwrap()])), "the handler's writes are dropped");
-        // opWork so far + sigWork + 50 x envelope bytes: 90,000 + the 11,100 prefix and the metered group reads + 50 x the envelope's growth, never the handler's state growth
-        assert_eq!(rep2.used_ru, 187_400);
+        // official `wave_rep.rs` has no admin-group test (the old 0x2701 for a rater inside the admin group was a model of the 0.29-era binary): the controller is the only 0x2701
     }
 
     /// Payout at a later block: the vote of slot 43548 pays floor(amount * w / total) into the voter's key bucket (kind 4) and debits FEE_POOL.
