@@ -707,9 +707,7 @@ fn sys_items(b: &crate::body::Body, ov: &mut crate::predict_sys::Ov, cx: &Ctx, s
     let (b10, bind_spent) = bind_scan(ov, applied, SYSTEM_BUDGET.saturating_sub(if off_only { 0 } else { walk_work.unwrap_or(0) - off_work }), slot >= RULE6_SLOT);
     numbering(ov, cx, &walk_order);
     // the pTDH grant scan (rule 10 on) runs after the binding step and the rating scan; with an empty book it is free steps only (docs/EXECUTOR.md 15l)
-    if std::env::var("EXEC_PTDH_SCAN").as_deref() != Ok("0") {
-        ptdh_grant_scan(ov, applied, crate::state::GENESIS_MS + slot * crate::state::SLOT_MS).map_err(anyhow::Error::from)?;
-    }
+    // (the scan itself runs inside `day_roll::run`, between the rating scan and the vote scan: `ptdh_scan::run`)
     // Diagnostic (docs/EXECUTOR.md 14zm; only while `block_facts::SWEEP` names this block, default off): a signed delta is added to the work the roll's rating scan sees as already spent, and the off-roster step can be
     // left the off-roster step of the walk finish out of it (the bindings step already does, V29). `block_facts` sweeps them to say which budget the real chain's scan pace implies.
     let mstep_cost = crate::day_roll::merge_step_run(ov, slot, walk_before_scan.saturating_add(bind_spent) as u64, cx.seq.unwrap_or(0)).map_err(|g| crate::tx_exec::Unsupported(g.to_string()))? as u32;
