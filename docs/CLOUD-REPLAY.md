@@ -218,3 +218,16 @@ The official answer key (`tools/official-harness` from `valid-95032` with `--bes
 * `tests/official_work.rs` 0x114: the official table's 33,600 counts the reserve and `Balance[reservePayer]` reads present; the official transaction starts at `base - step_reserve_reads` = 26,200 and the handler adds each read at what it finds (`chain-exec tx.rs start_op_work`, `merges::step_reserve_reads`). Ours is the start value, not a bug; the test now says so.
 * Of the earlier open items, the vote-scan rows at 97,998, the rows at 86,479..86,486, the 0x901 +7,550 RU at 85,395 / 85,399, the rule-19 rows 109,441 and 112,314, ORDER_CREATE and PTDH_REVOKE / END_SET all execute inside this range and match; PTDH_RATE 0x804, a signed 0x1009 (RandaoMix, epoch clock) and the nft lots / seed / identity binding / gift fee / receipt_end paths do not occur in the bodies and stay untested here.
 * **Next stop: 113,347.** The bodies end at 113,346 (the Watcher export `110,587..113,346` is the tip); anything later needs a newer export, and the TDH list of day 20812 (derived: `docs/CLOUD-REPLAY.md` day 20792 note; the lists held end at 20811).
+
+## Watcher replay offline (2026-12-26)
+
+`examples/watcher_replay.rs` drives the Watcher's own `ExecCheck` (the code `LightNode::replay_run` uses, not `execute`) from the pinned seed (state after 37,414) block by block over the cloud bodies, and derives every missing TDH day with `tdh_derive_live::derive_day` (the Watcher's derivation: eth logs, chain AddressBinding groups, verified against the on-chain item before it is written). Usage: `watcher_replay DATA_DIR WORK_DIR TO`, with `MEME_IDENTITIES_FILE` / `MEME_WAVES_FILE` (private) and `RESUME_FROM=<height>` to restart from a kept snapshot. The data folder has no eth logs after block 26,553,065, so the harness falls back to the public RPC (`MEME_ETH_RPC`).
+
+What had to change for the Watcher path to match the cloud path:
+
+* 54,978: with no held day list the pTDH holder read (+3,700 RU) stays (`vote.rs`); the test uses a synthetic vector.
+* Days >= 20792 are derived by the Watcher: the wallet groups are the chain's own `0102` rows grouped by principal, taken at the FIRST block of the UTC day (not the item block). Each derived day equals the on-chain wallet root, token root, counts and total, or it is not written.
+* 60,643: roster derivation needs the wallet leaves (`derive_roster_next_l`).
+* Rules 13/18: commitment slots 11 (ethInputRoot) and 15 (outbox) and the beside lists are carried in `ExecCheck`.
+* 66,391: the rule-13 handle-fix import needs the private `handleFixes-<hash>` file beside the identities file (genesis folder).
+* A replay waiting for a TDH list (`waiting_for_tdh_list`) retries the block after a restart.

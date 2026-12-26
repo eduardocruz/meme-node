@@ -20,7 +20,7 @@ pub struct ExecCatchup {
 /// The background ledger replay from the oldest kept snapshot over the blocks stored on this computer (`LightNode::replay_tick`, docs/EXECUTOR.md update 15j).
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct ExecReplay {
-    /// `running`, `waiting_for_blocks` (the next block is not stored here), `waiting_for_snapshot` (behind a failed block, no kept snapshot above it yet), `done`, `stopped`, or `not_started` (the pinned start is wanted but the identity import data or the stored blocks are missing; `plain` says which).
+    /// `running`, `waiting_for_blocks` (the next block is not stored here), `waiting_for_snapshot` (behind a failed block, no kept snapshot above it yet), `waiting_for_tdh_list` (the block needs a TDH day list; derived or fetched, then it runs again), `done`, `stopped`, or `not_started` (the pinned start is wanted but the identity import data or the stored blocks are missing; `plain` says which).
     pub state: &'static str,
     /// The kept snapshot it started from, the height it has run up to, and where it ends (the state the live check started from, or the tip).
     pub from: u64,

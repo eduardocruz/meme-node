@@ -601,4 +601,34 @@ fn approval_of_one_of_two_entries_at_rule_10_and_its_probe_knobs() {
     let _ = SLOT_STATUS;
 }
 
+/// Block 54,978 (rule 10, a 0x606 at credit source 1, the voter's day list not held): the Watcher holds no `cap(p)` for the voter's day, so the room test is skipped and the
+/// PtdhHolder read stays (233,700 = 230,000 + 3,700). The exact path (`rating_cap` known and large) reads the same one record.
+#[test]
+fn a_source_1_vote_at_ptdh_without_a_held_day_list_keeps_the_holder_read() {
+    let doc: Value = serde_json::from_str(include_str!("../testdata/executor_0604_0606.json")).unwrap();
+    let v = doc["vectors"].as_array().unwrap().iter().find(|x| x["name"].as_str().unwrap().contains("[BIN] v history row 146")).unwrap().clone();
+    let dec_id = b32(&v["input"]["tx"]["decisionId"]);
+    let run = |ptdh: bool, source: u8, cap: Option<u128>| {
+        let mut case = build(&v);
+        case.ctx.rules.version = if ptdh { 10 } else { 8 };
+        case.ctx.rules.ptdh = ptdh;
+        let dk = key(0x0601, &[&dec_id]);
+        let mut dv = case.st[&dk].clone();
+        dv[DEC_CONFIG_AT + 1] = source;
+        case.st.insert(dk, dv);
+        // a real Meta day (the vector's synthetic clock gives day 0, whose cap is 0): no list of it is held
+        case.st.insert(key(0x0001, &[]), W::rec(0x0001).u32(20_791).done());
+        case.ctx.hooks.rating_cap = cap;
+        case.ctx.hooks.cap_unchecked = cap.is_none();
+        let (o, _) = apply(&case.st, case.ctx.clone(), &case.hdr, case.op, &case.body);
+        assert_eq!(o.status, Status::Ok, "ptdh {ptdh} source {source} cap {cap:?}: {:?}", o.notes);
+        o.work
+    };
+    let unknown = run(true, 1, None);
+    let exact = run(true, 1, Some(u128::MAX));
+    let no_ptdh = run(false, 1, None);
+    assert_eq!(unknown, exact, "no held list: the holder read of the exact path (one 3,700)");
+    assert_eq!(unknown, no_ptdh + 3_700, "ptdh adds the holder read over the pre-ptdh meter");
+}
+
 fn _use() { let _ = (ENTRY_OFF_AUTHOR, SLOT_ENDED_HEIGHT); }

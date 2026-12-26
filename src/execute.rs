@@ -2218,7 +2218,7 @@ const BESIDE_LISTS_FILE: &str = "exec-beside-lists.json";
 
 /// The lists beside the state that `Resume` does not hold, as of block `snap`: `(ethItemAcc, outbox list, known)`. Known when a sidecar of the same height says so (EXEC_BESIDE_LISTS_FROM, else the
 /// state dir) or when the snapshot is before rule 13's opening (no EthInput record: both lists are empty). A state that holds an EthInput and has no sidecar is not known.
-fn load_beside_lists(state_dir: &Path, snap: u64, disk: &DiskState) -> (ListAcc, ListAcc, bool) {
+pub(crate) fn load_beside_lists(state_dir: &Path, snap: u64, disk: &DiskState) -> (ListAcc, ListAcc, bool) {
     let from = std::env::var_os("EXEC_BESIDE_LISTS_FROM").map(PathBuf::from).unwrap_or_else(|| state_dir.join(BESIDE_LISTS_FILE));
     if let Some(v) = std::fs::read(&from).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
         if v["height"].as_u64() == Some(snap) {
@@ -2231,7 +2231,7 @@ fn load_beside_lists(state_dir: &Path, snap: u64, disk: &DiskState) -> (ListAcc,
     (ListAcc::default(), ListAcc::default(), !opened)
 }
 
-fn save_beside_lists(state_dir: &Path, height: u64, eth: &ListAcc, outbox: &ListAcc) -> Result<()> {
+pub(crate) fn save_beside_lists(state_dir: &Path, height: u64, eth: &ListAcc, outbox: &ListAcc) -> Result<()> {
     let tmp = state_dir.join(format!("{BESIDE_LISTS_FILE}.tmp"));
     std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"height": height, "eth_items": acc_json(eth), "outbox": acc_json(outbox)}))?)?;
     std::fs::rename(&tmp, state_dir.join(BESIDE_LISTS_FILE))?;

@@ -56,6 +56,31 @@ pub fn load_from_env() {
     });
 }
 
+/// The Watcher's way in (`light::exec_check`): look beside the identities file the folders hold (`import_file::locate`, `~/.meme-watcher/genesis`) and at `MEME_HANDLE_FIXES_FILE`, and keep the file only when one
+/// parses. Unlike `load_from_env` it never settles on "no file": it can be called again until a file is there. True when a file is held.
+pub fn load_from_dirs(dirs: &[std::path::PathBuf]) -> bool {
+    if FIXES.get().is_some_and(|f| f.is_some()) {
+        return true;
+    }
+    let mut cands: Vec<std::path::PathBuf> = vec![];
+    if let Some(p) = std::env::var_os("MEME_HANDLE_FIXES_FILE").filter(|p| !p.is_empty()) {
+        cands.push(p.into());
+    }
+    if let Some(d) = crate::import_file::locate(dirs).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            cands.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("handleFixes-"))));
+        }
+    }
+    for p in cands {
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let hash = crate::hash::k(&[&bytes]);
+        if let Some(entries) = parse(&bytes) {
+            return FIXES.set(Some(Fixes { hash, entries })).is_ok() || loaded().is_some();
+        }
+    }
+    false
+}
+
 pub fn loaded() -> Option<&'static Fixes> {
     FIXES.get().and_then(|f| f.as_ref())
 }
@@ -94,7 +119,7 @@ pub fn step(fx: &Fixes, get: &dyn Fn(&[u8]) -> Option<Vec<u8>>, height: u64, tau
     ops
 }
 
-fn key(fam: u16, parts: &[&[u8]]) -> Vec<u8> {
+pub fn key(fam: u16, parts: &[&[u8]]) -> Vec<u8> {
     let mut k = fam.to_be_bytes().to_vec();
     for p in parts {
         k.extend_from_slice(p);

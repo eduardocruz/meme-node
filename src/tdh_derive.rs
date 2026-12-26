@@ -347,6 +347,11 @@ fn tdh_err(e: TdhError) -> anyhow::Error {
 }
 
 fn compute_day(logs: &Logs, e: &Expect, claim: &BTreeMap<u64, u32>) -> Result<(usize, TdhResult)> {
+    compute_day_with(logs, e, claim, None)
+}
+
+/// `compute_day`, optionally under the chain's own wallet groups (`Input::membership`, tdh-v1.5 `Source::Membership`).
+pub fn compute_day_with(logs: &Logs, e: &Expect, claim: &BTreeMap<u64, u32>, membership: Option<&[Vec<String>]>) -> Result<(usize, TdhResult)> {
     let n = logs.upto(e.cutoff_number);
     let mut headers: BTreeMap<U256, u64> = BTreeMap::new();
     for i in 0..n {
@@ -362,6 +367,7 @@ fn compute_day(logs: &Logs, e: &Expect, claim: &BTreeMap<u64, u32>) -> Result<(u
         claim: claim.iter().map(|(i, v)| (U256::from(*i), *v)).collect(),
         headers,
         raw: vec![],
+        membership: membership.map(|m| m.to_vec()),
     };
     Ok((n, compute_input(&inp, &logs.raw[..n]).map_err(tdh_err)?))
 }
@@ -630,4 +636,64 @@ pub fn compare_claims(d: &Derived) -> ClaimComparison {
         c.proven_not_needed += day.claim.keys().filter(|i| !s.contains_key(i)).count();
     }
     c
+}
+
+/// One day under the chain's own wallet groups (the Watcher's derivation, `light::tdh_derive_live`): the Memes below the edition floor threshold at the cutoff are returned by `low_ids` so
+/// the caller can read their `totalMax` (`eth_call getClaimForToken` at the cutoff block) and call again with `claim`.
+pub fn derive_membership_day(logs: &Logs, e: &Expect, claim: &BTreeMap<u64, u32>, membership: &[Vec<String>]) -> Result<Day> {
+    let (n, result) = compute_day_with(logs, e, claim, Some(membership))?;
+    let reg = registry(None).map_err(tdh_err)?;
+    let commit = commit_result(&result, &reg)?;
+    let cycle_root = cycle_root_of(e, &commit)?;
+    Ok(Day { expect: e.clone(), history_count: n as u64, result, commit, cycle_root, claim: claim.clone(), claim_source: "eth_call", searched: None })
+}
+
+/// Meme ids below the edition floor threshold in a result (the ids whose edition a floor can raise).
+pub fn low_ids(result: &TdhResult) -> Vec<u64> {
+    let thr = registry(None).map(|r| r.edition_floor_threshold as u128).unwrap_or(300);
+    result.edition.iter().filter(|(_, ed)| (**ed as u128) < thr).filter_map(|(i, _)| u64::try_from(*i).ok()).collect()
+}
+
+/// The wallet leaves of a derived day in the executor's order: `(wallet, cid, identity_final, wallet_final, n_wallets)`, ascending by wallet.
+pub fn wallet_leaves(res: &TdhResult) -> Result<Vec<([u8; 20], B32, u64, u64, u8)>> {
+    let mut out = vec![];
+    for (key, ident) in &res.identities {
+        let ws: Vec<[u8; 20]> = key.split('-').map(addr20).collect::<Result<_>>()?;
+        let c = cid(&ws)?;
+        for w in &ws {
+            let wr = res.wallets.get(&format!("0x{}", hex::encode(w))).ok_or_else(|| anyhow!("identity wallet without a wallet record"))?;
+            out.push((*w, c, u64::try_from(ident.final_tdh)?, u64::try_from(wr.final_tdh)?, u8::try_from(ws.len()).unwrap_or(u8::MAX)));
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    Ok(out)
+}
+
+impl Expect {
+    /// What a 286-byte `TdhDailyApply` item says (no cycle record: the cycle root is recomputed from the item's own fields, so it differs only if a field of the derived day does).
+    pub fn from_item(item: &[u8]) -> Result<Expect> {
+        ensure!(item.len() == 286 && item[0..2] == [0, 1], "not a TdhDailyApply item");
+        let be4 = |a: usize| u32::from_be_bytes(item[a..a + 4].try_into().unwrap()) as u64;
+        let be8 = |a: usize| u64::from_be_bytes(item[a..a + 8].try_into().unwrap());
+        let hx = |a: usize| format!("0x{}", hex::encode(&item[a..a + 32]));
+        let mut e = Expect {
+            day: be4(2),
+            cutoff_number: be8(46),
+            cutoff_hash: hx(54),
+            cutoff_timestamp: be8(86),
+            rule_id: hx(14),
+            wallet_root: hx(94),
+            token_root: hx(142),
+            wallet_count: be4(126),
+            identity_count: be4(130),
+            token_count: be4(174),
+            total_tdh: be8(134),
+            cycle_root: String::new(),
+            history_count: None,
+        };
+        let h = |s: &str| unhex32(s.trim_start_matches("0x"));
+        let root = crate::tdh_commit::cycle_root_fields(e.day, &h(&e.rule_id)?, e.cutoff_number, &h(&e.cutoff_hash)?, e.cutoff_timestamp, &h(&e.wallet_root)?, e.wallet_count, e.identity_count, e.total_tdh, &h(&e.token_root)?, e.token_count);
+        e.cycle_root = format!("0x{}", hex::encode(root));
+        Ok(e)
+    }
 }
