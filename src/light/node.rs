@@ -606,9 +606,9 @@ impl LightNode {
     /// A line about the derivation for `tdh_tables.plain` (None when nothing is being derived).
     fn derive_line(&self) -> Option<String> {
         if let Some(j) = &self.derive_job {
-            return Some(format!("The Watcher is deriving the day-{} token-holder list from public Ethereum data and the chain's own wallet groups (first time: several minutes).", j.day));
+            return Some(format!("The Watcher is deriving the day-{} token-holder list from public Ethereum data and the chain's own wallet groups (first time: several minutes). {}", j.day, super::tdh_derive_live::rpc_plain()));
         }
-        self.derive_failed.iter().next().map(|(d, (why, _))| format!("The day-{d} token-holder list could not be derived yet ({why}); the Watcher tries again later."))
+        self.derive_failed.iter().next().map(|(d, (why, _))| format!("The day-{d} token-holder list could not be derived yet ({why}); the Watcher tries again later. {}", super::tdh_derive_live::rpc_plain()))
     }
 
     fn tdh_scan_to(&self, tip: u64) -> bool {

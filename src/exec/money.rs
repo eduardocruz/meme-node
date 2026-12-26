@@ -241,6 +241,19 @@ fn scan_get(ex: &Exec) -> (u32, u32, Vec<u8>) {
     match ex.get(&key(0x0708, &[])) { Some(v) => { let mut r = Rd::val(v).unwrap(); let (a, b) = (r.u32().unwrap_or(0), r.u32().unwrap_or(0)); (a, b, v[12..].to_vec()) } None => (0, 0, vec![0; 13]) }
 }
 fn scan_put(ex: &mut Exec, a: u32, b: u32, rest: &[u8]) { ex.put(key(0x0708, &[]), W::rec(0x0708).u32(a).u32(b).raw(rest).done()); }
+/// The count of the rater list of a rating axis: matters 1 and 2 in the `0708` scan record, axis 3 (a wave target's REP, `totals_axis`) in `070a 03` (official `ratings::lists`; real 115,180).
+fn rater_count(ex: &Exec, axis: u8) -> u32 {
+    let (r1, r2, _) = scan_get(ex);
+    match axis { 1 => r1, 2 => r2, _ => ex.get(&key(0x070a, &[&[3]])).and_then(|v| Rd::val(v)?.u32()).unwrap_or(0) }
+}
+fn set_rater_count(ex: &mut Exec, axis: u8, n: u32) {
+    let (r1, r2, rest) = scan_get(ex);
+    match axis {
+        1 => scan_put(ex, n, r2, &rest),
+        2 => scan_put(ex, r1, n, &rest),
+        _ => { if n == 0 { ex.del(&key(0x070a, &[&[3]])); } else { ex.put(key(0x070a, &[&[3]]), W::rec(0x070a).u32(n).done()); } }
+    }
+}
 
 /// 0x701 `rating::set` 0x1031da990 + `lists::set` (9.2). Order [BIN]: check_scope, credit_holder, self rating, category, cap::wallets_read (one `Meter::add`,
 /// 3,700 per bound wallet: `Prices` table 0, fits the header RU of all 7 archived blocks, V50.2), stale check, spend_grant, over budget, writes.
@@ -371,11 +384,10 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
                 numbers_assign(ex, 4, &Z32, &cat);
             }
             if bud.count == 0 {
-                let (r1, r2, rest) = scan_get(ex);
-                let c = if matter == 1 { r1 } else { r2 };
-                ex.put(key(0x0707, &[&[matter], &c.to_be_bytes()]), W::rec(0x0707).raw(&pid).done());
+                let c = rater_count(ex, km);
+                ex.put(key(0x0707, &[&[km], &c.to_be_bytes()]), W::rec(0x0707).raw(&pid).done());
                 bud.rater_index = c;
-                if matter == 1 { scan_put(ex, c.checked_add(1).ok_or(Res::Fail(0x1008, 0))?, r2, &rest) } else { scan_put(ex, r1, c.checked_add(1).ok_or(Res::Fail(0x1008, 0))?, &rest) }
+                set_rater_count(ex, km, c.checked_add(1).ok_or(Res::Fail(0x1008, 0))?);
             }
             let i = bud.count;
             ex.put(key(0x0706, &[&pid, &[km], &i.to_be_bytes()]), W::rec(0x0706).u8(tk).raw(&target).raw(&cat).done());
@@ -416,19 +428,18 @@ pub fn rating_set(ex: &mut Exec, b: &Body) -> R {
             bud.spent = bud.spent.checked_sub(oabs).ok_or(Res::Internal("a rater's spent out of range"))?;
             bud.count = last;
             if bud.count == 0 {
-                let (r1, r2, rest) = scan_get(ex);
-                let c = if matter == 1 { r1 } else { r2 };
+                let c = rater_count(ex, km);
                 let lastr = c - 1;
                 if bud.rater_index != lastr {
-                    let lk = key(0x0707, &[&[matter], &lastr.to_be_bytes()]);
+                    let lk = key(0x0707, &[&[km], &lastr.to_be_bytes()]);
                     let lv = ex.get(&lk).cloned().ok_or(Res::State("0707 slot"))?;
                     let moved: B32 = Rd::val(&lv).and_then(|mut r| r.b32()).ok_or(Res::State("0707"))?;
-                    ex.put(key(0x0707, &[&[matter], &bud.rater_index.to_be_bytes()]), lv);
+                    ex.put(key(0x0707, &[&[km], &bud.rater_index.to_be_bytes()]), lv);
                     let mk = key(0x0703, &[&moved, &[km]]);
                     if let Some(mut mb) = ex.get(&mk).and_then(|v| RaterBudget::dec(v)) { mb.rater_index = bud.rater_index; ex.put(mk, mb.enc()); }
                 }
-                ex.del(&key(0x0707, &[&[matter], &lastr.to_be_bytes()]));
-                if matter == 1 { scan_put(ex, lastr, r2, &rest) } else { scan_put(ex, r1, lastr, &rest) }
+                ex.del(&key(0x0707, &[&[km], &lastr.to_be_bytes()]));
+                set_rater_count(ex, km, lastr);
                 // official `ratings::lists::remove`: the rater left with no rating loses its RaterBudget (46,391, official answer key)
                 ex.del(&bk);
             } else {

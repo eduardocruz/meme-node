@@ -432,6 +432,20 @@ enum Mode {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Rule 13's handle corrections file (the private "Handle fixes v1" file, 52 bytes, one entry; the schedule names it by keccak256): check it, or with --extract-from cut it out of an
+    /// official release binary (read only, never run) into ~/.meme-watcher/genesis/handleFixes-<hash> (mode 600; refused inside a git repository or over an existing file). Prints the hash and
+    /// the entry count, never an entry.
+    HandleFixesCheck {
+        /// The file to check (default: $MEME_HANDLE_FIXES_FILE, then ~/.meme-watcher/genesis/handleFixes-<hash>).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The official release binary to cut it from (the installed app's `validator` file; 0.31.6 or later).
+        #[arg(long)]
+        extract_from: Option<PathBuf>,
+        /// Where --extract-from writes it (default ~/.meme-watcher/genesis/handleFixes-<hash>).
+        #[arg(long, requires = "extract_from")]
+        out: Option<PathBuf>,
+    },
     /// Chain follower that re-executes blocks (docs/EXECUTOR.md): snapshot 37414 into an on-disk state, then derive and apply the writes of every
     /// block and compare the incrementally computed state root with the header's, block by block. Stops at the first divergence.
     Execute {
@@ -831,6 +845,7 @@ fn main() -> Result<ExitCode> {
                 }
             }
         }
+        Mode::HandleFixesCheck { file, extract_from, out } => Ok(ExitCode::from(meme_node::handle_fix_import::run_check(file, extract_from, out) as u8)),
         Mode::WavesCheck { file, snapshot, extract_from, out } => {
             let mut file = file;
             if let (Some(bin), Some(out)) = (extract_from, out) {
