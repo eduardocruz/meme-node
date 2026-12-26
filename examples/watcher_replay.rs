@@ -123,7 +123,13 @@ fn main() -> Result<()> {
     let inputs = replay_seed::install_inputs(&light)?;
     let tdh_dirs = vec![light.clone(), light.join("exec"), inputs, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
     let work = light.join("replay");
-    let mut ex = ExecCheck::open_from_kept_exact(&work, &seed, replay_seed::HEIGHT, tdh_dirs)?;
+    // RESUME_FROM=<height>: start from a snapshot this harness kept earlier (`<light>/kept/<height>`), as the Watcher does after a restart; default the bundled seed
+    let kept = light.join("kept");
+    let mut ex = match std::env::var("RESUME_FROM").ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(h) => ExecCheck::open_from_kept_exact(&work, &kept, h, tdh_dirs)?,
+        None => ExecCheck::open_from_kept_exact(&work, &seed, replay_seed::HEIGHT, tdh_dirs)?,
+    };
+    ex.set_kept_dir(Some(kept.clone()));
     let eth = FileEth::open(&data)?;
     let mut applies: Vec<(u64, u32)> = vec![];
     let mut failure_logged = 0usize;
@@ -144,7 +150,8 @@ fn main() -> Result<()> {
             return Ok(false);
         }
         if let Ok(b) = meme_node::body::parse_body(&body) {
-            for (day, _) in meme_node::execute::daily_items(&b) {
+            for (day, it) in meme_node::execute::daily_items(&b) {
+                eprintln!("[watcher_replay] block {h} applies day {day}: rule id {} wallets {} identities {}", hex::encode(&it[14..46]), u32::from_be_bytes(it[126..130].try_into().unwrap()), u32::from_be_bytes(it[130..134].try_into().unwrap()));
                 applies.push((h, day));
             }
         }
@@ -187,6 +194,9 @@ fn main() -> Result<()> {
         if ex.skipping() || ex.halted().is_some() {
             stop = Some(format!("stopped at block {h}: {}", ex.halted().unwrap_or("waiting behind a failed block")));
             return Ok(false);
+        }
+        if let Ok(Some(k)) = ex.keep_snapshot_if_due(&kept) {
+            eprintln!("[watcher_replay] kept the state at {k}");
         }
         if h % 5000 == 0 {
             eprintln!("[watcher_replay] block {h} ({:.0}s) runs {:?}", t0.elapsed().as_secs_f64(), ex.matched_runs());
