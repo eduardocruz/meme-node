@@ -967,7 +967,13 @@ pub fn tdh_clean(ov: &mut Ov, day: u32, applied: u32, spent: u32) -> (u32, Vec<(
         let mut nl = val(0x0d0c, &[&((nround - 1) as u32).to_be_bytes()]);
         nl.extend(&lst[8..8 + 8 * j]);
         nl.extend(&lst[16 + 8 * j..]);
-        ov.put(key(0x0d0c, &[]), nl);
+        // official `typed::put` (chain-exec/src/typed/mod.rs, "an all-zero record is deleted"): a `TdhClean` whose last pair left is not written empty, it is deleted
+        // (block 118,068, the first clean-up that ends the list: the header's root has no 0d0c)
+        if nround == 1 {
+            ov.del(key(0x0d0c, &[]));
+        } else {
+            ov.put(key(0x0d0c, &[]), nl);
+        }
         used += 3 * AB;
     }
 }
@@ -1452,6 +1458,33 @@ mod ptdh_scan_tests {
         let mut v = val(0x010d, &[&[0u8; 13]]);
         v.extend(fin.to_be_bytes());
         v
+    }
+
+    /// Block 118,068 (first block of day 20813, official answer key from `valid` 116,226): the clean-up that ends the last pair of `TdhClean` deletes the record (the official
+    /// `typed::put` deletes an all-zero record), where an empty list was written back as `0d0c 0001 00000000`. With a second pair left the record stays.
+    #[test]
+    fn the_clean_up_that_ends_the_last_pair_deletes_the_list() {
+        let day = 20_813u32;
+        let pair = |a: u32, b: u32| [a.to_be_bytes(), b.to_be_bytes()].concat();
+        let list = |ps: &[Vec<u8>]| {
+            let mut v = val(0x0d0c, &[&(ps.len() as u32).to_be_bytes()]);
+            ps.iter().for_each(|p| v.extend(p));
+            v
+        };
+        for (pairs, left) in [(vec![pair(20_811, 20_812)], 0usize), (vec![pair(20_811, 20_812), pair(20_813, 20_814)], 1)] {
+            let mut m = BTreeMap::new();
+            m.insert(key(0x0d0c, &[]), list(&pairs));
+            m.insert(key(0x0d0a, &[&pairs[0]]), val(0x0d0a, &[&0u32.to_be_bytes()]));
+            let m = M(m);
+            let mut ov = Ov { prior: &m, m: Default::default() };
+            let (_, rep) = tdh_clean(&mut ov, day, 20_813, 0);
+            assert_eq!(rep, vec![(20_811, 20_812, 0, true)]);
+            if left == 0 {
+                assert_eq!(ov.m.get(&key(0x0d0c, &[])), Some(&None), "the empty list is deleted, not written");
+            } else {
+                assert_eq!(ov.get(&key(0x0d0c, &[])).unwrap(), list(&pairs[1..]));
+            }
+        }
     }
 
     /// Block 54,903 (slot 59,040, the first rule-10 slot): the record is written by activation (the three cursors at the applied day 20790) and the settle then moves `settleCursor` to 20791 (VoteScan finished 20790).
