@@ -5,6 +5,12 @@
 //! usage: watcher_replay DATA_DIR WORK_DIR TO_HEIGHT
 //!   DATA_DIR  = the replay data (bodies, headers, canonical-chain.txt, eth-logs-*, eth-boundaries-*, eth-claim-totalmax-*); none of its tdh-wallet-leaves files is read are read from it
 //!   WORK_DIR  = an empty scratch folder (the Watcher's `light/` folder: seed, inputs, store, verified days)
+//! LIVE tip simulation (the Watcher 0.3.71 stall, docs/CLOUD-REPLAY.md "Live tip while a day list is pending"):
+//!   SNAP=<dir>:<height>   start from `<dir>/valid-<height>.{snap.gz,resume.json,beside.json}` (the kept states of scratch/snaps) instead of the bundled 37,414 seed
+//!   SAVED_DAYS=1          a day list the executor asks for is taken from DATA_DIR (`tdh-account-weights-<day>.json`, the saved lists) instead of being derived from Ethereum: it arrives
+//!                         only AFTER the "live tip" below was offered, as a list the Watcher derives in the background does
+//!   LIVE_SIM=1            while the list is pending, and every 1,000 blocks, the block at TO_HEIGHT (the live tip, thousands of blocks ahead) is offered to the executor as `on_block` does:
+//!                         it must be skipped, never a halt; at the end the executor must be matched up to TO_HEIGHT (the program exits 1 otherwise)
 //! env: MEME_IDENTITIES_FILE, MEME_WAVES_FILE (private files, as the cloud script), WATCHER_ETH_ONLY_DERIVED=1 is the default (no other list is given).
 use anyhow::{anyhow, bail, Result};
 use meme_node::light::exec_check::ExecCheck;
@@ -122,15 +128,68 @@ fn main() -> Result<()> {
     let seed = replay_seed::install_seed(&light)?;
     let inputs = replay_seed::install_inputs(&light)?;
     let tdh_dirs = vec![light.clone(), light.join("exec"), inputs, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
+    // a start above 37,414 has the lists of the days the snapshot already applied (the Watcher keeps every list it derived): SAVED_DAYS_UPTO=<day> copies the saved ones up to that day
+    if let Some(upto) = std::env::var("SAVED_DAYS_UPTO").ok().and_then(|v| v.parse::<u32>().ok()) {
+        for day in (upto.saturating_sub(10)..=upto).rev() {
+            for kind in ["tdh-account-weights-", "tdh-account-weights-all-", "tdh-identity-weights-", "tdh-wallet-leaves-"] {
+                let name = format!("{kind}{day}.json");
+                if data.join(&name).exists() {
+                    std::fs::copy(data.join(&name), light.join(&name))?;
+                }
+            }
+        }
+    }
     let work = light.join("replay");
     // RESUME_FROM=<height>: start from a snapshot this harness kept earlier (`<light>/kept/<height>`), as the Watcher does after a restart; default the bundled seed
     let kept = light.join("kept");
-    let mut ex = match std::env::var("RESUME_FROM").ok().and_then(|v| v.parse::<u64>().ok()) {
+    let mut resume_from = std::env::var("RESUME_FROM").ok();
+    if let Some((dir, h)) = std::env::var("SNAP").ok().and_then(|v| v.rsplit_once(':').map(|(a, b)| (a.to_string(), b.to_string()))) {
+        let d = light.join("kept").join(&h);
+        std::fs::create_dir_all(&d)?;
+        for (from, to) in [(format!("valid-{h}.snap.gz"), meme_node::light::exec_check::KEPT_STATE), (format!("valid-{h}.resume.json"), meme_node::execute::RESUME_FILE), (format!("valid-{h}.beside.json"), meme_node::light::exec_check::BESIDE_FILE)] {
+            let src = Path::new(&dir).join(&from);
+            if src.exists() {
+                std::fs::copy(&src, d.join(to))?;
+            }
+        }
+        resume_from = Some(h);
+    }
+    let mut ex = match resume_from.and_then(|v| v.parse::<u64>().ok()) {
         Some(h) => ExecCheck::open_from_kept_exact(&work, &kept, h, tdh_dirs)?,
         None => ExecCheck::open_from_kept_exact(&work, &seed, replay_seed::HEIGHT, tdh_dirs)?,
     };
     ex.set_kept_dir(Some(kept.clone()));
     let eth = FileEth::open(&data)?;
+    let (live_sim, saved_days) = (std::env::var("LIVE_SIM").is_ok(), std::env::var("SAVED_DAYS").is_ok());
+    // the live tip: the block at `to`, offered to the executor while it is far behind it
+    let mut live: Option<(meme_node::header::Header, [u8; 32], Vec<u8>)> = None;
+    if live_sim {
+        meme_node::execute::for_each_canonical(&data, to, |h, hdr, body| {
+            if h == to {
+                let header = meme_node::header::parse_header(&hdr)?;
+                let root = meme_node::header::block_root(&header);
+                live = Some((header, root, body.to_vec()));
+            }
+            Ok(h < to)
+        })?;
+        if live.is_none() {
+            bail!("no block at TO_HEIGHT {to} in the data");
+        }
+    }
+    let mut offered = 0u64;
+    let mut offer_live = |ex: &mut ExecCheck, why: &str| -> Result<()> {
+        let Some((hd, root, body)) = live.as_ref() else { return Ok(()) };
+        if hd.height <= ex.height() + 1 {
+            return Ok(());
+        }
+        let was = ex.height();
+        let o = ex.on_block(hd, root, body);
+        offered += 1;
+        if ex.halted().is_some() || ex.height() != was || !matches!(o, meme_node::light::exec_check::ExecOutcome::Skip { .. }) {
+            bail!("the live tip {} offered to the executor at {was} ({why}) was not skipped: {o:?}, halted {:?}", hd.height, ex.halted());
+        }
+        Ok(())
+    };
     let mut applies: Vec<(u64, u32)> = vec![];
     let mut failure_logged = 0usize;
     let mut stop: Option<String> = None;
@@ -172,12 +231,20 @@ fn main() -> Result<()> {
             let _ = ex.offer_from_state();
             if let Some(n) = pending.take() {
                 eprintln!("[watcher_replay] block {h}: the executor needs the TDH list of day {} ({} groups); deriving it", n.day, n.members.len());
+                // the live tip arrives while the list is pending: skipped, no halt (this was the 0.3.71 stall)
+                offer_live(&mut ex, &format!("waiting for the day-{} list", n.day))?;
+                let name = format!("tdh-account-weights-{}.json", n.day);
+                if saved_days && data.join(&name).exists() {
+                    std::fs::copy(data.join(&name), light.join(&name))?;
+                    eprintln!("[watcher_replay] the saved list of day {} arrived", n.day);
+                } else {
                 match derive_day(&light, &n, &eth, &|s| eprintln!("[watcher_replay] {s}")) {
                     Ok(line) => eprintln!("[watcher_replay] {line}"),
                     Err(e) => {
                         stop = Some(format!("block {h}: day {} not derived: {e:#}", n.day));
                         return Ok(false);
                     }
+                }
                 }
             }
             let _ = ex.retry_if_tdh_arrived() || ex.clear_halt_if_data();
@@ -195,6 +262,9 @@ fn main() -> Result<()> {
             stop = Some(format!("stopped at block {h}: {}", ex.halted().unwrap_or("waiting behind a failed block")));
             return Ok(false);
         }
+        if live_sim && h % 1000 == 0 {
+            offer_live(&mut ex, "while running the stored blocks")?;
+        }
         if let Ok(Some(k)) = ex.keep_snapshot_if_due(&kept) {
             eprintln!("[watcher_replay] kept the state at {k}");
         }
@@ -207,6 +277,14 @@ fn main() -> Result<()> {
     println!("TdhDailyApply blocks (height, day): {applies:?}");
     println!("verified days stored: {:?}", tdh_fetch::verified_days(&light));
     println!("failures: {}", ex.failures().len());
+    if live_sim {
+        println!("live tip offered {offered} time(s) while behind: every one skipped, none halted");
+        if ex.height() != to || ex.halted().is_some() {
+            eprintln!("LIVE_SIM FAILED: the executor ends at {} (live tip {to}), halted {:?}; {}", ex.height(), ex.halted(), stop.as_deref().unwrap_or(""));
+            std::process::exit(1);
+        }
+        println!("LIVE_SIM OK: the executor backfilled to the live tip {to} and every block matched: {:?}", ex.matched_runs());
+    }
     println!("{}", stop.unwrap_or_else(|| "reached the end of the data".into()));
     let _ = ETH_DIR;
     Ok(())
