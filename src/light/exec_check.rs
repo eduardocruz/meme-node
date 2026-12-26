@@ -386,7 +386,7 @@ impl ExecCheck {
         // (`tdh_need`, which a restart lost); the failure entry stays and is marked resolved once the block runs
         let mut retry = false;
         if let Some(i) = skipping {
-            if failures[i].kind == "unsupported" && failures[i].reason.contains("TDH weights of day ") && !work.join(DIVERGED_FILE).exists() {
+            if failures[i].kind == "unsupported" && (failures[i].reason.contains("TDH weights of day ") || failures[i].reason.contains("handle fixes file not available")) && !work.join(DIVERGED_FILE).exists() {
                 skipping = None;
                 retry = true;
             }
@@ -832,6 +832,9 @@ impl ExecCheck {
         // rule 13's handle corrections (block 66,391) come from a private file beside the identities file (`handle_fix_import`); looked for until the import's cursor is written
         if h.rule >= 13 && crate::handle_fix_import::loaded().is_none() && self.disk.as_ref().is_some_and(|d| d.get(&crate::handle_fix_import::key(0x013c, &[])).ok().flatten().is_none()) {
             crate::handle_fix_import::load_from_dirs(&self.tdh_dirs);
+            if crate::handle_fix_import::loaded().is_none() {
+                return self.cannot(h, format!("unsupported: no data: rule 13's handle corrections (block 66,391) need the private handle fixes file (handle fixes file not available: ~/.meme-watcher/genesis/{} or MEME_HANDLE_FIXES_FILE)", crate::handle_fix_import::file_name()), crate::handle_fix_import::MISSING_PLAIN.into(), false);
+            }
         }
         // the head's and the outbox's lists are carried beside the state: `block_end` then runs rule 13's EthInput and rule 18's outbox, and the commitment's slots 11 / 15 are formed below
         crate::block_end::ETH_LEAVES.lock().unwrap().clear();
