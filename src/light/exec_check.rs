@@ -113,6 +113,8 @@ pub struct ExecStatus {
     pub failures: Vec<ExecFailure>,
     /// Ranges the background replay of THIS version found unchecked or mismatching (failed block up to its re-anchor): shown green before by an older version, they turn non-green.
     pub retracted_ranges: Vec<[u64; 2]>,
+    /// One plain sentence for people: where the check is, where it is going and what it waits for (filled in by the node, which knows the tip).
+    pub plain: String,
 }
 
 /// A kept snapshot: `<kept>/<height>/{state.snap.gz, exec-resume.json}`.
@@ -215,6 +217,8 @@ pub struct ExecCheck {
     runs: Vec<(u64, u64)>,
     /// The store was seeded from a PINNED kept snapshot (`PINNED_SEED_FILE` in the store directory).
     pinned_seed: bool,
+    /// The height of the last live block that arrived while the executor was behind (it was skipped, not a halt): the node then runs the stored blocks in between.
+    behind_at: Option<u64>,
 }
 
 /// The failures list sits next to the executor store directory, named after it (`<data-dir>/light/exec` -> `<data-dir>/light/exec-failures.json`): public data only (heights, roots, plain words).
@@ -378,7 +382,7 @@ impl ExecCheck {
         let leaves = load_leaves(&tdh_dirs).unwrap_or_default();
         let (eth_acc, outbox_acc, beside_known) = crate::execute::load_beside_lists(work, r.height, &disk);
         let day_members: Option<(u32, Vec<Vec<String>>)> = std::fs::read(work.join(DAY_MEMBERS_FILE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| Some((v["day"].as_u64()? as u32, serde_json::from_value(v["groups"].clone()).ok()?)));
-        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![] };
+        let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![], plain: String::new() };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
         let mut skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
@@ -391,7 +395,7 @@ impl ExecCheck {
                 retry = true;
             }
         }
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists(), behind_at: None })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -587,6 +591,21 @@ impl ExecCheck {
         self.parent_slot
     }
 
+    /// True when the executor can run the next blocks on its own: not halted, not behind a failed block, not paused by a refetch, and below `tip`.
+    pub fn can_run_to(&self, tip: u64) -> bool {
+        self.halted.is_none() && self.skipping.is_none() && self.pause.is_none() && self.height < tip
+    }
+
+    /// The reason of the current pause (a refetch under way, or a plan that could not start), if any.
+    pub fn pause_reason(&self) -> Option<&str> {
+        self.pause.as_deref()
+    }
+
+    /// True once after a live block arrived while the executor was behind it.
+    pub fn take_behind(&mut self) -> bool {
+        self.behind_at.take().is_some()
+    }
+
     pub fn set_pause(&mut self, why: Option<String>) {
         self.pause = why;
     }
@@ -736,8 +755,12 @@ impl ExecCheck {
             return ExecOutcome::Skip { why: format!("at or below the executor's pre-state (height {})", self.height), unsupported: false };
         }
         if h.height != self.height + 1 {
-            return self.halt(format!("gap: the executor is at height {}, block {} arrived; the blocks in between were not executed (run `meme-node execute --save-resume` over them and reseed)", self.height, h.height), false);
+            // never a halt: the executor is simply behind this block. The node runs the stored blocks in order (`LightNode::run_from_disk`, then a refetch from the peer for the ones it
+            // does not hold) and goes on to the tip; this block is skipped (not checked) meanwhile and `behind_since` lets the node see that the executor needs the catch-up.
+            self.behind_at = Some(h.height);
+            return ExecOutcome::Skip { why: format!("catching up: the executor is at height {}, block {} arrived; it runs the stored blocks in between first", self.height, h.height), unsupported: false };
         }
+        self.behind_at = None;
         if h.parent != self.last_root {
             return self.halt(format!("the pre-state is not on this chain: block {} does not build on the block {} the executor stopped at", h.height, self.height), false);
         }
@@ -1048,6 +1071,12 @@ impl ExecCheck {
         self.tdh_need.take()
     }
 
+    /// The day whose TDH list the executor waits for, and the plain words of the failure it waits behind (for the status sentence).
+    pub fn waiting_for(&self) -> Option<(Option<u32>, String)> {
+        let f = &self.failures[self.skipping?];
+        Some((self.tdh_wait_day(), f.plain.clone()))
+    }
+
     /// True while the store waits behind a failure for a missing TDH day table (the replay then says so instead of "waiting for a saved state").
     pub fn waits_for_tdh_table(&self) -> bool {
         self.tdh_wait_day().is_some()
@@ -1080,6 +1109,24 @@ impl ExecCheck {
         self.skipping = None;
         self.retry = true;
         true
+    }
+
+    /// Failures written by an OLDER version whose block this version has since re-executed and matched (`runs`: the live check's and the replay's matched ranges of this run) are marked
+    /// resolved (kept in the list, never removed). An entry of this version is never touched here. True when the list changed (and was saved).
+    pub fn mark_reverified(&mut self, runs: &[[u64; 2]]) -> bool {
+        let now = now_secs();
+        let mut changed = false;
+        for (i, f) in self.failures.iter_mut().enumerate() {
+            if self.skipping == Some(i) || f.resolved_at.is_some() || f.version.as_deref() == Some(BUILD_VERSION) || !runs.iter().any(|r| r[0] <= f.height && f.height <= r[1]) {
+                continue;
+            }
+            f.resolved_at = Some(now);
+            changed = true;
+        }
+        if changed {
+            self.save_failures();
+        }
+        changed
     }
 
     /// The block at `height` got past the TDH-table check: a failure that was waiting for a table at this height is resolved (kept, marked).
