@@ -381,6 +381,36 @@ so it may fail even when reachable, and then only `tcp/4001` can work.
 
 Tests use bytes taken from the spec captures (Status answers, the 259-byte vote, sync request frames, protocol lists, the anchor) and `testdata/blocks-dump.txt`.
 
+## The Watcher's two private or outside inputs for the ledger replay
+
+### The public Ethereum node (`MEME_ETH_RPC`)
+
+From day 20792 on, nobody on the network serves the TDH day lists, so the Watcher derives them itself (`src/light/tdh_derive_live.rs`): the chain's own wallet groups plus public Ethereum data, and it writes a day only after it equals the on-chain item (wallet root, token root, counts, total). The Ethereum side is read from a **public Ethereum JSON-RPC node**: by default `https://rpc.mevblocker.io`, override with the environment variable `MEME_ETH_RPC` (any archive-capable node; `MEME_ETH_RPC` unset or empty means the default).
+
+* What is asked: only `eth_getLogs` (the logs of the four TDH contracts and the Manifold `totalMax` events), `eth_getBlockByNumber` (the day's boundary blocks) and `eth_call` (`getClaimForToken` of the low token ids), all public chain data that every Ethereum node serves to everybody. Nothing else is called.
+* What is never sent: no wallet address of yours, no key, no signature, no account, no file of the genesis folder. The request bodies hold contract addresses, block numbers and token ids only.
+* When: only while the replay needs a day list that no file holds; after that the logs come from the cache `light/eth/` (the logs of Ethereum are the same for everybody). Without a reachable node the replay waits at that day and says so; nothing else in the Watcher uses it.
+* On screen: while a day is being derived, the status line under the replay says in plain words which node is asked and that no wallet or key data is sent (`/api/status` `tdh_tables.plain`, `tdh_tables_line`).
+
+### The handle fixes file (block 66,391 onwards)
+
+Rule 13 opens at block 66,391 with one more import (kind 3): the "Handle fixes v1" file, 52 bytes with one entry, whose keccak256 the schedule names: `9c1ab6f08df09b9337fefe5f5df421f533caac703e9261d2b1059c47bf196d4e`. Like the identities and waves files it is private data (never committed, never printed) and lives in the genesis folder under the name `handleFixes-<keccak256>`:
+
+`~/.meme-watcher/genesis/handleFixes-9c1ab6f08df09b9337fefe5f5df421f533caac703e9261d2b1059c47bf196d4e` (or any path in `MEME_HANDLE_FIXES_FILE`).
+
+Without it the replay stops at 66,391 and says so in plain words ("Block 66,391 needs one small private file ..."); the failure is recorded as "no data" (not a mismatch) and the replay runs the block again after the next restart of the Watcher, once the file is in place.
+
+Mac steps (read only; the official app is never started and its binary is never run, only read):
+
+1. The official binary is inside the installed app: `/Applications/6529 Validator.app/Contents/Resources/validator` (any copy of 0.31.6 or later; 0.31.18 is current). If the app is elsewhere: `find "/Applications/6529 Validator.app" -type f -size +50M`.
+2. Run the command of the installed Watcher (nothing to build; the file is found by its magic bytes `41 1e 00 01`, its length from the entries and its keccak256, and written with mode 600; a path inside a git repository, for either the binary or the output, and an existing output file are refused):
+   ```
+   "/Applications/Meme Watcher.app/Contents/MacOS/meme-watcher" handle-fixes-check \
+     --extract-from "/Applications/6529 Validator.app/Contents/Resources/validator"
+   ```
+   The output goes to `~/.meme-watcher/genesis/handleFixes-9c1ab6f08df09b9337fefe5f5df421f533caac703e9261d2b1059c47bf196d4e` (give `--out <path>` for another place). It prints the offset, the length (52), the hash and the entry count (1), never the entry. From a source build the same command is `target/release/meme-node handle-fixes-check --extract-from <binary>`.
+3. Check it any time: `"/Applications/Meme Watcher.app/Contents/MacOS/meme-watcher" handle-fixes-check` (exit 0 when the file at the default place has the schedule's hash and parses). Then restart the Watcher: the replay runs block 66,391 again with the file.
+
 ## Fork schedule
 
 The 0.27.1 beacon (Ethereum) schedule stops at epoch 502988 (2027-01-15). Meme Node carries its own updatable fork schedule, a data file (`data/fork-schedule.json`, override `MEME_FORK_SCHEDULE`) with explicit end markers and loud errors past them; see docs/FORK-SCHEDULE.md.

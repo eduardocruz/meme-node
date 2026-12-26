@@ -917,7 +917,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         0x701 => {
             let (matter, tk) = (b.u("matter") as u8, b.u("targetKind") as u8);
             let (target, cat) = (b.b32("target"), b.b32("category"));
-            want.extend([ekey(0x0113, &[&e.principal]), ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
+            want.extend([ekey(0x0113, &[&e.principal]), ekey(0x0101, &[&target]), ekey(0x0705, &[&cat]), ekey(0x0709, &[]), ekey(0x0708, &[]), ekey(0x070a, &[&[3]]), ekey(0x0003, &[&[4], &[0u8; 32]]), ekey(0x0005, &[&[4], &[0u8; 32], &cat])]);
             if tk == 2 {
                 // wave target (V56.1): the wave record and the read group's membership reads
                 want.push(ekey(0x0501, &[&target]));
@@ -947,9 +947,9 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
                 }
                 want.push(k);
             }
-            for (k, v) in ov.scan(&ekey(0x0707, &[&[matter]])) {
+            for (k, v) in ov.scan(&ekey(0x0707, &[&[km]])) {
                 if v.len() == 36 {
-                    want.push(ekey(0x0703, &[&v[4..36], &[matter]]));
+                    want.push(ekey(0x0703, &[&v[4..36], &[km]]));
                 }
                 want.push(k);
             }

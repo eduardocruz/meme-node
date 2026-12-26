@@ -92,6 +92,19 @@ enum Cmd {
         #[arg(long)]
         update_proxy: Option<String>,
     },
+    /// Rule 13's handle corrections file (private, 52 bytes): check it, or with --extract-from cut it out of the installed official 6529 Validator app's binary (read only, the binary is never run)
+    /// into ~/.meme-watcher/genesis/handleFixes-<hash> (mode 600). Prints the hash and the entry count only.
+    HandleFixesCheck {
+        /// The file to check (default: $MEME_HANDLE_FIXES_FILE, then ~/.meme-watcher/genesis/handleFixes-<hash>).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The official release binary to cut it from (the app's `validator` file inside the .app; 0.31.6 or later).
+        #[arg(long)]
+        extract_from: Option<PathBuf>,
+        /// Where --extract-from writes it (default ~/.meme-watcher/genesis/handleFixes-<hash>).
+        #[arg(long, requires = "extract_from")]
+        out: Option<PathBuf>,
+    },
     /// Show the running watcher's status (asks http://127.0.0.1:6540/api/status); with none running, prints version and `offline`.
     Status {
         #[arg(long)]
@@ -277,6 +290,7 @@ fn main() -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::HandleFixesCheck { file, extract_from, out } => Ok(ExitCode::from(meme_node::handle_fix_import::run_check(file, extract_from, out) as u8)),
         Cmd::Rollback { net } => {
             let o = opts(net)?;
             let (from, to) = update::rollback(&o)?;
