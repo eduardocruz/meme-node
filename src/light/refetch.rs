@@ -147,6 +147,18 @@ impl Refetch {
         self.local = m;
     }
     /// True while the next wanted height is held locally (the caller should take it before asking the peer).
+    /// True when the raw record of `h` is already held for `take_local`.
+    pub fn holds_local(&self, h: u64) -> bool {
+        self.local.contains_key(&h)
+    }
+
+    /// A raw block record the node holds elsewhere (the recent window, the saved bodies): used like the local raw store's, authenticated the same way by `take_local`.
+    pub fn offer_local(&mut self, h: u64, raw: Vec<u8>) {
+        if h >= self.next && h <= self.to {
+            self.local.entry(h).or_insert(raw);
+        }
+    }
+
     pub fn has_local_next(&self) -> bool {
         self.active() && self.local.contains_key(&self.next)
     }

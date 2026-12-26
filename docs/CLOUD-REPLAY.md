@@ -241,3 +241,21 @@ What had to change for the Watcher path to match the cloud path:
 * **115,223**: the TDH list of day 20812 (the cloud path has none; the Watcher path derives it: 11,227 wallets, 10,263 identities, equal to the on-chain item).
 
 Results: `meme-node execute` from `valid-113346` (cloud path, lists held to day 20811) now matches 113,347..=115,222 and stops there for want of the day-20812 list. The offline Watcher path (`watcher_replay`, `RESUME_FROM` a kept snapshot, derived days 20792..=20812 stored) matches **60,455..=117,496**, the end of the data (the first part 37,415..=60,500 was run again from the bundled seed with this build), 20 daily applies (60,679 day 20793 ... 115,223 day 20812). The handle-fix file of 66,391 is read from the genesis folder (see docs/FOLLOWER.md, "The handle fixes file").
+
+## Live tip while a day list is pending (0.3.72)
+
+**The stall (Watcher 0.3.71 on the Mac).** The live check, seeded at 57,812, matched 57,813..=60,564 and then showed `halted: gap: the executor is at height 60564, block 119529 arrived`. The blocks 60,565.. were stored; the executor had been waiting for a
+day list (or had just restarted with that wait armed), live blocks went on arriving, and the first live block that reached `ExecCheck::step` with no failure to wait behind hit the old `gap` halt, which nothing ever cleared.
+
+What changed:
+
+* `ExecCheck::step`: a block above `height + 1` is **skipped with a plain reason** ("catching up: ..."), never a halt. `LightNode::exec_behind_tick` (run from `exec_tick`, every follower poll) plans the refetch of blocks that are not stored
+  and re-plans a refetch that could not start or stopped (every 60 s); the stored blocks are run in order by `run_from_disk` / `refetch_use_local`, which also take blocks from the recent window and saved bodies (a live block that arrived while it ran).
+  A wait for a day list (`waiting_for_tdh_list`) resumes by itself after the list is derived or fetched, and the backfill goes on to the tip, then block by block.
+* The background replay's goal is the **verified tip** (not the live check's start): one process runs 37,415..tip, writes matched runs for every block (green only when the recomputed state root equals the header's), and says what it waits for.
+* Status text (`light.exec.plain`, `verification_summary`, `exec_replay.plain`): "The ledger check is now at block X of Y: waiting for the day-N token-holder list ... / running the stored blocks in order (n to go) / up to date".
+* An entry in `exec-failures.json` written by an OLDER version is marked `resolved_at` (kept, never removed) once this version has recomputed and matched its block.
+
+Test (offline, the Watcher's own `ExecCheck`): `SNAP=<scratch/snaps>:113346 LIVE_SIM=1 SAVED_DAYS=1 SAVED_DAYS_UPTO=20811 ETH_RPC_ONLINE=0 watcher_replay <replay-data> <work>/light 117496` starts from `valid-113346`, offers the live tip (block 117,496) to the executor
+while a day list is pending and every 1,000 blocks, takes the saved list when it "arrives", and exits 1 unless the executor ends matched at the tip. Unit/integration tests: `tests/light_exec_seed.rs`
+(`a_block_ahead_of_the_executor_is_skipped_not_halted...`, `a_live_block_arriving_during_the_backfill_is_followed_after_it_and_nothing_halts`).

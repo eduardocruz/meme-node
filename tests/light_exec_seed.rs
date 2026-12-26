@@ -989,20 +989,20 @@ fn the_replay_runs_the_stored_blocks_from_the_oldest_kept_snapshot_and_turns_the
     let before = b.status();
     assert_eq!(before.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 7, h0 + 10]]);
     let rp = before.exec_replay.expect("a replay is running");
-    assert_eq!((rp.state, rp.from, rp.at, rp.to), ("running", h0, h0, h0 + 6));
-    assert!(rp.plain.starts_with(&format!("Recomputing the ledger from block {}, now at {} of {}", h0 + 1, h0, h0 + 6)), "{}", rp.plain);
+    assert_eq!((rp.state, rp.from, rp.at, rp.to), ("running", h0, h0, h0 + 10), "the replay runs to the tip, not only to the live check's start");
+    assert!(rp.plain.starts_with(&format!("Recomputing the ledger from block {}, now at {} of tip {}", h0 + 1, h0, h0 + 10)), "{}", rp.plain);
     // without the identity import data the replay starts from the oldest kept snapshot, and says what Nov 30 and Dec 1 need
     assert_eq!(rp.seed, format!("kept snapshot {h0}"));
     assert!(rp.plain.contains("Nov 30 and Dec 1 need the identity import data (a file inside the official app): put it at ~/.meme-watcher/genesis/identities"), "{}", rp.plain);
     assert!(b.verification_summary().contains(&rp.plain), "{}", b.verification_summary());
     // paced: one step runs at most 8 blocks and the next one is not due at once
-    assert_eq!(b.replay_tick(100), 6);
+    assert_eq!(b.replay_tick(100), 8, "one paced step is at most 8 blocks");
     assert_eq!(b.replay_tick(100), 0, "not due yet");
     assert_eq!(run_replay(&mut b), "done");
     let st = b.status();
     assert_eq!(st.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "the replay's blocks join the live check's run: everything from the oldest snapshot is green");
     let rp = st.exec_replay.unwrap();
-    assert_eq!((rp.state, rp.matched, rp.failures), ("done", 6, 0), "the replay's own blocks");
+    assert_eq!((rp.state, rp.matched, rp.failures), ("done", 10, 0), "the replay's own blocks: everything up to the tip");
     assert!(rp.plain.starts_with("Recomputed the ledger from block"), "{}", rp.plain);
     assert!(b.status().exec.unwrap().failures.is_empty());
     // its store is gone (it is a full copy of the ledger), a marker stays, and the live store was never touched
@@ -1014,7 +1014,7 @@ fn the_replay_runs_the_stored_blocks_from_the_oldest_kept_snapshot_and_turns_the
     let b2 = rig.open();
     let st = b2.status();
     assert_eq!(st.exec_replay.as_ref().map(|r| r.state), Some("done"));
-    assert_eq!(st.exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 6]], "the replay's runs are still reported (the live check's own runs start again with the process)");
+    assert_eq!(st.exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "the replay's runs are still reported (the live check's own runs start again with the process)");
     drop(b2);
     rig.done();
 }
@@ -1036,7 +1036,7 @@ fn the_replay_stops_at_a_mismatch_records_it_and_re_anchors_on_the_next_kept_sna
     assert_eq!(f, vec![(h0 - 5, "unsupported", Some(h0 - 1)), (h0 + 4, "state_root_mismatch", Some(h0 + 6))]);
     let file = std::fs::read_to_string(rig.dir.join("light/exec-failures.json")).unwrap();
     assert!(file.contains("old one") && file.contains(&format!("\"height\":{}", h0 + 4)), "{file}");
-    assert_eq!(st.exec_replay.map(|r| (r.state, r.matched, r.failures)), Some(("done", 3, 1)));
+    assert_eq!(st.exec_replay.map(|r| (r.state, r.matched, r.failures)), Some(("done", 7, 1)));
     drop(b);
     rig.done();
 }
@@ -1120,7 +1120,7 @@ fn a_replay_that_failed_under_an_older_version_runs_again_under_this_one_and_goe
     assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 10]], "the new replay covers the block the older one failed on");
     assert!(ex.retracted_ranges.is_empty());
     let rp = st.exec_replay.unwrap();
-    assert_eq!((rp.state, rp.matched, rp.failures, rp.version), ("done", 6, 0, me));
+    assert_eq!((rp.state, rp.matched, rp.failures, rp.version), ("done", 10, 0, me));
     // the older failure is NOT deleted: it stays in the list, written by 0.3.23, and the new run adds none
     assert_eq!(ex.failures.len(), 1);
     assert_eq!((ex.failures[0].version.as_deref(), ex.failures[0].replay), (Some("0.3.23"), true));
@@ -1147,7 +1147,7 @@ fn a_block_the_new_version_cannot_match_turns_non_green_even_when_an_older_repla
     assert_eq!(b.status().exec.unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "kept until the new replay has run over them");
     assert_eq!(run_replay(&mut b), "done");
     let ex = b.status().exec.unwrap();
-    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 6], [h0 + 7, h0 + 10]].iter().fold(vec![], |mut v: Vec<[u64; 2]>, r| { match v.last_mut() { Some(l) if l[1] + 1 == r[0] => l[1] = r[1], _ => v.push(*r) } v }), "only the failed block is taken back: the blocks skipped behind it were not contradicted");
+    assert_eq!(ex.matched_ranges, vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 10]].iter().fold(vec![], |mut v: Vec<[u64; 2]>, r| { match v.last_mut() { Some(l) if l[1] + 1 == r[0] => l[1] = r[1], _ => v.push(*r) } v }), "only the failed block is taken back: the blocks skipped behind it were not contradicted");
     assert_eq!(ex.retracted_ranges, vec![[h0 + 4, h0 + 4]]);
     assert_eq!(ex.failures.len(), 1);
     assert_eq!(ex.failures[0].version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
@@ -1155,7 +1155,7 @@ fn a_block_the_new_version_cannot_match_turns_non_green_even_when_an_older_repla
     // a restart keeps both facts
     let b2 = rig.open();
     let ex = b2.status().exec.unwrap();
-    assert_eq!((ex.matched_ranges, ex.retracted_ranges), (vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 6]], vec![[h0 + 4, h0 + 4]]));
+    assert_eq!((ex.matched_ranges, ex.retracted_ranges), (vec![[h0 + 1, h0 + 3], [h0 + 5, h0 + 10]], vec![[h0 + 4, h0 + 4]]));
     drop(b2);
     rig.done();
 }
@@ -1231,13 +1231,13 @@ fn with_the_identity_data_and_the_blocks_the_replay_starts_from_the_pinned_state
     let o = rig.pinned(Identities::Ready, true);
     let mut b = rig.open_with(o.clone(), None);
     let rp = b.status().exec_replay.expect("the pinned replay is running");
-    assert_eq!((rp.state, rp.from, rp.at, rp.to, rp.seed.as_str()), ("running", h0, h0, h0 + 6, format!("pinned {h0}").as_str()));
+    assert_eq!((rp.state, rp.from, rp.at, rp.to, rp.seed.as_str()), ("running", h0, h0, h0 + 10, format!("pinned {h0}").as_str()));
     assert!(!rp.plain.contains("identity import data"), "{}", rp.plain);
     assert_eq!(run_replay(&mut b), "done");
     let st = b.status();
     assert_eq!(st.exec.as_ref().unwrap().matched_ranges, vec![[h0 + 1, h0 + 10]], "the pinned replay's blocks join the live check's run");
     let rp = st.exec_replay.unwrap();
-    assert_eq!((rp.state, rp.matched, rp.failures, rp.seed.as_str()), ("done", 6, 0, format!("pinned {h0}").as_str()));
+    assert_eq!((rp.state, rp.matched, rp.failures, rp.seed.as_str()), ("done", 10, 0, format!("pinned {h0}").as_str()));
     assert!(b.drain_log().join("\n").contains("bundled start state"));
     drop(b);
     // a restart does not run it again, whatever the identity data says now, and the seed is still reported
@@ -1274,7 +1274,7 @@ fn a_replay_from_a_kept_snapshot_runs_again_from_the_pinned_state_once_the_ident
     assert!(rp.plain.contains(IDENTITIES_MISSING), "{}", rp.plain);
     assert_eq!(run_replay(&mut b), "done");
     let rp = b.status().exec_replay.unwrap();
-    assert_eq!((rp.seed.as_str(), rp.matched), (format!("kept snapshot {h0}").as_str(), 6));
+    assert_eq!((rp.seed.as_str(), rp.matched), (format!("kept snapshot {h0}").as_str(), 10));
     assert!(rp.plain.contains(IDENTITIES_MISSING), "the sentence stays while Nov 30 and Dec 1 are not recomputed: {}", rp.plain);
     drop(b);
     // the file is put in place: this version's result from a kept snapshot is not final, the replay runs again from the pinned state
@@ -1452,4 +1452,83 @@ fn greens_of_an_older_version_stay_green_at_every_step_of_the_new_replay_and_onl
     assert_eq!(c.iter().filter(|x| **x != 'g').count(), 1, "{c:?}");
     drop(b2);
     rig.done();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// A live block that arrives while the executor is behind the tip is never a halt (Watcher 0.3.71: "gap: the executor is at height 60564, block 119529 arrived ...").
+
+/// The executor itself: a block far ahead of its height is skipped with a plain reason, `halted()` stays None, `take_behind()` says so, and the blocks in between then run in order.
+#[test]
+fn a_block_ahead_of_the_executor_is_skipped_not_halted_and_the_blocks_in_between_run_in_order() {
+    let kp = keys();
+    let (h0, slot0, n) = (49_160u64, 53_290u64, 5u64);
+    let (sd, ow, w) = (tmp("gp-seed"), tmp("gp-o"), tmp("gp-w"));
+    seed(&sd, h0, slot0);
+    let blocks = chain(&kp, &sd, &ow.join("o"), h0, slot0, n);
+    let mut ex = ExecCheck::open(&w.join("exec"), Some(&sd), vec![]).unwrap();
+    let last = &blocks[n as usize - 1].0;
+    match ex.on_block(&last.header, &last.root, &last.body) {
+        ExecOutcome::Skip { why, unsupported } => assert!(why.starts_with("catching up") && !unsupported, "{why}"),
+        o => panic!("{o:?}"),
+    }
+    assert!(ex.halted().is_none(), "a gap is never a halt: {:?}", ex.halted());
+    assert!(ex.take_behind() && !ex.take_behind(), "the node is told once that the executor is behind");
+    assert!(ex.can_run_to(h0 + n), "nothing holds the executor back, it can run the stored blocks");
+    for (m, _) in &blocks {
+        assert_eq!(ex.on_block(&m.header, &m.root, &m.body), ExecOutcome::Match, "block {}", m.header.height);
+    }
+    assert_eq!((ex.height(), ex.status().matched), (h0 + n, n));
+    for d in [sd, ow, w] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The Watcher path: the executor is behind (its blocks are in the local raw store), a new live block arrives in the middle of the catch-up. The live block is skipped meanwhile,
+/// stored, and the executor ends matched at the live block (the new tip), then follows the next live block directly.
+#[test]
+fn a_live_block_arriving_during_the_backfill_is_followed_after_it_and_nothing_halts() {
+    let kp = keys();
+    let n = 6u64;
+    let (h0, slot0) = (49_160u64, 53_290u64);
+    let (dir, sd, kept, ow) = (tmp("lv-node"), tmp("lv-seed"), tmp("lv-kept"), tmp("lv-o"));
+    seed(&sd, h0, slot0);
+    let blocks = chain(&kp, &sd, &ow.join("o"), h0, slot0, n + 2);
+    let mut ex = ExecCheck::open(&tmp("lv-w0").join("exec"), Some(&sd), vec![]).unwrap();
+    ex.keep_snapshot(&kept).unwrap();
+    drop(ex);
+    // the first n blocks were verified by the node earlier; its executor is gone (restart), the raw store holds them
+    let mut a = open_node(&dir, NodeCfg { exec_dir: Some(sd.clone()), ..Default::default() }, &kp, Some((h0, slot0)));
+    for (m, raw) in &blocks[..n as usize] {
+        assert!(a.on_chain_block(m, raw).accepted);
+    }
+    a.checkpoint().unwrap();
+    drop(a);
+    let _ = std::fs::remove_dir_all(dir.join("light/exec"));
+    let _ = std::fs::remove_dir_all(dir.join("light/recent"));
+    std::fs::create_dir_all(dir.join("light/recent")).unwrap();
+    std::fs::create_dir_all(dir.join("chain/raw")).unwrap();
+    put_raw_file(&dir, &format!("1796000000000-blocks-{}-16.bin", h0 + 1), blocks[..n as usize].iter().map(|(_, r)| r.clone()).collect());
+    let mut b = open_after(&dir, &kept, &kp);
+    assert_eq!(b.refetch_pump_local(2), 2, "two of the stored blocks");
+    // a new live block arrives while the executor is at h0 + 2
+    assert!(b.on_chain_block(&blocks[n as usize].0, &blocks[n as usize].1).accepted);
+    {
+        let ex = b.v.exec.as_ref().unwrap();
+        assert!(ex.halted().is_none(), "no halt: {:?}", ex.halted());
+        assert_eq!(ex.height(), h0 + 2, "the live block was skipped for now");
+        let plain = b.status().exec.unwrap().plain;
+        assert!(plain.contains(&format!("now at block {}", h0 + 2)) && plain.contains(&format!("of {}", h0 + n + 1)), "{plain}");
+    }
+    while b.refetch_pump_local(3) > 0 {}
+    let log = b.drain_log().join("\n");
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted(), ex.status().matched), (h0 + n + 1, None, n + 1), "{log}");
+    assert!(b.status().exec.unwrap().plain.contains("up to date"));
+    // and the next live block is run as it arrives
+    assert!(b.on_chain_block(&blocks[n as usize + 1].0, &blocks[n as usize + 1].1).accepted);
+    let ex = b.v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.halted(), ex.status().matched), (h0 + n + 2, None, n + 2));
+    for d in [dir, sd, kept, ow] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
