@@ -64,6 +64,10 @@ pub const RULE7_IMPORT_FIRST: u64 = 46_328;
 /// The last block of the rule-7 import on the chain (46,328..=46,338, the census of the chain's own state log): the plan is dropped after it once the cursor is done.
 pub const RULE7_IMPORT_LAST: u64 = 46_338;
 /// Marker written next to the store when a block did not match: the store is not a chain state any more.
+/// The lists beside the state (`execute::save_beside_lists`).
+/// The wallet groups at the first block of the latest UTC day the store ran (`ExecCheck::day_members`).
+pub const DAY_MEMBERS_FILE: &str = "day-members.json";
+pub const BESIDE_FILE: &str = "exec-beside-lists.json";
 pub const DIVERGED_FILE: &str = "exec-diverged.json";
 const RECENT: usize = 16;
 
@@ -184,6 +188,16 @@ pub struct ExecCheck {
     /// While set, live blocks are skipped (not halting) with this reason: the executor is being brought up to the tip with blocks fetched from peers.
     pause: Option<String>,
     halt_day: Option<u32>,
+    /// What the last missing-TDH-table stop needs to derive that day (`tdh_derive_live`): taken by the node.
+    tdh_need: Option<super::tdh_derive_live::Need>,
+    /// The chain's wallet groups (`AddressBinding` rows by principal) of the state the FIRST block of a UTC day runs on, kept for that day (`Source::Membership` takes the groups kept at the day's first block, not
+    /// those of the block that applies the day's TDH item, which comes about 18 minutes later). Written next to the store (`day-members.json`) so a restart inside that window still has it.
+    day_members: Option<(u32, Vec<Vec<String>>)>,
+    /// The two lists kept beside the state that the commitment's slots 11 (ethInputRoot, rule 13) and 15 (outbox, rule 18) are formed from (`block_end::commitment_slots`), as `meme-node execute` carries them
+    /// (sidecar `exec-beside-lists.json` next to `exec-resume.json`). `beside_known` is false for a state that holds an EthInput and has no sidecar of its height: such a block is then a named gap.
+    eth_acc: ListAcc,
+    outbox_acc: ListAcc,
+    beside_known: bool,
     halted: Option<String>,
     st: ExecStatus,
     recent: VecDeque<ExecRecent>,
@@ -277,7 +291,10 @@ pub(crate) fn load_tdh(dirs: &[PathBuf]) -> Result<TdhTables> {
 
 /// The wallet leaves of the folders, the verified fetched days first (see `load_tdh`).
 pub(crate) fn load_leaves(dirs: &[PathBuf]) -> Result<WalletLeaves> {
-    WalletLeaves::load(&super::tdh_fetch::expand_dirs(dirs))
+    let l = WalletLeaves::load(&super::tdh_fetch::expand_dirs(dirs))?;
+    // the tx executor reads the held day lists for `cap(p)` (rating cap, pTDH credit, poll ballots) as `meme-node execute` does (`execute::run`): the Watcher's own lists, verified ones first
+    crate::day_roll::set_held_leaves(&l);
+    Ok(l)
 }
 
 /// The rule schedule through `EXEC_RULE` (real entries of rules 6 to 10, rule 11 only when known): the same function `execute::run` uses (`execute::known_schedule`), so the models live in one place.
@@ -359,11 +376,22 @@ impl ExecCheck {
         }
         let tdh = load_tdh(&tdh_dirs)?;
         let leaves = load_leaves(&tdh_dirs).unwrap_or_default();
+        let (eth_acc, outbox_acc, beside_known) = crate::execute::load_beside_lists(work, r.height, &disk);
+        let day_members: Option<(u32, Vec<Vec<String>>)> = std::fs::read(work.join(DAY_MEMBERS_FILE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| Some((v["day"].as_u64()? as u32, serde_json::from_value(v["groups"].clone()).ok()?)));
         let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![] };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
-        let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
+        let mut skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
+        // a failure for a missing TDH day table did not move the store: after a restart the block is simply run again, which finds the table (a verified or derived day) or asks for it again
+        // (`tdh_need`, which a restart lost); the failure entry stays and is marked resolved once the block runs
+        let mut retry = false;
+        if let Some(i) = skipping {
+            if failures[i].kind == "unsupported" && failures[i].reason.contains("TDH weights of day ") && !work.join(DIVERGED_FILE).exists() {
+                skipping = None;
+                retry = true;
+            }
+        }
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -436,7 +464,10 @@ impl ExecCheck {
         if pick.pinned {
             std::fs::write(work.join(PINNED_SEED_FILE), b"seeded from a PINNED kept snapshot\n")?;
         }
-        // the resume record goes last: an interrupted seeding has none, so the next start seeds again
+        // the lists beside the state of that snapshot (rules 13 / 18), when it has them; then the resume record last: an interrupted seeding has none, so the next start seeds again
+        if let Ok(b) = std::fs::read(pick.dir.join(BESIDE_FILE)) {
+            std::fs::write(work.join(BESIDE_FILE), b)?;
+        }
         r.save(work)?;
         let mut e = Self::from_dir(work, tdh_dirs)?;
         e.kept_dir = Some(kept.to_path_buf());
@@ -479,6 +510,7 @@ impl ExecCheck {
         }
         w.finish()?.flush()?;
         Resume { height: self.height, block_root: self.last_root, state_root: [0; 32], th: self.th.clone(), td: self.td.clone(), b32: self.b32, rosters: self.rosters.clone(), dw: self.dw.clone(), parent_slot: self.parent_slot }.save(&tmp)?;
+        crate::execute::save_beside_lists(&tmp, self.height, &self.eth_acc, &self.outbox_acc)?;
         if dir.join(PINNED_MARKER).exists() {
             // never replace a pinned snapshot (it is a seed chosen by the operator)
             let _ = std::fs::remove_dir_all(&tmp);
@@ -744,6 +776,15 @@ impl ExecCheck {
             }
             if missing_tdh_day(&parsed, &self.tdh).is_some() {
                 self.halt_day = Some(day);
+                // the item of this block (part of the verified body) and the chain's own wallet groups at the state this block runs on: the Watcher can derive the day's list from them
+                if let (Some(item), Some(disk)) = (crate::execute::daily_items(&parsed).into_iter().find(|d| d.0 == day).map(|d| d.1.to_vec()), self.disk.as_ref()) {
+                    let utc = ((GENESIS_MS + h.slot * SLOT_MS) / 86_400_000) as u32;
+                    let members = match &self.day_members {
+                        Some((d, g)) if *d == utc => g.clone(),
+                        _ => super::tdh_derive_live::members_from_state(&|p| crate::state_predict::View::scan(&DiskView(disk), p)),
+                    };
+                    self.tdh_need = Some(super::tdh_derive_live::Need { day, item, height: h.height, members });
+                }
                 return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
             }
         }
@@ -788,6 +829,24 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: no data: the rule-6 identity import (blocks {}..={}) needs the identity import file (identity import file not available: ~/.meme-watcher/genesis/identities or MEME_IDENTITIES_FILE) or the state log of the chain export (state-log-commits-<a>-<b>.jsonl.gz with a <= {} and b >= {}) in the Watcher's data folder (light/, light/exec/ or the exec dir)", crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL, crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL), "The checker needs the chain export's state log to verify the identity import of blocks 43,511 to 43,647".into(), false);
             }
         }
+        // rule 13's handle corrections (block 66,391) come from a private file beside the identities file (`handle_fix_import`); looked for until the import's cursor is written
+        if h.rule >= 13 && crate::handle_fix_import::loaded().is_none() && self.disk.as_ref().is_some_and(|d| d.get(&crate::handle_fix_import::key(0x013c, &[])).ok().flatten().is_none()) {
+            crate::handle_fix_import::load_from_dirs(&self.tdh_dirs);
+        }
+        // the head's and the outbox's lists are carried beside the state: `block_end` then runs rule 13's EthInput and rule 18's outbox, and the commitment's slots 11 / 15 are formed below
+        crate::block_end::ETH_LEAVES.lock().unwrap().clear();
+        crate::block_end::set_beside_carried(self.beside_known);
+        // the first block of a UTC day: the groups of the state it runs on are what the TDH of that day is grouped by
+        let utc_day = |slot: u64| ((GENESIS_MS + slot * SLOT_MS) / 86_400_000) as u32;
+        if self.parent_slot.map(utc_day) != Some(utc_day(h.slot)) || self.day_members.as_ref().is_none_or(|d| d.0 > utc_day(h.slot)) {
+            if self.day_members.as_ref().map(|d| d.0) != Some(utc_day(h.slot)) {
+                if let Some(disk) = self.disk.as_ref() {
+                    let g = super::tdh_derive_live::members_from_state(&|p| crate::state_predict::View::scan(&DiskView(disk), p));
+                    let _ = std::fs::write(self.dir.join(DAY_MEMBERS_FILE), serde_json::json!({"day": utc_day(h.slot), "groups": g}).to_string());
+                    self.day_members = Some((utc_day(h.slot), g));
+                }
+            }
+        }
         let predicted = {
             let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
             let view = DiskView(disk);
@@ -821,7 +880,7 @@ impl ExecCheck {
             if k.len() == 6 && k[0] == 0x0c && k[1] == 0x17 && v.is_some() {
                 let d = u32::from_be_bytes(k[2..6].try_into().unwrap()) as u64;
                 if let (false, Some(prev)) = (self.rosters.contains_key(&d), self.rosters.get(&(d - 1))) {
-                    let (ids, w) = derive_roster_next(&DiskView(self.disk.as_ref().expect("store")), prev, GENESIS_MS + h.slot * SLOT_MS);
+                    let (ids, w) = crate::state_predict::derive_roster_next_l(&DiskView(self.disk.as_ref().expect("store")), prev, GENESIS_MS + h.slot * SLOT_MS, Some(&self.leaves));
                     self.rosters.insert(d, ids);
                     self.dw.insert(d, w);
                 }
@@ -831,14 +890,27 @@ impl ExecCheck {
         if let Err(e) = fold_beside(&mut self.th, &mut self.td, &mut self.b32, h.height, &parsed) {
             return self.abandon(h, format!("store advanced but the Beside accumulators could not be extended: {e:#}"));
         }
-        let mut computed = match self.commitment_of(h) {
+        // slots 11 and 15 of the commitment (rules 13 and 18): the block's Ethereum item leaves join `ethItemAcc`, the roots are read from the state after the block
+        for leaf in std::mem::take(&mut *crate::block_end::ETH_LEAVES.lock().unwrap()) {
+            self.eth_acc.push(leaf);
+        }
+        let slots = {
+            let rule_now = crate::fork_table::rule_at_slot(h.slot);
+            let Some(disk) = self.disk.as_ref() else { return self.abandon(h, "the executor store is closed".into()) };
+            let get = |k: &[u8]| disk.get(k).ok().flatten();
+            match crate::block_end::commitment_slots(&get, rule_now, &self.eth_acc, &mut self.outbox_acc) {
+                Ok(x) => x,
+                Err(e) => return self.abandon(h, format!("{e}")),
+            }
+        };
+        let mut computed = match self.commitment_of(h, &slots) {
             Ok(c) => c,
             Err(e) => return self.abandon(h, format!("store advanced but the state root is not computable: {e:#}")),
         };
         // a header of a rule newer than every schedule entry held (rule 11, whose entry is in no binary we hold): the tree roots are ours, only the rule word and the schedule root
         // are in doubt, so the candidate entries are tried against the header's state root. An entry that reproduces it is kept (and saved next to the store) [INF] until the real one is read.
         if computed != h.state_root && self.entry_missing(h) {
-            match self.adopt_rule_entry(h) {
+            match self.adopt_rule_entry(h, &slots) {
                 Ok(Some(name)) => {
                     eprintln!("[exec_check] rule-{} schedule entry candidate `{name}` reproduces the header state root of block {} (INF: the entry is in no binary)", h.rule, h.height);
                     computed = h.state_root;
@@ -859,7 +931,7 @@ impl ExecCheck {
         self.st.tx_blocks_matched += txr.is_some() as u64;
         // the store is at `height` and so is the record: written after every matched block (a crash in between is caught at the next start)
         let rec = Resume { height: h.height, block_root: *root, state_root: h.state_root, th: self.th.clone(), td: self.td.clone(), b32: self.b32, rosters: self.rosters.clone(), dw: self.dw.clone(), parent_slot: self.parent_slot };
-        if let Err(e) = rec.save(&self.dir) {
+        if let Err(e) = rec.save(&self.dir).and_then(|_| crate::execute::save_beside_lists(&self.dir, h.height, &self.eth_acc, &self.outbox_acc)) {
             self.st.persist_error = Some(format!("{e:#}"));
         }
         ExecOutcome::Match
@@ -966,6 +1038,16 @@ impl ExecCheck {
             return None;
         }
         f.reason.split("TDH weights of day ").nth(1)?.split_whitespace().next()?.parse().ok()
+    }
+
+    /// The need of the last stop for a missing TDH day table, once (see `tdh_derive_live`).
+    pub fn take_tdh_need(&mut self) -> Option<super::tdh_derive_live::Need> {
+        self.tdh_need.take()
+    }
+
+    /// True while the store waits behind a failure for a missing TDH day table (the replay then says so instead of "waiting for a saved state").
+    pub fn waits_for_tdh_table(&self) -> bool {
+        self.tdh_wait_day().is_some()
     }
 
     /// A failure for a missing TDH table ends when the table is there: the verified store (`light/tdh/day-<N>/`, `tdh_fetch`) or a file somebody dropped into one of the folders. The store did not
@@ -1112,8 +1194,8 @@ impl ExecCheck {
         Ok(Some(pick.height))
     }
 
-    fn commitment_of(&self, h: &Header) -> Result<B32> {
-        Ok(commitment(&self.words_with(h, &self.sched)?))
+    fn commitment_of(&self, h: &Header, slots: &(B32, B32)) -> Result<B32> {
+        Ok(crate::rule19::commit::commitment19(&self.words_with(h, &self.sched)?, &slots.0, &slots.1))
     }
 
     /// The header's rule is newer than the newest schedule entry in force at its slot.
@@ -1123,10 +1205,10 @@ impl ExecCheck {
     }
 
     /// Try the candidate entries for `h.rule` (`execute::find_rule_entry`); the one that reproduces the header's state root becomes the schedule and is saved.
-    fn adopt_rule_entry(&mut self, h: &Header) -> Result<Option<String>> {
+    fn adopt_rule_entry(&mut self, h: &Header, slots: &(B32, B32)) -> Result<Option<String>> {
         let mut err = None;
         let found = crate::execute::find_rule_entry(&self.sched, h.rule, h.slot, |v| match self.words_with(h, v) {
-            Ok(w) => commitment(&w) == h.state_root,
+            Ok(w) => crate::rule19::commit::commitment19(&w, &slots.0, &slots.1) == h.state_root,
             Err(e) => { err = Some(e); false }
         });
         if let Some(e) = err {

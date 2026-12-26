@@ -138,6 +138,44 @@ pub struct TdhReport {
     pub plain: String,
 }
 
+/// Write a wallet list as a verified day of the store (`<dir>/day-<N>/`): the list must have the item's count and hash to the item's wallet root (checked here, whatever the source),
+/// then the leaves file (the executor's format) and `meta.json` are written, the meta file first and the leaves file last (atomically), so a day counts only when complete.
+pub fn write_verified_day(dir: &Path, item: &DayItem, entries: &[Entry], source: &str) -> Result<()> {
+    let (root, count) = item.wallets();
+    ensure!(entries.len() == count as usize, "{} wallets, the item says {count}", entries.len());
+    ensure!(list_root_of(ListKind::Wallets, entries) == root, "the list's root differs from the item's");
+    let mut cids: BTreeMap<B32, u64> = BTreeMap::new();
+    let mut leaves = Vec::with_capacity(entries.len());
+    for e in entries {
+        let Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets } = e else { bail!("not a wallet entry") };
+        cids.insert(*cid, *identity_final);
+        let mut l = wallet.to_vec();
+        l.extend_from_slice(cid);
+        l.extend_from_slice(&identity_final.to_be_bytes());
+        l.extend_from_slice(&wallet_final.to_be_bytes());
+        l.push(*n_wallets);
+        leaves.push(hex::encode(l));
+    }
+    let (identities, total): (u32, u64) = (cids.len() as u32, cids.values().sum());
+    let day_dir = dir.join(format!("day-{}", item.day));
+    let doc = serde_json::json!({
+        "format": 1, "day": item.day, "list": "wallet leaves", "leaf_bytes": 69,
+        "source": source,
+        "root_tag": "6529.TdhWalletRoot.v1", "wallet_root": format!("0x{}", hex::encode(root)), "wallet_count": count,
+        "matches_chain_wallet_root": true, "leaves": leaves,
+    });
+    let meta = serde_json::json!({
+        "day": item.day, "block_height": item.height, "wallet_root": format!("0x{}", hex::encode(root)), "wallet_count": count,
+        "identity_count_item": item.identity_count, "identity_count_list": identities, "total_tdh_item": item.total_tdh, "total_tdh_list": total,
+        "totals_agree_with_item": identities == item.identity_count && total == item.total_tdh,
+        "lists_key": format!("0x{}", hex::encode(crate::hash::k(&[&item.item]))), "verified": true,
+    });
+    write_atomic(&day_dir.join("meta.json"), meta.to_string().as_bytes())?;
+    write_atomic(&day_dir.join(leaves_name(item.day)), doc.to_string().as_bytes())?;
+    let _ = std::fs::remove_dir_all(day_dir.join("parts"));
+    Ok(())
+}
+
 struct Cur {
     item: DayItem,
     errors: u32,
@@ -192,6 +230,19 @@ impl TdhFetch {
     #[doc(hidden)]
     pub fn insert_item_for_tests(&mut self, d: DayItem) {
         self.items.insert(d.day, d);
+    }
+
+    /// A day's item taken from a block the replay holds (the stored-block scan starts at the oldest kept body and may never see the roll block of a day the replay stops at): the day is then
+    /// wanted like any scanned one. False when the item is not a `TdhDailyApply` item or the day is known.
+    pub fn add_item(&mut self, item: &[u8], height: u64) -> bool {
+        let Some(d) = DayItem::parse(item, height) else { return false };
+        if self.items.contains_key(&d.day) {
+            return false;
+        }
+        self.log.push(format!("tdh: the replayed block {height} applies TDH day {} (wallet list: {} wallets)", d.day, d.wallets().1));
+        self.items.insert(d.day, d);
+        self.save_index();
+        true
     }
 
     pub fn drain_log(&mut self) -> Vec<String> {
@@ -369,7 +420,7 @@ impl TdhFetch {
 
     /// All chunks are in: read the parts back, hash the whole list against the item's root once more, write the leaves file (the executor's format) and the meta file last.
     fn finish(&self, item: &DayItem) -> Result<()> {
-        let (root, count) = item.wallets();
+        let (_, count) = item.wallets();
         let mut entries: Vec<Entry> = Vec::with_capacity(count as usize);
         for c in 0..Self::chunks_of(count) {
             let b = std::fs::read(self.part_path(item.day, c)).map_err(|e| anyhow!("part {c}: {e}"))?;
@@ -384,38 +435,7 @@ impl TdhFetch {
                 });
             }
         }
-        ensure!(entries.len() == count as usize, "{} wallets, the item says {count}", entries.len());
-        ensure!(list_root_of(ListKind::Wallets, &entries) == root, "the list's root differs from the item's");
-        let mut cids: BTreeMap<B32, u64> = BTreeMap::new();
-        let mut leaves = Vec::with_capacity(entries.len());
-        for e in &entries {
-            let Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets } = e else { bail!("not a wallet entry") };
-            cids.insert(*cid, *identity_final);
-            let mut l = wallet.to_vec();
-            l.extend_from_slice(cid);
-            l.extend_from_slice(&identity_final.to_be_bytes());
-            l.extend_from_slice(&wallet_final.to_be_bytes());
-            l.push(*n_wallets);
-            leaves.push(hex::encode(l));
-        }
-        let (identities, total): (u32, u64) = (cids.len() as u32, cids.values().sum());
-        let day_dir = self.dir.join(format!("day-{}", item.day));
-        let doc = serde_json::json!({
-            "format": 1, "day": item.day, "list": "wallet leaves", "leaf_bytes": 69,
-            "source": format!("fetched from a peer over chain-tdh-lists; every chunk and the whole list verified against the wallet_root of the TdhDailyApply item of block {}", item.height),
-            "root_tag": "6529.TdhWalletRoot.v1", "wallet_root": format!("0x{}", hex::encode(root)), "wallet_count": count,
-            "matches_chain_wallet_root": true, "leaves": leaves,
-        });
-        let meta = serde_json::json!({
-            "day": item.day, "block_height": item.height, "wallet_root": format!("0x{}", hex::encode(root)), "wallet_count": count,
-            "identity_count_item": item.identity_count, "identity_count_list": identities, "total_tdh_item": item.total_tdh, "total_tdh_list": total,
-            "totals_agree_with_item": identities == item.identity_count && total == item.total_tdh,
-            "lists_key": format!("0x{}", hex::encode(crate::hash::k(&[&item.item]))), "verified": true,
-        });
-        write_atomic(&day_dir.join("meta.json"), meta.to_string().as_bytes())?;
-        write_atomic(&day_dir.join(leaves_name(item.day)), doc.to_string().as_bytes())?;
-        let _ = std::fs::remove_dir_all(day_dir.join("parts"));
-        Ok(())
+        write_verified_day(&self.dir, item, &entries, &format!("fetched from a peer over chain-tdh-lists; every chunk and the whole list verified against the wallet_root of the TdhDailyApply item of block {}", item.height))
     }
 
     pub fn report(&self, now: Instant) -> TdhReport {

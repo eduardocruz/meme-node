@@ -49,6 +49,10 @@ pub struct Input {
     pub claim: BTreeMap<U256, u32>,
     pub headers: BTreeMap<U256, u64>,
     pub raw: Vec<RawLog>,
+    /// `Source::Membership` (tdh-v1.5 after the identity switch; official tdh-core `consolidation.rs` 6.6, chain-node `membership.rs`): the wallet groups of the chain's own identities
+    /// (the `AddressBinding` rows grouped by principal), lowercase `0x` wallets. When set, the Ethereum delegation events form no clusters; burn addresses are dropped and a group of
+    /// one wallet is a singleton.
+    pub membership: Option<Vec<Vec<String>>>,
 }
 
 /// Structural and type validation of an input document.
@@ -172,7 +176,7 @@ pub fn read_document(doc: &Value) -> Result<Input, TdhError> {
             removed,
         });
     }
-    Ok(Input { b, t, reg, transfers, events, claim, headers, raw })
+    Ok(Input { b, t, reg, transfers, events, claim, headers, raw, membership: None })
 }
 
 // ---------------------------------------------------------------- result
@@ -557,7 +561,14 @@ pub fn compute_input(inp: &Input, raw: &[RawLog]) -> Result<TdhResult, TdhError>
         })
         .collect();
     let rows = pair_rows(&kept);
-    let (cl, singles, _) = clusters(&rows, reg, &[]);
+    let (cl, singles, _) = match &inp.membership {
+        Some(groups) => (
+            groups.iter().map(|g| g.iter().filter(|w| !sinks.contains(w)).cloned().collect::<Vec<String>>()).filter(|g| g.len() > 1).map(|mut g| { g.sort(); g }).collect::<Vec<_>>(),
+            vec![],
+            vec![],
+        ),
+        None => clusters(&rows, reg, &[]),
+    };
     let mut ident: HashMap<String, (String, usize)> = HashMap::new();
     for c in &cl {
         let mut s = c.clone();

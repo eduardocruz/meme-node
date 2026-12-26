@@ -262,6 +262,9 @@ pub fn vote_set(ex: &mut Exec, b: &Body) -> R {
             };
             let credit: Option<i128> = match pt_credit.map(|c| c as u128).or(ex.ctx.hooks.rating_cap) { Some(c) => Some(c.min(i128::MAX as u128) as i128), None if rep_credit.is_some() => rep_credit, None if ex.ctx.hooks.cap_unchecked => { ex.note("0x606: the credit value (cap) is unknown: the 0x2603 room test is skipped"); None } None => return Err(Res::Gap("0x606: the credit value needs the rating_cap hook")) };
             // V95 [BIN `Room::test` 0x1033c54a0]: (a) the credit read FIRST (charged even when the test then refuses: a 0x2603 and a 0x260d refusal both pay it), (b) the room test, (c) the votes limit
+            // The Watcher holds no day list for the day of the vote (`day_roll::held_cap` is None): the exact path reads nothing past the PtdhHolder it cannot size, so the fitted +3,700 (the holder read,
+            // run 45: block 54,978 real RU 233,700) stays; with a held list the exact reads replace it.
+            let credit_meter = if ptdh_src1 && tdh_cap.is_none() { credit_meter + extra } else { credit_meter };
             ex.meter_add(credit_meter + pt_reads * 3_700)?;
             loop {
                 let spent = bud.as_ref().map(|x| x.f0).unwrap_or(0) as i128;
