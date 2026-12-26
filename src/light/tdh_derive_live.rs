@@ -70,6 +70,19 @@ pub fn rpc_url() -> String {
     std::env::var("MEME_ETH_RPC").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| DEFAULT_RPC.to_string())
 }
 
+/// The host part of the public Ethereum node the Watcher asks (no path, no credentials: a URL with a user name or a key in it is shown as its host only).
+pub fn rpc_host() -> String {
+    let u = rpc_url();
+    let rest = u.split("://").nth(1).unwrap_or(&u);
+    let auth = rest.split('/').next().unwrap_or(rest);
+    auth.rsplit('@').next().unwrap_or(auth).to_string()
+}
+
+/// Plain words for the screen: what the Watcher asks the public Ethereum node, and what it never sends.
+pub fn rpc_plain() -> String {
+    format!("It asks a public Ethereum node ({}) only for public chain logs (eth_getLogs, eth_getBlockByNumber, eth_call); no wallet, key or account data of yours is sent.", rpc_host())
+}
+
 /// A minimal JSON-RPC client (read-only methods only).
 pub struct Rpc {
     agent: ureq::Agent,

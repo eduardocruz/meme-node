@@ -219,13 +219,46 @@ pub mod expiry {
             // OCCURRENCE, a poll's close (`ItemCosts::poll_close`, 14,800 at the schedule's prices) and CONTROL_DUE (`control::due_work`, 376,600)
             OCCURRENCE => Ok(POLL_CLOSE_WORK),
             CONTROL_DUE => Ok(crate::exec::control::DUE_WORK),
+            NAMESPACE_CLEANUP => Ok(NAMESPACE_CLEANUP_WORK),
             k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
         }
     }
     pub const OCCURRENCE: u16 = 0x0F37;
+    /// NAMESPACE_CLEANUP (0x0F33): `objectRef` the grant, `data` the principal then the keyId (`items::clean_namespaces`).
+    pub const NAMESPACE_CLEANUP: u16 = 0x0F33;
+    /// Rule 6's GRANT_END / NAMESPACE_CLEANUP item price (P61 1.14: 19 reads and 5,000 of compute; unchanged under messaging devices).
+    pub const NAMESPACE_CLEANUP_WORK: u64 = 75_300;
     pub const CONTROL_DUE: u16 = crate::exec::control::CONTROL_DUE;
     /// `ItemCosts::poll_close`.
     pub const POLL_CLOSE_WORK: u64 = 14_800;
+
+    /// `items::clean_namespaces`: if `SessionKey[p, key]` is still REVOKED under this grant, each lane in its `lanesUsed` raises the principal's `nonceFloor` to the lane's next (its Nonce record, else the floor) when higher
+    /// and deletes the Nonce record, then the SessionKey goes. The principal is written only when its floor moved. An absent SessionKey reads as the zero record (never REVOKED), so the item does nothing.
+    pub fn clean_namespaces(ov: &mut Ov, it: &queue::Item) -> Result<(), Unsupported> {
+        use crate::exec::rec::{Principal, SessionKey};
+        if it.data.len() != 64 { return Err(Unsupported("a cleanup item's data is not a principal and a key (an invariant of the official code)".into())); }
+        let (p, kid): ([u8; 32], [u8; 32]) = (it.data[..32].try_into().unwrap(), it.data[32..].try_into().unwrap());
+        let skk = key(0x0201, &[&p, &kid]);
+        let Some(sv) = ov.get(&skk) else { return Ok(()) };
+        let k = SessionKey::dec(&sv).ok_or_else(|| Unsupported("SessionKey (0201) does not decode".into()))?;
+        if k.status != 2 || k.grant_id != it.object_ref { return Ok(()); }
+        let pk = key(0x0101, &[&p]);
+        let pv = ov.get(&pk).ok_or_else(|| Unsupported("Principal (0101) of a cleanup item is absent".into()))?;
+        let mut pr = Principal::dec(&pv).ok_or_else(|| Unsupported("Principal (0101) does not decode".into()))?;
+        let floor = pr.nonce_floor;
+        for lane in (0u32..16).filter(|l| k.lanes_used & (1 << l) != 0) {
+            let nk = key(0x0202, &[&p, &kid, &lane.to_be_bytes()]);
+            let next = match ov.get(&nk) {
+                Some(v) => Rd::val(&v).and_then(|mut r| r.u64()).ok_or_else(|| Unsupported("Nonce (0202) does not decode".into()))?,
+                None => pr.nonce_floor,
+            };
+            pr.nonce_floor = pr.nonce_floor.max(next);
+            if ov.get(&nk).is_some() { ov.del(nk); }
+        }
+        if pr.nonce_floor != floor { ov.put(pk, pr.enc()); }
+        ov.del(skk);
+        Ok(())
+    }
 
     /// `decisions::polls::close` (P61 1.16): if Poll[q] is OPEN with `closeTime` equal to the item's data, the wave's open count falls, the poll is CLOSED and its Result (occurrence 0, DECIDED, the outcome hash,
     /// settledHeight the block's height) is written at (q, closeTime).
@@ -301,6 +334,7 @@ pub mod expiry {
         if it.due_time > now { return Ok(()); }
         if it.kind == OCCURRENCE { return poll_close(ov, it, height); }
         if it.kind == CONTROL_DUE { return control_due(ov, it, now, rule, height); }
+        if it.kind == NAMESPACE_CLEANUP { return clean_namespaces(ov, it); }
         if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
         let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;
         let hk = handle_key(handle)?;
