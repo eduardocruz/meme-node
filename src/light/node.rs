@@ -53,6 +53,8 @@ impl Default for NodeCfg {
 const REJECTED_CAP: usize = 100;
 /// Blocks run from disk per pass of the executor's catch-up (the rest goes on in later passes, so the follower is never held up for long).
 const DISK_CHUNK: u64 = 2_048;
+/// A catch-up plan that could not start (or whose refetch ended) is looked at again this often.
+const REPLAN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 /// Blocks older than the recent window are moved into the compressed segments in batches of at least this many (one write each).
 const COMPACT_BATCH: usize = 64;
 /// An in-memory checkpoint of the verifier every this many accepted blocks, and how many are kept: the points a branch switch can return to.
@@ -120,6 +122,8 @@ pub struct LightNode {
     replay_hint: Option<String>,
     /// Set while the pinned start waits for the saved blocks to arrive (no replay is running then).
     replay_wait: Option<String>,
+    /// When `exec_behind_tick` may plan the refetch of the executor's missing blocks again.
+    replan_at: Option<Instant>,
     /// The verified TDH day lists fetched from a peer (`tdh_fetch`): the item index, the store and the paced fetch plan.
     tdh: super::tdh_fetch::TdhFetch,
     /// Days the executor or the replay stopped at for want of a TDH list, with what is needed to derive them (`tdh_derive_live`), the running derivation and the days it failed on.
@@ -325,7 +329,7 @@ impl LightNode {
         recent.sort();
         let bodies = super::bodies::BodyStore::open(&dir);
         let dir_for_tdh = dir.clone();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None, tdh: super::tdh_fetch::TdhFetch::open(&dir_for_tdh), derive_needs: vec![], derive_job: None, derive_failed: Default::default() };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None, replan_at: None, tdh: super::tdh_fetch::TdhFetch::open(&dir_for_tdh), derive_needs: vec![], derive_job: None, derive_failed: Default::default() };
         n.refresh_fin();
         // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
         n.prune_recent(true);
@@ -361,6 +365,11 @@ impl LightNode {
             self.log.push("light: the executor was waiting for a TDH day table; it is there now, the block is run again".to_string());
         }
         let retry = self.v.exec.as_mut().is_some_and(|e| e.take_retry());
+        self.exec_behind_tick(tip);
+        if let Some(ex) = self.v.exec.as_mut() {
+            let own = ex.matched_runs();
+            ex.mark_reverified(&own);
+        }
         if !retry && !self.v.exec.as_ref().is_some_and(|e| e.can_reanchor(tip)) {
             return false;
         }
@@ -369,6 +378,27 @@ impl LightNode {
         self.exec_catch_up();
         let ex = self.v.exec.as_mut();
         ex.map(|e| e.height()) != before
+    }
+
+    /// The executor is below the tip and nothing holds it (no halt, no failed block it waits behind): the stored blocks in between are run in order by `run_from_disk` (the follower's pump,
+    /// in small chunks, no peer needed). This only makes sure the blocks it lacks get fetched when they are not stored (`plan_refetch`), and looks again after a plan that could not start
+    /// (every `REPLAN_EVERY`). A live block that arrives while the executor is behind is skipped, never a halt.
+    fn exec_behind_tick(&mut self, tip: u64) {
+        let Some(ex) = self.v.exec.as_mut() else { return };
+        let _ = ex.take_behind();
+        // a plan that could not start (headers missing, ...) is tried again after a while
+        if ex.pause_reason().is_some_and(|w| w.starts_with("state recomputation not started") || w.starts_with("state recomputation stopped")) && self.refetch.is_none() && self.replan_at.is_none_or(|t| Instant::now() >= t) {
+            ex.set_pause(None);
+        }
+        if !ex.can_run_to(tip) || self.refetch.is_some() {
+            return;
+        }
+        let from = ex.height();
+        if self.body_for(from + 1).is_some() {
+            return; // run_from_disk takes it from here
+        }
+        self.replan_at = Some(Instant::now() + REPLAN_EVERY);
+        self.plan_refetch();
     }
 
     /// One pass of the catch-up. True when the pass ended on a failure that has a snapshot above it (the caller goes round again).
@@ -411,7 +441,8 @@ impl LightNode {
             let ex = self.v.exec.as_mut().expect("exec");
             ex.on_block(&m.header, &m.root, &m.body);
             n += 1;
-            if ex.halted().is_some() {
+            // behind a block it cannot run yet (a TDH day list, a roster, a failed block): the rest waits, it is not skipped one by one
+            if ex.halted().is_some() || ex.skipping() {
                 break;
             }
         }
@@ -767,6 +798,18 @@ impl LightNode {
 
     /// Feed the executor from the local raw store (at most `LOCAL_PER_CALL` blocks per call).
     fn refetch_use_local(&mut self, max: usize) -> usize {
+        // blocks the node holds in its recent window or saved bodies (a live block that arrived while the catch-up ran) are as good as the raw store's: no request to the peer for them
+        if let Some((next, to)) = self.refetch.as_ref().filter(|r| r.active()).map(|r| (r.next_height(), r.to())) {
+            for h in next..=to.min(next + max as u64) {
+                if self.refetch.as_ref().is_some_and(|r| r.holds_local(h)) {
+                    continue;
+                }
+                let Some(raw) = self.body_for(h) else { break };
+                if let Some(r) = self.refetch.as_mut() {
+                    r.offer_local(h, raw);
+                }
+            }
+        }
         let Some(r) = self.refetch.as_mut() else { return 0 };
         let blocks = r.take_local(max);
         if blocks.is_empty() {
@@ -1028,9 +1071,10 @@ impl LightNode {
         n
     }
 
+    /// The replay runs over every stored block up to the verified tip (one process over 37,415..tip: the live check may be seeded far above its start, and may be behind or waiting for a
+    /// day list; the replay does not depend on it). It is done when it reaches the tip it started its last step at.
     fn replay_goal(&self) -> u64 {
-        let tip = self.v.tip.as_ref().map(|t| t.height).unwrap_or(0);
-        self.v.exec.as_ref().map(|e| e.pre_state_height()).unwrap_or(tip).min(tip)
+        self.v.tip.as_ref().map(|t| t.height).unwrap_or(0)
     }
 
     fn replay_run(&mut self, r: &mut Replay, max: usize) -> (usize, bool) {
@@ -1105,6 +1149,15 @@ impl LightNode {
         if n > 0 {
             r.since_ckpt += n as u64;
             merge_runs(&mut r.runs, &r.ex.matched_runs());
+            // a failure an older version recorded for a block this run has now matched is resolved (kept in the list, marked)
+            let own = r.ex.matched_runs();
+            let mut changed = r.ex.mark_reverified(&own);
+            if let Some(live) = self.v.exec.as_mut() {
+                changed |= live.mark_reverified(&own);
+            }
+            if changed {
+                self.log.push("light: failures an older version recorded for blocks this version has recomputed and matched are marked resolved in exec-failures.json (kept, not removed)".to_string());
+            }
             if r.ex.skipping() {
                 let live_pre = self.v.exec.as_ref().map(|e| e.pre_state_height());
                 self.replay_adopt(r, live_pre);
@@ -1211,14 +1264,14 @@ impl LightNode {
             let matched: u64 = self.replay_own_runs().iter().map(|x| x[1] - x[0] + 1).sum();
             let failures = r.ex.failures().len() as u64;
             let state = if r.stopped.is_some() { "stopped" } else { r.waiting.unwrap_or("running") };
-            let mut plain = format!("Recomputing the ledger from block {}, now at {at} of {to}", r.from + 1);
+            let mut plain = format!("Recomputing the ledger from block {}, now at {at} of tip {to}", r.from + 1);
             if let Some(p) = &r.previous {
                 plain.push_str(&format!(" (again after an update: the earlier result was from {p})"));
             }
             match state {
                 "waiting_for_blocks" => plain.push_str(&format!(" (waiting: block {} is not stored on this computer)", at + 1)),
                 "waiting_for_snapshot" => plain.push_str(" (waiting for a saved state above the block it could not check)"),
-                "waiting_for_tdh_list" => plain.push_str(&format!(" (waiting for the TDH day list the block {} needs: the Watcher derives it from public Ethereum data and its own groups, or fetches it from a peer)", at + 1)),
+                "waiting_for_tdh_list" => plain.push_str(&format!(" (waiting for the day-{} token-holder list that block {} needs: the Watcher derives it from public Ethereum data and its own groups, or fetches it from a peer; it then continues by itself)", r.ex.waiting_for().and_then(|w| w.0).map(|d| d.to_string()).unwrap_or_else(|| "?".into()), at + 1)),
                 "stopped" => plain.push_str(&format!(" (stopped: {})", r.stopped.as_deref().unwrap_or(""))),
                 _ => {}
             }
@@ -1234,6 +1287,32 @@ impl LightNode {
         let to = self.replay_goal();
         let seed = if self.replay_wait.is_some() { super::replay_seed::pinned_label(self.pinned_height()) } else { "none".to_string() };
         Some(status::ExecReplay { state, from: self.pinned_height(), at: self.pinned_height(), to, matched: 0, failures: 0, version: ver, again_of: None, seed, plain: line })
+    }
+
+    /// One plain sentence about the live ledger check: where it is, where it is going (the tip) and, if it is not moving, what it waits for.
+    fn exec_plain(&self) -> String {
+        let Some(ex) = self.v.exec.as_ref() else { return String::new() };
+        let (at, tip) = (ex.height(), self.v.tip.as_ref().map(|t| t.height).unwrap_or(0));
+        let head = format!("The ledger check is now at block {at} of {tip}");
+        if let Some(w) = ex.halted() {
+            return format!("{head}: stopped ({w}).");
+        }
+        if let Some((day, plain)) = ex.waiting_for() {
+            return match day {
+                Some(d) => format!("{head}: waiting for the day-{d} token-holder list (the Watcher derives it from public Ethereum data and its own groups, or fetches it from a peer). It then continues by itself with the stored blocks up to the tip."),
+                None => format!("{head}: waiting ({plain}); it continues from a saved state above that block when one exists."),
+            };
+        }
+        if let Some(r) = self.refetch.as_ref().filter(|r| r.active()) {
+            return format!("{head}: getting the blocks it is missing (next block {}; {} from this computer, {} from the peer).", r.next_height(), r.local_hits, r.fetched.saturating_sub(r.local_hits));
+        }
+        if let Some(w) = ex.pause_reason() {
+            return format!("{head}: paused ({w}).");
+        }
+        if at < tip {
+            return format!("{head}: running the stored blocks in order ({} to go), then it follows the tip block by block.", tip - at);
+        }
+        format!("{head}: up to date, following the tip block by block.")
     }
 
     /// Where the executor's catch-up stands and where its next blocks come from (see `status::ExecCatchup`).
@@ -1410,6 +1489,9 @@ impl LightNode {
                     s.push_str(&format!(". Waiting for the first block after the state snapshot at height {}", e.pre_state_height));
                 }
             }
+        }
+        if self.v.exec.is_some() {
+            s.push_str(&format!(". {}", self.exec_plain()));
         }
         if let Some(p) = self.replay_status().filter(|p| p.state != "done") {
             s.push_str(&format!(". {}", p.plain));
@@ -1864,6 +1946,7 @@ impl LightNode {
                 merge_runs(&mut runs, &self.replay_runs());
                 s.matched_ranges = subtract_runs(&runs, &self.replay_retracted());
                 s.retracted_ranges = self.replay_retracted();
+                s.plain = self.exec_plain();
                 s
             }),
             exec_replay: self.replay_status(),
