@@ -290,7 +290,18 @@ pub fn derive_day(light: &Path, need: &Need, rpc: &dyn Eth, say: &dyn Fn(String)
             }
         }
         let second = derive_membership_day(&logs, &e, &claim, &need.members)?;
-        ensure!(second.ok(), "the derived day does not equal the item: {:?}", second.mismatches());
+        ensure!(
+            second.ok(),
+            "the derived day does not equal the item: {:?} (wallets {} against {}, identities {} against {}, total {} against {}, rule {})",
+            second.mismatches(),
+            second.commit.wallet_count,
+            e.wallet_count,
+            second.commit.identity_count,
+            e.identity_count,
+            second.commit.total_tdh,
+            e.total_tdh,
+            e.rule_id
+        );
         second
     };
     let entries: Vec<Entry> = wallet_leaves(&day.result)?.into_iter().map(|(wallet, cid, identity_final, wallet_final, n_wallets)| Entry::Wallet { wallet, cid, identity_final, wallet_final, n_wallets }).collect();

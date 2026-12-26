@@ -65,6 +65,8 @@ pub const RULE7_IMPORT_FIRST: u64 = 46_328;
 pub const RULE7_IMPORT_LAST: u64 = 46_338;
 /// Marker written next to the store when a block did not match: the store is not a chain state any more.
 /// The lists beside the state (`execute::save_beside_lists`).
+/// The wallet groups at the first block of the latest UTC day the store ran (`ExecCheck::day_members`).
+pub const DAY_MEMBERS_FILE: &str = "day-members.json";
 pub const BESIDE_FILE: &str = "exec-beside-lists.json";
 pub const DIVERGED_FILE: &str = "exec-diverged.json";
 const RECENT: usize = 16;
@@ -188,6 +190,9 @@ pub struct ExecCheck {
     halt_day: Option<u32>,
     /// What the last missing-TDH-table stop needs to derive that day (`tdh_derive_live`): taken by the node.
     tdh_need: Option<super::tdh_derive_live::Need>,
+    /// The chain's wallet groups (`AddressBinding` rows by principal) of the state the FIRST block of a UTC day runs on, kept for that day (`Source::Membership` takes the groups kept at the day's first block, not
+    /// those of the block that applies the day's TDH item, which comes about 18 minutes later). Written next to the store (`day-members.json`) so a restart inside that window still has it.
+    day_members: Option<(u32, Vec<Vec<String>>)>,
     /// The two lists kept beside the state that the commitment's slots 11 (ethInputRoot, rule 13) and 15 (outbox, rule 18) are formed from (`block_end::commitment_slots`), as `meme-node execute` carries them
     /// (sidecar `exec-beside-lists.json` next to `exec-resume.json`). `beside_known` is false for a state that holds an EthInput and has no sidecar of its height: such a block is then a named gap.
     eth_acc: ListAcc,
@@ -372,11 +377,21 @@ impl ExecCheck {
         let tdh = load_tdh(&tdh_dirs)?;
         let leaves = load_leaves(&tdh_dirs).unwrap_or_default();
         let (eth_acc, outbox_acc, beside_known) = crate::execute::load_beside_lists(work, r.height, &disk);
+        let day_members: Option<(u32, Vec<Vec<String>>)> = std::fs::read(work.join(DAY_MEMBERS_FILE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| Some((v["day"].as_u64()? as u32, serde_json::from_value(v["groups"].clone()).ok()?)));
         let st = ExecStatus { level: "state_root_reexecuted", state: "waiting", pre_state_height: r.height, reexecuted_height: None, matched: 0, mismatched: 0, skipped: 0, tx_blocks_matched: 0, halted: None, first_mismatch: None, recent: vec![], persist_error: None, matched_ranges: vec![], failures: vec![], retracted_ranges: vec![] };
         let failures = load_failures(&failures_path(work));
         // a failure that is still open at the block right after this store's height: the store stays behind it until a snapshot above it is kept
-        let skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry: false, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
+        let mut skipping = failures.iter().position(|f| f.anchor_height.is_none() && f.resolved_at.is_none() && f.height == r.height + 1);
+        // a failure for a missing TDH day table did not move the store: after a restart the block is simply run again, which finds the table (a verified or derived day) or asks for it again
+        // (`tdh_need`, which a restart lost); the failure entry stays and is marked resolved once the block runs
+        let mut retry = false;
+        if let Some(i) = skipping {
+            if failures[i].kind == "unsupported" && failures[i].reason.contains("TDH weights of day ") && !work.join(DIVERGED_FILE).exists() {
+                skipping = None;
+                retry = true;
+            }
+        }
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists() })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -763,7 +778,11 @@ impl ExecCheck {
                 self.halt_day = Some(day);
                 // the item of this block (part of the verified body) and the chain's own wallet groups at the state this block runs on: the Watcher can derive the day's list from them
                 if let (Some(item), Some(disk)) = (crate::execute::daily_items(&parsed).into_iter().find(|d| d.0 == day).map(|d| d.1.to_vec()), self.disk.as_ref()) {
-                    let members = super::tdh_derive_live::members_from_state(&|p| crate::state_predict::View::scan(&DiskView(disk), p));
+                    let utc = ((GENESIS_MS + h.slot * SLOT_MS) / 86_400_000) as u32;
+                    let members = match &self.day_members {
+                        Some((d, g)) if *d == utc => g.clone(),
+                        _ => super::tdh_derive_live::members_from_state(&|p| crate::state_predict::View::scan(&DiskView(disk), p)),
+                    };
                     self.tdh_need = Some(super::tdh_derive_live::Need { day, item, height: h.height, members });
                 }
                 return self.cannot(h, format!("unsupported: no data: TDH weights of day {day} (tdh-account-weights[-all]-{day}.json): the state of this block cannot be recomputed until that table is added"), format!("The checker is missing the weights table of day {day}"), false);
@@ -810,9 +829,24 @@ impl ExecCheck {
                 return self.cannot(h, format!("unsupported: no data: the rule-6 identity import (blocks {}..={}) needs the identity import file (identity import file not available: ~/.meme-watcher/genesis/identities or MEME_IDENTITIES_FILE) or the state log of the chain export (state-log-commits-<a>-<b>.jsonl.gz with a <= {} and b >= {}) in the Watcher's data folder (light/, light/exec/ or the exec dir)", crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL, crate::predict_import::FIRST_CALL, crate::predict_import::LAST_CALL), "The checker needs the chain export's state log to verify the identity import of blocks 43,511 to 43,647".into(), false);
             }
         }
+        // rule 13's handle corrections (block 66,391) come from a private file beside the identities file (`handle_fix_import`); looked for until the import's cursor is written
+        if h.rule >= 13 && crate::handle_fix_import::loaded().is_none() && self.disk.as_ref().is_some_and(|d| d.get(&crate::handle_fix_import::key(0x013c, &[])).ok().flatten().is_none()) {
+            crate::handle_fix_import::load_from_dirs(&self.tdh_dirs);
+        }
         // the head's and the outbox's lists are carried beside the state: `block_end` then runs rule 13's EthInput and rule 18's outbox, and the commitment's slots 11 / 15 are formed below
         crate::block_end::ETH_LEAVES.lock().unwrap().clear();
         crate::block_end::set_beside_carried(self.beside_known);
+        // the first block of a UTC day: the groups of the state it runs on are what the TDH of that day is grouped by
+        let utc_day = |slot: u64| ((GENESIS_MS + slot * SLOT_MS) / 86_400_000) as u32;
+        if self.parent_slot.map(utc_day) != Some(utc_day(h.slot)) || self.day_members.as_ref().is_none_or(|d| d.0 > utc_day(h.slot)) {
+            if self.day_members.as_ref().map(|d| d.0) != Some(utc_day(h.slot)) {
+                if let Some(disk) = self.disk.as_ref() {
+                    let g = super::tdh_derive_live::members_from_state(&|p| crate::state_predict::View::scan(&DiskView(disk), p));
+                    let _ = std::fs::write(self.dir.join(DAY_MEMBERS_FILE), serde_json::json!({"day": utc_day(h.slot), "groups": g}).to_string());
+                    self.day_members = Some((utc_day(h.slot), g));
+                }
+            }
+        }
         let predicted = {
             let Some(disk) = self.disk.as_ref() else { return self.halt("the executor store is closed (a re-anchor failed)".into(), false) };
             let view = DiskView(disk);
