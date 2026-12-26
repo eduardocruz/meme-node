@@ -266,14 +266,14 @@ fn a_bad_or_diverged_store_is_refused_not_trusted() {
     let (dir2, sd2) = (tmp("div"), tmp("div-seed"));
     seed(&sd2, TIP_H, TIP_ROOT);
     drop(ExecCheck::open(&dir2, Some(&sd2), vec![]).unwrap());
-    std::fs::write(dir2.join(DIVERGED_FILE), "height 101 state root: executed .. header ..\n").unwrap();
+    std::fs::write(dir2.join(DIVERGED_FILE), &format!("height 101 state root: executed .. header ..\nversion {}\n", meme_node::light::exec_check::BUILD_VERSION)).unwrap();
     let e = ExecCheck::open(&dir2, Some(&sd2), vec![]).err().expect("must refuse").to_string();
     assert!(e.contains("stopped matching"), "{e}");
     // and the LightNode turns that into "executor level OFF" in its log instead of failing to start
     let (nd, nsd) = (tmp("div-node"), tmp("div-node-seed"));
     seed(&nsd, TIP_H, TIP_ROOT);
     drop(LightNode::open(&nd, NodeCfg { exec_dir: Some(nsd.clone()), ..Default::default() }).unwrap());
-    std::fs::write(nd.join("light/exec").join(DIVERGED_FILE), "height 101\n").unwrap();
+    std::fs::write(nd.join("light/exec").join(DIVERGED_FILE), format!("height 101\nversion {}\n", meme_node::light::exec_check::BUILD_VERSION)).unwrap();
     let mut node = LightNode::open(&nd, NodeCfg { exec_dir: Some(nsd.clone()), ..Default::default() }).unwrap();
     assert!(node.v.exec.is_none());
     assert!(node.drain_log().iter().any(|l| l.contains("executor level OFF") && l.contains("stopped matching")));
