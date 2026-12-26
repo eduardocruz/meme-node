@@ -304,13 +304,16 @@ impl LightNode {
             let tdh_dirs = vec![dir.clone(), exec_work.clone(), cfg.exec_dir.clone().unwrap_or_default(), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
             // an explicit seed directory wins; otherwise the OLDEST kept snapshot at or below the verifier's tip (`ExecCheck::open_from_kept`)
             let opened = match (cfg.exec_dir.as_deref(), cfg.kept_dir.as_deref()) {
-                (None, Some(k)) if !exec_work.join(crate::execute::RESUME_FILE).exists() => ExecCheck::open_from_kept(&exec_work, k, v.tip.as_ref().map(|t| t.height).unwrap_or(0), tdh_dirs),
+                (None, Some(k)) if !exec_work.join(crate::execute::RESUME_FILE).exists() || super::exec_check::stale_divergence(&exec_work).is_some() => ExecCheck::open_from_kept(&exec_work, k, v.tip.as_ref().map(|t| t.height).unwrap_or(0), tdh_dirs),
                 (seed, _) => ExecCheck::open(&exec_work, seed, tdh_dirs),
             };
             match opened {
                 Ok(mut e) => {
                     log.push(format!("light: executor level on (state root re-executed, pre-state at height {}); NOT a check of signatures, proposers, FFG or votes", e.height()));
                     e.set_kept_dir(cfg.kept_dir.clone());
+                    if let Some(n) = e.take_retired_note() {
+                        log.push(n);
+                    }
                     if e.skipping() {
                         log.push("light: the executor is waiting behind a block whose ledger did not match; it continues from the next kept snapshot above it (exec-failures.json)".to_string());
                     }

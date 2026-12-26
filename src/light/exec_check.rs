@@ -219,6 +219,8 @@ pub struct ExecCheck {
     pinned_seed: bool,
     /// The height of the last live block that arrived while the executor was behind (it was skipped, not a halt): the node then runs the stored blocks in between.
     behind_at: Option<u64>,
+    /// Set when this open retried a store an older version had marked diverged (the node logs it).
+    retired_note: Option<String>,
 }
 
 /// The failures list sits next to the executor store directory, named after it (`<data-dir>/light/exec` -> `<data-dir>/light/exec-failures.json`): public data only (heights, roots, plain words).
@@ -336,6 +338,70 @@ pub(crate) fn save_found_entry(dir: &Path, e: &SchedEntry) -> std::io::Result<()
     std::fs::rename(&tmp, &p)
 }
 
+/// The writer version and the failed height of an `exec-diverged.json` text: `height <h> <reason>` on the first line, `version <v>` on a later one (written since 0.3.74; a mark without it is from an older version).
+pub fn diverged_parts(text: &str) -> (Option<u64>, Option<String>) {
+    let h = text.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok());
+    let v = text.lines().rev().find_map(|l| l.strip_prefix("version ").map(|x| x.trim().to_string()));
+    (h, v)
+}
+
+/// A divergence mark in `work` that an OLDER version of the binary wrote (a missing version counts as older): this build may have fixed the block, so it is tried again.
+/// The height is returned. A mark of this very version is final (no loop): the executor stays off until the store is replaced.
+pub fn stale_divergence(work: &Path) -> Option<u64> {
+    let t = std::fs::read_to_string(work.join(DIVERGED_FILE)).ok()?;
+    let (h, v) = diverged_parts(&t);
+    if v.as_deref() == Some(BUILD_VERSION) { None } else { h }
+}
+
+/// Where a stale divergence is retried from: the newest kept snapshot below the failed block, or a seed directory whose record is below it.
+pub enum RetrySource<'a> {
+    Kept(&'a Path),
+    Seed(&'a Path),
+}
+
+/// Move the files of a store that applied a block that did not match (a mark from an older version) into `<work>-aside-<ts>-h<height>` next to it: renamed, never deleted.
+/// The mark itself becomes `exec-diverged-<ts>.json` in there. `exec-failures.json` (beside the directory) is not touched: its entries are marked resolved only once the block re-matches.
+/// Returns the aside directory. Files that are not part of the store (TDH tables, found rule entries) stay where they are.
+fn move_store_aside(work: &Path, fh: u64) -> Result<PathBuf> {
+    let ts = now_secs();
+    let name = work.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "exec".into());
+    let mut aside = work.with_file_name(format!("{name}-aside-{ts}-h{fh}"));
+    let mut n = 1;
+    while aside.exists() {
+        aside = work.with_file_name(format!("{name}-aside-{ts}-{n}-h{fh}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&aside)?;
+    for e in std::fs::read_dir(work)? {
+        let e = e?;
+        let fname = e.file_name().to_string_lossy().into_owned();
+        if !e.path().is_file() || fname.starts_with("tdh-") || fname == RULE_ENTRIES_FILE || fname == failures_path(work).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() {
+            continue;
+        }
+        let to = if fname == DIVERGED_FILE { aside.join(format!("exec-diverged-{ts}.json")) } else { aside.join(&fname) };
+        std::fs::rename(e.path(), to)?;
+    }
+    Ok(aside)
+}
+
+/// If `work` holds a divergence mark from an older version, re-attempt: pick where the store restarts, move the bad store aside and return `(failed height, restart height, aside dir)`.
+/// The store applied the failed block's writes (that is why the mark exists) and has no way back, so its state at or after that height is never trusted: the restart is the newest kept
+/// snapshot below the failed block (or the seed). Nothing is moved when there is no such start (the caller then refuses as before). A mark of this version: `Ok(None)`.
+pub fn retry_stale_divergence(work: &Path, src: RetrySource) -> Result<Option<(u64, u64, PathBuf)>> {
+    let Some(fh) = stale_divergence(work) else { return Ok(None) };
+    let start = match src {
+        RetrySource::Kept(k) => list_kept(k).iter().filter(|x| x.height < fh).map(|x| x.height).max(),
+        RetrySource::Seed(s) => Resume::load(s).ok().map(|r| r.height).filter(|h| *h < fh),
+    };
+    let Some(start) = start else { return Ok(None) };
+    let aside = move_store_aside(work, fh)?;
+    Ok(Some((fh, start, aside)))
+}
+
+fn retired_text(fh: u64, start: u64, aside: &Path) -> String {
+    format!("light: the executor store stopped matching at block {fh} under an older version; this version ({BUILD_VERSION}) tries again from the kept snapshot at {start} (the old store is moved to {}, not deleted; exec-failures.json keeps its entries)", aside.display())
+}
+
 impl ExecCheck {
     /// The waves import's cursor `050b` in the store names a finished import (doneHeight != 0).
     fn waves_cursor_done(&self) -> bool {
@@ -347,6 +413,10 @@ impl ExecCheck {
     /// `work` is the watcher's own executor directory (`<data-dir>/light/exec`). If it holds no store yet it is seeded by copying `seed` (the
     /// directory of `meme-node execute --save-resume`); the seed itself is only read. `tdh_dirs`: where `tdh-account-weights[-all]-<day>.json` tables are looked up.
     pub fn open(work: &Path, seed: Option<&Path>, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
+        let retired = match seed {
+            Some(sd) => retry_stale_divergence(work, RetrySource::Seed(sd))?,
+            None => None,
+        };
         if let Ok(b) = std::fs::read_to_string(work.join(DIVERGED_FILE)) {
             bail!("the executor store in {} stopped matching the chain earlier ({}); delete the directory to reseed it from a fresh `meme-node execute --save-resume` run", work.display(), b.trim());
         }
@@ -362,13 +432,17 @@ impl ExecCheck {
             std::fs::create_dir_all(work)?;
             for e in std::fs::read_dir(work)? {
                 let p = e?.path();
-                if p.is_file() {
+                if p.is_file() && retired.is_none() {
                     std::fs::remove_file(&p)?;
                 }
             }
             copy_dir(seed, work)?;
         }
-        Self::from_dir(work, tdh_dirs)
+        let mut e = Self::from_dir(work, tdh_dirs)?;
+        if let Some((fh, start, aside)) = retired {
+            e.after_retry(fh, start, &aside);
+        }
+        Ok(e)
     }
 
     fn from_dir(work: &Path, tdh_dirs: Vec<PathBuf>) -> Result<ExecCheck> {
@@ -395,7 +469,7 @@ impl ExecCheck {
                 retry = true;
             }
         }
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists(), behind_at: None })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists(), behind_at: None, retired_note: None })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -419,6 +493,12 @@ impl ExecCheck {
     fn open_from_kept_with(work: &Path, kept: &Path, at_most: u64, tdh_dirs: Vec<PathBuf>, how: KeptPick) -> Result<ExecCheck> {
         // a store that stopped matching: it is replaced by the lowest kept snapshot above the failed block (re-anchor), or refused when there is none
         let mut failed_at: Option<u64> = None;
+        let mut how = how;
+        // a mark an older version wrote: this build tries the block again, from the newest kept snapshot below it (the bad store is moved aside, not deleted)
+        let retired = retry_stale_divergence(work, RetrySource::Kept(kept))?;
+        if let Some((_, start, _)) = &retired {
+            how = KeptPick::Exact(*start);
+        }
         if let Ok(b) = std::fs::read_to_string(work.join(DIVERGED_FILE)) {
             let fh = b.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok());
             match fh {
@@ -446,7 +526,8 @@ impl ExecCheck {
         std::fs::create_dir_all(work)?;
         for e in std::fs::read_dir(work)? {
             let p = e?.path();
-            if p.is_file() {
+            // after a retry the old store is already aside; what is left (TDH tables, found rule entries) stays
+            if p.is_file() && retired.is_none() {
                 std::fs::remove_file(&p)?;
             }
         }
@@ -475,6 +556,9 @@ impl ExecCheck {
         r.save(work)?;
         let mut e = Self::from_dir(work, tdh_dirs)?;
         e.kept_dir = Some(kept.to_path_buf());
+        if let Some((fh, start, aside)) = retired {
+            e.after_retry(fh, start, &aside);
+        }
         if let Some(fh) = failed_at {
             if let Some(f) = e.failures.iter_mut().find(|f| f.height == fh && f.anchor_height.is_none()) {
                 f.anchor_height = Some(pick.height);
@@ -530,6 +614,19 @@ impl ExecCheck {
     }
 
     /// Height of the last block the store has executed (the pre-state height until the first block).
+    /// The retried failure no longer holds the executor back: the block is run again (the entry stays open until it matches).
+    fn after_retry(&mut self, fh: u64, start: u64, aside: &Path) {
+        if self.skipping.is_some_and(|i| self.failures.get(i).is_some_and(|f| f.height == fh)) {
+            self.skipping = None;
+        }
+        self.retired_note = Some(retired_text(fh, start, aside));
+    }
+
+    /// One line when this open moved a store that an older version had marked diverged aside and restarted from a kept snapshot (taken once).
+    pub fn take_retired_note(&mut self) -> Option<String> {
+        self.retired_note.take()
+    }
+
     pub fn height(&self) -> u64 {
         self.height
     }
@@ -968,12 +1065,13 @@ impl ExecCheck {
     #[allow(clippy::too_many_arguments)]
     fn fail(&mut self, h: &Header, kind: &str, reason: String, plain: String, predicted: Option<String>, header_root: Option<String>, families: Vec<String>, store_moved: bool) -> ExecOutcome {
         if store_moved {
-            let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {} {}\n", h.height, reason));
+            let _ = std::fs::write(self.dir.join(DIVERGED_FILE), format!("height {} {}\nversion {}\n", h.height, reason, BUILD_VERSION));
         }
         let idx = match self.failures.iter().position(|f| f.height == h.height && f.anchor_height.is_none()) {
             // the same block fails again (for instance the table that arrived did not fix it): the entry is open again
             Some(i) => {
                 self.failures[i].resolved_at = None;
+                self.failures[i].version = Some(BUILD_VERSION.into());
                 i
             }
             None => {

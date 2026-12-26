@@ -11,6 +11,9 @@
 //!                         only AFTER the "live tip" below was offered, as a list the Watcher derives in the background does
 //!   LIVE_SIM=1            while the list is pending, and every 1,000 blocks, the block at TO_HEIGHT (the live tip, thousands of blocks ahead) is offered to the executor as `on_block` does:
 //!                         it must be skipped, never a halt; at the end the executor must be matched up to TO_HEIGHT (the program exits 1 otherwise)
+//! RESTART_SIM=<height> (0.3.74): at that block the run imitates the 0.3.72 failure and the Watcher restart that followed: the block is applied with a wrong header root (the store moves and
+//!                         `exec-diverged.json` is written), the mark is rewritten as an OLDER version wrote it (no version line), the executor is dropped and reopened from the kept snapshots
+//!                         (`ExecCheck::open_from_kept`, what `LightNode::open` does); the run must go on from the newest kept snapshot below the block and every block after it must match.
 //! env: MEME_IDENTITIES_FILE, MEME_WAVES_FILE (private files, as the cloud script), WATCHER_ETH_ONLY_DERIVED=1 is the default (no other list is given).
 use anyhow::{anyhow, bail, Result};
 use meme_node::light::exec_check::ExecCheck;
@@ -176,6 +179,8 @@ fn main() -> Result<()> {
             bail!("no block at TO_HEIGHT {to} in the data");
         }
     }
+    let restart_sim = std::env::var("RESTART_SIM").ok().and_then(|v| v.parse::<u64>().ok());
+    let mut restarted = false;
     let mut offered = 0u64;
     let mut offer_live = |ex: &mut ExecCheck, why: &str| -> Result<()> {
         let Some((hd, root, body)) = live.as_ref() else { return Ok(()) };
@@ -213,6 +218,54 @@ fn main() -> Result<()> {
                 eprintln!("[watcher_replay] block {h} applies day {day}: rule id {} wallets {} identities {}", hex::encode(&it[14..46]), u32::from_be_bytes(it[126..130].try_into().unwrap()), u32::from_be_bytes(it[130..134].try_into().unwrap()));
                 applies.push((h, day));
             }
+        }
+        if restart_sim == Some(h) && !restarted {
+            restarted = true;
+            let mut bad = header.clone();
+            bad.state_root[0] ^= 0xff;
+            let o = ex.on_block(&bad, &root, &body);
+            if !matches!(o, meme_node::light::exec_check::ExecOutcome::Mismatch(_)) {
+                bail!("RESTART_SIM: the tampered block {h} did not mismatch: {o:?}");
+            }
+            let mark = work.join(meme_node::light::exec_check::DIVERGED_FILE);
+            let t = std::fs::read_to_string(&mark)?;
+            std::fs::write(&mark, format!("{}\n", t.lines().next().unwrap_or("")))?;
+            let tdh_dirs = vec![light.clone(), light.join("exec"), light.join("replay-inputs"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/consensus")];
+            ex = ExecCheck::open_from_kept(&work, &kept, to, tdh_dirs)?;
+            ex.set_kept_dir(Some(kept.clone()));
+            eprintln!("[watcher_replay] RESTART_SIM at {h}: {}", ex.take_retired_note().unwrap_or_else(|| "NO retry happened".into()));
+            if ex.height() >= h {
+                bail!("RESTART_SIM: the executor restarted at {} (not below {h})", ex.height());
+            }
+            // the executor is below this block now: feed the stored blocks from its height up to here first
+            let from = ex.height() + 1;
+            let mut catch: Vec<(u64, Vec<u8>, Vec<u8>)> = vec![];
+            meme_node::execute::for_each_canonical(&data, h, |ch, hdr2, body2| {
+                if ch >= from && ch < h {
+                    catch.push((ch, hdr2.to_vec(), body2.to_vec()));
+                }
+                Ok(ch < h)
+            })?;
+            for (ch, hdr2, body2) in catch {
+                let hd = meme_node::header::parse_header(&hdr2)?;
+                let rt = meme_node::header::block_root(&hd);
+                for _ in 0..4 {
+                    ex.on_block(&hd, &rt, &body2);
+                    if let Some(n) = ex.take_tdh_need() {
+                        let name = format!("tdh-account-weights-{}.json", n.day);
+                        if data.join(&name).exists() {
+                            std::fs::copy(data.join(&name), light.join(&name))?;
+                        }
+                    }
+                    if !ex.skipping() && ex.halted().is_none() { break; }
+                    let _ = ex.offer_from_state();
+                    let _ = ex.retry_if_tdh_arrived() || ex.clear_halt_if_data();
+                }
+                if ex.height() != ch {
+                    bail!("RESTART_SIM: catch-up stuck at {ch} (executor {})", ex.height());
+                }
+            }
+            eprintln!("[watcher_replay] RESTART_SIM: caught up to {} from the kept snapshot; failures kept: {}", ex.height(), ex.failures().len());
         }
         // `replay_run`: a block the executor could not run waits; a table that arrived, or a roster its own state can supply, lets it run again
         let mut tries = 0;
