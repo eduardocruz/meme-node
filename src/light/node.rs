@@ -40,11 +40,13 @@ pub struct NodeCfg {
     pub validator_chain: Option<PathBuf>,
     /// Tests only: a synthetic start state for the background replay's pinned seed and the answer about the identity import data (`replay_seed::Override`). None = the bundled state.
     pub replay_seed: Option<super::replay_seed::Override>,
+    /// The Watcher derives a TDH day list the replay lacks from public Ethereum data and its own groups (`tdh_derive_live`, a background thread, read-only RPC). Off in tests and the CLI.
+    pub eth_derive: bool,
 }
 
 impl Default for NodeCfg {
     fn default() -> Self {
-        Self { checkpoint_every: 256, keep_bodies: 64, keep_bodies_from: None, bodies_budget: super::bodies::BUDGET_BYTES, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None, replay_seed: None }
+        Self { checkpoint_every: 256, keep_bodies: 64, keep_bodies_from: None, bodies_budget: super::bodies::BUDGET_BYTES, state_dir: None, exec_dir: None, kept_dir: None, validator_chain: None, replay_seed: None, eth_derive: false }
     }
 }
 
@@ -120,6 +122,10 @@ pub struct LightNode {
     replay_wait: Option<String>,
     /// The verified TDH day lists fetched from a peer (`tdh_fetch`): the item index, the store and the paced fetch plan.
     tdh: super::tdh_fetch::TdhFetch,
+    /// Days the executor or the replay stopped at for want of a TDH list, with what is needed to derive them (`tdh_derive_live`), the running derivation and the days it failed on.
+    derive_needs: Vec<super::tdh_derive_live::Need>,
+    derive_job: Option<super::tdh_derive_live::Job>,
+    derive_failed: std::collections::BTreeMap<u32, (String, Instant)>,
 }
 
 /// Directory (under `light/`) of the replay's own executor store: a second store, never the live one. Its failures list is `light/exec-replay-failures.json`.
@@ -319,7 +325,7 @@ impl LightNode {
         recent.sort();
         let bodies = super::bodies::BodyStore::open(&dir);
         let dir_for_tdh = dir.clone();
-        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None, tdh: super::tdh_fetch::TdhFetch::open(&dir_for_tdh) };
+        let mut n = Self { v, dir, hdr, hdr_len, recent: recent.into(), bodies, backfill: None, disk_stuck: None, chain_scan: None, roster_logged: Default::default(), since_ckpt: 0, cfg, started: Instant::now(), verified_this_run: 0, log, peer_head_slot: None, fin_height: ck.as_ref().and_then(|c| c.fin_height), supply_tick: 0, halted: None, refetch: None, ring: VecDeque::new(), fork_times: VecDeque::new(), last_fork_try: None, fork_rollbacks: 0, replay: None, replay_done: None, replay_stale: vec![], replay_open_at: None, replay_note: None, replay_hint: None, replay_wait: None, tdh: super::tdh_fetch::TdhFetch::open(&dir_for_tdh), derive_needs: vec![], derive_job: None, derive_failed: Default::default() };
         n.refresh_fin();
         // blocks older than the recent window that an older layout left in recent/ move into the segments (never deleted before they are read back from there)
         n.prune_recent(true);
@@ -513,6 +519,7 @@ impl LightNode {
     /// The next passive `chain-tdh-lists` request for the verified day lists the ledger check needs, if one is due (at most one every few seconds; the stored blocks are searched for
     /// `TdhDailyApply` items first, from the local store, no request). Only while the node is at the tip.
     pub fn tdh_next(&mut self, behind: bool) -> Option<crate::follower::tdh_lists::ListsRequest> {
+        self.derive_poll();
         if behind || self.v.tip.is_none() {
             return None;
         }
@@ -537,6 +544,71 @@ impl LightNode {
             self.log.push(format!("light: {l}"));
         }
         r
+    }
+
+    /// Collect what the replay and the live check lack for a day roll, keep one derivation running (`tdh_derive_live`), and put its result in the store the executor reads. A day a peer
+    /// already served is not derived. A failure is tried again after `RETRY_AFTER`; nothing unverified is ever stored.
+    fn derive_poll(&mut self) {
+        if !self.cfg.eth_derive {
+            return;
+        }
+        let mut needs: Vec<super::tdh_derive_live::Need> = vec![];
+        if let Some(r) = self.replay.as_mut() {
+            needs.extend(r.ex.take_tdh_need());
+        }
+        if let Some(e) = self.v.exec.as_mut() {
+            needs.extend(e.take_tdh_need());
+        }
+        for n in needs {
+            self.tdh.add_item(&n.item, n.height);
+            if !self.derive_needs.iter().any(|x| x.day == n.day) {
+                self.derive_needs.push(n);
+            }
+        }
+        for l in self.tdh.drain_log() {
+            self.log.push(format!("light: {l}"));
+        }
+        if let Some(j) = &self.derive_job {
+            let lines: Vec<String> = std::mem::take(&mut *j.lines.lock().unwrap());
+            for l in lines {
+                self.log.push(format!("light: {l}"));
+            }
+            if j.handle.is_finished() {
+                let j = self.derive_job.take().expect("job");
+                let day = j.day;
+                match j.handle.join() {
+                    Ok(Ok(line)) => {
+                        self.log.push(format!("light: {line}"));
+                        self.derive_needs.retain(|n| n.day != day);
+                        self.replay_recheck_tables();
+                        self.exec_tick();
+                    }
+                    Ok(Err(e)) => {
+                        self.log.push(format!("light: the Watcher could not derive the TDH list of day {day} now: {e:#}; it tries again later"));
+                        self.derive_failed.insert(day, (format!("{e:#}"), Instant::now()));
+                    }
+                    Err(_) => {
+                        self.derive_failed.insert(day, ("the derivation stopped unexpectedly".to_string(), Instant::now()));
+                    }
+                }
+            }
+            return;
+        }
+        let have = super::tdh_fetch::verified_days(&self.dir);
+        self.derive_needs.retain(|n| !have.contains(&n.day));
+        self.derive_failed.retain(|_, (_, at)| at.elapsed() < super::tdh_fetch::RETRY_AFTER);
+        if let Some(n) = self.derive_needs.iter().find(|n| !self.derive_failed.contains_key(&n.day)).cloned() {
+            self.log.push(format!("light: the replay needs the TDH list of day {}; no peer holds old days, so the Watcher derives it from public Ethereum data and the chain's own wallet groups (checked against the on-chain item before use)", n.day));
+            self.derive_job = Some(super::tdh_derive_live::spawn(self.dir.clone(), n));
+        }
+    }
+
+    /// A line about the derivation for `tdh_tables.plain` (None when nothing is being derived).
+    fn derive_line(&self) -> Option<String> {
+        if let Some(j) = &self.derive_job {
+            return Some(format!("The Watcher is deriving the day-{} token-holder list from public Ethereum data and the chain's own wallet groups (first time: several minutes).", j.day));
+        }
+        self.derive_failed.iter().next().map(|(d, (why, _))| format!("The day-{d} token-holder list could not be derived yet ({why}); the Watcher tries again later."))
     }
 
     fn tdh_scan_to(&self, tip: u64) -> bool {
@@ -935,6 +1007,7 @@ impl LightNode {
     /// Every block is run only when its root is the one the verifier logged for that height; it is shown green only when the recomputed state root equals the header's. At the first
     /// mismatch (or block the executor cannot run) it records the failure (`exec-failures.json`, the live check's list) and re-anchors on the next kept snapshot, like the live check.
     pub fn replay_tick(&mut self, max: usize) -> usize {
+        self.derive_poll();
         if self.replay.is_none() && self.replay_done.is_none() && self.replay_open_at.is_none_or(|t| Instant::now() >= t) {
             self.replay_open();
         }
@@ -989,7 +1062,7 @@ impl LightNode {
                         }
                     }
                 } else {
-                    r.waiting = Some("waiting_for_snapshot");
+                    r.waiting = Some(if r.ex.waits_for_tdh_table() { "waiting_for_tdh_list" } else { "waiting_for_snapshot" });
                     return (0, false);
                 }
             }
@@ -1145,6 +1218,7 @@ impl LightNode {
             match state {
                 "waiting_for_blocks" => plain.push_str(&format!(" (waiting: block {} is not stored on this computer)", at + 1)),
                 "waiting_for_snapshot" => plain.push_str(" (waiting for a saved state above the block it could not check)"),
+                "waiting_for_tdh_list" => plain.push_str(&format!(" (waiting for the TDH day list the block {} needs: the Watcher derives it from public Ethereum data and its own groups, or fetches it from a peer)", at + 1)),
                 "stopped" => plain.push_str(&format!(" (stopped: {})", r.stopped.as_deref().unwrap_or(""))),
                 _ => {}
             }
@@ -1793,7 +1867,7 @@ impl LightNode {
                 s
             }),
             exec_replay: self.replay_status(),
-            tdh_tables: self.tdh.report(Instant::now()),
+            tdh_tables: { let mut t = self.tdh.report(Instant::now()); if let Some(l) = self.derive_line() { t.plain = l; } t },
             rosters: self.v.feed.status(),
             needs_update: self.v.compat.needs_update,
             update_required: self.v.compat.update_required,
