@@ -73,7 +73,8 @@ pub fn params(rule: u32) -> Option<Params> {
         start_hash,
         start_timestamp: 1_796_601_431,
         min_age_ms: 720_000,
-        known_until: 1_799_971_200,
+        // rule 20 moves ethKnownUntil (param 0x1203) from 2027-01-15 to the Glamsterdam time, 2027-01-26 14:40:23 UTC
+        known_until: if rule >= 20 { 1_800_974_423 } else { 1_799_971_200 },
         header_keep_ms: 604_800_000,
         frozen: false,
         grid: 32,

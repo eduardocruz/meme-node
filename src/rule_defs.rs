@@ -1,9 +1,10 @@
-//! The official rule definitions of the 19 rule versions, as the public validator (0.31.18, Apache-2.0) holds them: which key types and fee modes a rule set lists,
+//! The official rule definitions of the 20 rule versions, as the public validator (0.31.18, Apache-2.0) holds them: which key types and fee modes a rule set lists,
 //! the co-signer limit, the wallet-only and principal-zero op lists, and every boolean flag of a definition (`fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`,
 //! `wallet_cosign`, `eth_approvals`, `wallet_delegates`, ...). Before 0.3.40 the executor read rules 11..19 as rule 10; the values here are the release schedule's own.
 //!
 //! The table is `data/official-rule-defs.json`, written by `tools/official-harness/src/bin/defdump.rs`, which links the official `chain-tx` crate, decodes
-//! `testdata/state-full/schedule-v1-v19.bin` and prints `Definition::of(rules)` for every entry (docs/TX-ENVELOPE.md). It holds no keys and no state. No official file is copied here.
+//! `testdata/state-full/schedule-v1-v19.bin` and prints `Definition::of(rules)` for every entry (docs/TX-ENVELOPE.md). It holds no keys and no state.
+//! Rule 20: the same tool built against pull request 34 (commit 83ea6f4) on `schedule-v1-v20.bin`; rules 1..19 come out unchanged.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -89,7 +90,7 @@ fn table() -> &'static BTreeMap<u32, RuleDef> {
     })
 }
 
-/// The definition of rule version `rule` (1..=19), or `None`.
+/// The definition of rule version `rule` (1..=20), or `None`.
 pub fn rule_def(rule: u32) -> Option<&'static RuleDef> {
     table().get(&rule)
 }
@@ -103,8 +104,8 @@ mod tests {
     }
 
     #[test]
-    fn all_19_rules_are_there() {
-        assert_eq!(table().keys().copied().collect::<Vec<_>>(), (1..=19).collect::<Vec<_>>());
+    fn all_20_rules_are_there() {
+        assert_eq!(table().keys().copied().collect::<Vec<_>>(), (1..=20).collect::<Vec<_>>());
     }
 
     #[test]

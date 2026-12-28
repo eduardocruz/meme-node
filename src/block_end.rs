@@ -39,6 +39,8 @@ pub mod queue {
     pub const EXPIRY: u8 = 1;
     pub const AI_DECIDING: u8 = 2;
     pub const MARKET: u8 = 4;
+    /// Champion lifts; from rule 20 its freeze notices are keyed by minute and run as a system step (not coded).
+    pub const CHAMPION: u8 = 3;
     pub const AI_RECLAIM: u8 = 16;
     pub const BUCKET_MS: u64 = 86_400_000;
     pub const ORDER_END: u16 = 0x0F87;
@@ -198,7 +200,7 @@ pub mod queue {
 /// `items::run_queue` of the EXPIRY queue under the native rule sets (rule 10 on: after the marks' clean-up, before the grant settle), for the one item kind modelled, **HANDLE_COOLDOWN_END** (0x0F32):
 /// `items::end_cooldown` deletes `Handle[handle]` when it is RESERVED with `reservedUntil` equal to the item's `dueTime` (and, before the identity extras, holder zero; from them whatever its holder), and with
 /// the extras the holder's `HandleTakeBack` when it names the handle (E7, E15). Its cost is `ItemCosts::cost`: 8,700 RU (`V6_HANDLE_COOLDOWN_END`, every rule from 6) and, with the extras, one present read
-/// more (3,700) for the take-back, whatever the record. An item of another kind that is due is a named stop (GRANT_END, NAMESPACE_CLEANUP and the rest are not modelled in this queue run).
+/// more (3,700) for the take-back, whatever the record. An item of another kind that is due is a named stop (the rest are not modelled in this queue run; GRANT_END and NAMESPACE_CLEANUP are below).
 /// Differential: `tests/official_synth_book.rs` against `items::run_item_with` and `chain_state::queue::run` on made-up state; the prices equal the official table at every schedule entry.
 pub mod expiry {
     use super::*;
@@ -220,10 +222,16 @@ pub mod expiry {
             OCCURRENCE => Ok(POLL_CLOSE_WORK),
             CONTROL_DUE => Ok(crate::exec::control::DUE_WORK),
             NAMESPACE_CLEANUP => Ok(NAMESPACE_CLEANUP_WORK),
+            // official `items::ItemCosts::cost`: the same item price, and one read more for the key's device record under messaging devices (rule 18 on)
+            GRANT_END => Ok(NAMESPACE_CLEANUP_WORK + if devices(rule) { READ } else { 0 }),
             k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
         }
     }
     pub const OCCURRENCE: u16 = 0x0F37;
+    /// GRANT_END (0x0F31): `objectRef` the grant, `data` empty.
+    pub const GRANT_END: u16 = 0x0F31;
+    /// `Rules::devices` (MLS_DEVICE_SET is in the op set from rule 18).
+    pub fn devices(rule: u32) -> bool { rule >= 18 }
     /// NAMESPACE_CLEANUP (0x0F33): `objectRef` the grant, `data` the principal then the keyId (`items::clean_namespaces`).
     pub const NAMESPACE_CLEANUP: u16 = 0x0F33;
     /// Rule 6's GRANT_END / NAMESPACE_CLEANUP item price (P61 1.14: 19 reads and 5,000 of compute; unchanged under messaging devices).
@@ -246,8 +254,50 @@ pub mod expiry {
         let pv = ov.get(&pk).ok_or_else(|| Unsupported("Principal (0101) of a cleanup item is absent".into()))?;
         let mut pr = Principal::dec(&pv).ok_or_else(|| Unsupported("Principal (0101) does not decode".into()))?;
         let floor = pr.nonce_floor;
-        for lane in (0u32..16).filter(|l| k.lanes_used & (1 << l) != 0) {
-            let nk = key(0x0202, &[&p, &kid, &lane.to_be_bytes()]);
+        fold_lanes(ov, &p, &kid, k.lanes_used, &mut pr)?;
+        if pr.nonce_floor != floor { ov.put(pk, pr.enc()); }
+        ov.del(skk);
+        Ok(())
+    }
+
+    /// `items::end_grant`: a grant whose `expiresAt` is at or before the run is deleted; its SessionKey too if that record still names this grant, after its lanes are folded into the principal's `nonceFloor`
+    /// (and, under devices, the key's MlsDevice record 0205); an ACTIVE grant's counts fall (`grants`, and `sessionKeys` for an ACTIVE key). Re-expression of the public validator's
+    /// `chain-exec/src/items.rs` (https://github.com/6529-Collections/6529-validator, Apache-2.0, Copyright 6529 Collections).
+    pub fn end_grant(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32) -> Result<(), Unsupported> {
+        use crate::exec::rec::{Capability, Principal, SessionKey};
+        let gk = key(0x0301, &[&it.object_ref]);
+        let Some(gv) = ov.get(&gk) else { return Ok(()) };
+        let g = Capability::dec(&gv).ok_or_else(|| Unsupported("Capability (0301) does not decode".into()))?;
+        if g.expires_at > now { return Ok(()); }
+        let pk = key(0x0101, &[&g.grantor]);
+        let pv = ov.get(&pk).ok_or_else(|| Unsupported("Principal (0101) of an ending grant is absent".into()))?;
+        let mut pr = Principal::dec(&pv).ok_or_else(|| Unsupported("Principal (0101) does not decode".into()))?;
+        // Capability status 2 = ACTIVE, SessionKey status 1 = ACTIVE
+        let live = g.status == 2;
+        if live { pr.grants = pr.grants.checked_sub(1).ok_or_else(|| Unsupported("a grantor's grants below zero (official invariant)".into()))?; }
+        let floor = pr.nonce_floor;
+        let skk = key(0x0201, &[&g.grantor, &g.grantee]);
+        if let Some(sv) = ov.get(&skk) {
+            let k = SessionKey::dec(&sv).ok_or_else(|| Unsupported("SessionKey (0201) does not decode".into()))?;
+            if k.grant_id == it.object_ref {
+                if live && k.status == 1 { pr.session_keys = pr.session_keys.checked_sub(1).ok_or_else(|| Unsupported("a principal's session keys below zero (official invariant)".into()))?; }
+                fold_lanes(ov, &g.grantor, &g.grantee, k.lanes_used, &mut pr)?;
+                ov.del(skk);
+                if devices(rule) {
+                    let dk = key(0x0205, &[&g.grantor, &g.grantee]);
+                    if ov.get(&dk).is_some() { ov.del(dk); }
+                }
+            }
+        }
+        if live || pr.nonce_floor != floor { ov.put(pk, pr.enc()); }
+        ov.del(gk);
+        Ok(())
+    }
+
+    /// `items::fold_lanes`: for each lane in `lanesUsed`, `nonceFloor` rises to that lane's next if higher, and the Nonce record goes.
+    fn fold_lanes(ov: &mut Ov, p: &[u8; 32], kid: &[u8; 32], lanes_used: u16, pr: &mut crate::exec::rec::Principal) -> Result<(), Unsupported> {
+        for lane in (0u32..16).filter(|l| lanes_used & (1 << l) != 0) {
+            let nk = key(0x0202, &[p, kid, &lane.to_be_bytes()]);
             let next = match ov.get(&nk) {
                 Some(v) => Rd::val(&v).and_then(|mut r| r.u64()).ok_or_else(|| Unsupported("Nonce (0202) does not decode".into()))?,
                 None => pr.nonce_floor,
@@ -255,8 +305,6 @@ pub mod expiry {
             pr.nonce_floor = pr.nonce_floor.max(next);
             if ov.get(&nk).is_some() { ov.del(nk); }
         }
-        if pr.nonce_floor != floor { ov.put(pk, pr.enc()); }
-        ov.del(skk);
         Ok(())
     }
 
@@ -335,6 +383,7 @@ pub mod expiry {
         if it.kind == OCCURRENCE { return poll_close(ov, it, height); }
         if it.kind == CONTROL_DUE { return control_due(ov, it, now, rule, height); }
         if it.kind == NAMESPACE_CLEANUP { return clean_namespaces(ov, it); }
+        if it.kind == GRANT_END { return end_grant(ov, it, now, rule); }
         if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
         let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;
         let hk = handle_key(handle)?;
@@ -988,6 +1037,10 @@ pub fn guard_uncoded(ov: &Ov, rule: u32) -> Result<(), Unsupported> {
             }
             return gap(format!("rule {first} block-end: {what} [family {fam:#06x} is present]"));
         }
+    }
+    // rule 20: freeze notices (official `handlers/champion_governance/notices.rs`) move an old queue-3 head aside and run due items; with queue 3 empty they write nothing
+    if rule >= 20 && queue::head(ov, queue::CHAMPION)?.pending > 0 {
+        return gap("rule 20 block-end: queue 3 (champion freeze notices) has items pending; the notice step is not coded");
     }
     if rule >= 19 {
         if ov.get(&key(0x1243, &[])).is_some() {

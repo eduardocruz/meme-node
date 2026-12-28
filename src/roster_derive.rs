@@ -214,6 +214,46 @@ pub struct FixResult {
     pub entries: Vec<Entry>,
 }
 
+/// Rule 20's `RosterHandover` (0x0c29 || u32 day), written with every roster fix, also one processed for a slot without a block (official `consensus/handover.rs`, pull request 34 commit 83ea6f4).
+/// `fix_slot` is the slot of the fix, `ops` the fix's writes, `entries` its roster in root order; the rule and the schedule root are those of the fix slot.
+pub fn handover(rec: &dyn View, day: u32, fix_slot: u64, ops: &[(Vec<u8>, Option<Vec<u8>>)], entries: &[Entry]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let k17 = |d: u32| [&[0x0c, 0x17][..], &d.to_be_bytes()].concat();
+    let next = ops.iter().find(|(kk, _)| *kk == k17(day)).and_then(|(_, v)| v.clone()).filter(|v| v.len() == 101).ok_or_else(|| anyhow!("handover: no successor roster record"))?;
+    let prior = day.checked_sub(1).and_then(|d| rec.get(&k17(d))).filter(|v| v.len() == 101).ok_or_else(|| anyhow!("handover: absent prior roster"))?;
+    let start_ms = crate::state::GENESIS_MS + fix_slot * crate::state::SLOT_MS;
+    let left = (u64::from(day) * 86_400_000).checked_sub(start_ms).filter(|x| *x > 0 && *x % crate::state::SLOT_MS == 0).ok_or_else(|| anyhow!("handover: invalid clock"))?;
+    let (mut members, mut weights) = (vec![], vec![]);
+    for e in entries {
+        let mut kk = vec![0x0c, 0x13];
+        kk.extend(e.key_id);
+        let key = rec.get(&kk).filter(|v| v.len() >= 84).ok_or_else(|| anyhow!("handover: roster key without a record"))?;
+        members.extend_from_slice(&key[36..84]);
+        members.extend_from_slice(&e.account);
+        weights.extend_from_slice(&e.weight.to_be_bytes());
+        weights.push(u8::from(e.first) | (u8::from(e.active) << 1));
+    }
+    let schedule = crate::state::parse_schedule(crate::fork_table::SCHEDULE_V20)?;
+    let rule = crate::fork_table::rule_at_slot(fix_slot);
+    let mut v = vec![0x0c, 0x29, 0, 2];
+    v.extend_from_slice(&prior[4..36]);
+    v.extend((fix_slot + left / crate::state::SLOT_MS).to_be_bytes());
+    v.extend(day.to_be_bytes());
+    v.extend_from_slice(&next[4..36]);
+    v.extend(crate::state::schedule_root(&schedule, fix_slot));
+    v.extend(rule.to_be_bytes());
+    v.extend(1u16.to_be_bytes()); // suite: BLS
+    v.extend_from_slice(&next[68..72]); // count
+    v.extend_from_slice(&next[76..101]); // W, X, F, flags
+    v.extend(crate::hash::k(&[&members]));
+    v.extend(crate::hash::k(&[&weights]));
+    let mut kk = vec![0x0c, 0x29];
+    kk.extend(day.to_be_bytes());
+    Ok((kk, v))
+}
+
+/// First rule that writes the roster handover record.
+pub const HANDOVER_RULE: u32 = 20;
+
 /// Predict the writes of the 22:00 fix of roster day `day` at instant `t_ms` from the state before the block:
 /// lapse mark (0c22/0c23), the sweep that removes the lapsed candidates by swap-remove (0c15, 0c12.number), 0c16, the 0c17 prune and the new roster.
 /// `prev_accounts` = accounts that have a key in roster(day-1); `touches` = t_last raised by the votes of the same block (account32 -> ms).

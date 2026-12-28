@@ -1474,9 +1474,9 @@ mod sched_tests {
     fn the_watcher_schedule_reaches_the_executor_rule() {
         let s = schedule_with_rule6().unwrap();
         let known11 = crate::fork_table::entry(11).is_some();
-        assert_eq!(EXEC_RULE, 19);
+        assert_eq!(EXEC_RULE, 20);
         assert!(known11);
-        assert_eq!(s.iter().map(|e| e.version).max(), Some(19), "rules 12..19 come from the public validator's schedule (fork_table::SCHEDULE_V19)");
+        assert_eq!(s.iter().map(|e| e.version).max(), Some(20), "rules 12..20 come from the public validator's schedule (fork_table::SCHEDULE_V20)");
         let cli = crate::execute::known_schedule(&parse_schedule(include_bytes!("../../testdata/state-full/schedule-v1-v5.bin")).unwrap(), 10);
         assert_eq!(crate::state::schedule_root(&s, 59_195), crate::state::schedule_root(&cli, 59_195));
         // a block before rule 10 does not see the entry

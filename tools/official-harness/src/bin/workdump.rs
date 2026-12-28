@@ -2,7 +2,7 @@
 //! Dumps the official opWork table: for every schedule entry (rule version) and every (op code, op version) the rule set accepts,
 //! `chain_tx::work::base_op_work_in` (the opWork an operation starts with). JSON lines on stdout, no keys, no state. Used to compare
 //! `exec::base_op_work` with the official code in bulk by rule set (docs/TX-WORK.md).
-//! Links the official `chain-tx` crate (Apache-2.0, https://github.com/6529-Collections/6529-validator, v0.31.18, commit bd0c606) as a path dependency.
+//! Links the official `chain-tx` crate (Apache-2.0, https://github.com/6529-Collections/6529-validator, PR #34 head 83ea6f4 for rule 20) as a path dependency.
 use chain_tx::schedule::{decode_schedule_file, Schedule};
 
 fn main() {
@@ -14,8 +14,8 @@ fn main() {
     for i in 0..s.entries().len() {
         let rules = s.rules(i).expect("rules");
         let rv = s.entries()[i].rule_version;
-        for op in 0x0100u16..=0x1500 {
-            for ver in 1u16..=4 {
+        for op in 0x0100u16..=0x3fff {
+            for ver in 1u16..=8 {
                 if !rules.accepts_op(op, ver) {
                     continue;
                 }

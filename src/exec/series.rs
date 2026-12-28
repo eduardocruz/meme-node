@@ -81,7 +81,9 @@ impl View {
         let cs = Self::creditor_shift(dv)?;
         let at = DEC_CONFIG_AT + CFG_GAPS + cs;
         let g = u32::from_be_bytes(dv.get(at..at + 4)?.try_into().ok()?) as usize;
-        (dv.len() == DEC_BASE_LEN + 8usize.checked_mul(g)?.checked_add(cs)?).then(|| View { g, cs, s: 8 * g + cs })
+        // a rule-20 (schema 2) record has the `everMainStage` byte after every other field; no offset moves
+        let v2 = usize::from(dv.get(2..4)? == [0, 2]);
+        (dv.len() == DEC_BASE_LEN + 8usize.checked_mul(g)?.checked_add(cs)? + v2).then(|| View { g, cs, s: 8 * g + cs })
     }
     fn u64_at(dv: &[u8], o: usize) -> u64 { u64::from_be_bytes(dv[o..o + 8].try_into().unwrap()) }
     fn u32_at(dv: &[u8], o: usize) -> u32 { u32::from_be_bytes(dv[o..o + 4].try_into().unwrap()) }
