@@ -100,7 +100,7 @@ pub const NATIVE_ASSET: &str = "805b35235135136ad5839eac3681ad25542413fad4eb1b6d
 
 impl Rules {
     /// The official definition of this rule version (flags `fail_closed`, `merge_key_once`, `mode2_no_rules`, `ptdh_classes`, ... and the key types / fee modes it admits), read from the shipped
-    /// schedule rather than rule 10's (`data/official-rule-defs.json`, docs/TX-ENVELOPE.md). `None` past rule 19.
+    /// schedule rather than rule 10's (`data/official-rule-defs.json`, docs/TX-ENVELOPE.md). `None` past rule 20.
     pub fn def(&self) -> Option<&'static crate::rule_defs::RuleDef> {
         crate::rule_defs::rule_def(self.version)
     }

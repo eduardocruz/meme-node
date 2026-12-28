@@ -867,7 +867,7 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             use crate::exec::submission::{DEC_OFF_COUNT_BASE, DEC_OFF_SUBMIT_GROUP};
             let dec = b.b32("decisionId");
             want.extend([ekey(0x0601, &[&dec]), ekey(0x0605, &[&dec, &e.principal]), ekey(0x0003, &[&[10], &[0u8; 32]])]);
-            if let Some(dv) = ov.get(&ekey(0x0601, &[&dec])).filter(|v| v.len() >= 4 + 174 + 177 && (v.len() - 355) % 8 == 0) {
+            if let Some(dv) = ov.get(&ekey(0x0601, &[&dec])).filter(|v| v.len() >= 4 + 174 + 177 && (v.len() - 355 - usize::from(v[2..4] == [0, 2])) % 8 == 0) {
                 let g = (dv.len() - 355) / 8;
                 let co = DEC_OFF_COUNT_BASE + 8 * g;
                 want.push(ekey(0x0610, &[&dec, &dv[co..co + 4]]));
@@ -2159,7 +2159,7 @@ mod tests {
         o.extend_from_slice(&tx[263..]);
         let m = pre_state(2, true);
         let e = run(&m, &o).0.unwrap_err();
-        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 19 are modelled)");
+        assert_eq!(e.to_string(), "unsupported: IDENTITY_CREATE at rule version 5 (only 6 to 20 are modelled)");
         // not valid before notBefore: invalid block
         let mut ov = Ov { prior: &m, m: BTreeMap::new() };
         let e = execute_txs(&[tx.clone()], &mut ov, 39596, 43548, 1_795_877_474_552, Some(43547)).unwrap_err();

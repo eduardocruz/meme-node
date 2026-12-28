@@ -137,19 +137,33 @@ pub struct Decision {
     pub pause_seq: u32,
     pub live_pauses: u8,
     pub left_height: u64,
+    /// Rule 20 (official `typed/waves.rs`, `schema2(ever_main_stage)`): a decision created from rule 20 is a schema-2 record with this trailing bool; older records keep schema 1 and their bytes.
+    pub ever_main_stage: Option<bool>,
 }
 impl Decision {
     pub fn enc(&self) -> Vec<u8> {
         let w = W::rec(0x0601).raw(&self.wave_id).u32(self.config_version).u8(self.status).u8(self.frozen as u8).u8(self.origin);
         let w = put_ref(put_ref(w, &self.submit), &self.vote);
-        self.config.put(w).u32(self.next_occurrence).u64(self.next_result_time).u8(self.phase).u32(self.active_entries).u8(self.designation).raw(&self.policy_hash).u32(self.pause_seq).u8(self.live_pauses).u64(self.left_height).done()
+        let w = self.config.put(w).u32(self.next_occurrence).u64(self.next_result_time).u8(self.phase).u32(self.active_entries).u8(self.designation).raw(&self.policy_hash).u32(self.pause_seq).u8(self.live_pauses).u64(self.left_height);
+        match self.ever_main_stage {
+            None => w.done(),
+            Some(m) => {
+                let mut v = w.u8(m as u8).done();
+                v[2..4].copy_from_slice(&[0, 2]);
+                v
+            }
+        }
     }
     pub fn dec(v: &[u8]) -> Option<Decision> {
         let mut r = Rd::val(v)?;
         let (wave_id, config_version, status, frozen, origin) = (r.b32()?, r.u32()?, r.u8()?, r.u8()? != 0, r.u8()?);
         let (submit, vote) = (get_ref(&mut r)?, get_ref(&mut r)?);
         let config = DConfig::get(&mut r)?;
-        let d = Decision { wave_id, config_version, status, frozen, origin, submit, vote, config, next_occurrence: r.u32()?, next_result_time: r.u64()?, phase: r.u8()?, active_entries: r.u32()?, designation: r.u8()?, policy_hash: r.b32()?, pause_seq: r.u32()?, live_pauses: r.u8()?, left_height: r.u64()? };
+        let d = Decision { wave_id, config_version, status, frozen, origin, submit, vote, config, next_occurrence: r.u32()?, next_result_time: r.u64()?, phase: r.u8()?, active_entries: r.u32()?, designation: r.u8()?, policy_hash: r.b32()?, pause_seq: r.u32()?, live_pauses: r.u8()?, left_height: r.u64()?, ever_main_stage: None };
+        let mut d = d;
+        if v[2..4] == [0, 2] {
+            d.ever_main_stage = Some(r.u8()? != 0);
+        }
         (r.left() == 0).then_some(d)
     }
 }
@@ -285,6 +299,7 @@ pub fn create(ex: &mut Exec, b: &Body) -> R {
     let dec = Decision {
         wave_id: wid, config_version: 1, status: DRAFT, frozen: false, origin: 1, submit, vote, config: c.clone(), next_occurrence: 0, next_result_time: c.first_result, phase: PHASE_OPEN, active_entries: 0,
         designation: 0, policy_hash: policy_hash(&submit, &vote, &cid, &c), pause_seq: 0, live_pauses: 0, left_height: 0,
+        ever_main_stage: (ex.ctx.rules.version >= 20).then_some(false),
     };
     ex.put(key(0x0601, &[&id]), dec.enc());
     ex.put(key(0x060d, &[&id, &1u32.to_be_bytes()]), policy_value(&submit, &vote, &cid, &c, h));

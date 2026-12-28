@@ -284,7 +284,7 @@ fn rule_newer_than_the_schedule_is_flagged() {
 fn rule_6_block_passes_the_rule_check_and_is_partial() {
     let c = Chain::new();
     let mut v = c.verifier();
-    assert_eq!(v.max_rule(), 19);
+    assert_eq!(v.max_rule(), 20);
     assert_eq!(v.rd.rule_at(47_519), 5);
     assert_eq!(v.rd.rule_at(47_520), 6);
     let (tip_h, tip_slot) = (43_510u64, 47_519u64);
@@ -414,15 +414,15 @@ fn registry_ops_are_skipped_and_counted_as_work_unknown_not_failed() {
     }
 }
 
-/// Rule 20 does not exist in the table: "newer than this build" (Skip, partial), never a failure.
+/// Rule 21 does not exist in the table: "newer than this build" (Skip, partial), never a failure.
 #[test]
-fn rule_20_stays_newer_than_the_schedule() {
+fn rule_21_stays_newer_than_the_schedule() {
     let c = Chain::new();
     let mut v = c.verifier();
-    let (tip_h, tip_slot) = (60_000u64, 119_999u64);
+    let (tip_h, tip_slot) = (70_000u64, 139_999u64);
     v.tip = Some(Tip { height: tip_h, slot: tip_slot, root: TIP_ROOT });
-    let slot = 120_001;
-    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 20, plain_body(slot, 20, &TIP_ROOT, vec![]), None, true);
+    let slot = 140_001;
+    let (m, _) = block_at(&c, &TIP_ROOT, tip_h + 1, slot, 21, plain_body(slot, 21, &TIP_ROOT, vec![]), None, true);
     let rep = v.on_block(&m);
     assert!(rep.accepted, "{rep:?}");
     assert_eq!(skips(&rep, "rule"), 1);
