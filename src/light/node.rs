@@ -1300,6 +1300,9 @@ impl LightNode {
         if let Some(w) = ex.halted() {
             return format!("{head}: stopped ({w}).");
         }
+        if let Some(block) = ex.waits_for_newer_version() {
+            return format!("{head}: waiting for a newer version of Meme Watcher (block {block} uses a ledger rule this version does not know). Blocks are still followed and checked for signatures and block makers; after the update the ledger check continues by itself from block {block}.");
+        }
         if let Some((day, plain)) = ex.waiting_for() {
             return match day {
                 Some(d) => format!("{head}: waiting for the day-{d} token-holder list (the Watcher derives it from public Ethereum data and its own groups, or fetches it from a peer). It then continues by itself with the stored blocks up to the tip."),

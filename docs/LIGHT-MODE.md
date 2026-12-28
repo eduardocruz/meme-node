@@ -140,6 +140,13 @@ The status document (`/api/status`, `light/status.json`) adds `needs_update`, `p
 (`unknown_tx_types`, `unknown_txs`, `unreadable_blocks`, `unsupported_gossip`, `acc_gap_since`, `reasons`). Synthetic-block tests:
 `tests/light_newer_rules.rs`.
 
+### A new ledger rule (Rule Set 20 and later)
+
+A block of a rule this version does not know is never a reason to stop. The follower accepts it on what the header binds (network, parent, slot, proposer signature, RANDAO) and marks it partly verified; a section-1 context or empty-block results root that no longer fits is a counted note, not a refusal (`rule > max_rule`). The executor records the first such block (`exec-failures.json`, kind `unsupported`, plain words), applies nothing, keeps its store at the block below, and waits. It writes no divergence mark.
+
+- **Snapshot below the activation.** From rule 20 on, the state the first block of a new rule runs on is saved as a `PINNED` kept snapshot before the block is run, so it is never rotated away (`KEEP_MAX` counts only unpinned ones).
+- **Resume by a newer version.** At open, a block that an older version could not run or did not reproduce, with no divergence mark, is run again from the store as it is; the blocks in between come from the saved blocks on disk. A store that did apply a wrong block has the mark and restarts from the newest kept snapshot below it (the existing rule).
+
 ## Executor-verified level: the state root re-executed on live blocks (opt in)
 
 Status: **implemented; the executor (`ExecCheck`) is tested on the archive (blocks 38501..38580, with a restart in the middle and an injected root change) and the
