@@ -2,6 +2,11 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.77
+
+- **A transfer that fails is now recorded the way the chain records it.** A transfer for more than the balance, to the sender itself, or to an inactive identity is included in a block as a failed transaction. The Watcher gave it the right code and cost but a different detail number, so the block's results did not match. Fixed for all rule sets.
+- **More checks for Rule Set 20.** On a simulated switch from a real saved state, blocks with signed transactions of test wallets (transfers, including failed ones, identity creation, a refused delegation, a nonce skip) run by the official validator code before and after the switch give the same state and results in the Watcher. This is a simulation, not the real chain.
+
 ## What's new in 0.3.76
 
 - **The Watcher now recomputes the ledger under Rule Set 20 (from 30 December 2026, 00:00 UTC) for blocks without transactions and the daily work.** It has the new schedule entry, writes the new daily "roster handover" record, and was checked block by block against the official validator code on a simulated switch (made-up empty blocks from a real saved state: all state roots equal). No real Rule Set 20 block exists yet, so this is not yet checked on the real chain. Many of the new kinds of transaction are not handled yet: a block that holds one can still show as partly verified or as a mismatch, and a later version runs it again.
