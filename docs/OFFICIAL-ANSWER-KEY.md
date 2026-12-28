@@ -137,7 +137,7 @@ Known differences found on the way, not specific to rule 20: HANDLE_CLAIM does n
 
 * `tests/official_cases.rs`: the NFT case families at rules 19 and 20 are equal to the official handlers, except 7 cases whose body uses a value only the newer step 6 admits (`GAPS`; `tx_exec` reports such a transaction as unsupported).
 * Simulated switch with transactions (`SYNTH_TXS=133880,133930`): each side of the switch also creates a collection, two works, pooled and numbered classes, accepts and refuses a draft, mints (to signed and unsigned wallets), transfers and burns: 16,283 of 16,283 blocks equal.
-* Still a named gap from rule 19: a class with a seed, an identity binding or a supply rule other than FIXED; a seeded CLASS_ADD; refusing a draft of more than one class; every new form of these ops (opVersion 2 and 3).
+* Still a named gap from rule 19: a class with a seed, an identity binding or a supply rule other than FIXED; a seeded CLASS_ADD; every new form of these ops (opVersion 2 and 3).
 
 "Matches the answer key (synthetic)", not "verified on real blocks".
 
@@ -152,3 +152,5 @@ Seed: the kept state of height 113,346. Its queues held 152 expiry items (GRANT_
 * Found by the first run and fixed: a missed slot of an earlier day adds its committee weight to that day's AwardDay, not to the new one.
 
 "Matches the answer key (synthetic)", not "verified on real blocks". The queue kinds 0x0f23, 0x0f39, 0x0f54 and 0x0f88..0x0f8e, outbox ends and champion notices (queue 3) are only made by operations the Watcher does not run, so it stops at such a transaction first; an item of one of these kinds is still a named gap.
+
+Refusing a draft of three classes (0.3.83): `SYNTH_TXS=133870,133930`, rules 19 and 20, 16,298 of 16,298 blocks equal. "Matches the answer key (synthetic)".
