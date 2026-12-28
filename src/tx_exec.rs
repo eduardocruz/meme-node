@@ -427,6 +427,11 @@ const BARE_OPS: [u16; 29] = [0x114, 0x101, 0x120, 0x121, 0x124, 0x112, 0x122, 0x
 const COSIGN_OPS: [u16; 6] = [0x106, 0x10a, 0x10b, 0x108, 0x109, 0x10c];
 /// Ops no shipped rule set runs (official `Rules::accepts_op` is false for them at every rule version 1..19, `data/official-op-work.json`), or runs only from a later rule: the tx is refused at admission.
 const GATED_OPS: [u16; 24] = [0x902, 0x903, 0x10d, 0x10e, 0x106, 0x108, 0x109, 0x10a, 0x10b, 0x10c, 0xa01, 0xa02, 0x603, 0x610, 0x611, 0xb01, 0xb02, 0xb03, 0xb04, 0xb05, 0x1401, 0x1004, 0x1005, 0x1009];
+/// A (op, opVersion) that Rule Set 20 accepts and rule 19 did not, for an operation rule 19 also has.
+fn is_new_form(op: u16, ver: u16) -> bool {
+    use crate::exec::official_work::op_work;
+    op_work(20, op, ver).is_some() && op_work(19, op, ver).is_none() && op_work(19, op, 1).is_some()
+}
 fn queue1_keys(ov: &Ov, slot_ms: u64, due: u64) -> Vec<Vec<u8>> { queue_keys(ov, slot_ms, due, 1) }
 /// The head and bucket keys of queue `q` an item due at `due` reads (`member::queue_add`).
 fn queue_keys(ov: &Ov, slot_ms: u64, due: u64, q: u8) -> Vec<Vec<u8>> {
@@ -532,6 +537,10 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
         notes.push("rule 8 is modelled as rule 7 (no rule-8 entry in the spec)".into());
     }
     envelope_precheck(x, rv, opname)?;
+    // Rule Set 20 opens new body forms of operations run here (0x604 v2, 0x1407 v2, 0x1408 v2, 0x1410 v2, 0x1411 v3): their bodies and effects differ and are not coded, so they are named, never run as version 1
+    if rv >= 20 && is_new_form(op, x.op_version) {
+        return unsupported(format!("{opname} v{}: a form Rule Set 20 adds, not handled yet", x.op_version));
+    }
     if GATED_OPS.contains(&op) && crate::exec::official_work::op_work(rv, op, x.op_version).is_none() {
         return invalid(format!("{opname} v{} is not run by rule version {rv} (official Rules::accepts_op is false; docs/TX-WORK.md)", x.op_version));
     }
@@ -2224,5 +2233,18 @@ mod block_rule_tests {
         assert_eq!(block_rule(12, ms(r19 - 1)), 18, "a rule past the table is never taken from the slot");
         assert_eq!(block_rule(11, ms(crate::fork_table::slot_of(11).unwrap())), 11);
         assert!(crate::exec::Rules::chain(block_rule(9, ms(59_115))).ptdh);
+    }
+}
+
+#[cfg(test)]
+mod new_forms {
+    #[test]
+    fn rule_20_forms_of_run_ops_are_named() {
+        for (op, ver) in [(0x604, 2), (0x1407, 2), (0x1408, 2), (0x1410, 2), (0x1411, 3)] {
+            assert!(super::is_new_form(op, ver), "{op:#x} v{ver}");
+        }
+        for (op, ver) in [(0x901, 1), (0x604, 1), (0x1411, 2), (0x106, 2), (0x105, 2)] {
+            assert!(!super::is_new_form(op, ver), "{op:#x} v{ver}");
+        }
     }
 }
