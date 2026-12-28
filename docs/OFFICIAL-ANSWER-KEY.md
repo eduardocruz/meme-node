@@ -113,3 +113,9 @@ Wording used in the docs: **matches answer key (synthetic)** = equal to the offi
 
 
 Book and settle (`tests/official_synth_book.rs`, data `data/official-synth-book.json`, made by the `synthbook` bin): 31 scenarios for `ptdh::book`/`end`/`mask`, the queue consumer and `ptdh::settle::step_capped`, plus the P65 prices, the cooldown item cost per rule and the ptdh unit prices. Matches the official code on made-up state; verified on real blocks: none.
+
+## Simulated rule-set activation (rule 20, 0.3.76)
+
+`tools/official-harness/src/bin/synthactivate.rs` has the official code (PR #34 head 83ea6f4) build EMPTY blocks from a real kept state across slot 133,920; `examples/synth_check.rs` runs the same blocks through the Watcher's executor from the same seed and compares every state root. Run of 0.3.76: 22,023 blocks (113,347 to 135,369, slots 117,678 to 139,700, one block a slot), all equal, including the switch, the day rolls and the first two `RosterHandover` records.
+This is "matches the answer key (synthetic)", not "verified on real blocks". The blocks carry no transactions and no votes; TDH day lists after day 20,811 repeat that day's; and the seed's candidate rows (0x0c15, last vote time) were moved forward, because in a chain with no votes every lease lapses at once and the Watcher drains all lapsed candidates in one block where the official code spreads them over several (a known gap, not specific to rule 20). `SYNTH_PATCHED=1` lets the harness accept such a seed.
+
