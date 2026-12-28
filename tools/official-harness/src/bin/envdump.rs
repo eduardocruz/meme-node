@@ -94,13 +94,13 @@ fn main() {
     let fms_h: [u8; 5] = [0, 1, 2, 3, 4];
     let t2 = |v: &[(u16, u16)]| v.iter().map(|x| vec![x.0, x.1]).collect::<Vec<_>>();
     let pl: Vec<Vec<u8>> = POOL.iter().map(|x| vec![x.0, x.1]).collect();
-    println!("{}", serde_json::json!({"grid": {"key_types": KTS, "sponsors": SPONSORS, "fee_modes": fms_h, "hdr_ops": t2(&hdr_ops), "list_ops": t2(&list_ops), "e0": E0, "pool": pl, "list_rules": [6,9,10,11,12,17,18,"18o",19,"19o"]}}));
+    println!("{}", serde_json::json!({"grid": {"key_types": KTS, "sponsors": SPONSORS, "fee_modes": fms_h, "hdr_ops": t2(&hdr_ops), "list_ops": t2(&list_ops), "e0": E0, "pool": pl, "list_rules": [6,9,10,11,12,17,18,"18o",19,"19o",20,"20o"]}}));
     let mut labels: Vec<(String, chain_tx::rules::Rules)> = vec![];
     for i in 0..s.entries().len() {
         let r = s.rules(i).expect("rules").clone();
         let rv = s.entries()[i].rule_version;
         labels.push((rv.to_string(), r.clone()));
-        if rv == 18 || rv == 19 {
+        if rv == 18 || rv == 19 || rv == 20 {
             let mut o = r.clone();
             o.approvals_contract = chain_tx::approvals::APPROVALS_CONTRACT;
             labels.push((format!("{rv}o"), o));
@@ -154,7 +154,7 @@ fn main() {
             }
         }
         println!("{{\"rule\":\"{label}\",\"kind\":\"var\",\"r\":\"{}\"}}", rle(&out));
-        let in_list = [6u32, 9, 10, 11, 12, 17, 18, 19].contains(&rv);
+        let in_list = [6u32, 9, 10, 11, 12, 17, 18, 19, 20].contains(&rv);
         if in_list {
             for &(op, ver) in &list_ops {
                 let mut out = vec![];

@@ -162,7 +162,13 @@ fn main() {
         return;
     }
     let mut out: Vec<Value> = vec![];
-    for (rv, mk) in [(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models), (17, cases_ptdh), (19, cases_ptdh), (14, cases_market), (16, cases_market), (18, cases_market), (17, cases_ptdh_end), (19, cases_ptdh_end)] {
+    let mut list: Vec<(u32, fn(u32, &Rules) -> Vec<Value>)> = vec![(11u32, cases_sponsor as fn(u32, &Rules) -> Vec<Value>), (19, cases_sponsor), (11, cases_decision), (19, cases_decision), (11, cases_escrow), (18, cases_escrow), (19, cases_escrow), (12, cases_asset), (19, cases_asset), (11, cases_ai), (12, cases_ai), (19, cases_ai), (12, cases_nft), (14, cases_nft), (18, cases_nft), (12, cases_units), (14, cases_units), (18, cases_units), (12, cases_models), (19, cases_models), (17, cases_ptdh), (19, cases_ptdh), (14, cases_market), (16, cases_market), (18, cases_market), (17, cases_ptdh_end), (19, cases_ptdh_end)];
+    if std::env::args().nth(2).as_deref() == Some("rule20") {
+        // every case family again, under rule 20
+        let mut seen: Vec<usize> = vec![];
+        list.retain_mut(|(rv, mk)| { let k = *mk as usize; let new = !seen.contains(&k); seen.push(k); *rv = 20; new });
+    }
+    for (rv, mk) in list {
         let r = rules_of(rv);
         out.extend(mk(rv, &r));
     }
