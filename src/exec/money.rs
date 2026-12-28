@@ -119,6 +119,27 @@ fn address_number(ex: &mut Exec, rw: &B32) {
     if number_of(ex, 3, &Z32, rw).is_none() { numbers_assign(ex, 3, &Z32, rw); }
 }
 
+/// PENDING_EXPIRE's effect under held transfers (rule 11 on; official `money::expire_to_address` / `close`, rule-20 source PR #34, Apache-2.0): a pending credit that still exists and has expired closes (both counts
+/// fall, the record and its balance go) and the balance goes back to the sender's own ADDRESS, which gets its number. A holding in another asset (the official `delete_retired`) is a named gap.
+pub fn pending_expire(ex: &mut Exec, id: &B32) -> R {
+    let asset = ex.ctx.rules.asset;
+    let Some(v) = ex.get(&key(0x0905, &[id])) else { return Ok(()) };
+    let p = PendingRec::dec(v).ok_or(Res::State("typed get of an undecodable 0905"))?;
+    if p.expires_ms > ex.ctx.now_ms { return Ok(()); }
+    if p.sender[..12] != [0u8; 12] { return Err(Res::Internal("a held credit whose sender is not an address word")); }
+    count_down(ex, 1, &p.sender)?;
+    count_down(ex, 2, &addr_word(&p.recipient))?;
+    ex.del(&key(0x0905, &[id]));
+    let amount = ex.balance(0xf, id, &asset);
+    put_balance(ex, 0xf, id, 0);
+    if amount > 0 {
+        let nb = ex.balance(2, &p.sender, &asset).checked_add(amount).ok_or(Res::Internal("a balance past u128"))?;
+        put_balance(ex, 2, &p.sender, nb);
+        address_number(ex, &p.sender);
+    }
+    Ok(())
+}
+
 /// 0x903 PENDING_CLAIM, re-expressed from the official `handlers::pending` (`claim`, `check_items`) and `money::claim_each` / `close` (validator 0.31.18, chain-exec; Apache-2.0).
 /// Step 9 has already refused a claim whose item is absent, empty in the currency, another address's or expired (0x2903, field 1, the item's 1-based position): `tx_exec` turns that
 /// failure into an invalid transaction. opWork is the table's start (10,300; 27,300 from rule 11, held transfers) plus 6,000 (23,200 from rule 11) for each item, metered as each closes.

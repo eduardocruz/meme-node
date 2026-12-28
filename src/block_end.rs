@@ -224,10 +224,18 @@ pub mod expiry {
             NAMESPACE_CLEANUP => Ok(NAMESPACE_CLEANUP_WORK),
             // official `items::ItemCosts::cost`: the same item price, and one read more for the key's device record under messaging devices (rule 18 on)
             GRANT_END => Ok(NAMESPACE_CLEANUP_WORK + if devices(rule) { READ } else { 0 }),
+            // official `items::ItemCosts` under held transfers (`work::held_expire`: 7 reads, 2 absent reads, 5,000 of compute)
+            PENDING_EXPIRE if rule >= 11 => Ok(7 * READ + 2 * ABSENT + 5_000),
+            // official `work::sponsor::SPONSOR_END`, flat
+            SPONSOR_END => Ok(crate::exec::sponsor::SPONSOR_END_WORK),
             k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
         }
     }
     pub const OCCURRENCE: u16 = 0x0F37;
+    /// PENDING_EXPIRE (0x0F3C): `objectRef` the pending credit, `data` empty.
+    pub const PENDING_EXPIRE: u16 = 0x0F3C;
+    /// SPONSOR_END (0x0F34): `objectRef` the fee allowance, `data` empty.
+    pub const SPONSOR_END: u16 = crate::exec::sponsor::SPONSOR_END;
     /// GRANT_END (0x0F31): `objectRef` the grant, `data` empty.
     pub const GRANT_END: u16 = 0x0F31;
     /// `Rules::devices` (MLS_DEVICE_SET is in the op set from rule 18).
@@ -375,6 +383,35 @@ pub mod expiry {
         with_exec(ov, rule, now, height, keys, prefixes, &move |ex| crate::exec::control::due(ex, &item_id, due_time))
     }
 
+    /// PENDING_EXPIRE (`exec::money::pending_expire`) over the rows it reads.
+    pub fn pending_expire(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
+        use crate::exec::rec::{addr_word, key as ekey};
+        let id = it.object_ref;
+        let Some(v) = ov.get(&ekey(0x0905, &[&id])) else { return Ok(()) };
+        let p = crate::exec::rec::PendingRec::dec(&v).ok_or_else(|| Unsupported("Pending (0905) does not decode".into()))?;
+        let asset = crate::exec::Rules::chain(rule).asset;
+        let own = ekey(0x0901, &[&[0xf], &id, &asset]);
+        if ov.scan(&ekey(0x0901, &[&[0xf], &id])).iter().any(|(k, _)| *k != own) {
+            return gap("PENDING_EXPIRE of a pending credit that holds a retired asset (switch::delete_retired)");
+        }
+        let zero = [0u8; 32];
+        let keys = vec![ekey(0x0905, &[&id]), own, ekey(0x0906, &[&[1], &p.sender]), ekey(0x0906, &[&[2], &addr_word(&p.recipient)]), ekey(0x0901, &[&[2], &p.sender, &asset]), ekey(0x0003, &[&[3], &zero]), ekey(0x0005, &[&[3], &zero, &p.sender])];
+        with_exec(ov, rule, now, height, keys, vec![], &move |ex| crate::exec::money::pending_expire(ex, &id))
+    }
+
+    /// SPONSOR_END (`exec::sponsor::end`, as FEE_SPONSOR_REVOKE ends one) over the rows it reads.
+    pub fn sponsor_end(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
+        use crate::exec::rec::{addr_word, key as ekey};
+        let id = it.object_ref;
+        let Some(v) = ov.get(&ekey(0x0a01, &[&id])) else { return Ok(()) };
+        let al = crate::sponsor_fee::Allowance::dec(&v).ok_or_else(|| Unsupported("SponsorAllowance (0a01) does not decode".into()))?;
+        let asset = crate::exec::Rules::chain(rule).asset;
+        let (zero, sw) = ([0u8; 32], addr_word(&al.sponsor));
+        let mut keys = vec![ekey(0x0a01, &[&id]), ekey(0x0901, &[&[crate::exec::sponsor::ESCROW], &id, &al.asset_id]), ekey(0x0901, &[&[2], &sw, &asset]), ekey(0x0003, &[&[3], &zero]), ekey(0x0005, &[&[3], &zero, &sw])];
+        for slot in 0..al.beneficiaries.len() { keys.push(ekey(0x0a02, &[&id, &[slot as u8]])); }
+        with_exec(ov, rule, now, height, keys, vec![], &move |ex| crate::exec::sponsor::end(ex, &id))
+    }
+
     /// `items::run_item_with` (`end_cooldown`, the poll close and CONTROL_DUE) at block time `now`; an item that is not yet due does nothing.
     pub fn run_item(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32) -> Result<(), Unsupported> { run_item_at(ov, it, now, rule, 0) }
     /// `run_item` at block `height` (the poll's Result and a control change's numbers record it).
@@ -383,6 +420,8 @@ pub mod expiry {
         if it.kind == OCCURRENCE { return poll_close(ov, it, height); }
         if it.kind == CONTROL_DUE { return control_due(ov, it, now, rule, height); }
         if it.kind == NAMESPACE_CLEANUP { return clean_namespaces(ov, it); }
+        if it.kind == PENDING_EXPIRE && rule >= 11 { return pending_expire(ov, it, now, rule, height); }
+        if it.kind == SPONSOR_END { return sponsor_end(ov, it, now, rule, height); }
         if it.kind == GRANT_END { return end_grant(ov, it, now, rule); }
         if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
         let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;

@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.79
+
+- **Two kinds of scheduled clean-up no longer stop the ledger check.** A transfer to a new address that nobody claims goes back to the sender when it expires (the first ones waiting in a saved state expire on 4 January 2027), and a fee allowance that reaches its end date pays its balance back to the sponsor (first on 10 January 2027). Before this version the Watcher stopped when one came due. The first was compared with the official validator code on the 51 real waiting transfers of a saved state (same resulting state); neither has happened on the real chain since, so this is not yet checked against a real block.
+
 ## What's new in 0.3.78
 
 - **NFT transactions are recomputed again under the current rules (19) and under Rule Set 20.** Creating a collection or a work, adding a class, a creator accepting or refusing, minting, transferring, burning, accepting a receipt and listing an order were only handled for rule sets up to 18. They now run for the plain kinds of class (fixed supply, no seed, no identity binding). The other kinds, and values the newer rules added, are still reported as not handled. Checked against the official validator code on made-up cases and on a simulated switch; not yet checked against a real block of these rule sets.
