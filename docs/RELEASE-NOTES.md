@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.82
+
+- **The new transaction forms of Rule Set 20 are named as not handled.** Some operations the Watcher runs (adding a wave entry, adding an NFT class, minting and listing) get a second form on 30 December. A block with one now says it is not handled, instead of being recomputed as the old form. The same for a block that carries a stored attachment.
+
 ## What's new in 0.3.81
 
 - **Unclaimed NFTs sent to a wallet that has never signed are returned after 30 days, as the chain does.** Before, the Watcher would have stopped on the day the first one expired. No such item was waiting in the last saved state.

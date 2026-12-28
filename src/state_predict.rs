@@ -165,6 +165,10 @@ pub fn predict_tx(body: &[u8], prior: &dyn View, cx: &Ctx) -> Result<(Vec<(Vec<u
 
 fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>>, cx: &Ctx) -> Result<(Vec<(Vec<u8>, Option<Vec<u8>>)>, Option<crate::tx_exec::TxReport>)> {
     let b = parse_body(body)?;
+    // the sections rule 1 opened are 1..6; 13 (STORE_ATTACHMENT) and the reserved ids have effects this executor does not code, so a block that carries one is named, never recomputed without it
+    if let Some(s) = b.sections.iter().find(|s| !(1..=6).contains(&s.0) && !s.1.is_empty()) {
+        return Err(crate::tx_exec::Unsupported(format!("block body section {}{}: not handled yet", s.0, if s.0 == 13 { " (STORE_ATTACHMENT)" } else { "" })).into());
+    }
     let ctx = &b.sections.iter().find(|s| s.0 == 1).ok_or_else(|| anyhow!("no section 1"))?.1[0];
     if ctx.len() != 128 {
         return Err(anyhow!("bad section 1"));
