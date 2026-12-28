@@ -222,10 +222,10 @@ fn blocks_before_the_snapshot_and_unsupported_blocks_degrade_with_a_reason() {
     seed(&sd2, 49_158, 53_281);
     let ex2 = ExecCheck::open(&work2.join("exec"), Some(&sd2), vec![]).unwrap();
     let mut v2 = verifier(&kp, (49_158, 53_279), Some(ex2));
-    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 20, [3; 32]);
+    let m9 = signed_block(&kp.0, &kp.1, &PARENT_ROOT, 49_159, 53_281, 21, [3; 32]);
     let rep9 = v2.on_block(&m9);
     assert!(rep9.accepted, "{rep9:?}");
-    assert!(rep9.partial.iter().any(|p| p.contains("header rule 20")), "{:?}", rep9.partial);
+    assert!(rep9.partial.iter().any(|p| p.contains("header rule 21")), "{:?}", rep9.partial);
     assert_eq!(v2.counters["exec_root"].pass, 0);
     assert_eq!(v2.fully_recomputed, 0);
     for d in [work, sd, work2, sd2] {
@@ -380,11 +380,11 @@ fn a_new_rule_pins_the_state_below_it_and_a_newer_version_resumes() {
     let mut ex = ExecCheck::open(&work.join("exec"), Some(&sd), vec![]).unwrap();
     ex.set_kept_dir(Some(kept.clone()));
     let mut v = verifier(&kp, (height - 1, slot - 1), Some(ex));
-    let m = signed_block(&kp.0, &kp.1, &PARENT_ROOT, height, slot, FIRST_PINNED_RULE, [3; 32]);
+    let m = signed_block(&kp.0, &kp.1, &PARENT_ROOT, height, slot, FIRST_PINNED_RULE + 1, [3; 32]);
     let rep = v.on_block(&m);
     assert!(rep.accepted, "{rep:?}");
     assert!(rep.failures.iter().all(|f| f.check != "exec_root" && f.check != "parent" && f.check != "results_root"), "{:?}", rep.failures);
-    assert!(rep.partial.iter().any(|p| p.contains("header rule 20")), "{:?}", rep.partial);
+    assert!(rep.partial.iter().any(|p| p.contains("header rule 21")), "{:?}", rep.partial);
     assert!(v.compat.update_required);
     let ex = v.exec.as_ref().unwrap();
     assert_eq!((ex.height(), ex.waits_for_newer_version(), ex.status().state, ex.status().mismatched), (height - 1, Some(height), "halted", 0));
@@ -401,7 +401,7 @@ fn a_new_rule_pins_the_state_below_it_and_a_newer_version_resumes() {
     prune_kept(&list_kept(&kept));
     assert!(list_kept(&kept).iter().any(|k| k.height == height - 1 && k.pinned));
     // the following blocks are accepted too
-    let m2 = signed_block(&kp.0, &kp.1, &m.root, height + 1, slot + 1, FIRST_PINNED_RULE, [3; 32]);
+    let m2 = signed_block(&kp.0, &kp.1, &m.root, height + 1, slot + 1, FIRST_PINNED_RULE + 1, [3; 32]);
     assert!(v.on_block(&m2).accepted);
     drop(v);
     // the same version restarting stays where it is, without trying again

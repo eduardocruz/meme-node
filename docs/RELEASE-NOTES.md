@@ -2,6 +2,11 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.76
+
+- **The Watcher now recomputes the ledger under Rule Set 20 (from 30 December 2026, 00:00 UTC) for blocks without transactions and the daily work.** It has the new schedule entry, writes the new daily "roster handover" record, and was checked block by block against the official validator code on a simulated switch (made-up empty blocks from a real saved state: all state roots equal). No real Rule Set 20 block exists yet, so this is not yet checked on the real chain. Many of the new kinds of transaction are not handled yet: a block that holds one can still show as partly verified or as a mismatch, and a later version runs it again.
+- **Expiring permissions no longer stop the ledger check.** When a permission given to a device or app reaches its end date, the Watcher now removes it as the chain does. Before this version it stopped there (the first one in a saved state of this month ends on 31 December 2026).
+
 ## What's new in 0.3.75
 
 - **Ready for Rule Set 20 (30 December 2026, 00:00 UTC): the Watcher keeps following.** This version does not yet recompute the ledger of the new rules. From the first Rule Set 20 block it checks signatures, block makers, votes and finality, marks the blocks partly verified, and says a newer version is needed. Before that first block it saves the ledger state, and the next version that knows the rules picks up from there by itself. A version that stops at a block it cannot run no longer stays stopped after an update.

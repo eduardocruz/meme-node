@@ -1,7 +1,7 @@
 //! The official per-op base work (opWork) for every rule version, as a table (`data/official-op-work.json`).
 //!
-//! Source: `chain_tx::work::base_op_work_in` of the public 6529 Validator 0.31.18 (https://github.com/6529-Collections/6529-validator, commit bd0c606,
-//! Apache-2.0, Copyright 6529 Collections), evaluated for each of the 19 schedule entries and every (op code, opVersion) the entry's rule set accepts,
+//! Source: `chain_tx::work::base_op_work_in` of the public 6529 Validator 0.31.18 (https://github.com/6529-Collections/6529-validator, commit bd0c606; rule 20 from PR #34 head 83ea6f4,
+//! Apache-2.0, Copyright 6529 Collections), evaluated for each of the 20 schedule entries and every (op code, opVersion) the entry's rule set accepts,
 //! by `tools/official-harness/src/bin/workdump.rs` (it only calls that function; no state, no keys). The numbers are facts of the chain's rules; the
 //! JSON holds no code. The table is the reference `tests/official_work.rs` compares `exec::base_op_work` with, and the price of an op that has no handler
 //! here yet (a skipped transaction's RU, a block page's "work" column).
@@ -50,8 +50,8 @@ pub fn delta(rule: u32) -> Vec<(u16, u16, Option<Option<u64>>, Option<u64>)> {
 mod tests {
     use super::*;
     #[test]
-    fn the_table_has_nineteen_rule_sets_and_the_known_anchors() {
-        assert_eq!(table().len(), 19);
+    fn the_table_has_twenty_rule_sets_and_the_known_anchors() {
+        assert_eq!(table().len(), 20);
         assert_eq!(op_work(1, 0x901, 1), Some(Some(55_300)));
         assert_eq!(op_work(10, 0x113, 1), Some(Some(95_000)));
         assert_eq!(op_work(10, 0x131, 1), Some(Some(41_000)));

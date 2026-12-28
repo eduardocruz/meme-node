@@ -6,7 +6,7 @@
 use crate::state::{parse_schedule, SchedEntry, GENESIS_MS, SLOT_MS};
 
 /// Bump on every change of a row (slot, height, entry bytes, source).
-pub const TABLE_VERSION: u32 = 5;
+pub const TABLE_VERSION: u32 = 6;
 
 pub const GENESIS_DAY: u64 = 20_770;
 pub const DAY_SLOTS: u64 = 2_880;
@@ -38,6 +38,10 @@ pub const SLOT_R16: u64 = 79_200;
 pub const SLOT_R17: u64 = 93_600;
 pub const SLOT_R18: u64 = 99_360;
 pub const SLOT_R19: u64 = 110_880;
+/// Rule 20: 2026-12-30 00:00 UTC (public validator pull request 34, commit 83ea6f4, `crates/chain-node/release/schedule.bin`, 20 entries; entries 1..19 are byte-identical to the rule-19 file).
+pub const SLOT_R20: u64 = 133_920;
+/// The 20-entry schedule of the public validator 0.31.21 (7,711 bytes), as released (Apache-2.0, Copyright 6529 Collections).
+pub const SCHEDULE_V20: &[u8] = include_bytes!("../testdata/state-full/schedule-v1-v20.bin");
 /// The 19-entry schedule of the public validator (7,462 bytes), rebuilt from the spec's `schedule-v1-v14.bin` and `data/rule-schedule-15-19.json`; its sha256 is the one the source states (a test).
 pub const SCHEDULE_V19: &[u8] = include_bytes!("../testdata/state-full/schedule-v1-v19.bin");
 pub const SCHEDULE_V19_SHA256: &str = "fffa65545fd4f3a94d1870739c4e0df32b800f4b60ec2e8dedcc39ffed14a769";
@@ -78,7 +82,7 @@ impl Row {
     pub const fn day(&self) -> u64 { day_of_slot(self.slot) }
 }
 
-pub const ROWS: [Row; 19] = [
+pub const ROWS: [Row; 20] = [
     Row { version: 1, slot: SLOT_R1, first_height: Some(0), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "genesis" },
     Row { version: 2, slot: SLOT_R2, first_height: Some(7_230), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "" },
     Row { version: 3, slot: SLOT_R3, first_height: Some(9_542), evidence: Evidence::File, source: "0.27.1 schedule file (spec RULE-SCHEDULE.md)", note: "slots 12960..12961 hold no block" },
@@ -98,12 +102,13 @@ pub const ROWS: [Row; 19] = [
     Row { version: 17, slot: SLOT_R17, first_height: None, evidence: Evidence::Binary, source: "public validator 0.31.18 schedule.bin (spec TX-CATALOG 13.1, data/rule-schedule-15-19.json)", note: "day 2026-12-16; four params (holdWindowFactor, holdDelayMs, holdLifeMs, walletCosignFromRuleVersion); new end-of-block queue: the hold queue changes the state root with no tx" },
     Row { version: 18, slot: SLOT_R18, first_height: None, evidence: Evidence::Binary, source: "public validator 0.31.18 schedule.bin (spec TX-CATALOG 13.1, data/rule-schedule-15-19.json)", note: "day 2026-12-18; 68 params: maxTxWork 6,150,000, ethAttestWindow 1, bridge lines; new end-of-block queues: outbox, bridge, delivery; feeMode must be 3" },
     Row { version: 19, slot: SLOT_R19, first_height: None, evidence: Evidence::Binary, source: "public validator 0.31.18 schedule.bin (spec TX-CATALOG 13.1, data/rule-schedule-15-19.json)", note: "day 2026-12-22; 52 params (allowances, standing payments, network proposals); new end-of-block queues: payments, champions, pools; 213 op pairs (data/rule19-ops-registry.json)" },
+    Row { version: 20, slot: SLOT_R20, first_height: None, evidence: Evidence::Binary, source: "public validator source 83ea6f4 (pull request 34), schedule.bin with 20 entries", note: "day 2026-12-30; 15 params (ethKnownUntil 1,800,974,423, sectionCap.13, audit, lien and NFT bridge settings); roster handover record 0c29 at every roster fix; Decision v2; 78 new op codes, not all modelled" },
 ];
 
 /// `(version, first slot)` of the rules that are NOT in the 0.27.1 file (the old `fork_schedule::OBSERVED_RULES`, now rules 6 to 10).
-pub const OBSERVED: [(u32, u64); 14] = [(6, SLOT_R6), (7, SLOT_R7), (8, SLOT_R8), (9, SLOT_R9), (10, SLOT_R10), (11, SLOT_R11), (12, SLOT_R12), (13, SLOT_R13), (14, SLOT_R14), (15, SLOT_R15), (16, SLOT_R16), (17, SLOT_R17), (18, SLOT_R18), (19, SLOT_R19)];
+pub const OBSERVED: [(u32, u64); 15] = [(6, SLOT_R6), (7, SLOT_R7), (8, SLOT_R8), (9, SLOT_R9), (10, SLOT_R10), (11, SLOT_R11), (12, SLOT_R12), (13, SLOT_R13), (14, SLOT_R14), (15, SLOT_R15), (16, SLOT_R16), (17, SLOT_R17), (18, SLOT_R18), (19, SLOT_R19), (20, SLOT_R20)];
 /// Highest rule of the table: every header rule up to here passes the `rule` check; the executor models fewer (`light::exec_check::EXEC_RULE`).
-pub const MAX_RULE: u32 = 19;
+pub const MAX_RULE: u32 = 20;
 
 pub fn row(version: u32) -> Option<&'static Row> { ROWS.iter().find(|r| r.version == version) }
 pub fn slot_of(version: u32) -> Option<u64> { row(version).map(|r| r.slot) }
@@ -171,7 +176,7 @@ pub fn parse_entry_hex(version: u32, h: &str) -> anyhow::Result<SchedEntry> {
     Ok(e)
 }
 
-/// The schedule entry of rules 6 to 19 (rules 12 to 19 from the public validator's file, `SCHEDULE_V19`; rules 1 to 5 come from the file: None; rule 11 only when `RULE11_ENTRY_HEX` or the env override holds it).
+/// The schedule entry of rules 6 to 19 (rules 12 to 20 from the public validator's file, `SCHEDULE_V20`; rules 1 to 5 come from the file: None; rule 11 only when `RULE11_ENTRY_HEX` or the env override holds it).
 pub fn entry(version: u32) -> Option<SchedEntry> {
     match version {
         6 => Some(crate::predict_import::rule6_schedule_entry()),
@@ -183,7 +188,7 @@ pub fn entry(version: u32) -> Option<SchedEntry> {
             Ok(e) => Some(e),
             Err(err) => { eprintln!("[fork_table] {RULE11_ENTRY_ENV} / RULE11_ENTRY_HEX ignored: {err:#}"); None }
         }),
-        12..=19 => parse_schedule(SCHEDULE_V19).ok().and_then(|f| f.into_iter().find(|e| e.version == version)),
+        12..=20 => parse_schedule(SCHEDULE_V20).ok().and_then(|f| f.into_iter().find(|e| e.version == version)),
         _ => None,
     }
 }
@@ -221,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_table_is_in_order_on_day_boundaries_and_matches_the_day_formula() {
-        assert_eq!(ROWS.len(), 19);
+        assert_eq!(ROWS.len(), 20);
         assert_eq!(MAX_RULE as usize, ROWS.len());
         assert_eq!(day_of_slot(SLOT_R11), 20_792);
         assert!(entry(11).is_some(), "the rule-11 entry is the 0.31.2 one (or the env override)");
@@ -236,7 +241,7 @@ mod tests {
             if i > 0 { assert!(ROWS[i - 1].slot < r.slot); }
             if let (Some(a), Some(b)) = (ROWS[i.saturating_sub(1)].first_height, r.first_height) { assert!(i == 0 || a < b, "rule {} first height", r.version); }
         }
-        assert_eq!(ROWS.iter().skip(5).map(|r| r.day()).collect::<Vec<_>>(), vec![20_787, 20_788, 20_789, 20_790, 20_791, 20_792, 20_794, 20_795, 20_796, 20_797, 20_798, 20_803, 20_805, 20_809]);
+        assert_eq!(ROWS.iter().skip(5).map(|r| r.day()).collect::<Vec<_>>(), vec![20_787, 20_788, 20_789, 20_790, 20_791, 20_792, 20_794, 20_795, 20_796, 20_797, 20_798, 20_803, 20_805, 20_809, 20_817]);
         assert_eq!(OBSERVED.to_vec(), ROWS.iter().filter(|r| r.version >= 6).map(|r| (r.version, r.slot)).collect::<Vec<_>>());
     }
 
@@ -362,7 +367,7 @@ mod tests {
         assert_eq!(hex::encode(Sha256::digest(SCHEDULE_V19)), SCHEDULE_V19_SHA256);
         let f = parse_schedule(SCHEDULE_V19).unwrap();
         assert_eq!(f.len(), 19);
-        assert_eq!(f.iter().map(|e| (e.version, e.a)).collect::<Vec<_>>(), ROWS.iter().map(|r| (r.version, r.slot)).collect::<Vec<_>>());
+        assert_eq!(f.iter().map(|e| (e.version, e.a)).collect::<Vec<_>>(), ROWS[..19].iter().map(|r| (r.version, r.slot)).collect::<Vec<_>>());
         for e in &f {
             assert_eq!(e.b, GENESIS_MS + e.a * SLOT_MS, "rule {}: ms = genesis + 30,000 x slot", e.version);
             assert_eq!(e.word, [0u8; 32]);
@@ -371,7 +376,12 @@ mod tests {
         // rules 1..=11 of the 19-entry file are what the rest of the table holds
         for v in 6..=11 { assert_eq!(entry_bytes(&f[v as usize - 1]), entry_bytes(&entry(v).unwrap()), "rule {v}"); }
         for v in 12..=19 { assert_eq!(entry_bytes(&entry(v).unwrap()), entry_bytes(&f[v as usize - 1]), "rule {v}"); }
-        assert!(entry(20).is_none());
+        assert!(entry(21).is_none());
+        // the 20-entry release file: the 19-entry file plus one entry (the leading count aside), 15 params
+        assert_eq!((SCHEDULE_V20.len(), &SCHEDULE_V20[8..7_462]), (7_711, &SCHEDULE_V19[8..]));
+        let e20 = entry(20).unwrap();
+        assert_eq!((e20.a, e20.b, e20.params.len()), (SLOT_R20, 1_798_588_800_000, 15));
+        for id in [0x1203, 0x063b] { assert_eq!(e20.params.iter().find(|p| p.0 == id).map(|p| p.1.clone()), Some(1_800_974_423u64.to_be_bytes().to_vec())); }
         // the milliseconds the spec thread gives
         assert_eq!([SLOT_R15, SLOT_R16, SLOT_R17, SLOT_R18, SLOT_R19].map(|s| GENESIS_MS + s * SLOT_MS), [1_796_860_800_000, 1_796_947_200_000, 1_797_379_200_000, 1_797_552_000_000, 1_797_897_600_000]);
         // the rule-18 breaking parameters: maxTxWork 6,150,000 (0x0603)
@@ -397,7 +407,7 @@ mod tests {
         }
         // rule 11 ends where rule 12 starts; rule 19 has no end
         assert_eq!((rule_at_slot(61_920), rule_at_slot(67_679)), (11, 11));
-        assert_eq!((rule_at_slot(110_879), rule_at_slot(110_880), rule_at_slot(u64::MAX)), (18, 19, 19));
+        assert_eq!((rule_at_slot(110_879), rule_at_slot(110_880), rule_at_slot(133_919), rule_at_slot(133_920), rule_at_slot(u64::MAX)), (18, 19, 19, 20, 20));
         // the fork schedule used by the verifier (`fork_schedule::activation_slots_with_observed`) now has 19 entries
         let acts = crate::fork_schedule::activation_slots_with_observed(&[0, 10_080, 12_960, 18_720, 27_360]);
         assert_eq!(acts.len() as u32, MAX_RULE);

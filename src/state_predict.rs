@@ -539,6 +539,11 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
                 let applied_day = prior.get(&vec![0x00, 0x01]).filter(|v| v.len() == 8).map(|v| u32::from_be_bytes(v[4..8].try_into().unwrap()));
                 let day_leaves = applied_day.and_then(|d| cx.leaves.and_then(|l| l.day(d)));
                 if let Ok(f) = crate::roster_derive::fix_predict(prior, day, t_ms, &pa, &touches, day_leaves) {
+                    let fix_slot = (t_ms - crate::state::GENESIS_MS) / crate::state::SLOT_MS;
+                    if crate::fork_table::rule_at_slot(fix_slot) >= crate::roster_derive::HANDOVER_RULE {
+                        let (hk, hv) = crate::roster_derive::handover(prior, day, fix_slot, &f.ops, &f.entries)?;
+                        out.push((hk, Some(hv)));
+                    }
                     out.extend(f.ops);
                 }
             }
