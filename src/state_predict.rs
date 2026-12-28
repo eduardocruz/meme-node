@@ -426,15 +426,36 @@ fn predict_inner(body: &[u8], prior: &dyn View, rosters: &BTreeMap<u64, Vec<B32>
                     out.push((k11(day_now), Some(v)));
                 }
             }
-            // creations on other days only bump that day's count (the sum is not touched)
-            for (d, n) in &created {
-                if *d != day_now && *n > 0 {
-                    if let Some(p) = prior.get(&k11(*d)).filter(|p| p.len() == 24) {
-                        let mut v = p.clone();
-                        v[20..24].copy_from_slice(&cnt11[d].to_be_bytes());
-                        out.push((k11(*d), Some(v)));
+            // slot processing (official `awards::slot_weight`, `consensus/slot.rs`): a missed slot after the parent that belongs to an EARLIER day adds its committee weight to that day's total
+            let mut earlier: BTreeMap<u64, u128> = BTreeMap::new();
+            if let Some(ps) = cx.parent_slot {
+                for sl in ps + 1..slot {
+                    let d = crate::consensus::model::day_of_slot(sl);
+                    if d < day_now {
+                        match slot_amount(sl, prior, &out, cx) {
+                            Some(a) => *earlier.entry(d).or_default() += a,
+                            None => return Err(anyhow::anyhow!("a missed slot of day {d} before this block: its committee weight needs that day's roster and weights [roster]")),
+                        }
                     }
                 }
+            }
+            earlier.retain(|_, w| *w > 0);
+            // creations on other days bump that day's count
+            let others: std::collections::BTreeSet<u64> = created.iter().filter(|(d, n)| **d != day_now && **n > 0).map(|(d, _)| *d).chain(earlier.keys().copied()).collect();
+            for d in others {
+                let p = prior.get(&k11(d)).filter(|p| p.len() == 24);
+                if p.is_none() && !earlier.contains_key(&d) {
+                    continue;
+                }
+                let (mut sum, mut count) = p.map_or((0, 0), |p| (u128::from_be_bytes(p[4..20].try_into().unwrap()), u32::from_be_bytes(p[20..24].try_into().unwrap())));
+                sum += earlier.get(&d).copied().unwrap_or(0);
+                if let Some(c) = cnt11.get(&d) {
+                    count = *c;
+                }
+                let mut v = vec![0x09, 0x11, 0, 1];
+                v.extend(sum.to_be_bytes());
+                v.extend(count.to_be_bytes());
+                out.push((k11(d), Some(v)));
             }
         }
         if let (Some(ps), Some(p)) = (cx.parent_slot, prior.get(&vec![0x0c, 0x1a])) {

@@ -167,7 +167,7 @@ fn main() {
     }
 }
 
-const TXS_PER_SET: u64 = 24;
+const TXS_PER_SET: u64 = 27;
 thread_local! { static IDS: std::cell::RefCell<BTreeMap<(usize, usize), B32>> = std::cell::RefCell::new(BTreeMap::new()); }
 const ONE: u128 = 1_000_000_000_000_000_000;
 
@@ -186,7 +186,9 @@ fn patch_seed(st: &mut chain_state::State, sched: &chain_tx::schedule::Schedule,
     let rows: Vec<(Vec<u8>, Vec<u8>)> = st.entries().unwrap().into_iter().collect();
     for (k, v) in rows.iter().filter(|(k, v)| k.starts_with(&[0x0c, 0x15]) && v.len() >= 62) {
         let mut v = v.clone();
-        v[54..62].copy_from_slice(&1_798_600_000_000u64.to_be_bytes());
+        // SYNTH_CAND_MS: a later last-vote time for a run of more than a few days
+        let at: u64 = std::env::var("SYNTH_CAND_MS").ok().and_then(|x| x.parse().ok()).unwrap_or(1_798_600_000_000);
+        v[54..62].copy_from_slice(&at.to_be_bytes());
         st.set(k, v).unwrap();
     }
     let rows: Vec<(Vec<u8>, Vec<u8>)> = st.entries().unwrap().into_iter().collect();
@@ -244,7 +246,7 @@ fn synth_tx(st: &chain_state::State, sched: &chain_tx::schedule::Schedule, slot:
         5 => { let p = principal_of(&b); (b, p, transfer(word(wallet(set, 2).address()), ONE)) }
         6 => (wallet(set, 2), [0; 32], identity(&wallet(set, 2), 2)),
         7 => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 1).address()), ONE)),
-        _ => nft_tx(st, set, n, b, principal_of(&wallet(set, 1))),
+        _ => nft_tx(st, set, n, b, principal_of(&wallet(set, 1)), rules),
     };
     let h = chain_tx::header::TxHeader {
         rule_version: rules.version,
@@ -268,12 +270,14 @@ fn synth_tx(st: &chain_state::State, sched: &chain_tx::schedule::Schedule, slot:
 
 /// NFT ops of the set's first identity: a collection, a standalone work, a pooled and a numbered class, the acceptance, mints (to a wallet that has signed and to one that has not),
 /// a transfer and a burn by the holding wallet, and a second draft that its creator refuses.
-fn nft_tx(_st: &chain_state::State, set: usize, n: usize, b: chain_tx::testing::Wallet, p: B32) -> (chain_tx::testing::Wallet, B32, chain_tx::ops::Op) {
+fn nft_tx(st: &chain_state::State, set: usize, n: usize, b: chain_tx::testing::Wallet, p: B32, rules: &chain_tx::Rules) -> (chain_tx::testing::Wallet, B32, chain_tx::ops::Op) {
     use chain_tx::nft_ops::*;
     use chain_tx::ops::Op;
     let id_of = |k: usize, family: u16| IDS.with(|m| chain_tx::ids::object_id(&m.borrow()[&(set, k)], 0, family));
     let word = |x: [u8; 20]| chain_tx::hash::address_word(&x);
     let pay = word(wallet(set, 3).address());
+    let cur = chain_exec::Params::new(rules.clone()).currency_asset;
+    let transfer = |to: B32, amount: u128| Op::BalanceTransfer(chain_tx::ops::BalanceTransfer { asset_id: cur, amount, recipient_kind: 2, recipient: to, memo: [0; 32] });
     let work = |coll: B32| {
         Op::WorkCreate(Box::new(WorkCreate {
             collection_id: coll, has_controller: 0, creators: vec![p], content_root: [0x31 + set as u8; 32], manifest_hash: [0x32; 32], content_cid: vec![], storage_grade: 1, mutability: 1, conservation_tier: if coll == [0; 32] { 3 } else { 0 }, floor: 0,
@@ -308,6 +312,14 @@ fn nft_tx(_st: &chain_state::State, set: usize, n: usize, b: chain_tx::testing::
         20 => (b, p, work(id_of(8, 0x1702))),
         21 => (b, p, class(id_of(20, 0x1703), 1)),
         22 => (b, p, accept(id_of(20, 0x1703), 1, 0)),
-        _ => (b, p, mint(w9(), 2, 2, 1)),
+        23 => (b, p, mint(w9(), 2, 2, 1)),
+        // a bare wallet's refused transfers: far above the balance, above it only once the fee is reserved, and to itself
+        24 => (wallet(set, 3), [0; 32], transfer(word([0x7b + set as u8; 20]), 1_000 * ONE)),
+        25 => {
+            let w = wallet(set, 3);
+            let held = chain_exec::money::balance(st, chain_state::keys::HolderKind::Address, &word(w.address()), &cur).unwrap();
+            (w, [0; 32], transfer(word([0x7c + set as u8; 20]), held - 1))
+        }
+        _ => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 3).address()), ONE)),
     }
 }
