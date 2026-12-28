@@ -13,7 +13,7 @@ use crate::hash::B32;
 use crate::sponsor_fee::Allowance;
 
 /// Holder kind 5, `held_money::KIND`.
-const ESCROW: u8 = 5;
+pub const ESCROW: u8 = 5;
 /// Holder kind 2, the address account.
 const ADDRESS: u8 = 2;
 /// `work::sponsor::SPONSOR_END`: the flat price the set pays for its queue item.
