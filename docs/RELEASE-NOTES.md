@@ -2,6 +2,13 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.81
+
+- **Unclaimed NFTs sent to a wallet that has never signed are returned after 30 days, as the chain does.** Before, the Watcher would have stopped on the day the first one expired. No such item was waiting in the last saved state.
+- **A refused transfer from a plain wallet no longer stops the ledger check.** A transfer for more than the balance left after the fee, or to the sender itself, is recorded as a failed transaction.
+- **A missed block slot at the end of a day is now counted for that day.** Before, the first block of the next day could get a different result from the chain.
+- Checked against the official validator code on a simulated 30 days from a real saved state (every scheduled clean-up waiting in it came due: all state roots equal). This is a simulation, not the real chain.
+
 ## What's new in 0.3.80
 
 - **A handle claim the chain would refuse is now reported as not handled.** The Watcher did not apply the chain's limits (at least 1,000 TDH, one claim per 30 days, no 3 or 4 letter names yet) and could accept such a claim, which gives a wrong ledger. It now stops with a named reason instead. One case is still not caught: 1,000 TDH held only for a short time.
