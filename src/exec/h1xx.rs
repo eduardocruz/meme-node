@@ -80,6 +80,9 @@ pub fn profile_replace(ex: &mut Exec, b: &Body) -> R {
 
 /// 0x103 `handle::claim` 0x1031bf420.
 pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
+    // 0x065d / 0x065e of the rule-8 schedule entry, unchanged through rule set 20
+    const HANDLE_MIN_TDH: u128 = 1_000;
+    const HANDLE_CLAIM_WAIT_MS: u64 = 2_592_000_000;
     let pid = ex.ctx.principal;
     let mut p = ex.principal(&pid).ok_or(Res::State("typed get of an absent 0101"))?;
     let (new, cur) = (b.s("handle"), b.s("expectedCurrent"));
@@ -95,9 +98,18 @@ pub fn handle_claim(ex: &mut Exec, b: &Body) -> R {
     let r8 = ex.ctx.rules.version >= 8;
     if p.handle != cur { return fail(0x1001, 0x20000); }
     if !take_back { handle_free(ex, &new, 0x10000)?; }
+    // rule 8's limits (official `handles::claim_limits`: a 3 or 4 byte name is held back, one claim per 30 days, seasoned TDH >= 1,000) refuse claims this handler would accept, and their failure results are not
+    // coded: each is a named gap, never an accepted claim. The TDH test reads the whole held cap, which the seasoned cap cannot exceed, so it never stops a claim the chain accepted; a claim with 1,000 held but not
+    // seasoned is not caught.
+    if r8 && !take_back {
+        if matches!(new.len(), 3 | 4) { return Err(Res::Gap("HANDLE_CLAIM of a 3 or 4 byte handle (claim_limits: short names are held back)")); }
+        let last = ex.get(&key(0x0132, &[&pid])).and_then(|v| Rd::val(v)?.u64());
+        if last.is_some_and(|at| ex.ctx.now_ms < at.saturating_add(HANDLE_CLAIM_WAIT_MS)) { return Err(Res::Gap("HANDLE_CLAIM within 30 days of the last one (claim_limits: HANDLE_CLAIM_WAIT)")); }
+        if ex.tdh_cap(&pid).is_some_and(|c| c < HANDLE_MIN_TDH) { return Err(Res::Gap("HANDLE_CLAIM with TDH under handleMinTdh (claim_limits: HANDLE_TDH_LOW)")); }
+    }
     if r8 && !take_back { ex.meter_add(3_700 * 2 * p.wallets as u64)?; }
     let now = ex.ctx.now_ms;
-    // rule 8: the claim time of the identity, `0132 | id` = `01320001 | u64` (new family, 110 bytes); the guards of the v8 params 0x065d / 0x065f (TDH >= handleMinTdh, season) are not decoded
+    // rule 8: the claim time of the identity, `0132 | id` = `01320001 | u64` (new family, 110 bytes)
     if r8 && !take_back { ex.put(key(0x0132, &[&pid]), W::rec(0x0132).u64(now).done()); }
     ex.put(handle_key(&new), Handle { principal: pid, status: 1, since: now, reserved_until: 0 }.enc());
     if take_back { ex.del(&super::extras::take_back_key(&pid)); }
