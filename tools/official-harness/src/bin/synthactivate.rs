@@ -167,7 +167,7 @@ fn main() {
     }
 }
 
-const TXS_PER_SET: u64 = 27;
+const TXS_PER_SET: u64 = 32;
 thread_local! { static IDS: std::cell::RefCell<BTreeMap<(usize, usize), B32>> = std::cell::RefCell::new(BTreeMap::new()); }
 const ONE: u128 = 1_000_000_000_000_000_000;
 
@@ -320,6 +320,12 @@ fn nft_tx(st: &chain_state::State, set: usize, n: usize, b: chain_tx::testing::W
             let held = chain_exec::money::balance(st, chain_state::keys::HolderKind::Address, &word(w.address()), &cur).unwrap();
             (w, [0; 32], transfer(word([0x7c + set as u8; 20]), held - 1))
         }
-        _ => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 3).address()), ONE)),
+        26 => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 3).address()), ONE)),
+        // a draft of three classes, refused by its creator
+        27 => (b, p, work([0; 32])),
+        28 => (b, p, class(id_of(27, 0x1703), 1)),
+        29 => (b, p, class(id_of(27, 0x1703), 2)),
+        30 => (b, p, class(id_of(27, 0x1703), 1)),
+        _ => (b, p, accept(id_of(27, 0x1703), 3, 0)),
     }
 }

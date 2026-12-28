@@ -486,10 +486,9 @@ pub fn creator_accept(ex: &mut Exec, b: &Body) -> R {
         let named = creator_bits(&work, &p, &aliases) != 0 || work.maker == p || aliases.contains(&work.maker);
         if !named && tau < work.expires_ms { return fail(0x1004, d(1, 0)); }
         ex.meter_add(READ * (REFUSE_READS + work.class_count as u64))?;
-        // rule 19 on (`handlers::nft::refuse`, `chain-tx/src/work/identity.rs::decline_extra`): the class declarations and drafts are looked up and dropped too. Only none or one class is checked against the official code.
+        // rule 19 on (`handlers::nft::refuse`, `chain-tx/src/work/identity.rs::decline_extra`): the class declarations and drafts are looked up and dropped too. Checked against the official code with one and three classes.
         let v = ex.ctx.rules.version;
         if v >= 19 {
-            if work.class_count > 1 { return Err(Res::Gap("CREATOR_ACCEPT refusing a draft with more than one class under rule 19 or later")); }
             ex.meter_add(READ * (5 + work.class_count as u64 * if v >= 20 { 5 } else { 3 }))?;
         }
         for i in 1..=work.class_count { ex.del(&class_key(&wid, i)); }
