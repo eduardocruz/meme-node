@@ -228,10 +228,16 @@ pub mod expiry {
             PENDING_EXPIRE if rule >= 11 => Ok(7 * READ + 2 * ABSENT + 5_000),
             // official `work::sponsor::SPONSOR_END`, flat
             SPONSOR_END => Ok(crate::exec::sponsor::SPONSOR_END_WORK),
+            // official `work::nft::receipt_end`; from rule 20 (actions) `DATED_RECEIPT_END` more
+            RECEIPT_END => Ok(RECEIPT_END_WORK + if rule >= 20 { 3_200 } else { 0 }),
             k => gap(format!("expiry queue: item kind {k:#06x} is due and its effect is not modelled here (items::run_item_at)")),
         }
     }
     pub const OCCURRENCE: u16 = 0x0F37;
+    /// RECEIPT_END (0x0F86): `objectRef` the receipt, `data` empty.
+    pub const RECEIPT_END: u16 = 0x0F86;
+    /// 9 present reads and 11,000 of compute.
+    pub const RECEIPT_END_WORK: u64 = 44_300;
     /// PENDING_EXPIRE (0x0F3C): `objectRef` the pending credit, `data` empty.
     pub const PENDING_EXPIRE: u16 = 0x0F3C;
     /// SPONSOR_END (0x0F34): `objectRef` the fee allowance, `data` empty.
@@ -399,6 +405,13 @@ pub mod expiry {
         with_exec(ov, rule, now, height, keys, vec![], &move |ex| crate::exec::money::pending_expire(ex, &id))
     }
 
+    /// RECEIPT_END (`exec::nft::receipt_end`) over the rows it reads.
+    pub fn receipt_end(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
+        let id = it.object_ref;
+        let keys = crate::exec::nft::receipt_end_keys(&id, &|k| ov.get(k));
+        with_exec(ov, rule, now, height, keys, vec![], &move |ex| crate::exec::nft::receipt_end(ex, &id, now))
+    }
+
     /// SPONSOR_END (`exec::sponsor::end`, as FEE_SPONSOR_REVOKE ends one) over the rows it reads.
     pub fn sponsor_end(ov: &mut Ov, it: &queue::Item, now: u64, rule: u32, height: u64) -> Result<(), Unsupported> {
         use crate::exec::rec::{addr_word, key as ekey};
@@ -423,6 +436,7 @@ pub mod expiry {
         if it.kind == PENDING_EXPIRE && rule >= 11 { return pending_expire(ov, it, now, rule, height); }
         if it.kind == SPONSOR_END { return sponsor_end(ov, it, now, rule, height); }
         if it.kind == GRANT_END { return end_grant(ov, it, now, rule); }
+        if it.kind == RECEIPT_END && rule >= 12 { return receipt_end(ov, it, now, rule, height); }
         if it.kind != HANDLE_COOLDOWN_END { return item_cost(it, rule).map(|_| ()); }
         let handle = std::str::from_utf8(&it.data).map_err(|_| Unsupported("a cooldown item's data is not a handle (an invariant of the official code)".into()))?;
         let hk = handle_key(handle)?;

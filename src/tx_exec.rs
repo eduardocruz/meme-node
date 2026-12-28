@@ -1510,9 +1510,6 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
         // its creation (or import), so a new row grows by its bytes only and no kind-3 number is assigned
         let rk = key(0x0901, &[&[if to_principal { 1 } else { 2 }], &t.recipient, &native]);
         let sk = key(0x0901, &[&[2], &sender, &native]);
-        if !to_principal && sender == t.recipient {
-            return unsupported("self transfer (failure 0x2901)");
-        }
         let Some(sb) = bal(ov, &sk) else { return unsupported("sender has no kind-2 balance (failure 0x1007)") };
         // check 2 of the official `transfer::from_address` for a PRINCIPAL recipient (chain-exec handlers/transfer.rs, Apache-2.0; block 85,395): `takes_principal`. Under identity policies (rule version 7 on) money
         // never goes into an identity: only a SHARED principal that is ACTIVE takes it; before, ACTIVE or HELD. Else 0x100F, field 4: the handler's effects are dropped, the envelope's (nonce, marker) stay,
@@ -1532,8 +1529,31 @@ pub fn execute_txs_opts(txs: &[Vec<u8>], ov: &mut Ov, height: u64, slot: u64, sl
                 continue;
             }
         }
-        if sb < t.amount {
-            return unsupported("insufficient balance (failure 0x1007)");
+        // checks 3 and 5 of `transfer::from_address`: the signer's own address (0x2901, field 4), then the balance AFTER the fee reservation below the amount (0x1007, field 2). The handler's effects are dropped,
+        // the envelope's stay and the fee is charged.
+        let reserve = crate::fee_cover::fee_calc(p1, p2, e.max_fee, e.tip_per_ru, tx.len() as u128, e.max_work, 0, None).reserve;
+        if sb < reserve {
+            return invalid("payer balance below the fee reservation (official step 9)");
+        }
+        let refused = if !to_principal && sender == t.recipient {
+            Some((0x2901u128, 4u128 << 16))
+        } else if sb - reserve < t.amount {
+            Some((0x1007, 2 << 16))
+        } else {
+            None
+        };
+        if let Some((code, detail)) = refused {
+            let ru = SIG_WORK + base_op_work(0x901, e.rule_version).unwrap_or(55_300) + RU_PER_NEW_BYTE * grow;
+            if ru > e.max_work {
+                return unsupported(format!("failure 0x1009 (RU {ru} above maxWork {})", e.max_work));
+            }
+            let fee = charge_fee(ov, sk.clone(), sb, e, tx.len(), ru, (p1, p2))?;
+            rep.fee_hints.push(FeeHint { tx_id: id, signer: addr20.try_into().unwrap(), anchor: None, payer: addr20.try_into().unwrap(), mode: FeeCover::Signer, principal: None, payer_class: None, signer_kind1: 0, signer_kind2: sb, signer_kind_f: 0, fee });
+            rep.used_bytes += tx.len() as u64;
+            rep.used_ru += ru;
+            rep.fee_total += fee;
+            rep.results.push((id, code, detail, fee, ru as u128));
+            continue;
         }
         // A recipient address bound to a principal is credited like any address: `from_address` reads no 0102 (0.27.1 skeleton) and the real 47814 credits the bound
         // address's own kind-2 row (existing record, so no number and no new bytes); a bound address with no kind-2 row would get a new row and a number like any other.
