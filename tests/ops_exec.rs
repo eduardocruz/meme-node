@@ -395,7 +395,7 @@ fn transfer_payout_award() {
     if kind == 2 { assert_eq!(o.growth, 151 + 302 + 111); }
     // insufficient
     let (o, _) = run(&v, &Store::new(), c);
-    assert_eq!(o.status, Status::Fail(0x1007, 0));
+    assert_eq!(o.status, Status::Fail(0x1007, 2 << 16));
 
     let v = vec_named("award-delivery-set mode 2");
     let (o, st) = run(&v, &Store::new(), ctx_for(&v, rules_for(&v)));
