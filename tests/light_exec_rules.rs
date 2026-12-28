@@ -81,12 +81,17 @@ fn signed_block(sk: &blst::min_pk::SecretKey, pk: &[u8], parent: &B32, height: u
 
 /// A store at `height` that holds only the roster record of the block's day (`0c17`, root at 4..36): the least the commitment words need.
 fn seed(dir: &Path, height: u64, slot: u64) {
+    seed_days(dir, height, slot, &[slot]);
+}
+
+/// `seed` with a roster record for the day of each of `slots`.
+fn seed_days(dir: &Path, height: u64, slot: u64, slots: &[u64]) {
     let mut ds = DiskState::open(dir, DiskCfg { fsync: false, ..DiskCfg::default() }).unwrap();
-    let day = ((GENESIS_MS + SLOT_MS * slot) / 86_400_000) as u32;
     let mut v = vec![0x0c, 0x17, 0, 1];
     v.extend([0x42; 32]);
     v.resize(120, 0);
-    ds.apply_commit(height, &[([&[0x0c, 0x17][..], &day.to_be_bytes()].concat(), Some(v))]).unwrap();
+    let ops: Vec<_> = slots.iter().map(|s| ([&[0x0c, 0x17][..], &(((GENESIS_MS + SLOT_MS * s) / 86_400_000) as u32).to_be_bytes()].concat(), Some(v.clone()))).collect();
+    ds.apply_commit(height, &ops).unwrap();
     ds.checkpoint().unwrap();
     drop(ds);
     Resume { height, block_root: PARENT_ROOT, state_root: [0; 32], th: ListAcc::default(), td: ListAcc::default(), b32: [0; 32], rosters: BTreeMap::new(), dw: BTreeMap::new(), parent_slot: Some(slot - 1) }.save(dir).unwrap();
@@ -351,13 +356,83 @@ fn the_first_seed_is_the_oldest_kept_snapshot_and_a_re_anchor_goes_one_up() {
     for (failed, want) in [(10u64, Some(20u64)), (15, Some(20)), (20, Some(30))] {
         let w = tmp(&format!("three-re-{failed}")).join("exec");
         std::fs::create_dir_all(&w).unwrap();
-        std::fs::write(w.join(DIVERGED_FILE), format!("height {failed} test\n")).unwrap();
+        std::fs::write(w.join(DIVERGED_FILE), format!("height {failed} test\nversion {}\n", env!("CARGO_PKG_VERSION"))).unwrap();
         let ex = ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).unwrap();
         assert_eq!(Some(ex.height()), want, "failed at {failed}");
     }
     let w = tmp("three-re-30").join("exec");
     std::fs::create_dir_all(&w).unwrap();
-    std::fs::write(w.join(DIVERGED_FILE), "height 30 test\n").unwrap();
+    std::fs::write(w.join(DIVERGED_FILE), format!("height 30 test\nversion {}\n", env!("CARGO_PKG_VERSION"))).unwrap();
     assert!(ExecCheck::open_from_kept(&w, &kept, 1000, vec![]).is_err());
     let _ = std::fs::remove_dir_all(kept);
+}
+
+/// Rule Set 20 survival: the first block of a rule this version does not know pins a snapshot below it, stops the ledger check without a divergence mark or a mismatch, and the
+/// follower goes on; the same version does not retry; another version's failure entry is retried from the intact store.
+#[test]
+fn a_new_rule_pins_the_state_below_it_and_a_newer_version_resumes() {
+    use meme_node::light::exec_check::{failures_path, load_failures, prune_kept, DIVERGED_FILE, FIRST_PINNED_RULE};
+    let kp = keys();
+    // the last rule-19 block is at slot 133,919; rule 20 starts at 133,920
+    let (height, slot) = (125_000u64, 133_920u64);
+    let (work, sd, kept) = (tmp("rs20-work"), tmp("rs20-seed"), tmp("rs20-kept"));
+    seed_days(&sd, height - 1, slot, &[slot, 56_161]);
+    let mut ex = ExecCheck::open(&work.join("exec"), Some(&sd), vec![]).unwrap();
+    ex.set_kept_dir(Some(kept.clone()));
+    let mut v = verifier(&kp, (height - 1, slot - 1), Some(ex));
+    let m = signed_block(&kp.0, &kp.1, &PARENT_ROOT, height, slot, FIRST_PINNED_RULE, [3; 32]);
+    let rep = v.on_block(&m);
+    assert!(rep.accepted, "{rep:?}");
+    assert!(rep.failures.iter().all(|f| f.check != "exec_root" && f.check != "parent" && f.check != "results_root"), "{:?}", rep.failures);
+    assert!(rep.partial.iter().any(|p| p.contains("header rule 20")), "{:?}", rep.partial);
+    assert!(v.compat.update_required);
+    let ex = v.exec.as_ref().unwrap();
+    assert_eq!((ex.height(), ex.waits_for_newer_version(), ex.status().state, ex.status().mismatched), (height - 1, Some(height), "halted", 0));
+    assert!(!work.join("exec").join(DIVERGED_FILE).exists(), "nothing was applied: no divergence mark");
+    // the state below the activation is pinned and survives pruning however many newer snapshots come
+    let l = list_kept(&kept);
+    assert_eq!(l.iter().map(|k| (k.height, k.pinned)).collect::<Vec<_>>(), vec![(height - 1, true)]);
+    for h in 1..=8u64 {
+        let d = kept.join((height + h * 10).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("state.snap.gz"), b"x").unwrap();
+        std::fs::write(d.join("exec-resume.json"), b"{}").unwrap();
+    }
+    prune_kept(&list_kept(&kept));
+    assert!(list_kept(&kept).iter().any(|k| k.height == height - 1 && k.pinned));
+    // the following blocks are accepted too
+    let m2 = signed_block(&kp.0, &kp.1, &m.root, height + 1, slot + 1, FIRST_PINNED_RULE, [3; 32]);
+    assert!(v.on_block(&m2).accepted);
+    drop(v);
+    // the same version restarting stays where it is, without trying again
+    let ex = ExecCheck::open(&work.join("exec"), Some(&sd), vec![]).unwrap();
+    assert_eq!((ex.height(), ex.waits_for_newer_version()), (height - 1, Some(height)));
+    drop(ex);
+    // another version (here: the entry says an older one) runs the block again; a rule-19 block stands in for "now supported"
+    let fp = failures_path(&work.join("exec"));
+    let t = std::fs::read_to_string(&fp).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.0.1");
+    std::fs::write(&fp, t).unwrap();
+    // the stand-in block is a rule-9 one (the synthetic store cannot carry a rule-19 block): move the store's last slot before it
+    let mut r = Resume::load(&work.join("exec")).unwrap();
+    r.parent_slot = Some(56_160);
+    r.save(&work.join("exec")).unwrap();
+    r.save(&sd).unwrap();
+    let mut ex = ExecCheck::open(&work.join("exec"), Some(&sd), vec![]).unwrap();
+    assert!(!ex.skipping() && ex.take_retry());
+    assert!(ex.take_retired_note().is_some_and(|n| n.contains(&height.to_string())));
+    let work_x = tmp("rs20-expected");
+    let want = expected_root(&sd, &work_x, height, 56_161, 9);
+    let mut v = verifier(&kp, (height - 1, 56_160), Some(ex));
+    let ok = signed_block(&kp.0, &kp.1, &PARENT_ROOT, height, 56_161, 9, want);
+    let rep = v.on_block(&ok);
+    assert_eq!(v.counters["exec_root"].pass, 1, "{:?} {:?}", rep.skips, rep.failures);
+    let ex = v.exec.as_mut().unwrap();
+    let runs = ex.matched_runs();
+    ex.mark_reverified(&runs);
+    let f = load_failures(&fp);
+    assert_eq!(f.len(), 1, "the entry is kept");
+    assert!(f[0].resolved_at.is_some());
+    for d in [work, sd, kept, work_x] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

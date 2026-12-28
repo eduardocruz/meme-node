@@ -54,6 +54,9 @@ pub const KEEP_MAX: usize = 6;
 pub const PINNED_MARKER: &str = "PINNED";
 /// Written into the executor store (`work/`) when it was seeded from a PINNED kept snapshot, so a restart still knows: the refetch gap limit does not apply to it.
 pub const PINNED_SEED_FILE: &str = "pinned-seed";
+/// From this rule on, the state the FIRST block of a new rule runs on is saved as a PINNED kept snapshot before the block is run: whatever the block then does (unknown rule, a wrong
+/// implementation of it), a state below the activation stays on disk and is never rotated away. Rules up to 19 were all supported before they could be pinned.
+pub const FIRST_PINNED_RULE: u32 = 20;
 pub const KEEP_EVERY: u64 = 2880;
 /// Files of a kept snapshot: the `6529STATE1` state (gzip) and `exec-resume.json` (Beside accumulators, rosters, root of the snapshot's block).
 pub const KEPT_STATE: &str = "state.snap.gz";
@@ -463,13 +466,23 @@ impl ExecCheck {
         // a failure for a missing TDH day table did not move the store: after a restart the block is simply run again, which finds the table (a verified or derived day) or asks for it again
         // (`tdh_need`, which a restart lost); the failure entry stays and is marked resolved once the block runs
         let mut retry = false;
+        let mut retried_note = None;
+        // a block an OLDER version could not run or did not reproduce, with the store intact below it (no divergence mark): this version may support it, so it is run again. The entry
+        // stays (marked resolved once the block matches); if it fails again it carries this version and is not retried until the next one.
+        if let Some(i) = skipping {
+            if failures[i].version.as_deref() != Some(BUILD_VERSION) && !work.join(DIVERGED_FILE).exists() {
+                skipping = None;
+                retry = true;
+                retried_note = Some(format!("light: block {} stopped the ledger check under an older version; this version ({BUILD_VERSION}) runs it again from the saved state at height {}", failures[i].height, r.height));
+            }
+        }
         if let Some(i) = skipping {
             if failures[i].kind == "unsupported" && (failures[i].reason.contains("TDH weights of day ") || failures[i].reason.contains("handle fixes file not available")) && !work.join(DIVERGED_FILE).exists() {
                 skipping = None;
                 retry = true;
             }
         }
-        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists(), behind_at: None, retired_note: None })
+        Ok(ExecCheck { dir: work.to_path_buf(), disk: Some(disk), height: r.height, last_root: r.block_root, th: r.th, td: r.td, b32: r.b32, rosters: r.rosters, dw: r.dw, parent_slot: r.parent_slot, sched: schedule_with_found_entries(work)?, tdh, leaves, tdh_dirs, import: None, waves: None, last_kept: r.height, pause: None, halt_day: None, tdh_need: None, day_members, eth_acc, outbox_acc, beside_known, halted: None, st, recent: VecDeque::new(), failures, skipping, kept_dir: None, rejected: Default::default(), reanchored: false, retry, runs: vec![], pinned_seed: work.join(PINNED_SEED_FILE).exists(), behind_at: None, retired_note: retried_note })
     }
 
     /// Seed `work` (which must hold no store) from the kept snapshot with the lowest height that is `<= at_most` (the verifier's tip, so the blocks after it
@@ -578,6 +591,11 @@ impl ExecCheck {
     }
 
     pub fn keep_snapshot(&mut self, kept: &Path) -> Result<u64> {
+        self.keep_snapshot_as(kept, false)
+    }
+
+    /// `pin`: the directory gets the `PINNED` marker (written before it is renamed into place), so the keeper never evicts it.
+    fn keep_snapshot_as(&mut self, kept: &Path, pin: bool) -> Result<u64> {
         use std::io::Write;
         self.disk_mut()?.checkpoint()?;
         let dir = kept.join(self.height.to_string());
@@ -599,6 +617,9 @@ impl ExecCheck {
         w.finish()?.flush()?;
         Resume { height: self.height, block_root: self.last_root, state_root: [0; 32], th: self.th.clone(), td: self.td.clone(), b32: self.b32, rosters: self.rosters.clone(), dw: self.dw.clone(), parent_slot: self.parent_slot }.save(&tmp)?;
         crate::execute::save_beside_lists(&tmp, self.height, &self.eth_acc, &self.outbox_acc)?;
+        if pin {
+            std::fs::write(tmp.join(PINNED_MARKER), b"state below a new ledger rule; kept so the ledger check can always start again from below it\n")?;
+        }
         if dir.join(PINNED_MARKER).exists() {
             // never replace a pinned snapshot (it is a seed chosen by the operator)
             let _ = std::fs::remove_dir_all(&tmp);
@@ -747,7 +768,10 @@ impl ExecCheck {
         s.halted = self.halted.clone();
         s.matched_ranges = self.runs.iter().map(|r| [r.0, r.1]).collect();
         s.failures = self.failures.clone();
-        s.state = if self.skipping.is_some() {
+        s.state = if self.waits_for_newer_version().is_some() {
+            // not a mismatch: nothing differed, this version just cannot run the block
+            "halted"
+        } else if self.skipping.is_some() {
             "mismatch"
         } else if self.halted.is_some() {
             "halted"
@@ -861,8 +885,16 @@ impl ExecCheck {
         if h.parent != self.last_root {
             return self.halt(format!("the pre-state is not on this chain: block {} does not build on the block {} the executor stopped at", h.height, self.height), false);
         }
+        if h.rule >= FIRST_PINNED_RULE && self.parent_slot.is_some_and(|s| h.rule > crate::fork_table::rule_at_slot(s)) {
+            if let Some(k) = self.kept_dir.clone() {
+                // a failure to save is reported, never a reason to stop
+                if let Err(e) = self.keep_snapshot_as(&k, true) {
+                    self.st.persist_error = Some(format!("the snapshot below rule {} could not be saved: {e:#}", h.rule));
+                }
+            }
+        }
         if h.rule > EXEC_RULE {
-            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {})", h.rule), false);
+            return self.cannot(h, format!("unsupported: header rule {} (the executor models rules up to {EXEC_RULE})", h.rule), format!("The checker doesn't know this block's ledger rule yet (rule {}); a newer version of Meme Watcher is needed", h.rule), false);
         }
         // block 46,328 is the rule-7 activation: besides the day roll it starts the second import (groups `0401` / `0402`, clusters `0108`, wave, decision, category and rating records, `050b`
         // doneHeight), 11 blocks (46,328..=46,338) and 44,775 ops by the census of the chain's own state log. Its content is a captured file (the Waves v1 file, `waves_file` /
@@ -1070,8 +1102,13 @@ impl ExecCheck {
         let idx = match self.failures.iter().position(|f| f.height == h.height && f.anchor_height.is_none()) {
             // the same block fails again (for instance the table that arrived did not fix it): the entry is open again
             Some(i) => {
-                self.failures[i].resolved_at = None;
-                self.failures[i].version = Some(BUILD_VERSION.into());
+                let f = &mut self.failures[i];
+                f.resolved_at = None;
+                f.version = Some(BUILD_VERSION.into());
+                f.kind = kind.into();
+                f.reason = reason.clone();
+                f.plain = plain;
+                f.replay = false;
                 i
             }
             None => {
@@ -1167,6 +1204,12 @@ impl ExecCheck {
     /// The need of the last stop for a missing TDH day table, once (see `tdh_derive_live`).
     pub fn take_tdh_need(&mut self) -> Option<super::tdh_derive_live::Need> {
         self.tdh_need.take()
+    }
+
+    /// The block of a ledger rule this version does not know, when the store waits below it.
+    pub fn waits_for_newer_version(&self) -> Option<u64> {
+        let f = &self.failures[self.skipping?];
+        (f.anchor_height.is_none() && f.kind == "unsupported" && f.reason.starts_with("unsupported: header rule ")).then_some(f.height)
     }
 
     /// The day whose TDH list the executor waits for, and the plain words of the failure it waits behind (for the status sentence).
