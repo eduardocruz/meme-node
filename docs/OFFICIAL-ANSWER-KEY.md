@@ -131,3 +131,13 @@ All "matches the answer key (synthetic)", not "verified on real blocks".
 
 Known differences found on the way, not specific to rule 20: HANDLE_CLAIM does not check the identity's TDH against `handleMinTdh` (official refuses with 0x2132), and a bare wallet's transfer above its balance stops the block as unsupported.
 
+## NFT ops at rules 19 and 20 (0.3.78)
+
+0x1405, 0x1407..0x140a, 0x140c, 0x1410, 0x1411, 0x1413 (`exec::nft`, `exec::market`).
+
+* `tests/official_cases.rs`: the NFT case families at rules 19 and 20 are equal to the official handlers, except 7 cases whose body uses a value only the newer step 6 admits (`GAPS`; `tx_exec` reports such a transaction as unsupported).
+* Simulated switch with transactions (`SYNTH_TXS=133880,133930`): each side of the switch also creates a collection, two works, pooled and numbered classes, accepts and refuses a draft, mints (to signed and unsigned wallets), transfers and burns: 16,283 of 16,283 blocks equal.
+* Still a named gap from rule 19: a class with a seed, an identity binding or a supply rule other than FIXED; a seeded CLASS_ADD; refusing a draft of more than one class; every new form of these ops (opVersion 2 and 3).
+
+"Matches the answer key (synthetic)", not "verified on real blocks".
+

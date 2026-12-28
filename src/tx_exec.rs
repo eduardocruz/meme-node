@@ -1252,6 +1252,8 @@ fn bound_tx(tx: &[u8], x: &crate::tx::SignedTx, ov: &mut Ov, height: u64, slot_m
             leaf = (c as u128, dt as u128);
             notes.push(format!("{opname} failed with 0x{c:x} detail 0x{dt:x}: leaf with the failure code, handler overlay dropped, nonce kept, fee paid (docs/EXECUTOR.md, blocks 47814..49286)"));
         }
+        // from rule 19 the official step 6 admits more NFT values than the ones re-expressed here, so a refusal there is a gap, not a bad block
+        Status::CheckReject(c, dt) if e.rule_version >= 19 && matches!(op, 0x1405 | 0x1407..=0x140a | 0x1410 | 0x1411 | 0x1413) => return unsupported(format!("{opname} with a value opened since rule 19 (step 6 here refuses it: code 0x{c:x}, detail 0x{dt:x})")),
         Status::CheckReject(c, dt) => return invalid(format!("Op::check rejected the {opname} (code 0x{c:x}, detail 0x{dt:x})")),
         // step 9 refuses these before the nonce: a claim whose item is not open, this address's and unexpired (0x2903), AWARD_CLAIM above the claimable (0x1007) or past maxCredits (0x2907)
         Status::Fail(c, dt) if matches!((op, c), (0x903, 0x2903) | (0x905, 0x1007) | (0x905, 0x2907)) => return invalid(format!("{opname} is inadmissible: 0x{c:x} detail 0x{dt:x} (official step 9)")),
