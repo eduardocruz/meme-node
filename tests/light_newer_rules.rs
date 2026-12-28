@@ -682,3 +682,32 @@ fn real_block_81503_wave_policy_replace_recomputes_its_body_root() {
 fn real_block_81502_still_recomputes() {
     assert!(real_block("testdata/block-81502.hex").body_root_matches().unwrap());
 }
+
+/// Rule Set 20 shapes this version cannot know (a longer context section, a new body section, unknown transaction types, a results root on a block without transactions):
+/// the blocks are followed one after another as partly verified, never refused.
+#[test]
+fn blocks_of_the_next_rule_with_new_shapes_are_followed() {
+    let c = Chain::new();
+    let mut v = c.verifier();
+    let next = v.max_rule() + 1;
+    let mut parent = TIP_ROOT;
+    for (i, height) in (TIP_H + 1..=TIP_H + 4).enumerate() {
+        let slot = TIP_SLOT + (height - TIP_H);
+        let mut long = ctx(slot, next, &parent);
+        long.extend([7u8; 32]);
+        let (body, empty) = match i {
+            0 => (body_bytes(1, &[section(1, &[long])]), true),
+            1 => (plain_body(slot, next, &parent, vec![section(13, &[vec![1, 2, 3]])]), true),
+            2 => (plain_body(slot, next, &parent, vec![section(6, &[unknown_tx(0x1422), unknown_tx(0x1880)])]), false),
+            _ => (plain_body(slot, next, &parent, vec![]), false),
+        };
+        let (m, _) = block(&c, &parent, height, next, body, Some([4; 32]), empty);
+        let rep = v.on_block(&m);
+        assert!(rep.accepted, "block {i}: {rep:?}");
+        assert!(real_failures(&rep).is_empty(), "block {i}: {:?}", real_failures(&rep));
+        assert!(!rep.partial.is_empty(), "block {i}");
+        parent = m.root;
+    }
+    assert_eq!(v.compat.partially_verified_blocks, 4);
+    assert!(v.compat.update_required && v.compat.stopped_at.is_none());
+}

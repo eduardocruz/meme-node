@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.75
+
+- **Ready for Rule Set 20 (30 December 2026, 00:00 UTC): the Watcher keeps following.** This version does not yet recompute the ledger of the new rules. From the first Rule Set 20 block it checks signatures, block makers, votes and finality, marks the blocks partly verified, and says a newer version is needed. Before that first block it saves the ledger state, and the next version that knows the rules picks up from there by itself. A version that stops at a block it cannot run no longer stays stopped after an update.
+
 ## What's new in 0.3.12
 
 - **Two state-root fixes found by reading the public validator source, for blocks 49,210 and 54,114 (not yet checked against chain data).** The Watcher recomputes the chain's state fingerprint for each block; two blocks that it reported as "state root mismatch" (purple days) have a concrete cause in the code. Block 49,210 (end of the day-20788 settlement walk): the real chain updates the list of removed accounts' walk marker (`OffRosterWalk`, family 0x091F) in the block where the walk ends, and the Watcher left it out. Block 54,114 (a wallet's first rules): the real chain also records the second signer's key as "proven" (a Receivable marker), and the Watcher recorded only the first signer's. Both fixes only add the missing row; the fee and the result codes do not change. Whether the two blocks now go green must be checked on the Mac: see `docs/EXECUTOR.md` update 15d. Block 52,068 is still open (no cause found by reading; the candidates are listed in 15d).
