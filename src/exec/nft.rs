@@ -10,7 +10,7 @@
 //! The unit ops (second half of this file): NFT_MINT 0x1408 (`handlers::nft::mint`), NFT_TRANSFER 0x1409 (`transfer`), NFT_BURN 0x140a (`burn`), RECEIPT_ACCEPT 0x1413 (`receipt_accept`, `settle`), with the records
 //! Holding 0x1704, Unit 0x1711, Receipt 0x1713, ReceiptCount 0x1714, Owned 0x1716 and OriginalSeal 0x1717 (`typed/nft.rs`) and the held sends of rule 12 (a unit to an address that never signed waits in a Receipt,
 //! queue item RECEIPT_END 0x0F86 at its expiry). `chain-tx/src/nft_ops.rs` (`check_mint`, `check_transfer`, `check_burn`, `check_receipt_accept`) and `work/nft.rs` (prices). Rules 12..18 only: no lots (NEW_HIGH is
-//! not open), no seed, no IDENTITY binding, no gift fee. The RECEIPT_END item itself (a receipt past `receiptExpiryMs`) is `receipt_end` here, not yet called by the block-end queue.
+//! not open), no seed, no IDENTITY binding, no gift fee. The RECEIPT_END item itself (a receipt past `receiptExpiryMs`) is `receipt_end` here, run by the expiry queue (`block_end::expiry::receipt_end`).
 use super::check::{Chk, Hdr, BOUND, CID, ENUM, FIELD};
 use super::member::{number_of, numbers_assign};
 use super::rec::*;
@@ -1240,13 +1240,27 @@ pub fn receipt_accept(ex: &mut Exec, b: &Body) -> R {
     settle(ex, now, &tx, &rid, &r, &a, true)
 }
 
-/// The queue item RECEIPT_END (0x0F86) at `now`: a receipt still open at its expiry goes back to its sender (`handlers::nft::receipt_end`). Not called by the block-end queue yet (no real block reaches an expiry).
-#[allow(dead_code)]
+/// The queue item RECEIPT_END (0x0F86) at `now`: a receipt still open at its expiry goes back to its sender (`handlers::nft::receipt_end_in`). At rule 20 the official return also folds the class's record dates and the
+/// fund limits of the class; a plain class has neither record (only operations this executor does not run write them), so the effect is the same.
 pub fn receipt_end(ex: &mut Exec, id: &B32, now: u64) -> R {
     let r = match get_rec(ex, &receipt_key(id), Receipt::dec, "a Receipt that does not decode")? { None => return Ok(()), Some(r) => r };
     if r.expires_ms > now { return Ok(()); }
+    let class = match get_rec(ex, &class_key(&r.work_id, r.class_index), Class::dec, "a Class that does not decode")? { Some(c) => c, None => return Err(Res::Internal("a receipt's class")) };
+    plain_class(ex, &class)?;
+    if r.origin != Receipt::MINT && r.origin != Receipt::TRANSFER { return Err(Res::Gap("the return of a receipt of a collective first delivery")); }
     let sender = r.sender;
     settle(ex, now, id, id, &r, &sender, false)
+}
+
+/// The rows `receipt_end` reads.
+pub fn receipt_end_keys(id: &B32, get: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut w = vec![receipt_key(id)];
+    let Some(r) = get(&receipt_key(id)).and_then(|v| Receipt::dec(&v)) else { return w };
+    w.extend([work_key(&r.work_id), class_key(&r.work_id, r.class_index), receipt_count_key(1, &r.sender), receipt_count_key(2, &r.recipient),
+        holding_key(&r.work_id, r.class_index, &r.sender), owned_key(1, &r.work_id, &r.sender)]);
+    if r.serial != 0 { w.push(unit_key(&r.work_id, r.class_index, r.serial)); }
+    if let Some(x) = get(&work_key(&r.work_id)).and_then(|v| Work::dec(&v)) { if nz(&x.collection_id) { w.push(owned_key(2, &x.collection_id, &r.sender)); } }
+    w
 }
 
 /// 0x140a (`handlers::nft::burn`): the signing wallet's own units (`handlers::nft::burn`).

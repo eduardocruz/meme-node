@@ -141,3 +141,14 @@ Known differences found on the way, not specific to rule 20: HANDLE_CLAIM does n
 
 "Matches the answer key (synthetic)", not "verified on real blocks".
 
+
+## Thirty days of scheduled items, NFT receipts, refused bare transfers (0.3.81)
+
+Seed: the kept state of height 113,346. Its queues held 152 expiry items (GRANT_END 75, PENDING_EXPIRE 51, HANDLE_COOLDOWN_END 19, CONTROL_DUE 6, SPONSOR_END 1) and one ORDER_END (due March 2027); no receipt, champion, outbox or champion-notice item.
+
+* `SYNTH_PATCHED=1 SYNTH_CAND_MS=1802217600000 SYNTH_PATCH_OUT=<kept dir> synthactivate <seed> ... 117678 217440 8 "133919,133920,133921" out.jsonl`, then `synth_check`: 12,474 of 12,474 blocks equal. One block every 4 minutes up to 28 January 2027, so every item due by then ran. (A step of 10 slots or more counts as a halt and writes HaltClock.)
+* With `SYNTH_TXS=133880` to slot 224,000: 13,319 of 13,319 equal. It includes two NFT receipts opened at rule 19 and returned by RECEIPT_END 30 days later under rule 20.
+* Every slot to 133,950 with three more bare-wallet transfers (above the balance, above it only after the fee reservation, to itself): 16,273 of 16,273 equal.
+* Found by the first run and fixed: a missed slot of an earlier day adds its committee weight to that day's AwardDay, not to the new one.
+
+"Matches the answer key (synthetic)", not "verified on real blocks". The queue kinds 0x0f23, 0x0f39, 0x0f54 and 0x0f88..0x0f8e, outbox ends and champion notices (queue 3) are only made by operations the Watcher does not run, so it stops at such a transaction first; an item of one of these kinds is still a named gap.
