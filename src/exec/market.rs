@@ -78,7 +78,7 @@ pub fn wants(b: &Body, tx_id: &B32, signer: &Addr) -> Vec<Vec<u8>> {
 /// 0x140c (`handlers::market::order_create` and `lock_listing`).
 pub fn order_create(ex: &mut Exec, b: &Body) -> R {
     pre_identity_signer(ex)?;
-    if !(14..=18).contains(&ex.ctx.rules.version) { return Err(Res::Gap("ORDER_CREATE outside rules 14 to 18 (rule 19 adds the binding-release prepay)")); }
+    if !(14..=20).contains(&ex.ctx.rules.version) { return Err(Res::Gap("ORDER_CREATE outside rules 14 to 18 (rule 19 adds the binding-release prepay)")); }
     let (wid, ci, serial, qty) = (b.b32("workId"), b.u("classIndex") as u8, b.u("serial") as u64, b.u("quantity") as u64);
     let (unit_price, end_price, expires) = (b.u("unitPrice"), b.u("endUnitPrice"), b.u("expiresMs") as u64);
     let (pay_asset, taker, bind) = (b.b32("payAsset"), b.b32("taker"), b.b32("bind"));

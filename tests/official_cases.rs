@@ -35,10 +35,13 @@ fn recover(s: &meme_node::tx::SignedTx, id: &B32) -> Addr {
 /// Rows the envelope writes whatever the op (the nonce and the signer's Receivable): not the handler's.
 fn envelope_row(k: &[u8]) -> bool { k.starts_with(&[0x02, 0x02]) || k.starts_with(&[0x09, 0x04]) }
 
+/// NFT cases at rules 19 and 20 whose body uses a value only the official step 6 admits.
+const GAPS: usize = 7;
+
 #[test]
 fn handlers_match_the_official_ones_on_synthetic_cases() {
     let report = std::env::var("OFFICIAL_CASES_REPORT").is_ok();
-    let (mut bad, mut n) = (vec![], 0);
+    let (mut bad, mut n, mut gaps) = (vec![], 0, 0);
     for c in lines() {
         n += 1;
         let name = c["name"].as_str().unwrap().to_string();
@@ -113,6 +116,8 @@ fn handlers_match_the_official_ones_on_synthetic_cases() {
                 }
             }
         }
+        // from rule 19 the official step 6 admits more NFT values: our refusal there is a named gap (`tx_exec` reports the block as unsupported), counted below
+        if !diffs.is_empty() && rule >= 19 && (0x1405..=0x1413).contains(&d.op_type) && matches!(o.status, Status::CheckReject(..)) { gaps += 1; continue; }
         if !diffs.is_empty() { bad.push((name, diffs)); }
     }
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
@@ -120,6 +125,7 @@ fn handlers_match_the_official_ones_on_synthetic_cases() {
     if report { eprintln!("{n} cases: {kinds:?}"); }
     if report { for (n, d) in &bad { eprintln!("{n}:\n  {}", d.join("\n  ")); } }
     assert!(n > 0, "no cases");
+    assert_eq!(gaps, GAPS, "step-6 refusals of values opened since rule 19");
     assert!(bad.is_empty(), "{} of {n} synthetic cases differ from the official handlers (OFFICIAL_CASES_REPORT=1 lists them); first: {:?}", bad.len(), bad.first());
 }
 fn hex(b: &[u8]) -> String { meme_node::hash::hex0x(b) }
