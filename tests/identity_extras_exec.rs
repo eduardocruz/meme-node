@@ -121,7 +121,10 @@ fn a_rename_holds_the_old_name_for_its_identity_from_rule_10() {
     assert_eq!(Handle::dec(&a9[&handle_key("alice_1")]).unwrap().principal, Z32);
     assert!(!a9.contains_key(&key(0x0133, &[&P])));
     // E15: while the take-back record is live a second give-up goes to the public cooldown and the record stays
-    let after2 = run(&after, ctx(10, P, W1), 0x103, &claim_body("alice_3", "alice_2")).1.unwrap();
+    // (the last claim time is taken out: a second claim within 30 days is refused by rule 8's wait, a named gap)
+    let mut waited = after.clone();
+    waited.remove(&key(0x0132, &[&P]));
+    let after2 = run(&waited, ctx(10, P, W1), 0x103, &claim_body("alice_3", "alice_2")).1.unwrap();
     assert_eq!(Handle::dec(&after2[&handle_key("alice_2")]).unwrap().principal, Z32);
     assert_eq!(Rd::val(&after2[&key(0x0133, &[&P])]).unwrap().bytes().unwrap(), b"alice_1");
 }
