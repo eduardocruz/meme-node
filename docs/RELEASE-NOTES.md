@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.80
+
+- **A handle claim the chain would refuse is now reported as not handled.** The Watcher did not apply the chain's limits (at least 1,000 TDH, one claim per 30 days, no 3 or 4 letter names yet) and could accept such a claim, which gives a wrong ledger. It now stops with a named reason instead. One case is still not caught: 1,000 TDH held only for a short time.
+
 ## What's new in 0.3.79
 
 - **Two kinds of scheduled clean-up no longer stop the ledger check.** A transfer to a new address that nobody claims goes back to the sender when it expires (the first ones waiting in a saved state expire on 4 January 2027), and a fee allowance that reaches its end date pays its balance back to the sponsor (first on 10 January 2027). Before this version the Watcher stopped when one came due. The first was compared with the official validator code on the 51 real waiting transfers of a saved state (same resulting state); neither has happened on the real chain since, so this is not yet checked against a real block.
