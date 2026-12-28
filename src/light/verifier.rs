@@ -406,6 +406,9 @@ impl LightVerifier {
         let parsed = if an.problem.is_none() { an.body.as_ref() } else { None };
         // A body whose layout is newer than this build understands (rule above `compat::KNOWN_BODY_RULE`): its context section is not read either.
         let layout_newer = an.degraded.is_some();
+        // a rule newer than this build may lay out the context or fill the results root differently: the block is then partly verified, not refused (the header is still signed and linked)
+        let newer_rule = h.rule > self.max_rule();
+        let mut newer_notes: Vec<String> = vec![];
         if let Some(b) = parsed.filter(|_| !layout_newer) {
             if h.height > 0 {
                 match b.sections.iter().find(|s| s.0 == 1) {
@@ -414,15 +417,20 @@ impl LightVerifier {
                         let ms = 1_794_571_200_000u64 + 30_000 * h.slot;
                         let ok = be(&s1[0..8]) as u64 == h.slot && be(&s1[8..16]) as u64 == ms && be(&s1[16..24]) as u64 == h.slot / 8 && be(&s1[24..28]) as u64 == ms / 86_400_000 && be(&s1[28..32]) as u32 == h.rule && s1[32..64] == h.parent;
                         if !ok {
-                            hard.push(("parent", "section 1 context differs from the header".into()));
+                            let why = "section 1 context differs from the header".to_string();
+                            if newer_rule { newer_notes.push(why) } else { hard.push(("parent", why)) }
                         }
                     }
-                    _ => hard.push(("parent", "section 1 missing or malformed".into())),
+                    _ => {
+                        let why = "section 1 missing or malformed".to_string();
+                        if newer_rule { newer_notes.push(why) } else { hard.push(("parent", why)) }
+                    }
                 }
             }
             let has_txs = b.sections.iter().any(|(sid, it)| *sid == SECTION_TXS && !it.is_empty());
             if !has_txs && h.results_root != EMPTY_RESULTS_ROOT {
-                hard.push(("results_root", "results root of an empty block".into()));
+                let why = "results root of an empty block".to_string();
+                if newer_rule { newer_notes.push(why) } else { hard.push(("results_root", why)) }
             }
         }
         let key = (h.height > 0).then(|| self.rd.pubkeys.get(&h.proposer).cloned()).flatten();
@@ -466,6 +474,7 @@ impl LightVerifier {
         }
         // what this build cannot understand in the block: it is accepted on what can be checked and counted as partial
         let mut partial: Vec<String> = an.notes.clone();
+        partial.extend(newer_notes.iter().map(|n| format!("rule {} is newer than this build knows: {n}", h.rule)));
         if let Some(d) = &an.degraded {
             partial.push(d.clone());
             self.compat.layout_newer_blocks += 1;
@@ -486,6 +495,8 @@ impl LightVerifier {
         } else if has_txs {
             self.tx_blocks += 1;
             self.rec(&mut rep, "results_root", Ck::Skip, "block carries transactions: the results root needs execution");
+        } else if h.results_root != EMPTY_RESULTS_ROOT {
+            self.rec(&mut rep, "results_root", Ck::Skip, "rule newer than this build knows: the results root of a block without transactions cannot be checked");
         } else {
             self.rec(&mut rep, "results_root", Ck::Pass, "");
         }
