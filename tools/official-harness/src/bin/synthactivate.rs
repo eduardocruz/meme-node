@@ -167,7 +167,8 @@ fn main() {
     }
 }
 
-const TXS_PER_SET: u64 = 8;
+const TXS_PER_SET: u64 = 24;
+thread_local! { static IDS: std::cell::RefCell<BTreeMap<(usize, usize), B32>> = std::cell::RefCell::new(BTreeMap::new()); }
 const ONE: u128 = 1_000_000_000_000_000_000;
 
 fn wallet(set: usize, n: usize) -> chain_tx::testing::Wallet {
@@ -242,7 +243,8 @@ fn synth_tx(st: &chain_state::State, sched: &chain_tx::schedule::Schedule, slot:
         4 => { let p = principal_of(&b); { let kid = b.key_id(); (b, p, Op::NonceSkip(chain_tx::ops::NonceSkip { key_id: kid, lane: 1, new_next: 3 })) } }
         5 => { let p = principal_of(&b); (b, p, transfer(word(wallet(set, 2).address()), ONE)) }
         6 => (wallet(set, 2), [0; 32], identity(&wallet(set, 2), 2)),
-        _ => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 1).address()), ONE)),
+        7 => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 1).address()), ONE)),
+        _ => nft_tx(st, set, n, b, principal_of(&wallet(set, 1))),
     };
     let h = chain_tx::header::TxHeader {
         rule_version: rules.version,
@@ -254,11 +256,58 @@ fn synth_tx(st: &chain_state::State, sched: &chain_tx::schedule::Schedule, slot:
         expires_at: now + 600_000,
         fee_mode: 3,
         max_fee: 10 * ONE,
-        max_work: 2_000_000,
+        max_work: 5_000_000,
         ..Default::default()
     };
     let mut tx = chain_tx::envelope::SignedTx { network_id: rules.network_id, header: h, op_type: op.code(), op_version: 1, body: op.to_value(), signatures: vec![] };
     let id = tx.tx_id().unwrap();
+    IDS.with(|m| m.borrow_mut().insert((set, n), id));
     tx.signatures = vec![signer.entry(&id)];
     tx.encode().unwrap()
+}
+
+/// NFT ops of the set's first identity: a collection, a standalone work, a pooled and a numbered class, the acceptance, mints (to a wallet that has signed and to one that has not),
+/// a transfer and a burn by the holding wallet, and a second draft that its creator refuses.
+fn nft_tx(_st: &chain_state::State, set: usize, n: usize, b: chain_tx::testing::Wallet, p: B32) -> (chain_tx::testing::Wallet, B32, chain_tx::ops::Op) {
+    use chain_tx::nft_ops::*;
+    use chain_tx::ops::Op;
+    let id_of = |k: usize, family: u16| IDS.with(|m| chain_tx::ids::object_id(&m.borrow()[&(set, k)], 0, family));
+    let word = |x: [u8; 20]| chain_tx::hash::address_word(&x);
+    let pay = word(wallet(set, 3).address());
+    let work = |coll: B32| {
+        Op::WorkCreate(Box::new(WorkCreate {
+            collection_id: coll, has_controller: 0, creators: vec![p], content_root: [0x31 + set as u8; 32], manifest_hash: [0x32; 32], content_cid: vec![], storage_grade: 1, mutability: 1, conservation_tier: if coll == [0; 32] { 3 } else { 0 }, floor: 0,
+            rights: Rights { basis: 1, licensor: [0; 32], from_ms: 0, to_ms: 0, instrument: [0; 32], grants: 0, widen_mask: 0 },
+            powers: vec![PowerTerm { power: 1, holder: 1, rule: 1 }, PowerTerm { power: 2, holder: 1, rule: 1 }],
+            delay_days: 7, primary_split: vec![Share { recipient_kind: 2, recipient: pay, bps: 10_000 }], resale_split: vec![Share { recipient_kind: 2, recipient: pay, bps: 10_000 }],
+            no_export: 0, re_edition_of: [0; 32],
+        }))
+    };
+    let class = |wk: B32, numbering: u8| {
+        Op::ClassAdd(Box::new(ClassAdd {
+            work_id: wk, role: 7, variation: 1, supply_rule: 1, cap: 100, start_ms: 0, end_ms: 0, decision_id: [0; 32], units_per_award: 0, numbering, binding: 1, sale_handler: 0, price: 0, gift_rule: 1, gift_fee: 0, sale_floor: 0,
+            resale: ResaleTerms { base: 1, rate_bps: 500, price_rate_bps: 0, min_per_sale: 0, max_per_sale: 0, term_end_ms: 0 }, per_mint_max: 0,
+        }))
+    };
+    let accept = |wk: B32, count: u8, yes: u8| Op::CreatorAccept(CreatorAccept { work_id: wk, manifest_hash: [0x32; 32], class_count: count, floor: 1 << 4 | 1 << 8, accept: yes });
+    let mint = |wk: B32, ci: u8, to: usize, q: u64| Op::NftMint(NftMint { work_id: wk, class_index: ci, mints: vec![MintEntry { recipient_kind: 2, recipient: word(wallet(set, to).address()), quantity: q }], pay: 0, result_time: 0, award_index: 0 });
+    let w9 = || id_of(9, 0x1703);
+    match n {
+        8 => (b, p, Op::CollectionCreate(CollectionCreate { conservation_tier: 3, delay_days: 5, bans: Bans(vec![]), metadata_cid: vec![] })),
+        9 => (b, p, work([0; 32])),
+        10 => (b, p, class(w9(), 1)),
+        11 => (b, p, class(w9(), 2)),
+        12 => (b, p, accept(w9(), 2, 1)),
+        13 => (b, p, mint(w9(), 1, 3, 5)),
+        14 => (b, p, mint(w9(), 2, 3, 2)),
+        15 => (b, p, mint(w9(), 1, 5, 3)),
+        16 => (wallet(set, 3), [0; 32], Op::NftTransfer(NftTransfer { work_id: w9(), class_index: 1, serial: 0, quantity: 2, recipient_kind: 2, recipient: word(wallet(set, 2).address()), as_receipt: 0, fee: 0 })),
+        17 => (wallet(set, 3), [0; 32], Op::NftTransfer(NftTransfer { work_id: w9(), class_index: 2, serial: 1, quantity: 1, recipient_kind: 2, recipient: word(wallet(set, 6).address()), as_receipt: 0, fee: 0 })),
+        18 => (wallet(set, 3), [0; 32], Op::NftBurn(NftBurn { work_id: w9(), class_index: 1, serial: 0, quantity: 1 })),
+        19 => (wallet(set, 2), [0; 32], Op::NftBurn(NftBurn { work_id: w9(), class_index: 2, serial: 2, quantity: 1 })),
+        20 => (b, p, work(id_of(8, 0x1702))),
+        21 => (b, p, class(id_of(20, 0x1703), 1)),
+        22 => (b, p, accept(id_of(20, 0x1703), 1, 0)),
+        _ => (b, p, mint(w9(), 2, 2, 1)),
+    }
 }

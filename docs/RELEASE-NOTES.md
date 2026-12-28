@@ -2,6 +2,10 @@
 
 Meme Watcher is the read-only product built on this spec: a verifier plus a follower. It reads the 6529 chain and checks it. It never signs, never proposes, never votes, and never touches keys, signer or secrets files. If a step would need a key, Meme Watcher does not do that step.
 
+## What's new in 0.3.78
+
+- **NFT transactions are recomputed again under the current rules (19) and under Rule Set 20.** Creating a collection or a work, adding a class, a creator accepting or refusing, minting, transferring, burning, accepting a receipt and listing an order were only handled for rule sets up to 18. They now run for the plain kinds of class (fixed supply, no seed, no identity binding). The other kinds, and values the newer rules added, are still reported as not handled. Checked against the official validator code on made-up cases and on a simulated switch; not yet checked against a real block of these rule sets.
+
 ## What's new in 0.3.77
 
 - **A transfer that fails is now recorded the way the chain records it.** A transfer for more than the balance, to the sender itself, or to an inactive identity is included in a block as a failed transaction. The Watcher gave it the right code and cost but a different detail number, so the block's results did not match. Fixed for all rule sets.

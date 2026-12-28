@@ -18,10 +18,10 @@ pub fn base_work(op: u16, rule: u32) -> Option<u64> {
         0xb01..=0xb05 if rule >= 11 => super::official_work::op_work(rule, op, 1).flatten(),
         0x603 | 0x610 | 0x611 if rule >= 7 => super::official_work::op_work(rule, op, 1).flatten(),
         0x1004 | 0x1005 | 0x1009 if rule >= 10 => super::official_work::op_work(rule, op, 1).flatten(),
-        0x140c if (14..=18).contains(&rule) => super::official_work::op_work(rule, op, 1).flatten(),
+        0x140c if (14..=20).contains(&rule) => super::official_work::op_work(rule, op, 1).flatten(),
         0x801..=0x803 if rule >= 17 => super::official_work::op_work(rule, op, 1).flatten(),
         0x1001 | 0x1002 if rule >= 12 => super::official_work::op_work(rule, op, 1).flatten(),
-        0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 if (12..=18).contains(&rule) => super::official_work::op_work(rule, op, 1).flatten(),
+        0x1405 | 0x1407 | 0x1410 | 0x1411 | 0x1408 | 0x1409 | 0x140a | 0x1413 if (12..=20).contains(&rule) => super::official_work::op_work(rule, op, 1).flatten(),
         _ => None,
     }
 }

@@ -48,8 +48,8 @@ fn d(f: u32, i: u32) -> u32 { (f << 16) | i }
 fn e<T>(code: u16, f: u32, i: u32) -> Result<T, (u16, u32)> { Err((code, d(f, i))) }
 fn max_amount(r: &Rules) -> u128 { r.def().map(|x| x.max_amount.parse::<u128>().unwrap_or(u128::MAX)).unwrap_or(u128::MAX) }
 
-/// Rules 12..=18 only: from 19 the schedule opens more values and rows (a named gap, `later::check` answers "not here").
-pub fn supported(r: &Rules) -> bool { (12..=18).contains(&r.version) }
+/// Rules 12..=20. From 19 the schedule opens more class values and rows: only the plain shapes are run there (`plain_class`), the rest is a named gap.
+pub fn supported(r: &Rules) -> bool { (12..=20).contains(&r.version) }
 /// `Open::of`: rule 18's `content()` set (EDIT power, PROPOSE mutability) or rule 12's.
 fn content(r: &Rules) -> bool { r.version >= 18 }
 
@@ -441,6 +441,7 @@ pub fn class_add(ex: &mut Exec, b: &Body) -> R {
     let coll = if nz(&work.collection_id) { Some(load_collection(ex, &work.collection_id)?) } else { None };
     let cov = load_covenant(ex, &wid)?;
     let draft = work.status == DRAFT;
+    if ex.ctx.rules.version >= 19 && b.u("variation") as u8 == VARIATION_SEEDED { return Err(Res::Gap("CLASS_ADD of a seeded class under rule 19 or later")); }
     if draft {
         if !acts_for(ex, &p, &work.maker) { return fail(0x1004, d(1, 0)); }
     } else {
@@ -485,6 +486,12 @@ pub fn creator_accept(ex: &mut Exec, b: &Body) -> R {
         let named = creator_bits(&work, &p, &aliases) != 0 || work.maker == p || aliases.contains(&work.maker);
         if !named && tau < work.expires_ms { return fail(0x1004, d(1, 0)); }
         ex.meter_add(READ * (REFUSE_READS + work.class_count as u64))?;
+        // rule 19 on (`handlers::nft::refuse`, `chain-tx/src/work/identity.rs::decline_extra`): the class declarations and drafts are looked up and dropped too. Only none or one class is checked against the official code.
+        let v = ex.ctx.rules.version;
+        if v >= 19 {
+            if work.class_count > 1 { return Err(Res::Gap("CREATOR_ACCEPT refusing a draft with more than one class under rule 19 or later")); }
+            ex.meter_add(READ * (5 + work.class_count as u64 * if v >= 20 { 5 } else { 3 }))?;
+        }
         for i in 1..=work.class_count { ex.del(&class_key(&wid, i)); }
         ex.del(&split_key(&wid, 1));
         ex.del(&split_key(&wid, 2));
@@ -614,6 +621,8 @@ const EV_RECEIPT_ENDED: u8 = 13;
 const EV_BURNED: u8 = 14;
 const SUPPLY_FIXED: u8 = 1;
 const SUPPLY_DECISION: u8 = 4;
+const NUM_SEEDED: u8 = 3;
+const VARIATION_SEEDED: u8 = 2;
 const NUM_NONE: u8 = 1;
 const NUM_AT_MINT: u8 = 2;
 const ROLE_ORIGINAL: u8 = 1;
@@ -741,7 +750,14 @@ fn get_rec<T>(ex: &Exec, k: &[u8], dec: fn(&[u8]) -> Option<T>, what: &'static s
 }
 fn arith<T>() -> Result<T, Res> { fail(0x1008, 0) }
 fn load_class(ex: &Exec, wid: &B32, ci: u8) -> Result<Class, Res> {
-    match get_rec(ex, &class_key(wid, ci), Class::dec, "a Class that does not decode")? { None => fail(0x1002, d(2, 0)), Some(c) => Ok(c) }
+    match get_rec(ex, &class_key(wid, ci), Class::dec, "a Class that does not decode")? { None => fail(0x1002, d(2, 0)), Some(c) => { plain_class(ex, &c)?; Ok(c) } }
+}
+/// From rule 19 the official handlers take further branches for a seeded, bound or non-fixed-supply class (`handlers::nft::{mint, transfer, settle, burn}`, `nft/works.rs`): not re-expressed.
+fn plain_class(ex: &Exec, c: &Class) -> R {
+    if ex.ctx.rules.version >= 19 && (c.binding != BIND_FREE || c.numbering == NUM_SEEDED || c.variation == VARIATION_SEEDED || c.supply_rule != SUPPLY_FIXED) {
+        return Err(Res::Gap("an NFT class with a seed, an identity binding or a supply rule other than FIXED under rule 19 or later"));
+    }
+    Ok(())
 }
 fn hold_of(ex: &Exec, wid: &B32, ci: u8, h: &B32) -> Result<Holding, Res> { Ok(get_rec(ex, &holding_key(wid, ci, h), Holding::dec, "a Holding that does not decode")?.unwrap_or_default()) }
 fn owned_of(ex: &Exec, scope: u8, id: &B32, h: &B32) -> Result<Owned, Res> { Ok(get_rec(ex, &owned_key(scope, id, h), Owned::dec, "an Owned that does not decode")?.unwrap_or_default()) }
@@ -1217,6 +1233,7 @@ pub fn receipt_accept(ex: &mut Exec, b: &Body) -> R {
     let work = match get_rec(ex, &work_key(&r.work_id), Work::dec, "a Work that does not decode")? { Some(w) => w, None => return Err(Res::Internal("a receipt's work")) };
     if retired(ex, &work.birth_currency) { return fail(0x3411, d(1, 0)); }
     let class = match get_rec(ex, &class_key(&r.work_id, r.class_index), Class::dec, "a Class that does not decode")? { Some(c) => c, None => return Err(Res::Internal("a receipt's class")) };
+    plain_class(ex, &class)?;
     if class.gift_rule != GIFT_FREE { return Err(shut(1)); }
     if b.u("fee") != 0 { return fail(0x3417, d(2, 0)); }
     let (now, tx) = (ex.ctx.now_ms, ex.ctx.tx_id);
@@ -1236,8 +1253,13 @@ pub fn receipt_end(ex: &mut Exec, id: &B32, now: u64) -> R {
 pub fn burn(ex: &mut Exec, b: &Body) -> R {
     pre_identity_signer(ex)?;
     let (wid, ci, serial, qty) = (b.b32("workId"), b.u("classIndex") as u8, b.u("serial") as u64, b.u("quantity") as u64);
-    if serial != 0 { ex.meter_add(READ)?; }
     let (holder, tau) = (addr_word(&ex.ctx.actor), ex.ctx.now_ms);
+    // rule 20 (`handlers::nft::before_owner_burn`): the class and the holder's unit are looked at before the burn's own read is charged
+    if ex.ctx.rules.version >= 20 && serial != 0 {
+        class_for_serial(ex, &wid, ci, serial)?;
+        owned_unit(ex, &wid, ci, serial, &holder)?;
+    }
+    if serial != 0 { ex.meter_add(READ)?; }
     let mut class = class_for_serial(ex, &wid, ci, serial)?;
     let mut work = match get_rec(ex, &work_key(&wid), Work::dec, "a Work that does not decode")? { Some(w) => w, None => return Err(Res::Internal("a class's work")) };
     let mut h = Holder::read(ex, &wid, ci, &work, &holder)?;
