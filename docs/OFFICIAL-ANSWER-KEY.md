@@ -119,3 +119,15 @@ Book and settle (`tests/official_synth_book.rs`, data `data/official-synth-book.
 `tools/official-harness/src/bin/synthactivate.rs` has the official code (PR #34 head 83ea6f4) build EMPTY blocks from a real kept state across slot 133,920; `examples/synth_check.rs` runs the same blocks through the Watcher's executor from the same seed and compares every state root. Run of 0.3.76: 22,023 blocks (113,347 to 135,369, slots 117,678 to 139,700, one block a slot), all equal, including the switch, the day rolls and the first two `RosterHandover` records.
 This is "matches the answer key (synthetic)", not "verified on real blocks". The blocks carry no transactions and no votes; TDH day lists after day 20,811 repeat that day's; and the seed's candidate rows (0x0c15, last vote time) were moved forward, because in a chain with no votes every lease lapses at once and the Watcher drains all lapsed candidates in one block where the official code spreads them over several (a known gap, not specific to rule 20). `SYNTH_PATCHED=1` lets the harness accept such a seed.
 
+## Rule 20 for the operations already executed (0.3.77)
+
+Against PR #34 head af25e90 (only tests and docs differ from 83ea6f4; not merged into the official main, still bd0c606).
+
+* `opcase <schedule-v1-v20.bin> rule20` runs every case family under rule 20: the cases outside NFT ops are equal in `tests/official_cases.rs`.
+* `envdump` now covers rule 20 (and 20 with the approvals gate open): 561,616 envelope answers, no difference, and the official answers on that grid are the same under 19 and 20.
+* `SYNTH_TXS=133880,133930 SYNTH_PATCH_OUT=<kept dir> SYNTH_PATCHED=1 synthactivate ...` puts signed transactions of seeded test wallets into blocks on both sides of the switch; `synth_check` on the patched seed: 16,283 of 16,283 blocks equal. Ops in them: 0x901 (ok and 0x1007), 0x101, 0x120 (refused), 0x201.
+
+All "matches the answer key (synthetic)", not "verified on real blocks".
+
+Known differences found on the way, not specific to rule 20: HANDLE_CLAIM does not check the identity's TDH against `handleMinTdh` (official refuses with 0x2132), and a bare wallet's transfer above its balance stops the block as unsupported.
+

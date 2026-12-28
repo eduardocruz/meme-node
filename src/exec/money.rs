@@ -52,12 +52,13 @@ pub fn move_funds_from(ex: &mut Exec, kind: u8, holder: &B32, a: &Action) -> R {
     if a.asset != ex.ctx.rules.asset { return fail(0x10d, 0x10000); }
     let asset = a.asset;
     let same = match a.recipient_kind {
-        1 => { if ex.principal(&a.recipient).is_none() { return fail(0x100f, 0); } kind == 1 && &a.recipient == holder }
+        1 => { if ex.principal(&a.recipient).is_none() { return fail(0x100f, 4 << 16); } kind == 1 && &a.recipient == holder }
         2 => kind == 2 && &a.recipient == holder,
         _ => return fail(0x10a, 0x30000),
     };
-    if same { return fail(0x2901, 0); }
-    if ex.balance(kind, holder, &asset) < a.amount { return fail(0x1007, 0); }
+    // the details are official `transfer::move_funds` / `from_address`: field 4 for the recipient checks, field 2 for the balance
+    if same { return fail(0x2901, 4 << 16); }
+    if ex.balance(kind, holder, &asset) < a.amount { return fail(0x1007, 2 << 16); }
     if a.recipient_kind == 1 { credit(ex, 1, &a.recipient, a.amount)?; } else { credit_address(ex, &a.recipient, a.amount, kind == 1, holder)?; }
     let b = ex.balance(kind, holder, &asset) - a.amount;
     ex.set_balance(kind, holder, &asset, b);

@@ -29,6 +29,12 @@ fn main() {
     let (commit, recs) = h::load_snapshot(&seed.join("state.snap.gz"));
     let mut st = h::state_of(&recs);
     let sched = h::load_schedule(&PathBuf::from(&a[1]));
+    // SYNTH_TXS=<slot,slot,...>: at each listed slot a set of signed transactions of seeded test wallets goes into the block (one per block, on the following slots).
+    // SYNTH_PATCH_OUT=<kept dir>: the seed with the test wallets funded and the candidate rows moved on is written there for the other side.
+    let tx_slots: Vec<u64> = std::env::var("SYNTH_TXS").unwrap_or_default().split(',').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap()).collect();
+    if let Ok(out) = std::env::var("SYNTH_PATCH_OUT") {
+        patch_seed(&mut st, &sched, tx_slots.len(), commit, &PathBuf::from(out));
+    }
     let r: serde_json::Value = serde_json::from_slice(&std::fs::read(seed.join("exec-resume.json")).unwrap()).unwrap();
     let j: serde_json::Value = serde_json::from_slice(&std::fs::read(seed.join("exec-beside-lists.json")).unwrap()).unwrap();
     let acc = |v: &serde_json::Value, class: &'static str| {
@@ -106,6 +112,12 @@ fn main() {
     let (mut parent_root, mut parent_slot, mut parent_height) = (h32(r["block_root"].as_str().unwrap()), parent_slot0, commit);
     let mut out = std::fs::File::create(&a[8]).unwrap();
     for slot in slots.into_iter().filter(|s| *s > parent_slot0) {
+        let mut txs: Vec<Vec<u8>> = vec![];
+        for (set, at) in tx_slots.iter().enumerate() {
+            if slot >= *at && slot < at + TXS_PER_SET {
+                txs.push(synth_tx(&st, &sched, slot, set, (slot - at) as usize));
+            }
+        }
         let inputs = Inputs { sched: &sched, tdh: &tdh, rosters: &held, bls: &bls, secp: &secp, start: &start };
         let parent = Parent::new(&st, parent_root, parent_slot, parent_height, &beside);
         let stepped = match slot_step(&parent, slot, &inputs) {
@@ -115,7 +127,7 @@ fn main() {
                 break;
             }
         };
-        let unsigned = match assemble(&parent, stepped, [0; 96], &Contents::default(), &inputs) {
+        let unsigned = match assemble(&parent, stepped, [0; 96], &Contents { txs: txs.clone(), ..Contents::default() }, &inputs) {
             Ok(Ok(u)) => u,
             Ok(Err(e)) => {
                 println!("slot {slot}: invalid {e:?}");
@@ -129,6 +141,9 @@ fn main() {
         let root = unsigned.root();
         let (block, applied) = unsigned.seal([0; 96]);
         let h = block.header.height;
+        if !txs.is_empty() {
+            println!("h {h} slot {slot} rule {} TX op {} results {}", block.header.rule_version, tx_op(&txs[0]), tx_results(&applied, &txs[0]));
+        }
         let diff = applied.prepared.diff().clone();
         // the write set only when asked (SYNTH_WRITES=1, or SYNTH_WRITES=<height>): a mismatching block is compared key by key
         let want = std::env::var("SYNTH_WRITES").is_ok_and(|v| v == "1" || v == h.to_string());
@@ -150,4 +165,100 @@ fn main() {
         parent_slot = slot;
         parent_height = h;
     }
+}
+
+const TXS_PER_SET: u64 = 8;
+const ONE: u128 = 1_000_000_000_000_000_000;
+
+fn wallet(set: usize, n: usize) -> chain_tx::testing::Wallet {
+    chain_tx::testing::Wallet::from_seed(format!("synth {set} {n}").as_bytes())
+}
+
+fn patch_seed(st: &mut chain_state::State, sched: &chain_tx::schedule::Schedule, sets: usize, commit: u64, out: &std::path::Path) {
+    use chain_state::state::{StateScan, StateWrite};
+    let cur = chain_exec::Params::new(sched.rules_at(117_678).unwrap().clone()).currency_asset;
+    for set in 0..sets {
+        for n in 0..4 {
+            chain_exec::money::credit_unbound(st, &wallet(set, n).address(), &cur, 100 * ONE, commit).unwrap();
+        }
+    }
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = st.entries().unwrap().into_iter().collect();
+    for (k, v) in rows.iter().filter(|(k, v)| k.starts_with(&[0x0c, 0x15]) && v.len() >= 62) {
+        let mut v = v.clone();
+        v[54..62].copy_from_slice(&1_798_600_000_000u64.to_be_bytes());
+        st.set(k, v).unwrap();
+    }
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = st.entries().unwrap().into_iter().collect();
+    let mut b = b"6529STATE1".to_vec();
+    b.extend(commit.to_be_bytes());
+    b.extend((rows.len() as u64).to_be_bytes());
+    for (k, v) in &rows {
+        for x in [k, v] {
+            b.extend((x.len() as u32).to_be_bytes());
+            b.extend(x.iter());
+        }
+    }
+    use sha2::Digest;
+    let t = sha2::Sha256::digest(&b[10..]);
+    b.extend(t);
+    std::fs::create_dir_all(out).unwrap();
+    let mut z = flate2::write::GzEncoder::new(std::fs::File::create(out.join("state.snap.gz")).unwrap(), flate2::Compression::fast());
+    z.write_all(&b).unwrap();
+    z.finish().unwrap();
+}
+
+fn tx_op(raw: &[u8]) -> String {
+    format!("{:04x}", chain_tx::envelope::SignedTx::decode(raw).map(|t| t.op_type).unwrap_or(0))
+}
+
+fn tx_results(applied: &chain_block::frame::Applied, _raw: &[u8]) -> String {
+    format!("{:?}", applied.results)
+}
+
+/// The `n`-th transaction of a set: transfer, identity, then ops of that identity.
+fn synth_tx(st: &chain_state::State, sched: &chain_tx::schedule::Schedule, slot: u64, set: usize, n: usize) -> Vec<u8> {
+    use chain_tx::ops::Op;
+    let rules = sched.rules_at(slot).unwrap();
+    let now = sched.slot_start_ms(slot).unwrap();
+    let a = wallet(set, 0);
+    let b = wallet(set, 1);
+    let principal_of = |w: &chain_tx::testing::Wallet| chain_exec::typed::get::<chain_exec::typed::AddressBinding, _>(st, &chain_state::keys::address_binding(&w.address())).map(|x| x.principal_id).unwrap_or([0; 32]);
+    let cur = chain_exec::Params::new(rules.clone()).currency_asset;
+    let word = |x: [u8; 20]| chain_tx::hash::address_word(&x);
+    let transfer = |to: B32, amount: u128| {
+        Op::BalanceTransfer(chain_tx::ops::BalanceTransfer { asset_id: cur, amount, recipient_kind: 2, recipient: to, memo: [0; 32] })
+    };
+    let identity = |w: &chain_tx::testing::Wallet, tag: u8| {
+        let legacy_id = [0u8; 16];
+        let _ = tag;
+        Op::IdentityCreate(chain_tx::ops::IdentityCreate { legacy_id, handle: String::new(), profile_doc_cid: vec![] })
+    };
+    let deleg = Op::DelegationSet(chain_tx::ops::DelegationSet { collection: [3; 20], delegate: [4; 20], use_case: 1, all_tokens: 1, token_id: [0; 32], expiry: now + 86_400_000 * 30 });
+    let (signer, principal, op) = match n {
+        0 => (a, [0; 32], transfer(word([0x5a + set as u8; 20]), 3 * ONE)),
+        1 => (b, [0; 32], identity(&wallet(set, 1), 1)),
+        2 => { let p = principal_of(&b); (b, p, transfer(word([0x6a + set as u8; 20]), ONE)) }
+        3 => { let p = principal_of(&b); (b, p, deleg) }
+        4 => { let p = principal_of(&b); { let kid = b.key_id(); (b, p, Op::NonceSkip(chain_tx::ops::NonceSkip { key_id: kid, lane: 1, new_next: 3 })) } }
+        5 => { let p = principal_of(&b); (b, p, transfer(word(wallet(set, 2).address()), ONE)) }
+        6 => (wallet(set, 2), [0; 32], identity(&wallet(set, 2), 2)),
+        _ => (wallet(set, 3), [0; 32], transfer(word(wallet(set, 1).address()), ONE)),
+    };
+    let h = chain_tx::header::TxHeader {
+        rule_version: rules.version,
+        principal,
+        key_type: 1,
+        key_id: signer.key_id(),
+        nonce: chain_exec::nonce::expected(st, &principal, &signer.key_id(), 0).unwrap(),
+        not_before: now - 1_000,
+        expires_at: now + 600_000,
+        fee_mode: 3,
+        max_fee: 10 * ONE,
+        max_work: 2_000_000,
+        ..Default::default()
+    };
+    let mut tx = chain_tx::envelope::SignedTx { network_id: rules.network_id, header: h, op_type: op.code(), op_version: 1, body: op.to_value(), signatures: vec![] };
+    let id = tx.tx_id().unwrap();
+    tx.signatures = vec![signer.entry(&id)];
+    tx.encode().unwrap()
 }
